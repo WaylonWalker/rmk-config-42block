@@ -1,0 +1,22 @@
+[package]
+name = "rmk-status"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+# Independent native host application. Do not inherit embedded firmware dependencies.
+[workspace]
+
+[dependencies]
+rynk = { git = "https://github.com/rmk-rs/rmk", rev = "357ec559547a709292ce95663c8834aefffebd3c" }
+rynk-usb = { git = "https://github.com/rmk-rs/rmk", rev = "357ec559547a709292ce95663c8834aefffebd3c" }
+rynk-ble = { git = "https://github.com/rmk-rs/rmk", rev = "357ec559547a709292ce95663c8834aefffebd3c" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.47", features = ["rt", "macros", "time"] }
+toml = "0.9"
+
+[profile.release]
+strip = true
+lto = "thin"

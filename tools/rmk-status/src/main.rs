@@ -1,0 +1,412 @@
+//! Read-only Rynk 0.3 status client for the 42block family. No key event or
+//! keymap requests, configuration writes, unlocks, pairing or profile changes.
+use std::{future::Future, time::Duration};
+
+use rynk::{Client, RynkDevice, RynkHostError};
+use rynk::rmk_types::{
+    battery::{BatteryStatus, ChargeState},
+    connection::{ConnectionStatus, ConnectionType},
+    led_indicator::LedIndicator,
+    protocol::rynk::TopicEvent,
+};
+use rynk_ble::BleDevice;
+use rynk_usb::UsbDevice;
+use serde::Serialize;
+use serde_json::{Value, json};
+
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(3);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+const RETRY: Duration = Duration::from_secs(3);
+const RESYNC: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Transport { Auto, Usb, Ble }
+
+#[derive(Debug)]
+struct Options {
+    transport: Transport,
+    device: Option<String>,
+    watch: bool,
+    waybar: bool,
+    list: bool,
+}
+
+const HELP: &str = "\
+rmk-status [--transport auto|usb|ble] [--device NAME] [--watch] [--waybar] [--list]\n\
+Read only live RMK/Rynk status. Auto prefers USB; BLE uses already-connected devices.\n\
+--device NAME   Select a product or BLE profile name (e.g. shortblock or shortblock_1)\n\
+--list          Discover available devices without opening/configuring them\n\
+--watch         Emit changed JSON lines; reconnect automatically\n\
+--waybar        Format output for a Waybar custom module (combine with --watch)\n\
+Default is one JSON snapshot. No device is a valid disconnected status.\n";
+
+fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String> {
+    let mut args = args.into_iter();
+    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false };
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--help" | "-h" => return Ok(None),
+            "--transport" => opt.transport = match args.next().as_deref() {
+                Some("auto") => Transport::Auto, Some("usb") => Transport::Usb, Some("ble") => Transport::Ble,
+                _ => return Err("--transport needs auto, usb or ble".into()),
+            },
+            "--device" => {
+                let name = args.next().ok_or("--device needs NAME")?;
+                if name.is_empty() || name.starts_with("--") { return Err("--device needs NAME".into()); }
+                opt.device = Some(name);
+            }
+            "--watch" => opt.watch = true,
+            "--waybar" => opt.waybar = true,
+            "--list" => opt.list = true,
+            _ => return Err(format!("unknown argument {arg}")),
+        }
+    }
+    if opt.list && (opt.watch || opt.waybar) { return Err("--list cannot be combined with --watch or --waybar".into()); }
+    Ok(Some(opt))
+}
+
+fn name_matches(label: &str, requested: Option<&str>) -> bool {
+    let Some(name) = requested else { return true };
+    let label = label.to_ascii_lowercase();
+    let name = name.to_ascii_lowercase();
+    if label == name { return true }
+    // Firmware advertises a one-based suffix such as shortblock_1.
+    label.strip_prefix(&name)
+        .and_then(|tail| tail.strip_prefix('_'))
+        .is_some_and(|n| n.parse::<u8>().is_ok())
+}
+
+enum Device { Usb(UsbDevice), Ble(BleDevice) }
+impl Device {
+    fn label(&self) -> String {
+        match self { Self::Usb(d) => d.label(), Self::Ble(d) => d.label() }
+    }
+    fn transport(&self) -> &'static str {
+        match self { Self::Usb(_) => "usb", Self::Ble(_) => "ble" }
+    }
+}
+
+async fn usb_devices() -> Result<Vec<Device>, String> {
+    tokio::time::timeout(DISCOVERY_TIMEOUT, UsbDevice::discover()).await
+        .map_err(|_| "USB discovery timed out".to_string())?
+        .map(|ds| ds.into_iter().map(Device::Usb).collect())
+        .map_err(|e| format!("USB discovery: {e}"))
+}
+async fn ble_devices() -> Result<Vec<Device>, String> {
+    tokio::time::timeout(DISCOVERY_TIMEOUT, BleDevice::discover()).await
+        .map_err(|_| "BLE discovery timed out (adapter may be off)".to_string())?
+        .map(|ds| ds.into_iter().map(Device::Ble).collect())
+        .map_err(|e| format!("BLE discovery: {e}"))
+}
+
+fn choose(mut devices: Vec<Device>, name: Option<&str>) -> Result<Option<Device>, String> {
+    devices.retain(|d| name_matches(&d.label(), name));
+    match devices.len() {
+        0 => Ok(None),
+        1 => Ok(devices.pop()),
+        _ => Err(format!("Multiple keyboards matched: {}. Select a name with --device.",
+            devices.iter().map(Device::label).collect::<Vec<_>>().join(", "))),
+    }
+}
+
+async fn discover_one(opt: &Options) -> Result<Option<Device>, String> {
+    let mut errors = Vec::new();
+    if opt.transport != Transport::Ble {
+        match usb_devices().await {
+            Ok(devices) => if let Some(d) = choose(devices, opt.device.as_deref())? { return Ok(Some(d)); },
+            Err(e) => errors.push(e),
+        }
+    }
+    if opt.transport != Transport::Usb {
+        match ble_devices().await {
+            Ok(devices) => if let Some(d) = choose(devices, opt.device.as_deref())? { return Ok(Some(d)); },
+            Err(e) => errors.push(e),
+        }
+    }
+    if errors.is_empty() { Ok(None) } else { Err(errors.join("; ")) }
+}
+
+async fn discover_all(opt: &Options) -> Value {
+    let mut devices = Vec::new();
+    let mut errors = Vec::new();
+    if opt.transport != Transport::Ble {
+        match usb_devices().await { Ok(d) => devices.extend(d), Err(e) => errors.push(e) }
+    }
+    if opt.transport != Transport::Usb {
+        match ble_devices().await { Ok(d) => devices.extend(d), Err(e) => errors.push(e) }
+    }
+    let devices: Vec<_> = devices.into_iter()
+        .filter(|d| name_matches(&d.label(), opt.device.as_deref()))
+        .map(|d| json!({"name":d.label(),"transport":d.transport()})).collect();
+    json!({"devices":devices, "errors":errors})
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct Indicators {
+    caps_lock: bool, num_lock: bool, scroll_lock: bool,
+}
+impl From<LedIndicator> for Indicators {
+    fn from(v: LedIndicator) -> Self {
+        Self { caps_lock: v.caps_lock(), num_lock: v.num_lock(), scroll_lock: v.scroll_lock() }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, Default)]
+struct Status {
+    connected: bool,
+    device: Option<String>,
+    transport: Option<&'static str>,
+    layer: Option<u8>,
+    layer_name: Option<String>,
+    battery_percent: Option<u8>,
+    charge_state: Option<&'static str>,
+    profile: Option<u8>,       // protocol zero-based index
+    profile_number: Option<u16>, // human-visible one-based number
+    connected_profiles: Option<usize>,
+    bonded_profiles: Option<usize>,
+    active_transport: Option<&'static str>,
+    preferred_transport: Option<&'static str>,
+    wpm: Option<u16>,
+    sleeping: Option<bool>,
+    leds: Option<Indicators>,
+    error: Option<String>,
+}
+
+fn transport_name(v: ConnectionType) -> &'static str {
+    match v { ConnectionType::Usb => "usb", ConnectionType::Ble => "ble" }
+}
+
+// Rynk gives numeric layer indices only. Read names from this repo's shared
+// firmware config at compile time; do not infer names for unrelated keyboards.
+fn layer_names() -> Vec<String> {
+    let config: toml::Value = toml::from_str(include_str!("../../../keyboard.toml"))
+        .expect("checked-in shared keyboard.toml");
+    config["keymap"]["layer"].as_array().expect("layer list").iter()
+        .map(|l| l["name"].as_str().expect("named layer").to_owned()).collect()
+}
+
+fn known_product(name: &str) -> bool {
+    ["42block-RMK", "shortblock", "portajohn", "ironhorse"].iter()
+        .any(|product| name.eq_ignore_ascii_case(product))
+}
+
+impl Status {
+    fn disconnected(opt: &Options, error: Option<String>) -> Self {
+        Self { device: opt.device.clone(), error, ..Self::default() }
+    }
+    fn layer(&mut self, v: u8, labels: &[String]) {
+        self.layer = Some(v);
+        self.layer_name = Some(
+            if self.device.as_deref().is_some_and(known_product) {
+                labels.get(v as usize).cloned().unwrap_or_else(|| format!("L{v}"))
+            } else { format!("L{v}") }
+        );
+    }
+    fn battery(&mut self, battery: BatteryStatus) {
+        match battery {
+            BatteryStatus::Unavailable => { self.battery_percent = None; self.charge_state = None; }
+            BatteryStatus::Available { charge_state, level } => {
+                self.battery_percent = level;
+                self.charge_state = Some(match charge_state {
+                    ChargeState::Charging => "charging", ChargeState::Discharging => "discharging", ChargeState::Unknown => "unknown",
+                });
+            }
+        }
+    }
+    fn connection(&mut self, v: ConnectionStatus) {
+        use rynk::rmk_types::ble::BleState;
+        self.active_transport = v.decide_active().map(transport_name);
+        self.preferred_transport = Some(transport_name(v.preferred));
+        self.profile = (!v.ble.is_empty()).then_some(v.selected);
+        self.profile_number = self.profile.map(|p| u16::from(p)+1);
+        self.connected_profiles = Some(v.ble.iter().filter(|p| p.state == BleState::Connected).count());
+        self.bonded_profiles = Some(v.ble.iter().filter(|p| p.bonded).count());
+    }
+    fn topic(&mut self, v: TopicEvent, labels: &[String]) {
+        match v {
+            TopicEvent::LayerChange(v) => self.layer(v, labels),
+            TopicEvent::BatteryStatusChange(v) => self.battery(v),
+            TopicEvent::ConnectionChange(v) => self.connection(v),
+            TopicEvent::WpmUpdate(v) => self.wpm = Some(v),
+            TopicEvent::SleepState(v) => self.sleeping = Some(v),
+            TopicEvent::LedIndicatorChange(v) => self.leds = Some(v.into()),
+            _ => {} // never inspect raw key/other topics
+        }
+    }
+}
+
+async fn required<T>(future: impl Future<Output=Result<T,RynkHostError>>) -> Result<T,String> {
+    tokio::time::timeout(REQUEST_TIMEOUT, future).await
+        .map_err(|_| "Rynk status request timed out".to_string())?
+        .map_err(|e| e.to_string())
+}
+async fn optional<T>(future: impl Future<Output=Result<T,RynkHostError>>) -> Result<Option<T>,String> {
+    match tokio::time::timeout(REQUEST_TIMEOUT, future).await {
+        Ok(Ok(v)) => Ok(Some(v)),
+        Ok(Err(RynkHostError::Rejected(_) | RynkHostError::Unsupported(..))) => Ok(None),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err("Rynk status request timed out".into()),
+    }
+}
+
+async fn refresh(client: &Client, status: &mut Status, labels: &[String]) -> Result<(),String> {
+    // Read only these status endpoints. In particular, get_matrix_state is NOT called.
+    status.layer(required(client.get_current_layer()).await?, labels);
+    if let Some(b) = optional(client.get_battery_status()).await? { status.battery(b) }
+    else { status.battery(BatteryStatus::Unavailable) }
+    if let Some(c) = optional(client.get_connection_status()).await? { status.connection(c) }
+    else {
+        status.active_transport = None; status.preferred_transport = None;
+        status.profile = None; status.profile_number = None; status.connected_profiles = None; status.bonded_profiles = None;
+    }
+    status.wpm = optional(client.get_wpm()).await?;
+    status.sleeping = optional(client.get_sleep_state()).await?;
+    status.leds = optional(client.get_led_indicator()).await?.map(Into::into);
+    Ok(())
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+fn waybar(s: &Status) -> Value {
+    if !s.connected {
+        let title = s.device.as_deref().unwrap_or("RMK");
+        let reason = s.error.as_deref().unwrap_or("No matching Rynk keyboard connected");
+        return json!({"text": format!("{} · offline", escape(title)), "tooltip": escape(reason), "class":"disconnected"});
+    }
+    let name = s.device.as_deref().unwrap_or("RMK");
+    let layer = s.layer_name.as_deref().unwrap_or("?");
+    let mut text = format!("{} · {}", escape(name), escape(layer));
+    if let Some(p) = s.profile_number { text.push_str(&format!(" · BT{p}")); }
+    if let Some(b) = s.battery_percent { text.push_str(&format!(" · {b}%")); }
+    if s.leds.as_ref().is_some_and(|l| l.caps_lock) { text.push_str(" · CAPS"); }
+    let mut tooltip = format!("{}\nLayer {} ({})\nMonitor: {}\nActive input: {}", escape(name),
+        s.layer.map_or("?".into(), |v|v.to_string()), escape(layer),
+        s.transport.unwrap_or("?"), s.active_transport.unwrap_or("unavailable"));
+    if let Some(wpm) = s.wpm { tooltip.push_str(&format!("\n{wpm} WPM")); }
+    if s.battery_percent.is_none() { tooltip.push_str("\nBattery measurement unavailable"); }
+    if let Some(p) = s.profile_number { tooltip.push_str(&format!("\nSelected BLE profile {p}")); }
+    let classes = vec!["connected".to_owned(), format!("layer-{}", s.layer.unwrap_or(0))];
+    json!({"text":text, "tooltip":tooltip, "class": classes})
+}
+
+fn emit(s: &Status, opt: &Options, last: &mut Option<Status>) {
+    if opt.watch && last.as_ref() == Some(s) { return }
+    if opt.waybar { println!("{}", waybar(s)); }
+    else { println!("{}", serde_json::to_string(s).expect("status serializes")); }
+    // Continuous line output for pipes/Waybar.
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    *last = Some(s.clone());
+}
+
+async fn session<D:RynkDevice>(
+    device:D, transport:&'static str, opt:&Options, labels:&[String], last:&mut Option<Status>
+) -> Result<(),String> {
+    let label = device.label();
+    let (client, mut driver) = tokio::time::timeout(HANDSHAKE_TIMEOUT, device.connect()).await
+        .map_err(|_| format!("{label}: Rynk handshake timed out"))?
+        .map_err(|e| format!("{label}: {e}"))?;
+    let work = async {
+        let info = required(client.get_device_info()).await?;
+        let mut status = Status { connected:true, device:Some(info.product_name.to_string()), transport:Some(transport), ..Status::default() };
+        refresh(&client, &mut status, labels).await?;
+        emit(&status,opt,last);
+        if !opt.watch { return Ok(()) }
+        let mut tick = tokio::time::interval(RESYNC);
+        tick.tick().await;
+        loop {
+            tokio::select! {
+                topic = client.next_topic() => {
+                    status.topic(topic,labels);
+                    emit(&status,opt,last);
+                }
+                _ = tick.tick() => {
+                    refresh(&client,&mut status,labels).await?;
+                    emit(&status,opt,last);
+                }
+            }
+        }
+    };
+    tokio::select! {
+        err = driver.run(&client) => Err(format!("{label}: {err}")),
+        result = work => result,
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
+    let opt = match parse(std::env::args().skip(1)) {
+        Ok(Some(opt)) => opt,
+        Ok(None) => { print!("{HELP}"); return; }
+        Err(err) => { eprintln!("{err}\n{HELP}"); std::process::exit(2); }
+    };
+    if opt.list { println!("{}", discover_all(&opt).await); return }
+    let labels = layer_names();
+    let mut last = None;
+    loop {
+        let outcome = match discover_one(&opt).await {
+            Ok(Some(Device::Usb(d))) => session(d,"usb",&opt,&labels,&mut last).await,
+            Ok(Some(Device::Ble(d))) => session(d,"ble",&opt,&labels,&mut last).await,
+            Ok(None) => {
+                emit(&Status::disconnected(&opt,None),&opt,&mut last);
+                Ok(())
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(e) = outcome { emit(&Status::disconnected(&opt,Some(e)),&opt,&mut last); }
+        if !opt.watch { break }
+        tokio::time::sleep(RETRY).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rynk::rmk_types::{ble::BleState, connection::UsbState};
+    #[test]
+    fn labels_follow_shared_config_and_unknown_product_falls_back() {
+        let labels=layer_names();
+        assert_eq!(labels.len(),12);
+        let mut s=Status {device:Some("shortblock".into()), ..Status::default()};
+        s.layer(8,&labels);
+        assert_eq!(s.layer_name.as_deref(),Some("fkeys"));
+        s.device=Some("unknown".into()); s.layer(8,&labels);
+        assert_eq!(s.layer_name.as_deref(),Some("L8"));
+    }
+    #[test]
+    fn select_profile_suffix_only() {
+        assert!(name_matches("shortblock_10",Some("SHORTBLOCK")));
+        assert!(name_matches("ironhorse",Some("ironhorse")));
+        assert!(!name_matches("shortblock_fake",Some("shortblock")));
+        assert!(!name_matches("portajohn",Some("shortblock")));
+    }
+    #[test]
+    fn topic_updates_only_status_and_renders_unavailable_truthfully() {
+        let mut s=Status { connected:true,device:Some("portajohn".into()),transport:Some("usb"),..Status::default() };
+        let labels=layer_names();
+        s.topic(TopicEvent::LayerChange(1),&labels);
+        s.topic(TopicEvent::WpmUpdate(64),&labels);
+        s.topic(TopicEvent::BatteryStatusChange(BatteryStatus::Unavailable),&labels);
+        s.topic(TopicEvent::LedIndicatorChange(LedIndicator::CAPS_LOCK),&labels);
+        let mut c=ConnectionStatus::new();
+        c.ble.truncate(10);
+        c.usb=UsbState::Configured; c.selected=9; c.ble[9].state=BleState::Connected; c.ble[9].bonded=true;
+        s.topic(TopicEvent::ConnectionChange(c),&labels);
+        assert_eq!(s.layer_name.as_deref(),Some("symbols"));
+        assert_eq!(s.profile_number,Some(10));
+        assert_eq!(s.wpm,Some(64));
+        assert_eq!(s.battery_percent,None);
+        assert_eq!(s.active_transport,Some("usb"));
+        assert!(waybar(&s)["text"].as_str().unwrap().contains("CAPS"));
+        assert!(waybar(&s)["tooltip"].as_str().unwrap().contains("unavailable"));
+    }
+    #[test]
+    fn offline_and_invalid_arguments() {
+        let opt=parse(["--device","shortblock","--watch"].map(str::to_string)).unwrap().unwrap();
+        let s=Status::disconnected(&opt,None);
+        assert!(!s.connected);
+        assert!(waybar(&s)["text"].as_str().unwrap().contains("offline"));
+        assert!(parse(["--transport","bogus"].map(str::to_string)).is_err());
+    }
+}

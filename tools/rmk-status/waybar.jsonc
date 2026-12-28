@@ -1,0 +1,10 @@
+{
+  // Add "custom/rmk" to modules-left, modules-center, or modules-right.
+  "custom/rmk": {
+    "exec": "$HOME/.local/bin/rmk-status --device shortblock --watch --waybar",
+    "return-type": "json",
+    "format": "{}",
+    "tooltip": true,
+    "restart-interval": 3
+  }
+}

@@ -1,0 +1,62 @@
+name: Build Linux RMK status tool
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tools/rmk-status/**'
+      - 'keyboard.toml'
+      - '.github/workflows/status.yml'
+  pull_request:
+    paths:
+      - 'tools/rmk-status/**'
+      - 'keyboard.toml'
+      - '.github/workflows/status.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/rmk-status
+          cache-on-failure: true
+      - name: Native prerequisites
+        timeout-minutes: 5
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install --no-install-recommends -y libdbus-1-dev pkg-config
+      - name: Compile and test native client
+        working-directory: tools/rmk-status
+        run: |
+          if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi
+          cargo test --locked --target x86_64-unknown-linux-gnu
+          cargo build --locked --release --target x86_64-unknown-linux-gnu
+      - name: Verify native no-device behavior
+        working-directory: tools/rmk-status
+        run: |
+          bin=target/x86_64-unknown-linux-gnu/release/rmk-status
+          "$bin" --help
+          "$bin" --transport usb --device __ci_nonexistent__ | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["connected"] is False and d["layer"] is None'
+          "$bin" --transport usb --device __ci_nonexistent__ --waybar | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["class"] == "disconnected"'
+          "$bin" --transport usb --device __ci_nonexistent__ --list | python3 -c 'import json,sys; assert json.load(sys.stdin)["devices"] == []'
+          rc=0
+          timeout 5s "$bin" --transport usb --device __ci_nonexistent__ --watch > offline.jsonl || rc=$?
+          test "$rc" = 124
+          python3 -c 'import json; lines=open("offline.jsonl").readlines(); assert len(lines)==1 and not json.loads(lines[0])["connected"]'
+      - name: Stage native package
+        run: |
+          mkdir -p host-dist
+          cp tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status host-dist/
+          cp tools/rmk-status/{README.md,waybar.jsonc,Cargo.lock} host-dist/
+          (cd host-dist && sha256sum rmk-status > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rmk-status-linux-x86_64
+          path: host-dist/
+          if-no-files-found: error
