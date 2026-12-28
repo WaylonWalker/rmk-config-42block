@@ -33,8 +33,8 @@ jobs:
       - name: Test and build native desktop
         working-directory: tools/rmk-desktop
         run: |
-          cargo +stable test --release
-          cargo +stable build --release
+          cargo +stable test --release --target x86_64-unknown-linux-gnu
+          cargo +stable build --release --target x86_64-unknown-linux-gnu
       - name: Build exact host status tool
         working-directory: tools/rmk-status
         run: cargo +stable build --locked --release --target x86_64-unknown-linux-gnu
@@ -42,7 +42,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p desktop-dist
-          bin="$PWD/tools/rmk-desktop/target/release/rmk-desktop"
+          bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
           backend="$PWD/tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status"
           "$backend" --transport usb --device __ci_nonexistent__ | python3 -c 'import json,sys; assert not json.load(sys.stdin)["connected"]'
           env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -c '
