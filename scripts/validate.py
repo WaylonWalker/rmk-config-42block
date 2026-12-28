@@ -20,6 +20,12 @@ assert k['layers']==len(k['layer'])==12
 for layer in k['layer']:
     assert len(layer['keys'].split())==42,layer['name']
 assert r['num_ble_profiles']==d['ble']['max_connections']==10
+# RMK's SetMacro request includes an index plus count varint and the full macro.
+# Bound GetMacro's success wrapper too, then account for the 3-byte header and COBS.
+macro_bytes=r['macro_space_size']
+count_bytes=max(1,(macro_bytes.bit_length()+6)//7)
+frame=3+1+count_bytes+macro_bytes
+assert r['rynk_buffer_size'] >= frame+frame//254+2, 'Rynk buffer cannot hold a full macro frame'
 assert d['host']['rynk_enabled'] and not d['host']['vial_enabled'] and d['host']['write_requires_unlock']
 combos=d['behavior']['combo']['combos']
 assert len(combos)<=r['max_combos']

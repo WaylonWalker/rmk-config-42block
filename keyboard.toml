@@ -52,6 +52,8 @@ max_morse_profiles = 8
 max_patterns_per_key = 8
 max_macros = 16
 macro_space_size = 512
+# Three 244-byte BLE notifications; Rynk must fit a full 512-byte macro plus framing.
+rynk_buffer_size = 732
 debounce_time = 20
 split_central_sleep_timeout_seconds = 3600
 
