@@ -1,3 +1,9 @@
+#[cfg(target_os="linux")]
+mod editor_state;
+#[cfg(target_os="linux")]
+mod editor_transport;
+#[cfg(target_os="linux")]
+mod editor_dialog;
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Shape, Stroke, Vec2};
 use serde::Deserialize;
 use std::{
@@ -143,6 +149,10 @@ struct Status {
     transport: Option<String>,
     owner_identity: Option<String>,
     session_generation: Option<u64>,
+    #[cfg(target_os="linux")]
+    edit_session:Option<editor_state::Session>,
+    #[cfg(target_os="linux")]
+    guarded_single_hid_enabled:Option<bool>,
     layer: Option<usize>,
     layer_name: Option<String>,
     battery_percent: Option<u8>,
@@ -170,6 +180,12 @@ struct LayoutReply {
     transport: Option<String>,
     owner_identity: Option<String>,
     session_generation: Option<u64>,
+    #[cfg(target_os="linux")]
+    edit_session:Option<editor_state::Session>,
+    #[cfg(target_os="linux")]
+    guarded_single_hid_enabled:Option<bool>,
+    #[cfg(target_os="linux")]
+    capture_id:Option<u64>,
     error: Option<String>,
     layout: Option<Layout>,
     keymap: Option<Keymap>,
@@ -248,6 +264,8 @@ enum Request {
     Discover(u64),
     Connect(u64, Target),
     RefreshShared(u64, u64, PathBuf),
+    #[cfg(target_os="linux")]
+    Edit(u64,PathBuf,editor_transport::Request),
     Owner(u64,PathBuf,OwnerAction),
     Stop,
     Shutdown,
@@ -256,6 +274,8 @@ enum Event {
     Devices(u64, Result<Discovery, String>),
     Layout(u64, Result<LayoutReply, String>),
     SharedLayout(u64, u64, Result<LayoutReply, String>),
+    #[cfg(target_os="linux")]
+    Edit(u64,u64,Result<editor_state::BoundReply,String>),
     Owner(u64,Result<OwnerState,String>),
     Registry(u64,Result<OwnerRegistry,String>),
     Status(u64, Status),
@@ -335,6 +355,13 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, 
                     let result=raw.and_then(|s|serde_json::from_str::<OwnerState>(&s).map_err(|e|format!("Invalid owner helper response: {e}")));
                     let _=events.send(Event::Owner(generation,result));
                 }
+            }
+            #[cfg(target_os="linux")]
+            Ok(Request::Edit(generation,path,request))=>{
+                if epoch.load(Ordering::Acquire)!=generation {continue}
+                let id=request.request_id();
+                let result=editor_transport::exchange(&path,&request,||epoch.load(Ordering::Acquire)!=generation);
+                let _=events.send(Event::Edit(generation,id,result));
             }
             Ok(Request::RefreshShared(generation, request_id, path)) => {
                 if epoch.load(Ordering::Acquire) != generation || latest_refresh.load(Ordering::Acquire)!=request_id { continue; }
@@ -488,6 +515,12 @@ struct Desktop {
     preview_layer: Option<usize>,
     search: SearchState,
     selected_key: Option<(usize,usize,usize)>,
+    #[cfg(target_os="linux")]
+    editor:editor_dialog::Dialog,
+    #[cfg(target_os="linux")]
+    editor_layout_revision:u64,
+    #[cfg(target_os="linux")]
+    editor_highlight:Option<(editor_state::Selection,serde_json::Value)>,
 }
 impl Desktop {
     fn new(backend: PathBuf, socket: Option<PathBuf>, profile:Option<String>) -> Self {
@@ -504,7 +537,14 @@ impl Desktop {
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,refresh_seq:0,pending_refresh:None,
             status: None, layout: None, layout_error: None, layout_stale: false, busy: false,
-            monitoring: false, variant: 0, preview_layer: None, search: SearchState::default(), selected_key: None };
+            monitoring: false, variant: 0, preview_layer: None, search: SearchState::default(), selected_key: None,
+            #[cfg(target_os="linux")]
+            editor:editor_dialog::Dialog::default(),
+            #[cfg(target_os="linux")]
+            editor_layout_revision:0,
+            #[cfg(target_os="linux")]
+            editor_highlight:None,
+        };
         if this.socket.is_some(){this.connect_shared();}
         else if this.helper.is_some(){this.owner_action(OwnerAction::List);}
         else if this.launch_profile.is_some(){this.errors.push("A profile requires the installed TMK owner helper; no direct connection attempted".into());}
@@ -512,6 +552,7 @@ impl Desktop {
         this
     }
     fn reset_session(&mut self) {
+        #[cfg(target_os="linux")] {self.editor.observe(None);self.editor_highlight=None;}
         self.generation += 1;
         self.epoch.store(self.generation, Ordering::Release);
         self.status = None;
@@ -724,6 +765,7 @@ impl Desktop {
         self.selected.as_ref().is_some_and(|d|d.matches_product(name,transport))
     }
     fn clear_layout(&mut self){
+        #[cfg(target_os="linux")] self.editor.observe(None);
         // Invalidate raw actions, search index and selected key together.
         self.layout=None;
         self.layout_error=None;
@@ -790,6 +832,8 @@ impl Desktop {
             Some(old)=>match old.transition(&next){Ok(c)=>c,Err(e)=>{self.stop_mismatch(e);return}}
         };
         let recovering=!self.status.as_ref().is_some_and(|s|s.connected);
+        #[cfg(target_os="linux")]
+        let changed=changed||self.status.as_ref().is_some_and(|old|old.edit_session!=status.edit_session);
         if changed || recovering {self.clear_layout();}
         self.selected=Some(Device{name:next.product.clone(),transport:next.transport.clone(),..Device::default()});
         self.shared_identity=Some(next);
@@ -822,9 +866,88 @@ impl Desktop {
                 self.layout=Some(r);
                 self.search.variant=None;
                 self.layout_stale=false;
+                #[cfg(target_os="linux")] self.on_editor_layout_capture();
             }
             Ok(r)=>self.layout_error=Some(r.error.unwrap_or("Layout unavailable for current owner session".into())),
             Err(e)=>self.layout_error=Some(e)
+        }
+    }
+    #[cfg(target_os="linux")]
+    fn editor_selection(&self,pos:editor_state::Position)->Option<editor_state::Selection>{
+        if self.helper.is_some()||self.layout_stale||self.pending_refresh.is_some()||
+            self.editor_layout_revision==0||self.editor_layout_revision==u64::MAX{return None}
+        let socket=self.socket.as_ref()?;
+        let status=self.status.as_ref().filter(|s|s.connected&&s.guarded_single_hid_enabled==Some(true)&&s.transport.as_deref()==Some("usb"))?;
+        let reply=self.layout.as_ref().filter(|r|r.connected&&r.guarded_single_hid_enabled==Some(true)&&r.transport.as_deref()==Some("usb"))?;
+        let session=status.edit_session.as_ref()?;
+        if !session.valid()||socket.to_str()!=Some(session.socket.as_str())||
+            status.owner_identity.as_deref()!=Some(session.serial.as_str())||status.device.as_deref()!=Some(session.product.as_str())||
+            status.session_generation!=Some(session.generation)||
+            reply.edit_session.as_ref()!=Some(session)||reply.session_generation!=Some(session.generation)||
+            reply.owner_identity.as_deref()!=Some(session.serial.as_str())||reply.device.as_deref()!=Some(session.product.as_str()){return None}
+        let capture=reply.capture_id.filter(|&c|c>0)?;
+        let layout=reply.layout.as_ref()?;
+        if self.variant!=layout.default_variant{return None}
+        let variant=layout.variants.get(layout.default_variant)?;
+        let k=reply.keymap.as_ref()?;
+        let (layer,row,col)=(usize::from(pos.layer),usize::from(pos.row),usize::from(pos.col));
+        let old=k.action(layer,row,col)?.clone();
+        let lock=reply.lock.as_ref()?;
+        let mut physical_positions=Vec::with_capacity(variant.keys.len());
+        for key in &variant.keys{physical_positions.push((u8::try_from(key.row).ok()?,u8::try_from(key.col).ok()?))}
+        physical_positions.sort_unstable();
+        if physical_positions.windows(2).any(|w|w[0]==w[1]){return None}
+        let selection=editor_state::Selection{session:session.clone(),layout_revision:self.editor_layout_revision,capture_id:capture,
+            position:pos,old,rows:u16::try_from(k.rows).ok()?,cols:u16::try_from(k.cols).ok()?,layers:u16::try_from(k.layers).ok()?,
+            in_default_physical_layout:physical_positions.contains(&(pos.row,pos.col)),physical_positions,
+            locked:lock.locked,unlocking:lock.unlocking,guarded_single_hid_enabled:true};
+        selection.editable().then_some(selection)
+    }
+    #[cfg(target_os="linux")]
+    fn on_editor_layout_capture(&mut self){
+        self.editor_layout_revision=self.editor_layout_revision.checked_add(1).unwrap_or(u64::MAX);
+        let live=self.editor.target().map(|t|t.position).and_then(|p|self.editor_selection(p));
+        self.editor.observe(live.as_ref());
+        if let Some((previous,new))=self.editor_highlight.take(){
+            let fresh=self.editor_selection(previous.position);
+            if fresh.as_ref().is_some_and(|s|s.session==previous.session&&s.capture_id>previous.capture_id&&s.old==new){
+                self.preview_layer=Some(usize::from(previous.position.layer));
+                self.selected_key=Some((usize::from(previous.position.layer),usize::from(previous.position.row),usize::from(previous.position.col)));
+            }else{self.editor.note("The subsequent layout did not match the acknowledged change; inspect the fresh keymap and lock.".into());}
+        }
+    }
+    #[cfg(target_os="linux")]
+    fn open_editor(&mut self,pos:editor_state::Position){
+        let Some(selection)=self.editor_selection(pos)else{return};
+        let layer=self.layout.as_ref().and_then(|r|r.keymap.as_ref()).map(|k|layer_title(k,usize::from(pos.layer))).unwrap_or_default();
+        if let Err(e)=self.editor.open(selection,layer){self.errors.push(e);return}
+        self.preview_layer=Some(usize::from(pos.layer));
+    }
+    #[cfg(target_os="linux")]
+    fn receive_edit(&mut self,id:u64,result:Result<editor_state::BoundReply,String>){
+        let live=self.editor.target().map(|t|t.position).and_then(|p|self.editor_selection(p));
+        if self.editor.receive(id,result,live.as_ref()){
+            self.editor_highlight=self.editor.complete_target();
+            self.clear_layout();self.refresh_shared();
+        }
+    }
+    #[cfg(target_os="linux")]
+    fn show_editor(&mut self,ctx:&egui::Context){
+        let live=self.editor.target().map(|t|t.position).and_then(|p|self.editor_selection(p));
+        let geometry=live.as_ref().and_then(|_|self.layout.as_ref()).and_then(|r|{
+            let l=r.layout.as_ref()?;Some((l.variants.get(l.default_variant)?,r.keymap.as_ref()?))
+        });
+        match self.editor.show(ctx,live.as_ref(),geometry){
+            Some(editor_dialog::Action::Send(request))=>{
+                if let Some(path)=self.socket.clone(){
+                    let id=request.request_id();
+                    if self.tx.send(Request::Edit(self.generation,path,request)).is_err(){
+                        self.receive_edit(id,Err("Owner worker unavailable".into()));
+                    }
+                }
+            },
+            Some(editor_dialog::Action::Refresh)=>{self.clear_layout();self.refresh_shared();}
+            None=>{}
         }
     }
     fn disconnect(&mut self) {
@@ -862,6 +985,8 @@ impl Desktop {
                 Event::Owner(g,result) if g==self.generation=>self.apply_owner_state(result),
                 Event::Registry(g,result) if g==self.generation=>self.apply_registry(result),
                 Event::SharedLayout(g,id,result) if g==self.generation=>self.apply_shared_layout(id,result),
+                #[cfg(target_os="linux")]
+                Event::Edit(g,id,result) if g==self.generation=>self.receive_edit(id,result),
                 Event::Status(g,status) if g==self.generation && self.socket.is_some()=>self.apply_shared_status(status),
                 Event::Status(g, status) if g == self.generation => {
                     self.busy = false;
@@ -1249,6 +1374,13 @@ fn metric(ui: &mut egui::Ui, title: &str, value: String) {
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain();
+        #[cfg(target_os="linux")]
+        let mut open_edit=None;
+        #[cfg(target_os="linux")]
+        let bound_owner=self.helper.is_none()&&self.status.as_ref().is_some_and(|s|s.connected&&s.guarded_single_hid_enabled==Some(true)&&s.edit_session.as_ref().is_some_and(|e|e.valid()&&
+            self.socket.as_ref().and_then(|p|p.to_str())==Some(e.socket.as_str())&&s.transport.as_deref()==Some("usb")));
+        #[cfg(not(target_os="linux"))]
+        let bound_owner=false;
         ctx.request_repaint_after(Duration::from_millis(150));
         egui::TopBottomPanel::top("masthead").frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(18))).show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -1256,7 +1388,7 @@ impl eframe::App for Desktop {
                 ui.separator();
                 ui.vertical(|ui| {
                     ui.label(RichText::new("DEVICE WORKBENCH").small().strong().color(INK));
-                    ui.label(RichText::new(if self.socket.is_some() { "RYNK / SHARED / READ-ONLY" } else { "RYNK / READ-ONLY" }).monospace().small().color(MUTED));
+                    ui.label(RichText::new(if bound_owner { "RYNK / BOUND USB / GUARDED" } else if self.socket.is_some() { "RYNK / SHARED / READ-ONLY" } else { "RYNK / READ-ONLY" }).monospace().small().color(MUTED));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (label, color) = if self.status.as_ref().is_some_and(|s| s.connected) { ("●  LIVE", ACCENT) }
@@ -1323,7 +1455,7 @@ impl eframe::App for Desktop {
                 }
                 ui.add_space(14.);
                 ui.separator();
-                ui.label(RichText::new("An enrolled owner follows the same physical keyboard across USB and paired Bluetooth. Search and layout refresh automatically on connection changes. Waybar can subscribe too.").small().color(MUTED));
+                ui.label(RichText::new(if bound_owner {"Manual identity-bound USB owner. Select a physical key to check edit eligibility. No automatic owner start, stop or mode change."} else {"An enrolled owner follows the same physical keyboard across USB and paired Bluetooth. Search and layout refresh automatically on connection changes. Waybar can subscribe too."}).small().color(MUTED));
             } else if self.helper.is_some()&&self.registry.as_ref().is_some_and(|r|!r.profiles.is_empty())&&self.owner_state.is_none()&&!self.adding_board{
                 ui.label("Select an enrolled board above. All other owners remain running.");
             } else if self.helper.is_some(){
@@ -1410,7 +1542,7 @@ impl eframe::App for Desktop {
                 let live = self.status.as_ref().filter(|s| s.connected);
                 let title = self.selected.as_ref().map(|d| d.name.as_str()).unwrap_or(if self.socket.is_some() { "Shared keyboard" } else { "Find your keyboard" });
                 ui.heading(RichText::new(title).size(32.).strong().color(INK));
-                ui.label(RichText::new(if self.socket.is_some() { "Read-only view of the local USB or Bluetooth owner · No direct device claim." } else if self.selected.is_some() { "Device overview · Nothing is written to the board." } else { "Connect a USB keyboard or an already-connected Bluetooth device." }).color(MUTED));
+                ui.label(RichText::new(if bound_owner {"Identity-bound USB owner · guarded edit requires a fresh capture and explicit confirmation."} else if self.socket.is_some() { "Read-only view of the local USB or Bluetooth owner · No direct device claim." } else if self.selected.is_some() { "Device overview · Nothing is written to the board." } else { "Connect a USB keyboard or an already-connected Bluetooth device." }).color(MUTED));
                 ui.add_space(18.);
                 ui.horizontal_wrapped(|ui| {
                     metric(ui, "ACTIVE LAYER", live.and_then(|s| s.layer_name.clone().or_else(|| s.layer.map(|n| n.to_string()))).unwrap_or("—".into()));
@@ -1465,6 +1597,14 @@ impl eframe::App for Desktop {
                                         ui.label(RichText::new(format!("{}  ·  L{} {}  ·  Row {} / Col {}",face_at(k,l,r,c),l,layer_title(k,l),r,c)).strong().color(ACCENT));
                                         ui.label(RichText::new(k.label(l,r,c).unwrap_or("Unavailable")).monospace().small());
                                         ui.label(RichText::new("Preview only — no layer change or write sent to keyboard.").small().color(MUTED));
+                                        #[cfg(target_os="linux")] {
+                                            let pos=u8::try_from(l).ok().zip(u8::try_from(r).ok()).zip(u8::try_from(c).ok())
+                                                .map(|((layer,row),col)|editor_state::Position{layer,row,col});
+                                            let enabled=pos.is_some_and(|p|self.editor_selection(p).is_some())&&!self.editor.active();
+                                            let response=ui.add_enabled(enabled,egui::Button::new("Edit this key"));
+                                            if response.clicked(){open_edit=pos;}
+                                            response.on_disabled_hover_text("Read-only unless a manually started, identity-bound USB edit owner supplies a fresh locked physical capture.");
+                                        }
                                     });
                                 }
                             }
@@ -1484,9 +1624,16 @@ impl eframe::App for Desktop {
                 if let Some(e) = self.status.as_ref().and_then(|s| s.error.as_ref()) { ui.label(RichText::new(e).color(ERR)); }
                 for e in &self.errors { ui.label(RichText::new(e).small().color(ERR)); }
                 ui.add_space(18.);
-                ui.label(RichText::new("03 / SESSION · No raw key capture, keymap writes or unlock commands.").small().color(MUTED));
+                #[cfg(target_os="linux")]
+                ui.label(RichText::new("03 / SESSION · Read-only by default. Edits require an explicit bound USB owner and physical confirmation.").small().color(MUTED));
+                #[cfg(not(target_os="linux"))]
+                ui.label(RichText::new("03 / SESSION · Read-only. No keymap writes or unlock commands.").small().color(MUTED));
             });
         });
+        #[cfg(target_os="linux")] {
+            if let Some(pos)=open_edit {self.open_editor(pos);}
+            self.show_editor(ctx);
+        }
     }
 }
 fn parse_launch(args: Vec<std::ffi::OsString>) -> Result<(PathBuf, Option<PathBuf>,Option<String>), String> {
@@ -1560,6 +1707,8 @@ mod tests {
             Event::Ended(g)=>format!("Ended({g})"),
             Event::Layout(g,r)=>format!("Layout({g}, {:?})",r.as_ref().map(|l|l.connected)),
             Event::SharedLayout(g,id,r)=>format!("SharedLayout({g}, {id}, {:?})",r.as_ref().map(|l|l.connected)),
+            #[cfg(target_os="linux")]
+            Event::Edit(g,id,r)=>format!("Edit({g}, {id}, {})",r.is_ok()),
             Event::Devices(g,_)=>format!("Devices({g})"),
             Event::Owner(g,_)=>format!("Owner({g})"),Event::Registry(g,_)=>format!("Registry({g})"),
         }
@@ -1572,8 +1721,49 @@ mod tests {
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,refresh_seq:0,pending_refresh:None,
             status:None,layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
-            preview_layer:None,search:SearchState::default(),selected_key:None};
+            preview_layer:None,search:SearchState::default(),selected_key:None,
+            #[cfg(target_os="linux")]
+            editor:editor_dialog::Dialog::default(),
+            #[cfg(target_os="linux")]
+            editor_layout_revision:0,
+            #[cfg(target_os="linux")]
+            editor_highlight:None,
+        };
         (d,requests)
+    }
+    #[cfg(target_os="linux")]
+    #[test]
+    fn guarded_editor_selection_requires_same_live_manual_bound_capture_and_physical_key(){
+        let (mut d,_)=test_viewer();
+        let session=serde_json::json!({"socket":"/tmp/test-owner.sock","product":"shortblock","serial":"rynk:fixture",
+            "vendor_id":0x4c4b,"product_id":0x4643,"instance":"12".repeat(16),"generation":1});
+        d.status=Some(serde_json::from_value(serde_json::json!({"connected":true,"device":"shortblock","transport":"usb",
+            "owner_identity":"rynk:fixture","session_generation":1,"edit_session":session,
+            "guarded_single_hid_enabled":true})).unwrap());
+        let layout=serde_json::json!({"connected":true,"device":"shortblock","transport":"usb",
+            "owner_identity":"rynk:fixture","session_generation":1,"edit_session":session,"capture_id":2,
+            "guarded_single_hid_enabled":true,"lock":{"locked":true,"unlocking":false},
+            "layout":{"default_variant":0,"variants":[{"name":"fixture","keys":[{"row":0,"col":0,"rect":{"x":0,"y":0,"w":1,"h":1}}]}]},
+            "keymap":{"rows":1,"cols":1,"layers":1,"labels":["A"],"actions":[{"Single":{"Key":{"Hid":"A"}}}]}});
+        d.layout=Some(serde_json::from_value(layout.clone()).unwrap());d.editor_layout_revision=1;
+        let p=editor_state::Position{layer:0,row:0,col:0};
+        assert!(d.editor_selection(p).is_some());
+        // Even identical matrix coordinates in an alternate displayed geometry
+        // must not be eligible for a default-physical bound edit.
+        let mut alternate=layout.clone();alternate["layout"]["variants"].as_array_mut().unwrap().push(layout["layout"]["variants"][0].clone());
+        d.layout=Some(serde_json::from_value(alternate).unwrap());d.variant=1;
+        assert!(d.editor_selection(p).is_none());d.variant=0;
+        d.layout=Some(serde_json::from_value(layout.clone()).unwrap());
+        assert!(d.editor_selection(editor_state::Position{col:1,..p}).is_none());
+        d.status.as_mut().unwrap().guarded_single_hid_enabled=Some(false);
+        assert!(d.editor_selection(p).is_none());
+        d.status.as_mut().unwrap().guarded_single_hid_enabled=Some(true);
+        d.layout.as_mut().unwrap().capture_id=None;assert!(d.editor_selection(p).is_none());
+        d.layout=Some(serde_json::from_value(layout.clone()).unwrap());
+        d.layout.as_mut().unwrap().edit_session.as_mut().unwrap().instance="23".repeat(16);
+        assert!(d.editor_selection(p).is_none());
+        d.layout=Some(serde_json::from_value(layout).unwrap());d.layout_stale=true;
+        assert!(d.editor_selection(p).is_none());
     }
     fn enrolled_status(serial:&str,g:u64,transport:&str)->Status{
         serde_json::from_value(serde_json::json!({"connected":true,"device":"shortblock","transport":transport,

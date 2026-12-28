@@ -21,7 +21,7 @@ fn mock_selection()->Selection{
         instance:"0123456789abcdef0123456789abcdef".into(),generation:1},
         layout_revision:1,capture_id:1,position:Position{layer:2,row:1,col:2},
         old:hid("A").unwrap(),rows:3,cols:5,layers:4,
-        in_default_physical_layout:true,locked:true,unlocking:false,guarded_single_hid_enabled:true}
+        in_default_physical_layout:true,physical_positions:vec![(0,1),(0,2),(0,4),(1,1),(1,2)],locked:true,unlocking:false,guarded_single_hid_enabled:true}
 }
 fn reply(s:&Selection,id:u64,value:Value)->BoundReply{
     serde_json::from_value(json!({"session":s.session,"capture_id":s.capture_id,"request_id":id,"result":value})).expect("fixture envelope")
