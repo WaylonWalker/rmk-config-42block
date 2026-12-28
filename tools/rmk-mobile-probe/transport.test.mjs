@@ -151,3 +151,12 @@ test("bounded handshake wait rejects and tears down late completion",async()=>{
   await assert.rejects(work,/Handshake timed out/);
   settle();await tick();assert.equal(late,true);
 });
+
+test("abandonment fences retries while clean close does not",async()=>{
+  let settle,reloadRequired=false;
+  const pending=bounded(()=>new Promise(resolve=>{settle=resolve;}),{ms:10,onAbandon:()=>{reloadRequired=true;}});
+  await assert.rejects(pending,/timed out/);assert.equal(reloadRequired,true);settle();
+  reloadRequired=false;
+  await bounded(async()=>42,{ms:10,onAbandon:()=>{reloadRequired=true;}});
+  assert.equal(reloadRequired,false);
+});

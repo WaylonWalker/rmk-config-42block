@@ -28,26 +28,27 @@ export class ByteQueue {
 }
 // Browser device APIs are not abortable. Bound our wait and tear down any
 // operation that completes late; AbortSignal ends the logical link immediately.
-export function bounded(work,{signal,ms=5000,label="Transport operation",late}={}){
+export function bounded(work,{signal,ms=5000,label="Transport operation",late,onAbandon}={}){
   if(signal?.aborted)return Promise.reject(signal.reason||new Error("Cancelled"));
   return new Promise((resolve,reject)=>{
-    let done=false;
+    let done=false,started=false;
     const finish=(fn,value)=>{
       if(done)return false;
       done=true;clearTimeout(timer);signal?.removeEventListener("abort",abort);fn(value);return true;
     };
-    const abort=()=>finish(reject,signal.reason||new Error("Cancelled"));
-    const timer=setTimeout(()=>finish(reject,new Error(label+" timed out")),ms);
+    const abandon=error=>{if(finish(reject,error)&&started)onAbandon?.();};
+    const abort=()=>abandon(signal.reason||new Error("Cancelled"));
+    const timer=setTimeout(()=>abandon(new Error(label+" timed out")),ms);
     signal?.addEventListener("abort",abort,{once:true});
     Promise.resolve().then(()=>{
       if(signal?.aborted)throw signal.reason||new Error("Cancelled");
-      return work();
+      started=true;return work();
     }).then(value=>{
       if(!finish(resolve,value)&&late)Promise.resolve().then(late).catch(()=>{});
     },error=>finish(reject,error));
   });
 }
-const quiet=(work,ms)=>bounded(work,{ms,label:"Cleanup"}).catch(()=>{});
+const quiet=(work,ms,onAbandon,onError)=>bounded(work,{ms,label:"Cleanup",onAbandon}).catch(()=>onError?.());
 function usbMatches(device){
   return device.vendorId===USB.vendorId&&device.productId===USB.productId;
 }
@@ -67,20 +68,20 @@ export function findUsbInterface(device) {
   if(matches.length!==1)throw new Error("Expected exactly one Rynk vendor bulk interface; no HID claim");
   return matches[0];
 }
-export async function openUsbLink(device,{signal,stepMs=5000,cleanupMs=600}={}) {
+export async function openUsbLink(device,{signal,stepMs=5000,cleanupMs=600,onAbandon}={}) {
   const match=findUsbInterface(device),queue=new ByteQueue();
   let claimed=false,closing=false,closed=null;
   // Must also run after an abandoned open/claim completes late.
   const tearDown=async()=>{
-    try{if(claimed)await quiet(()=>device.releaseInterface(match.interfaceNumber),cleanupMs);}
-    finally{await quiet(()=>device.close(),cleanupMs);}
+    try{if(claimed)await quiet(()=>device.releaseInterface(match.interfaceNumber),cleanupMs,onAbandon);}
+    finally{await quiet(()=>device.close(),cleanupMs,onAbandon,onAbandon);}
   };
   const close=()=>{
     if(closed)return closed;
     closing=true;queue.end();signal?.removeEventListener("abort",close);
     closed=tearDown();return closed;
   };
-  const step=(work,label,late=tearDown)=>bounded(work,{signal,ms:stepMs,label,late});
+  const step=(work,label,late=tearDown)=>bounded(work,{signal,ms:stepMs,label,late,onAbandon});
   signal?.addEventListener("abort",close,{once:true});
   try{
     await step(()=>device.open(),"USB open");
@@ -129,7 +130,7 @@ export async function chooseBle(namePrefix,navigatorObject=navigator){
   // user-supplied name and request permission only for its custom UUID.
   return navigatorObject.bluetooth.requestDevice({filters:[{namePrefix:prefix}],optionalServices:[GATT.service]});
 }
-export async function openBleLink(device,{signal,stepMs=5000,cleanupMs=600}={}){
+export async function openBleLink(device,{signal,stepMs=5000,cleanupMs=600,onAbandon}={}){
   const queue=new ByteQueue();
   let input=null,output=null,closing=false,closed=null;
   const notification=event=>{
@@ -141,16 +142,16 @@ export async function openBleLink(device,{signal,stepMs=5000,cleanupMs=600}={}){
     try{
       if(input){
         input.removeEventListener("characteristicvaluechanged",notification);
-        if(device.gatt.connected)await quiet(()=>input.stopNotifications(),cleanupMs);
+        if(device.gatt.connected)await quiet(()=>input.stopNotifications(),cleanupMs,onAbandon);
       }
-    }finally{try{device.gatt.disconnect();}catch{}}
+    }finally{try{device.gatt.disconnect();}catch{onAbandon?.();}}
   };
   const close=()=>{
     if(closed)return closed;
     closing=true;queue.end();device.removeEventListener("gattserverdisconnected",disconnected);
     signal?.removeEventListener("abort",close);closed=tearDown();return closed;
   };
-  const step=(work,label)=>bounded(work,{signal,ms:stepMs,label,late:tearDown});
+  const step=(work,label)=>bounded(work,{signal,ms:stepMs,label,late:tearDown,onAbandon});
   device.addEventListener("gattserverdisconnected",disconnected);
   signal?.addEventListener("abort",close,{once:true});
   try{
