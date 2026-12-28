@@ -1522,6 +1522,7 @@ impl eframe::App for Desktop {
                     }
                     ui.separator();
                     ui.label(RichText::new("OPTIONAL / AUTO SWITCHING").small().strong().color(MUTED));
+                    if self.adding_board{ui.label(RichText::new("Existing boards keep running. Link a new board once using USB; temporary Bluetooth reading is for first setup only.").small().color(MUTED));}
                     ui.add_space(8.);ui.label("2 / Connect USB once");
                     ui.label(RichText::new("Leave Bluetooth connected and plug in a data cable. Scan again. Select the same physical board; names alone cannot establish identity.").small().color(MUTED));
                     for (i,d) in self.devices.iter().enumerate().filter(|(_,d)|d.eligible_usb()){
