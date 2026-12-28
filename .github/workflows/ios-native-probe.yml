@@ -1,0 +1,32 @@
+name: Check experimental native iOS Rynk probe
+on:
+  pull_request:
+    paths: ['tools/rmk-ios-probe/**', '.github/workflows/ios-native-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apple:
+    runs-on: macos-15
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: tools/rmk-ios-probe
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim
+      - name: Test portable identity, selection and cleanup logic on macOS
+        run: cargo test --lib
+      - name: Compile native Rust/CoreBluetooth transport for iOS Simulator
+        run: |
+          xcrun --sdk iphonesimulator --show-sdk-path
+          cargo build --locked --target aarch64-apple-ios-sim --lib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-probe-resolved-cargo-lock
+          path: tools/rmk-ios-probe/Cargo.lock
+          if-no-files-found: error
