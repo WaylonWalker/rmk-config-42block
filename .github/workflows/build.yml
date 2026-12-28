@@ -41,6 +41,9 @@ jobs:
           - variant: wyatt-macro15
             artifact: wyatt-macro15-rmk
             firmware: wyatt-macro15-rmk
+          - variant: tmk-sam
+            artifact: tmk-sam-rmk
+            firmware: tmk-sam-rmk
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -24,6 +24,12 @@ case "$variant" in
     config="$PWD/variants/$variant.toml"
     python3 scripts/validate_macro15.py "$config"
     ;;
+  tmk-sam)
+    firmware="$variant-rmk"
+    target_dir="target/$variant"
+    config="$PWD/variants/$variant.toml"
+    python3 scripts/validate_tmk_sam.py "$config"
+    ;;
   *) echo "Unknown firmware variant: $variant" >&2; exit 2 ;;
 esac
 
