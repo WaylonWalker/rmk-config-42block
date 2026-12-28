@@ -1,0 +1,589 @@
+use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Shape, Stroke, Vec2};
+use serde::Deserialize;
+use std::{
+    io::{BufRead, BufReader, Read},
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    sync::mpsc::{self, Receiver, Sender},
+    thread,
+    time::{Duration, Instant},
+};
+
+const BG: Color32 = Color32::from_rgb(17, 19, 22);
+const PANEL: Color32 = Color32::from_rgb(24, 27, 31);
+const INK: Color32 = Color32::from_rgb(232, 234, 231);
+const MUTED: Color32 = Color32::from_rgb(149, 159, 163);
+const ACCENT: Color32 = Color32::from_rgb(213, 242, 90);
+const ERR: Color32 = Color32::from_rgb(255, 151, 126);
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct Device {
+    name: String,
+    transport: String,
+}
+impl Device {
+    fn supported(&self) -> bool {
+        !self.name.is_empty() && matches!(self.transport.as_str(), "usb" | "ble")
+    }
+    fn matches_product(&self, product: Option<&str>, transport: Option<&str>) -> bool {
+        if transport != Some(self.transport.as_str()) { return false; }
+        let Some(product) = product else { return false; };
+        let product = product.to_ascii_lowercase();
+        let selected = self.name.to_ascii_lowercase();
+        // Rynk reports firmware product name, while BLE discovery uses a
+        // numeric profile advertisement suffix. Selection args remain exact.
+        selected == product || (self.transport == "ble" &&
+            selected.strip_prefix(&product).and_then(|x| x.strip_prefix('_'))
+                .is_some_and(|x| x.parse::<u8>().is_ok()))
+    }
+}
+#[derive(Default, Deserialize)]
+struct Discovery {
+    devices: Vec<Device>,
+    #[serde(default)]
+    errors: Vec<String>,
+}
+#[derive(Default, Debug, Deserialize)]
+struct Status {
+    connected: bool,
+    device: Option<String>,
+    transport: Option<String>,
+    layer: Option<usize>,
+    layer_name: Option<String>,
+    battery_percent: Option<u8>,
+    charge_state: Option<String>,
+    profile: Option<u8>,
+    connected_profiles: Option<usize>,
+    bonded_profiles: Option<usize>,
+    active_transport: Option<String>,
+    preferred_transport: Option<String>,
+    wpm: Option<u16>,
+    sleeping: Option<bool>,
+    leds: Option<Leds>,
+    error: Option<String>,
+}
+#[derive(Debug, Deserialize)]
+struct Leds {
+    caps_lock: bool,
+    num_lock: bool,
+    scroll_lock: bool,
+}
+#[derive(Default, Deserialize)]
+struct LayoutReply {
+    connected: bool,
+    device: Option<String>,
+    transport: Option<String>,
+    error: Option<String>,
+    layout: Option<Layout>,
+    keymap: Option<Keymap>,
+    lock: Option<Lock>,
+}
+#[derive(Deserialize)]
+struct Lock {
+    locked: bool,
+    unlocking: bool,
+}
+#[derive(Deserialize)]
+struct Layout {
+    default_variant: usize,
+    variants: Vec<Variant>,
+}
+#[derive(Deserialize)]
+struct Variant {
+    name: String,
+    keys: Vec<Key>,
+}
+#[derive(Deserialize)]
+struct Key {
+    row: usize,
+    col: usize,
+    rect: Geometry,
+    #[serde(default)]
+    r: f32,
+    rect2: Option<Geometry>,
+}
+#[derive(Clone, Copy, Deserialize)]
+struct Geometry {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+#[derive(Deserialize)]
+struct Keymap {
+    rows: usize,
+    cols: usize,
+    layers: usize,
+    labels: Vec<String>,
+    #[serde(default)]
+    layer_names: Vec<String>,
+}
+impl Keymap {
+    fn label(&self, layer: usize, row: usize, col: usize) -> Option<&str> {
+        if layer >= self.layers || row >= self.rows || col >= self.cols {
+            return None;
+        }
+        let i = layer.checked_mul(self.rows)?.checked_add(row)?
+            .checked_mul(self.cols)?.checked_add(col)?;
+        self.labels.get(i).map(String::as_str)
+    }
+}
+
+enum Request {
+    Discover(u64),
+    Connect(u64, Device),
+    Stop,
+    Shutdown,
+}
+enum Event {
+    Devices(u64, Result<Discovery, String>),
+    Layout(u64, Result<LayoutReply, String>),
+    Status(u64, Status),
+    Error(u64, String),
+    Ended(u64),
+}
+
+// A single serial worker owns all backend process lifetimes. No second USB
+// claimant exists: layout process is reaped before the watch child starts.
+fn capture(backend: &PathBuf, args: &[&str], timeout: Duration) -> Result<String, String> {
+    let mut child = Command::new(backend).args(args)
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().map_err(|e| format!("Cannot start rmk-status: {e}"))?;
+    let stdout = child.stdout.take().ok_or("Missing backend stdout")?;
+    let stderr = child.stderr.take().ok_or("Missing backend stderr")?;
+    let read = |mut r: Box<dyn Read + Send>| -> std::io::Result<Vec<u8>> {
+        let mut b = Vec::new();
+        r.read_to_end(&mut b)?;
+        Ok(b)
+    };
+    let out = thread::spawn(move || read(Box::new(stdout)));
+    let err = thread::spawn(move || read(Box::new(stderr)));
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if started.elapsed() < timeout => thread::sleep(Duration::from_millis(30)),
+            Ok(None) => { let _ = child.kill(); let _ = child.wait(); break None; }
+            Err(e) => { let _ = child.kill(); let _ = child.wait(); return Err(e.to_string()); }
+        }
+    };
+    let bytes = out.join().map_err(|_| "Backend reader failed")?.map_err(|e| e.to_string())?;
+    let errors = err.join().map_err(|_| "Backend reader failed")?.map_err(|e| e.to_string())?;
+    let Some(status) = status else { return Err("rmk-status request timed out".into()); };
+    if !status.success() {
+        return Err(format!("rmk-status {status}: {}", String::from_utf8_lossy(&errors).trim()));
+    }
+    String::from_utf8(bytes).map_err(|e| format!("Backend output is not UTF-8: {e}"))
+}
+fn stop(child: &mut Option<(u64, Child)>) {
+    if let Some((_, mut c)) = child.take() {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+}
+fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>) {
+    let mut child = None;
+    loop {
+        match requests.recv_timeout(Duration::from_millis(150)) {
+            Ok(Request::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                stop(&mut child);
+                break;
+            }
+            Ok(Request::Stop) => stop(&mut child),
+            Ok(Request::Discover(generation)) => {
+                stop(&mut child);
+                let r = capture(&backend, &["--list"], Duration::from_secs(20))
+                    .and_then(|s| serde_json::from_str::<Discovery>(&s).map_err(|e| e.to_string()));
+                let _ = events.send(Event::Devices(generation, r));
+            }
+            Ok(Request::Connect(generation, device)) => {
+                stop(&mut child);
+                if !device.supported() {
+                    let _ = events.send(Event::Error(generation, "Unsupported device transport".into()));
+                    continue;
+                }
+                // An older status binary may not implement --layout. Show
+                // the real error and continue streaming status.
+                let shared = ["--transport", device.transport.as_str(), "--device", device.name.as_str()];
+                let mut args = shared.to_vec();
+                args.push("--layout");
+                let layout = capture(&backend, &args, Duration::from_secs(45))
+                    .and_then(|s| serde_json::from_str::<LayoutReply>(&s).map_err(|e| e.to_string()));
+                let _ = events.send(Event::Layout(generation, layout));
+                let result = Command::new(&backend).args(shared).arg("--watch")
+                    .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+                match result {
+                    Ok(mut c) => {
+                        let stdout = c.stdout.take().expect("piped stdout");
+                        let stderr = c.stderr.take().expect("piped stderr");
+                        let tx = events.clone();
+                        thread::spawn(move || {
+                            for line in BufReader::new(stdout).lines() {
+                                match line {
+                                    Ok(line) => match serde_json::from_str::<Status>(&line) {
+                                        Ok(s) => { if tx.send(Event::Status(generation, s)).is_err() { break; } }
+                                        Err(e) => { let _ = tx.send(Event::Error(generation, format!("Invalid status JSON: {e}"))); }
+                                    },
+                                    Err(e) => { let _ = tx.send(Event::Error(generation, e.to_string())); break; }
+                                }
+                            }
+                        });
+                        let tx = events.clone();
+                        thread::spawn(move || {
+                            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                                if tx.send(Event::Error(generation, line)).is_err() { break; }
+                            }
+                        });
+                        child = Some((generation, c));
+                    }
+                    Err(e) => { let _ = events.send(Event::Error(generation, format!("Cannot start monitor: {e}"))); }
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if let Some((generation, c)) = child.as_mut() {
+            if matches!(c.try_wait(), Ok(Some(_)) | Err(_)) {
+                let _ = events.send(Event::Ended(*generation));
+                stop(&mut child);
+            }
+        }
+    }
+}
+
+struct Desktop {
+    tx: Sender<Request>,
+    rx: Receiver<Event>,
+    worker: Option<thread::JoinHandle<()>>,
+    generation: u64,
+    devices: Vec<Device>,
+    errors: Vec<String>,
+    selected: Option<Device>,
+    status: Option<Status>,
+    layout: Option<LayoutReply>,
+    layout_error: Option<String>,
+    busy: bool,
+    monitoring: bool,
+    variant: usize,
+    preview_layer: Option<usize>,
+}
+impl Desktop {
+    fn new(backend: PathBuf) -> Self {
+        let (tx, requests) = mpsc::channel();
+        let (events, rx) = mpsc::channel();
+        let worker = Some(thread::spawn(move || worker(backend, requests, events)));
+        let mut this = Self { tx, rx, worker, generation: 0, devices: Vec::new(), errors: Vec::new(),
+            selected: None, status: None, layout: None, layout_error: None, busy: false,
+            monitoring: false, variant: 0, preview_layer: None };
+        this.discover();
+        this
+    }
+    fn reset_session(&mut self) {
+        self.generation += 1;
+        self.status = None;
+        self.layout = None;
+        self.layout_error = None;
+        self.errors.clear();
+        self.preview_layer = None;
+        self.busy = false;
+        self.monitoring = false;
+    }
+    fn discover(&mut self) {
+        self.reset_session();
+        self.selected = None;
+        self.busy = true;
+        self.devices.clear();
+        let _ = self.tx.send(Request::Discover(self.generation));
+    }
+    fn connect(&mut self, d: Device) {
+        self.reset_session();
+        self.selected = Some(d.clone());
+        self.busy = true;
+        self.monitoring = true;
+        let _ = self.tx.send(Request::Connect(self.generation, d));
+    }
+    fn disconnect(&mut self) {
+        self.reset_session();
+        self.selected = None;
+        let _ = self.tx.send(Request::Stop);
+    }
+    fn drain(&mut self) {
+        while let Ok(event) = self.rx.try_recv() {
+            match event {
+                Event::Devices(g, result) if g == self.generation => {
+                    self.busy = false;
+                    match result {
+                        Ok(d) => { self.devices = d.devices.into_iter().filter(Device::supported).collect(); self.errors = d.errors; }
+                        Err(e) => self.errors.push(e),
+                    }
+                }
+                Event::Layout(g, result) if g == self.generation => {
+                    match result {
+                        Ok(r) if r.connected && self.selected.as_ref().is_some_and(|d|
+                            d.matches_product(r.device.as_deref(), r.transport.as_deref())) => {
+                            self.variant = r.layout.as_ref().map_or(0, |l| l.default_variant);
+                            self.layout = Some(r);
+                        }
+                        Ok(r) => self.layout_error = Some(r.error.unwrap_or("Layout unavailable for selected device".into())),
+                        Err(e) => self.layout_error = Some(e),
+                    }
+                }
+                Event::Status(g, status) if g == self.generation => {
+                    self.busy = false;
+                    if status.connected && self.selected.as_ref().is_none_or(|d|
+                        !d.matches_product(status.device.as_deref(), status.transport.as_deref())) {
+                        self.errors.push("Monitor returned a different device identity".into());
+                    } else {
+                        if !status.connected { self.layout = None; }
+                        self.status = Some(status);
+                    }
+                }
+                Event::Error(g, e) if g == self.generation => {
+                    self.busy = false;
+                    if self.errors.last() != Some(&e) {
+                        self.errors.push(e);
+                        if self.errors.len() > 20 { self.errors.remove(0); }
+                    }
+                }
+                Event::Ended(g) if g == self.generation => {
+                    self.monitoring = false;
+                    self.busy = false;
+                    self.status = None;
+                    self.errors.push("Status monitor exited. Reconnect to retry.".into());
+                }
+                _ => {}
+            }
+        }
+    }
+}
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Request::Shutdown);
+        if let Some(w) = self.worker.take() { let _ = w.join(); }
+    }
+}
+
+fn compact(s: &str) -> String {
+    let s = s.strip_prefix("Single(KeyCode(").and_then(|s| s.strip_suffix("))")).unwrap_or(s);
+    if s.chars().count() <= 10 { s.to_string() } else {
+        format!("{}…", s.chars().take(9).collect::<String>())
+    }
+}
+fn geometry_points(g: Geometry, degrees: f32, anchor: (f32, f32)) -> Option<[Pos2; 4]> {
+    if ![g.x, g.y, g.w, g.h, degrees].iter().all(|v| v.is_finite() && v.abs() < 1000.0)
+        || g.w <= 0.0 || g.h <= 0.0 { return None; }
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let (cx, cy) = anchor;
+    Some([(-g.w / 2., -g.h / 2.), (g.w / 2., -g.h / 2.),
+          (g.w / 2., g.h / 2.), (-g.w / 2., g.h / 2.)].map(|(x, y)| {
+        let x = x + g.x - cx; let y = y + g.y - cy;
+        Pos2::new(cx + x * cos - y * sin, cy + x * sin + y * cos)
+    }))
+}
+fn keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer: usize) {
+    let keys: Vec<_> = variant.keys.iter().filter_map(|key| {
+        let a = (key.rect.x, key.rect.y);
+        let polygon = geometry_points(key.rect, key.r, a)?;
+        let polygon2 = key.rect2.and_then(|g| geometry_points(g, key.r, a));
+        Some((key, polygon, polygon2))
+    }).collect();
+    if keys.is_empty() || keys.len() != variant.keys.len() {
+        ui.label(RichText::new("Device returned invalid or empty key geometry.").color(ERR));
+        return;
+    }
+    let mut bounds = Rect::NOTHING;
+    for (_, a, b) in &keys {
+        for p in a.iter().chain(b.iter().flatten()) { bounds.extend_with(*p); }
+    }
+    let width = ui.available_width().max(1.0);
+    let scale = ((width - 30.0).max(1.) / bounds.width().max(0.1)).min(52.0);
+    let height = bounds.height() * scale + 36.0;
+    let (space, _) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
+    let p = ui.painter_at(space);
+    let origin = space.center() - bounds.center().to_vec2() * scale;
+    let map = |xy: Pos2| origin + xy.to_vec2() * scale;
+    for (key, a, b) in keys {
+        let label = keymap.and_then(|k| k.label(layer, key.row, key.col)).unwrap_or("—");
+        let shape = |r: [Pos2; 4]| {
+            let center = r.iter().fold(Vec2::ZERO, |a, p| a + p.to_vec2()) / 4.0;
+            let pts: Vec<Pos2> = r.map(|p| map((center + (p.to_vec2()-center)*0.92).to_pos2())).to_vec();
+            Shape::convex_polygon(pts, Color32::from_rgb(42, 47, 50), Stroke::new(1., Color32::from_rgb(70, 77, 79)))
+        };
+        p.add(shape(a));
+        if let Some(b) = b { p.add(shape(b)); }
+        let center = map(Pos2::new(key.rect.x, key.rect.y));
+        p.text(center, egui::Align2::CENTER_CENTER, compact(label), FontId::monospace((scale * 0.24).clamp(8., 13.)), INK);
+        let key_box = Rect::from_points(&a.map(map));
+        ui.interact(key_box, ui.id().with((key.row, key.col)), egui::Sense::hover())
+            .on_hover_text(format!("Row {} · Col {}\n{}", key.row, key.col, label));
+    }
+}
+fn metric(ui: &mut egui::Ui, title: &str, value: String) {
+    egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(14)).corner_radius(10).show(ui, |ui| {
+        ui.set_min_width(118.);
+        ui.label(RichText::new(title).size(11.).color(MUTED));
+        ui.label(RichText::new(value).size(25.).strong().color(INK));
+    });
+}
+impl eframe::App for Desktop {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.drain();
+        ctx.request_repaint_after(Duration::from_millis(150));
+        egui::TopBottomPanel::top("masthead").frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(18))).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("tmk").size(31.).strong().color(ACCENT));
+                ui.separator();
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("DEVICE WORKBENCH").small().strong().color(INK));
+                    ui.label(RichText::new("RYNK / READ-ONLY").monospace().small().color(MUTED));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (label, color) = if self.status.as_ref().is_some_and(|s| s.connected) { ("●  LIVE", ACCENT) }
+                        else if self.busy { ("●  WORKING", MUTED) } else { ("○  OFFLINE", MUTED) };
+                    ui.label(RichText::new(label).monospace().strong().color(color));
+                });
+            });
+        });
+        egui::SidePanel::left("devices").resizable(false).default_width(238.).frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(16))).show(ctx, |ui| {
+            ui.label(RichText::new("01 / DEVICES").small().strong().color(MUTED));
+            ui.add_space(12.);
+            let scan = ui.add_enabled(!self.busy, egui::Button::new("Scan devices"));
+            if scan.clicked() { self.discover(); }
+            if self.monitoring && ui.add_enabled(!self.busy, egui::Button::new("Disconnect")).clicked() { self.disconnect(); }
+            ui.add_space(12.);
+            for device in self.devices.clone() {
+                let active = self.selected.as_ref() == Some(&device);
+                let label = format!("{}\n{}", device.name, device.transport.to_uppercase());
+                let unique = self.devices.iter().filter(|x| *x == &device).count() == 1;
+                if ui.add_enabled(!self.busy && unique, egui::Button::new(label).selected(active).min_size(Vec2::new(195., 48.))).clicked() {
+                    self.connect(device);
+                }
+                if !unique { ui.label(RichText::new("Duplicate device name; disconnect the other board first.").small().color(ERR)); }
+            }
+            if self.devices.is_empty() {
+                ui.label(RichText::new(if self.busy { "Discovering devices…" } else { "No devices discovered." }).color(MUTED));
+            }
+            ui.add_space(14.);
+            ui.separator();
+            ui.label(RichText::new("USB monitor is exclusive. Stop Waybar before connecting here.").small().color(MUTED));
+        });
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(24))).show(ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                let live = self.status.as_ref().filter(|s| s.connected);
+                let title = self.selected.as_ref().map(|d| d.name.as_str()).unwrap_or("Find your keyboard");
+                ui.heading(RichText::new(title).size(32.).strong().color(INK));
+                ui.label(RichText::new(if self.selected.is_some() { "Device overview · Nothing is written to the board." } else { "Connect a USB keyboard or an already-connected Bluetooth device." }).color(MUTED));
+                ui.add_space(18.);
+                ui.horizontal_wrapped(|ui| {
+                    metric(ui, "ACTIVE LAYER", live.and_then(|s| s.layer_name.clone().or_else(|| s.layer.map(|n| n.to_string()))).unwrap_or("—".into()));
+                    metric(ui, "TYPING / WPM", live.and_then(|s| s.wpm).map(|n| n.to_string()).unwrap_or("—".into()));
+                    metric(ui, "BATTERY", live.and_then(|s| s.battery_percent).map(|n| format!("{n}%")).unwrap_or("—".into()));
+                    metric(ui, "PROFILE", live.and_then(|s| s.profile).map(|n| format!("BT{n}")).unwrap_or("—".into()));
+                });
+                if let Some(s) = live {
+                    let v = |x: &Option<String>| x.clone().unwrap_or("—".into());
+                    ui.label(RichText::new(format!("Transport  {}  ·  Preferred  {}  ·  Charge  {}  ·  Connected/Bonded  {}/{}",
+                        v(&s.active_transport), v(&s.preferred_transport), v(&s.charge_state),
+                        s.connected_profiles.map(|x| x.to_string()).unwrap_or("—".into()),
+                        s.bonded_profiles.map(|x| x.to_string()).unwrap_or("—".into()))).small().color(MUTED));
+                    ui.label(RichText::new(format!("Sleep: {}  ·  Caps: {}  ·  Num: {}  ·  Scroll: {}",
+                        s.sleeping.map(|v| if v {"asleep"} else {"awake"}).unwrap_or("—"),
+                        s.leds.as_ref().map(|x| if x.caps_lock {"on"} else {"off"}).unwrap_or("—"),
+                        s.leds.as_ref().map(|x| if x.num_lock {"on"} else {"off"}).unwrap_or("—"),
+                        s.leds.as_ref().map(|x| if x.scroll_lock {"on"} else {"off"}).unwrap_or("—"))).small().color(MUTED));
+                }
+                ui.add_space(24.);
+                ui.label(RichText::new("02 / KEYMAP").small().strong().color(MUTED));
+                if let Some(reply) = self.layout.as_ref().filter(|_| live.is_some()) {
+                    if let Some(layout) = &reply.layout {
+                        let max = layout.variants.len().saturating_sub(1);
+                        self.variant = self.variant.min(max);
+                        ui.horizontal_wrapped(|ui| {
+                            for (i, variant) in layout.variants.iter().enumerate() {
+                                if ui.selectable_label(self.variant == i, &variant.name).clicked() { self.variant = i; }
+                            }
+                            if let Some(keymap) = &reply.keymap {
+                                let active = live.and_then(|s| s.layer).unwrap_or(0);
+                                if ui.selectable_label(self.preview_layer.is_none(), "Follow live").clicked() { self.preview_layer = None; }
+                                for i in 0..keymap.layers.min(64) {
+                                    let title = keymap.layer_names.get(i).map(String::as_str).filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(|| i.to_string());
+                                    if ui.selectable_label(self.preview_layer == Some(i), title).clicked() { self.preview_layer = Some(i); }
+                                }
+                                ui.label(RichText::new(format!("Layer {active} active")).small().color(ACCENT));
+                            }
+                        });
+                        if let Some(v) = layout.variants.get(self.variant) {
+                            keyboard(ui, v, reply.keymap.as_ref(), self.preview_layer.or_else(|| live.and_then(|s| s.layer)).unwrap_or(0));
+                        }
+                        if let Some(l) = &reply.lock { ui.label(RichText::new(if l.unlocking { "Device was unlocking (layout snapshot)" } else if l.locked { "Device lock at layout read: locked" } else { "Device lock at layout read: unlocked; app read-only" }).small().color(MUTED)); }
+                        ui.label(RichText::new("Device geometry read at connection. Select a preview layer; this does not alter the active layer. Hover a key for its raw action label.").small().color(MUTED));
+                    } else { ui.label(RichText::new("Device did not return a layout.").color(MUTED)); }
+                } else {
+                    egui::Frame::new().fill(PANEL).corner_radius(10).inner_margin(egui::Margin::same(24)).show(ui, |ui| {
+                        ui.set_min_width((ui.available_width()-12.).max(1.));
+                        ui.label(RichText::new("No live layout").size(21.).strong());
+                        ui.label(RichText::new(if self.busy { "Waiting for the read-only device response." } else { "A keyboard appears here when the selected device provides its actual geometry and keymap." }).color(MUTED));
+                    });
+                }
+                if let Some(e) = &self.layout_error { ui.label(RichText::new(format!("Layout: {e}")).small().color(ERR)); }
+                if let Some(e) = self.status.as_ref().and_then(|s| s.error.as_ref()) { ui.label(RichText::new(e).color(ERR)); }
+                for e in &self.errors { ui.label(RichText::new(e).small().color(ERR)); }
+                ui.add_space(18.);
+                ui.label(RichText::new("03 / SESSION · No raw key capture, keymap writes or unlock commands.").small().color(MUTED));
+            });
+        });
+    }
+}
+fn main() -> eframe::Result<()> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let backend = match args.as_slice() {
+        [] => std::env::var_os("RMK_STATUS_BIN").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("rmk-status")),
+        [flag, path] if flag == "--backend" => PathBuf::from(path),
+        _ => { eprintln!("Usage: rmk-desktop [--backend PATH]"); return Ok(()); }
+    };
+    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1120., 760.]).with_min_inner_size([760., 520.]), ..Default::default() };
+    eframe::run_native("TMK · Device Workbench", options, Box::new(move |cc| {
+        let mut visuals = egui::Visuals::dark();
+        visuals.override_text_color = Some(INK);
+        visuals.panel_fill = BG;
+        visuals.widgets.inactive.bg_fill = Color32::from_rgb(41, 46, 49);
+        visuals.selection.bg_fill = Color32::from_rgb(73, 83, 39);
+        cc.egui_ctx.set_visuals(visuals);
+        Ok(Box::new(Desktop::new(backend)))
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn status_zero_is_valid_and_missing_is_unknown() {
+        let s: Status = serde_json::from_str(r#"{"connected":true,"profile":0,"layer":0,"wpm":0,"device":"TEST","transport":"usb"}"#).unwrap();
+        assert_eq!(s.profile, Some(0));
+        assert_eq!(s.wpm, Some(0));
+        assert_eq!(s.battery_percent, None);
+        let offline: Status = serde_json::from_str(r#"{"connected":false,"error":"unavailable"}"#).unwrap();
+        assert!(!offline.connected);
+        assert_eq!(offline.layer, None);
+    }
+    #[test]
+    fn key_label_uses_matrix_coordinates_and_layer() {
+        let k: Keymap = serde_json::from_str(r#"{"rows":2,"cols":2,"layers":2,"labels":["0","1","2","3","4","5","6","7"]}"#).unwrap();
+        assert_eq!(k.label(1,0,1), Some("5"));
+        assert_eq!(k.label(2,0,0), None);
+        assert_eq!(k.label(0,99,0), None);
+    }
+    #[test]
+    fn discovery_uses_exact_transport_name() {
+        let d: Discovery = serde_json::from_str(r#"{"devices":[{"name":"same","transport":"usb"},{"name":"same","transport":"ble"}],"errors":[]}"#).unwrap();
+        assert_ne!(d.devices[0], d.devices[1]);
+        assert!(d.devices.iter().all(Device::supported));
+        assert!(Device {name:"shortblock_1".into(),transport:"ble".into()}.matches_product(Some("shortblock"),Some("ble")));
+        assert!(!Device {name:"shortblock_1".into(),transport:"ble".into()}.matches_product(Some("ironhorse"),Some("ble")));
+    }
+    #[test]
+    fn rotation_preserves_key_center() {
+        let g = Geometry {x: 2., y: 3., w: 1., h: 1.};
+        let p = geometry_points(g,90.,(2.,3.)).unwrap();
+        assert!((p[0].x-2.5).abs()<1e-6 && (p[0].y-2.5).abs()<1e-6);
+    }
+}
