@@ -34,12 +34,14 @@ struct Options {
     waybar: bool,
     list: bool,
     layout: bool,
+    exact_device: bool,
 }
 
 const HELP: &str = "\
-rmk-status [--transport auto|usb|ble] [--device NAME] [--watch] [--waybar] [--list] [--layout]\n\
+rmk-status [--transport auto|usb|ble] [--device NAME] [--watch] [--waybar] [--list] [--layout] [--exact-device]\n\
 Read only live RMK/Rynk status. Auto prefers USB; BLE uses already-connected devices.\n\
 --device NAME   Select a product or BLE profile name (e.g. shortblock or shortblock_1)\n\
+--exact-device  Match exact advertised name; requires --device and explicit usb/ble transport\n\
 --list          Discover available devices without opening/configuring them\n\
 --layout        Read live physical geometry and complete keymap once (read-only)\n\
 --watch         Emit changed JSON lines; reconnect automatically\n\
@@ -48,7 +50,7 @@ Default is one JSON snapshot. No device is a valid disconnected status.\n";
 
 fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String> {
     let mut args = args.into_iter();
-    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false };
+    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, exact_device: false };
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => return Ok(None),
@@ -65,16 +67,21 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
             "--waybar" => opt.waybar = true,
             "--list" => opt.list = true,
             "--layout" => opt.layout = true,
+            "--exact-device" => opt.exact_device = true,
             _ => return Err(format!("unknown argument {arg}")),
         }
     }
     if opt.list && (opt.watch || opt.waybar || opt.layout) { return Err("--list cannot be combined with --watch, --waybar or --layout".into()); }
     if opt.layout && (opt.watch || opt.waybar) { return Err("--layout is a one-shot read and cannot be combined with --watch or --waybar".into()); }
+    if opt.exact_device && (opt.device.is_none() || opt.transport == Transport::Auto) {
+        return Err("--exact-device requires --device NAME and --transport usb|ble".into());
+    }
     Ok(Some(opt))
 }
 
-fn name_matches(label: &str, requested: Option<&str>) -> bool {
+fn name_matches(label: &str, requested: Option<&str>, exact: bool) -> bool {
     let Some(name) = requested else { return true };
+    if exact { return label == name }
     let label = label.to_ascii_lowercase();
     let name = name.to_ascii_lowercase();
     if label == name { return true }
@@ -107,27 +114,34 @@ async fn ble_devices() -> Result<Vec<Device>, String> {
         .map_err(|e| format!("BLE discovery: {e}"))
 }
 
-fn choose(mut devices: Vec<Device>, name: Option<&str>) -> Result<Option<Device>, String> {
-    devices.retain(|d| name_matches(&d.label(), name));
-    match devices.len() {
-        0 => Ok(None),
-        1 => Ok(devices.pop()),
-        _ => Err(format!("Multiple keyboards matched: {}. Select a name with --device.",
-            devices.iter().map(Device::label).collect::<Vec<_>>().join(", "))),
+fn choose_label(labels: &[String], opt: &Options) -> Result<Option<usize>, String> {
+    let matches: Vec<_> = labels.iter().enumerate()
+        .filter(|(_,label)| name_matches(label,opt.device.as_deref(),opt.exact_device))
+        .collect();
+    match matches.as_slice() {
+        [] => Ok(None),
+        [(index,_)] => Ok(Some(*index)),
+        _ => Err(format!("Multiple keyboards matched: {}. Select a unique name with --device.",
+            matches.iter().map(|(_,label)|label.as_str()).collect::<Vec<_>>().join(", "))),
     }
+}
+
+fn choose(mut devices: Vec<Device>, opt: &Options) -> Result<Option<Device>, String> {
+    let labels: Vec<_> = devices.iter().map(Device::label).collect();
+    Ok(choose_label(&labels,opt)?.map(|index|devices.swap_remove(index)))
 }
 
 async fn discover_one(opt: &Options) -> Result<Option<Device>, String> {
     let mut errors = Vec::new();
     if opt.transport != Transport::Ble {
         match usb_devices().await {
-            Ok(devices) => if let Some(d) = choose(devices, opt.device.as_deref())? { return Ok(Some(d)); },
+            Ok(devices) => if let Some(d) = choose(devices, opt)? { return Ok(Some(d)); },
             Err(e) => errors.push(e),
         }
     }
     if opt.transport != Transport::Usb {
         match ble_devices().await {
-            Ok(devices) => if let Some(d) = choose(devices, opt.device.as_deref())? { return Ok(Some(d)); },
+            Ok(devices) => if let Some(d) = choose(devices, opt)? { return Ok(Some(d)); },
             Err(e) => errors.push(e),
         }
     }
@@ -144,7 +158,7 @@ async fn discover_all(opt: &Options) -> Value {
         match ble_devices().await { Ok(d) => devices.extend(d), Err(e) => errors.push(e) }
     }
     let devices: Vec<_> = devices.into_iter()
-        .filter(|d| name_matches(&d.label(), opt.device.as_deref()))
+        .filter(|d| name_matches(&d.label(), opt.device.as_deref(),opt.exact_device))
         .map(|d| json!({"name":d.label(),"transport":d.transport()})).collect();
     json!({"devices":devices, "errors":errors})
 }
@@ -450,10 +464,23 @@ mod tests {
     }
     #[test]
     fn select_profile_suffix_only() {
-        assert!(name_matches("shortblock_10",Some("SHORTBLOCK")));
-        assert!(name_matches("ironhorse",Some("ironhorse")));
-        assert!(!name_matches("shortblock_fake",Some("shortblock")));
-        assert!(!name_matches("portajohn",Some("shortblock")));
+        assert!(name_matches("shortblock_10",Some("SHORTBLOCK"),false));
+        assert!(name_matches("ironhorse",Some("ironhorse"),false));
+        assert!(!name_matches("shortblock_fake",Some("shortblock"),false));
+        assert!(!name_matches("portajohn",Some("shortblock"),false));
+    }
+    #[test]
+    fn exact_device_matches_only_selected_advertisement_and_refuses_duplicates() {
+        let opt=parse(["--transport","ble","--device","shortblock_2","--exact-device"].map(str::to_string)).unwrap().unwrap();
+        let names=vec!["shortblock_2".into(),"shortblock_2_3".into(),"SHORTBLOCK_2".into()];
+        assert_eq!(choose_label(&names,&opt).unwrap(),Some(0));
+        assert!(choose_label(&names[1..],&opt).unwrap().is_none());
+        let duplicate=vec!["shortblock_2".into(),"shortblock_2".into()];
+        assert!(choose_label(&duplicate,&opt).is_err());
+        assert!(!name_matches("shortblock_2",Some("shortblock"),true));
+        assert!(name_matches("shortblock_2",Some("shortblock"),false));
+        assert!(parse(["--exact-device"].map(str::to_string)).is_err());
+        assert!(parse(["--exact-device","--device","shortblock"].map(str::to_string)).is_err());
     }
     #[test]
     fn topic_updates_only_status_and_renders_unavailable_truthfully() {

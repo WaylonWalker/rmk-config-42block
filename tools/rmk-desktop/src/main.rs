@@ -4,7 +4,7 @@ use std::{
     io::{BufRead, BufReader, Read},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{Arc, atomic::{AtomicU64, Ordering}, mpsc::{self, Receiver, Sender}},
     thread,
     time::{Duration, Instant},
 };
@@ -145,7 +145,8 @@ enum Event {
 
 // A single serial worker owns all backend process lifetimes. No second USB
 // claimant exists: layout process is reaped before the watch child starts.
-fn capture(backend: &PathBuf, args: &[&str], timeout: Duration) -> Result<String, String> {
+fn capture(backend: &PathBuf, args: &[&str], timeout: Duration, epoch: &AtomicU64, generation: u64) -> Result<String, String> {
+    if epoch.load(Ordering::Acquire) != generation { return Err("Request cancelled".into()); }
     let mut child = Command::new(backend).args(args)
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().map_err(|e| format!("Cannot start rmk-status: {e}"))?;
@@ -162,14 +163,14 @@ fn capture(backend: &PathBuf, args: &[&str], timeout: Duration) -> Result<String
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
-            Ok(None) if started.elapsed() < timeout => thread::sleep(Duration::from_millis(30)),
+            Ok(None) if started.elapsed() < timeout && epoch.load(Ordering::Acquire) == generation => thread::sleep(Duration::from_millis(30)),
             Ok(None) => { let _ = child.kill(); let _ = child.wait(); break None; }
             Err(e) => { let _ = child.kill(); let _ = child.wait(); return Err(e.to_string()); }
         }
     };
     let bytes = out.join().map_err(|_| "Backend reader failed")?.map_err(|e| e.to_string())?;
     let errors = err.join().map_err(|_| "Backend reader failed")?.map_err(|e| e.to_string())?;
-    let Some(status) = status else { return Err("rmk-status request timed out".into()); };
+    let Some(status) = status else { return Err(if epoch.load(Ordering::Acquire) != generation { "Request cancelled".into() } else { "rmk-status request timed out".into() }); };
     if !status.success() {
         return Err(format!("rmk-status {status}: {}", String::from_utf8_lossy(&errors).trim()));
     }
@@ -181,7 +182,7 @@ fn stop(child: &mut Option<(u64, Child)>) {
         let _ = c.wait();
     }
 }
-fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>) {
+fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, epoch: Arc<AtomicU64>) {
     let mut child = None;
     loop {
         match requests.recv_timeout(Duration::from_millis(150)) {
@@ -191,12 +192,14 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>) 
             }
             Ok(Request::Stop) => stop(&mut child),
             Ok(Request::Discover(generation)) => {
+                if epoch.load(Ordering::Acquire) != generation { continue; }
                 stop(&mut child);
-                let r = capture(&backend, &["--list"], Duration::from_secs(20))
+                let r = capture(&backend, &["--list"], Duration::from_secs(20), &epoch, generation)
                     .and_then(|s| serde_json::from_str::<Discovery>(&s).map_err(|e| e.to_string()));
                 let _ = events.send(Event::Devices(generation, r));
             }
             Ok(Request::Connect(generation, device)) => {
+                if epoch.load(Ordering::Acquire) != generation { continue; }
                 stop(&mut child);
                 if !device.supported() {
                     let _ = events.send(Event::Error(generation, "Unsupported device transport".into()));
@@ -204,11 +207,12 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>) 
                 }
                 // An older status binary may not implement --layout. Show
                 // the real error and continue streaming status.
-                let shared = ["--transport", device.transport.as_str(), "--device", device.name.as_str()];
+                let shared = ["--transport", device.transport.as_str(), "--device", device.name.as_str(), "--exact-device"];
                 let mut args = shared.to_vec();
                 args.push("--layout");
-                let layout = capture(&backend, &args, Duration::from_secs(45))
+                let layout = capture(&backend, &args, Duration::from_secs(45), &epoch, generation)
                     .and_then(|s| serde_json::from_str::<LayoutReply>(&s).map_err(|e| e.to_string()));
+                if epoch.load(Ordering::Acquire) != generation { continue; }
                 let _ = events.send(Event::Layout(generation, layout));
                 let result = Command::new(&backend).args(shared).arg("--watch")
                     .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
@@ -241,6 +245,7 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>) 
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
+        if child.as_ref().is_some_and(|(g,_)| epoch.load(Ordering::Acquire) != *g) { stop(&mut child); }
         if let Some((generation, c)) = child.as_mut() {
             if matches!(c.try_wait(), Ok(Some(_)) | Err(_)) {
                 let _ = events.send(Event::Ended(*generation));
@@ -254,6 +259,7 @@ struct Desktop {
     tx: Sender<Request>,
     rx: Receiver<Event>,
     worker: Option<thread::JoinHandle<()>>,
+    epoch: Arc<AtomicU64>,
     generation: u64,
     devices: Vec<Device>,
     errors: Vec<String>,
@@ -261,6 +267,7 @@ struct Desktop {
     status: Option<Status>,
     layout: Option<LayoutReply>,
     layout_error: Option<String>,
+    layout_stale: bool,
     busy: bool,
     monitoring: bool,
     variant: usize,
@@ -270,18 +277,22 @@ impl Desktop {
     fn new(backend: PathBuf) -> Self {
         let (tx, requests) = mpsc::channel();
         let (events, rx) = mpsc::channel();
-        let worker = Some(thread::spawn(move || worker(backend, requests, events)));
-        let mut this = Self { tx, rx, worker, generation: 0, devices: Vec::new(), errors: Vec::new(),
-            selected: None, status: None, layout: None, layout_error: None, busy: false,
+        let epoch = Arc::new(AtomicU64::new(0));
+        let worker_epoch = Arc::clone(&epoch);
+        let worker = Some(thread::spawn(move || worker(backend, requests, events, worker_epoch)));
+        let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), errors: Vec::new(),
+            selected: None, status: None, layout: None, layout_error: None, layout_stale: false, busy: false,
             monitoring: false, variant: 0, preview_layer: None };
         this.discover();
         this
     }
     fn reset_session(&mut self) {
         self.generation += 1;
+        self.epoch.store(self.generation, Ordering::Release);
         self.status = None;
         self.layout = None;
         self.layout_error = None;
+        self.layout_stale = false;
         self.errors.clear();
         self.preview_layer = None;
         self.busy = false;
@@ -322,6 +333,12 @@ impl Desktop {
                             d.matches_product(r.device.as_deref(), r.transport.as_deref())) => {
                             self.variant = r.layout.as_ref().map_or(0, |l| l.default_variant);
                             self.layout = Some(r);
+                            self.layout_stale = false;
+                        }
+                        Ok(r) if r.connected => {
+                            self.reset_session();
+                            self.errors.push("Layout returned a different device identity. Monitor stopped.".into());
+                            let _ = self.tx.send(Request::Stop);
                         }
                         Ok(r) => self.layout_error = Some(r.error.unwrap_or("Layout unavailable for selected device".into())),
                         Err(e) => self.layout_error = Some(e),
@@ -331,9 +348,11 @@ impl Desktop {
                     self.busy = false;
                     if status.connected && self.selected.as_ref().is_none_or(|d|
                         !d.matches_product(status.device.as_deref(), status.transport.as_deref())) {
-                        self.errors.push("Monitor returned a different device identity".into());
+                        self.reset_session();
+                        self.errors.push("Monitor returned a different device identity. Monitor stopped.".into());
+                        let _ = self.tx.send(Request::Stop);
                     } else {
-                        if !status.connected { self.layout = None; }
+                        if !status.connected && self.layout.is_some() { self.layout_stale = true; }
                         self.status = Some(status);
                     }
                 }
@@ -345,9 +364,7 @@ impl Desktop {
                     }
                 }
                 Event::Ended(g) if g == self.generation => {
-                    self.monitoring = false;
-                    self.busy = false;
-                    self.status = None;
+                    self.reset_session();
                     self.errors.push("Status monitor exited. Reconnect to retry.".into());
                 }
                 _ => {}
@@ -357,6 +374,7 @@ impl Desktop {
 }
 impl Drop for Desktop {
     fn drop(&mut self) {
+        self.epoch.fetch_add(1, Ordering::AcqRel);
         let _ = self.tx.send(Request::Shutdown);
         if let Some(w) = self.worker.take() { let _ = w.join(); }
     }
@@ -368,6 +386,7 @@ fn compact(s: &str) -> String {
         format!("{}…", s.chars().take(9).collect::<String>())
     }
 }
+// Upstream Rynk layout Key.rect/r are final geometry. The optional pivot is editor metadata only, never applied again.
 fn geometry_points(g: Geometry, degrees: f32, anchor: (f32, f32)) -> Option<[Pos2; 4]> {
     if ![g.x, g.y, g.w, g.h, degrees].iter().all(|v| v.is_finite() && v.abs() < 1000.0)
         || g.w <= 0.0 || g.h <= 0.0 { return None; }
@@ -448,7 +467,10 @@ impl eframe::App for Desktop {
             ui.add_space(12.);
             let scan = ui.add_enabled(!self.busy, egui::Button::new("Scan devices"));
             if scan.clicked() { self.discover(); }
-            if self.monitoring && ui.add_enabled(!self.busy, egui::Button::new("Disconnect")).clicked() { self.disconnect(); }
+            if self.monitoring && ui.button("Disconnect").clicked() { self.disconnect(); }
+            if let Some(d) = self.selected.clone() {
+                if ui.add_enabled(!self.busy, egui::Button::new("Re-read layout")).clicked() { self.connect(d); }
+            }
             ui.add_space(12.);
             for device in self.devices.clone() {
                 let active = self.selected.as_ref() == Some(&device);
@@ -494,6 +516,7 @@ impl eframe::App for Desktop {
                 ui.add_space(24.);
                 ui.label(RichText::new("02 / KEYMAP").small().strong().color(MUTED));
                 if let Some(reply) = self.layout.as_ref().filter(|_| live.is_some()) {
+                    if self.layout_stale { ui.label(RichText::new("Prior connection snapshot · Re-read layout to refresh").small().color(ERR)); }
                     if let Some(layout) = &reply.layout {
                         let max = layout.variants.len().saturating_sub(1);
                         self.variant = self.variant.min(max);
@@ -579,6 +602,61 @@ mod tests {
         assert!(d.devices.iter().all(Device::supported));
         assert!(Device {name:"shortblock_1".into(),transport:"ble".into()}.matches_product(Some("shortblock"),Some("ble")));
         assert!(!Device {name:"shortblock_1".into(),transport:"ble".into()}.matches_product(Some("ironhorse"),Some("ble")));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn capture_cancellation_reaps_backend() {
+        let epoch = Arc::new(AtomicU64::new(1));
+        let other = Arc::clone(&epoch);
+        let t = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(150));
+            other.store(2, Ordering::Release);
+        });
+        let start = Instant::now();
+        let r = capture(&PathBuf::from("/bin/sh"), &["-c", "exec sleep 30"], Duration::from_secs(45), &epoch, 1);
+        t.join().unwrap();
+        assert!(r.unwrap_err().contains("cancelled"));
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn worker_layout_then_status_and_shutdown_fixture() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("rmk-desktop-test-{}.sh", std::process::id()));
+        let fake = r#"#!/bin/sh
+case "$*" in
+  *--layout*) printf '%s\n' '{"connected":true,"device":"fixture","transport":"usb"}' ;;
+  *--watch*) printf '%s\n' '{"connected":true,"device":"fixture","transport":"usb","profile":0}'; exec sleep 30 ;;
+  *--list*) printf '%s\n' '{"devices":[{"name":"fixture","transport":"usb"}],"errors":[]}' ;;
+esac
+"#;
+        std::fs::write(&path, fake).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (tx,requests)=mpsc::channel(); let (events,rx)=mpsc::channel();
+        let epoch=Arc::new(AtomicU64::new(1)); let other=Arc::clone(&epoch);
+        let executable=path.clone();
+        let child=thread::spawn(move ||worker(executable,requests,events,other));
+        tx.send(Request::Connect(1,Device{name:"fixture".into(),transport:"usb".into()})).unwrap();
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::Layout(1,Ok(_))));
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::Status(1,Status{profile:Some(0),..})));
+        let start=Instant::now(); epoch.store(2,Ordering::Release); tx.send(Request::Shutdown).unwrap();
+        child.join().unwrap(); std::fs::remove_file(path).unwrap();
+        assert!(start.elapsed()<Duration::from_secs(3));
+    }
+    #[test]
+    fn authored_42_geometry_fixture_uses_final_centers_and_rotation_once() {
+        // Derived from repository keyboard.toml, not captured from hardware.
+        // Upstream pivot is editor metadata: rect and r already carry final geometry.
+        let layout: Layout=serde_json::from_str(include_str!("../tests/fixtures/42-source-layout.json")).unwrap();
+        let keys=&layout.variants[0].keys;
+        assert_eq!(keys.len(),42);
+        assert_eq!(keys.iter().filter(|k|k.row==3).count(),6);
+        assert_eq!(keys.iter().find(|k|k.row==3&&k.col==5).unwrap().r,14.);
+        for k in keys {
+            let points=geometry_points(k.rect,k.r,(k.rect.x,k.rect.y)).unwrap();
+            let center=points.iter().fold(Vec2::ZERO,|a,p|a+p.to_vec2())/4.;
+            assert!((center.x-k.rect.x).abs()<1e-5 && (center.y-k.rect.y).abs()<1e-5);
+        }
     }
     #[test]
     fn rotation_preserves_key_center() {

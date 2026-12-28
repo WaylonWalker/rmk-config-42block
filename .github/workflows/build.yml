@@ -4,10 +4,14 @@ on:
     branches: [main]
     paths-ignore:
       - 'tools/rmk-status/**'
+      - 'tools/rmk-desktop/**'
+      - '.github/workflows/desktop.yml'
       - '.github/workflows/status.yml'
   pull_request:
     paths-ignore:
       - 'tools/rmk-status/**'
+      - 'tools/rmk-desktop/**'
+      - '.github/workflows/desktop.yml'
       - '.github/workflows/status.yml'
   workflow_dispatch:
 permissions:

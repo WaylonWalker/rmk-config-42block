@@ -66,7 +66,11 @@ layer/status changes; every 30 seconds it re-reads status to recover from a
 dropped topic. On disconnect, it emits an offline record, then tries again
 every three seconds with bounded discovery and request timeouts.
 If several keyboards match, the tool asks you to choose a name using
-`--device` instead of silently selecting a different board. Separate monitors
+`--device` instead of silently selecting a different board. Desktop selectors
+should specify `--exact-device --transport usb|ble --device NAME` from `--list`:
+that matches the case-sensitive advertised device label and never falls back
+to a different profile or transport. Duplicate exact labels are ambiguous and
+refused. Existing commands without this flag retain product/profile aliases. Separate monitors
 can select distinct device names. BLE GATT and USB configuration sessions may be
 exclusive to a given device; don't run multiple monitors against one keyboard.
 

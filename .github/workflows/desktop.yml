@@ -1,7 +1,7 @@
 name: Build native RMK desktop
 on:
   push:
-    branches: [main, 'feat/rmk-native-desktop']
+    branches: [main]
     paths:
       - 'tools/rmk-desktop/**'
       - '.github/workflows/desktop.yml'
@@ -12,6 +12,9 @@ on:
       - '.github/workflows/desktop.yml'
       - 'tools/rmk-status/**'
   workflow_dispatch:
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
