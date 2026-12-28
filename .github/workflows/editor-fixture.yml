@@ -1,0 +1,72 @@
+name: Native guarded editor visual fixture
+on:
+  pull_request:
+    paths:
+      - 'tools/rmk-desktop/examples/editor_fixture.rs'
+      - 'tools/rmk-desktop/src/editor_state.rs'
+      - '.github/workflows/editor-fixture.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: editor-fixture-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/rmk-desktop -> target
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick
+      - name: Test offline editor and build native fixture only
+        working-directory: tools/rmk-desktop
+        run: |
+          cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --test editor_state
+          cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --example editor_fixture
+      - name: Capture actual native modal fixture states
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p editor-fixture-dist
+          bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/examples/editor_fixture"
+          for state in choose preview applying complete uncertain; do
+            env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+              "$1" "$2" >"editor-fixture-dist/$2.log" 2>&1 &
+              app=$!
+              trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+              sleep 4
+              kill -0 "$app"
+              win=$(xwininfo -root -tree | grep "TMK · Guarded Editor Fixture" | awk "{print \$1; exit}")
+              test -n "$win"
+              import -window "$win" "editor-fixture-dist/$2.png"
+              test -s "editor-fixture-dist/$2.png"
+              test "$(identify -format "%k" "editor-fixture-dist/$2.png")" -gt 100
+              kill -0 "$app"
+              if test "$2" = choose; then
+                xdotool windowfocus --sync "$win"
+                xdotool key Escape
+                sleep 1
+                import -window "$win" editor-fixture-dist/choose-escape.png
+                test -s editor-fixture-dist/choose-escape.png
+                ! cmp -s editor-fixture-dist/choose.png editor-fixture-dist/choose-escape.png
+              fi
+            ' _ "$bin" "$state"
+          done
+          printf '%s\n' 'All screenshots are actual native fixture windows with synthetic data; no device access or write.' > editor-fixture-dist/README.txt
+          git rev-parse HEAD > editor-fixture-dist/SOURCE_REVISION
+          (cd editor-fixture-dist && sha256sum *.png > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: guarded-editor-native-fixture
+          path: editor-fixture-dist/
+          if-no-files-found: error
