@@ -308,7 +308,7 @@ fn known_product(name: &str) -> bool {
 
 impl Status {
     fn disconnected(opt: &Options, error: Option<String>) -> Self {
-        Self { device: opt.device.clone(), owner_identity:opt.follow.as_ref().map(|e|e.serial.clone()),
+        Self { device: opt.device.clone(), owner_identity:opt.follow.as_ref().map(|e|e.serial.clone()).or_else(||opt.bound_edit.as_ref().map(|e|e.expected_serial().to_owned())),
             guarded_single_hid_enabled:opt.bound_edit.as_ref().map(|_|false),error, ..Self::default() }
     }
     fn layer(&mut self, v: u8, labels: &[String]) {
