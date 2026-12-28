@@ -1,0 +1,66 @@
+name: Build native direct Windows and macOS previews
+on:
+  pull_request:
+    paths:
+      - 'tools/rmk-status/**'
+      - 'tools/rmk-desktop/**'
+      - 'tools/rmk-install/make-notices.py'
+      - '.github/workflows/native-cross-platform.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: native-cross-platform-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  direct-preview:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: windows-x86_64
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            artifact: macos-arm64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            artifact: macos-x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            tools/rmk-status -> target
+            tools/rmk-desktop -> target
+      - name: Test and build pinned native host
+        working-directory: tools/rmk-status
+        run: |
+          cargo +stable test --locked --release --target ${{ matrix.target }}
+          cargo +stable build --locked --release --target ${{ matrix.target }}
+      - name: Test and build pinned native viewer
+        working-directory: tools/rmk-desktop
+        run: |
+          cargo +stable test --locked --release --target ${{ matrix.target }}
+          cargo +stable build --locked --release --target ${{ matrix.target }}
+      - name: Verify native read-only candidate and package exact binaries
+        run: python tools/rmk-desktop/tests/cross_platform_smoke.py ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tmk-direct-preview-${{ matrix.artifact }}
+          path: |
+            cross-dist/*.zip
+            cross-dist/*.sha256
+            cross-dist/manifest.json
+          if-no-files-found: error
