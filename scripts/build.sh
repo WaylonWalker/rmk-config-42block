@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 python3 scripts/validate.py
-cargo build --release --target thumbv7em-none-eabihf
+cargo build --locked --release --target thumbv7em-none-eabihf
 host=$(rustc -vV | sed -n 's/^host: //p')
 objcopy="$(rustc --print sysroot)/lib/rustlib/${host}/bin/llvm-objcopy"
 mkdir -p dist

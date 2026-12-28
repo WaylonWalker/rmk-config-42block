@@ -69,7 +69,7 @@ def binding(b):
     if a=="hm": return f"MT({kp(p[1])},{kp(p[0])},HRM)"
     if a=="hl": return f"LT({p[0]},{kp(p[1])},HRM)"
     if a=="mt": return f"MT({kp(p[1])},{kp(p[0])},Direct)"
-    if a=="lt": return f"LT({p[0]},{kp(p[1])},Direct)"
+    if a=="lt": return f"LT({p[0]},{kp(p[1])},TapPreferred)"
     if a in ("mo","to"): return f"{a.upper()}({p[0]})"
     if a=="gaming_active": return "TD(0)"
     if a=="gaming_deactive": return "TD(1)"
@@ -217,6 +217,7 @@ morses = [
 [behavior.morse.profiles]
 HRM = { enable_flow_tap = true, normal_mode = true, hold_timeout = "200ms", quick_tap_timeout = "200ms" }
 Direct = { hold_on_other_press = true, enable_flow_tap = false, hold_timeout = "200ms" }
+TapPreferred = { normal_mode = true, enable_flow_tap = false, hold_timeout = "200ms", quick_tap_timeout = "0ms" }
 Dance = { normal_mode = true, enable_flow_tap = false, gap_timeout = "200ms", hold_timeout = "200ms" }
 
 [behavior.combo]

@@ -66,7 +66,7 @@ keys = """
 Tab  TD(0)  W  E  R  LT(8,T,HRM)  LT(8,Y,HRM)  U  I  O  P  Backspace
 Escape  LT(4,A,HRM)  LT(2,S,HRM)  MT(D,LShift,HRM)  MT(F,LCtrl,HRM)  G  H  MT(J,RCtrl,HRM)  MT(K,RShift,HRM)  LT(2,L,HRM)  LT(4,Semicolon,HRM)  Quote
 LShift  Z  MT(X,LAlt,HRM)  LT(5,C,HRM)  LT(6,V,HRM)  LT(7,B,HRM)  N  M  Comma  MT(Dot,RAlt,HRM)  Slash  MOD(LCtrl|LShift|LGui|LAlt)
-      LGui  LAlt  LCtrl  Enter  LT(1,Space,Direct)  RShift
+      LGui  LAlt  LCtrl  Enter  LT(1,Space,TapPreferred)  RShift
 """
 
 [[keymap.layer]]
@@ -182,6 +182,7 @@ morses = [
 [behavior.morse.profiles]
 HRM = { enable_flow_tap = true, normal_mode = true, hold_timeout = "200ms", quick_tap_timeout = "200ms" }
 Direct = { hold_on_other_press = true, enable_flow_tap = false, hold_timeout = "200ms" }
+TapPreferred = { normal_mode = true, enable_flow_tap = false, hold_timeout = "200ms", quick_tap_timeout = "0ms" }
 Dance = { normal_mode = true, enable_flow_tap = false, gap_timeout = "200ms", hold_timeout = "200ms" }
 
 [behavior.combo]
@@ -242,51 +243,51 @@ combos = [
 
   { actions = ["LCtrl", "Enter"], output = "TO(3)", layer = 11 }, # gaming-active
 
-  { actions = ["LAlt", "LT(1,Space,Direct)"], output = "TO(0)", layer = 0 }, # gaming-deactive
+  { actions = ["LAlt", "LT(1,Space,TapPreferred)"], output = "TO(0)", layer = 0 }, # gaming-deactive
 
-  { actions = ["LAlt", "LT(1,Space,Direct)"], output = "TO(0)", layer = 2 }, # gaming-deactive
+  { actions = ["LAlt", "LT(1,Space,TapPreferred)"], output = "TO(0)", layer = 2 }, # gaming-deactive
 
-  { actions = ["LAlt", "LT(1,Space,Direct)"], output = "TO(0)", layer = 4 }, # gaming-deactive
+  { actions = ["LAlt", "LT(1,Space,TapPreferred)"], output = "TO(0)", layer = 4 }, # gaming-deactive
 
-  { actions = ["LAlt", "LT(1,Space,Direct)"], output = "TO(0)", layer = 5 }, # gaming-deactive
+  { actions = ["LAlt", "LT(1,Space,TapPreferred)"], output = "TO(0)", layer = 5 }, # gaming-deactive
 
-  { actions = ["LAlt", "LT(1,Space,Direct)"], output = "TO(0)", layer = 6 }, # gaming-deactive
+  { actions = ["LAlt", "LT(1,Space,TapPreferred)"], output = "TO(0)", layer = 6 }, # gaming-deactive
 
-  { actions = ["LAlt", "LT(1,Space,Direct)"], output = "TO(0)", layer = 7 }, # gaming-deactive
+  { actions = ["LAlt", "LT(1,Space,TapPreferred)"], output = "TO(0)", layer = 7 }, # gaming-deactive
 
   { actions = ["LAlt", "MediaPlayPause"], output = "TO(0)", layer = 9 }, # gaming-deactive
 
-  { actions = ["LAlt", "LT(1,Space,Direct)"], output = "TO(0)", layer = 11 }, # gaming-deactive
+  { actions = ["LAlt", "LT(1,Space,TapPreferred)"], output = "TO(0)", layer = 11 }, # gaming-deactive
 
-  { actions = ["LT(8,Y,HRM)", "LT(1,Space,Direct)"], output = "WM(Kc6,LShift)", layer = 0 }, # caret
+  { actions = ["LT(8,Y,HRM)", "LT(1,Space,TapPreferred)"], output = "WM(Kc6,LShift)", layer = 0 }, # caret
 
-  { actions = ["U", "LT(1,Space,Direct)"], output = "WM(Kc7,LShift)", layer = 0 }, # ampersand
+  { actions = ["U", "LT(1,Space,TapPreferred)"], output = "WM(Kc7,LShift)", layer = 0 }, # ampersand
 
-  { actions = ["I", "LT(1,Space,Direct)"], output = "WM(Kc8,LShift)", layer = 0 }, # asterisk
+  { actions = ["I", "LT(1,Space,TapPreferred)"], output = "WM(Kc8,LShift)", layer = 0 }, # asterisk
 
-  { actions = ["LT(8,T,HRM)", "LT(1,Space,Direct)"], output = "WM(Kc5,LShift)", layer = 0 }, # percent
+  { actions = ["LT(8,T,HRM)", "LT(1,Space,TapPreferred)"], output = "WM(Kc5,LShift)", layer = 0 }, # percent
 
-  { actions = ["R", "LT(1,Space,Direct)"], output = "WM(Kc4,LShift)", layer = 0 }, # dollar
+  { actions = ["R", "LT(1,Space,TapPreferred)"], output = "WM(Kc4,LShift)", layer = 0 }, # dollar
 
-  { actions = ["WM(Kc4,LShift)", "LT(1,Space,Direct)"], output = "WM(Kc4,LShift)", layer = 1 }, # dollar
+  { actions = ["WM(Kc4,LShift)", "LT(1,Space,TapPreferred)"], output = "WM(Kc4,LShift)", layer = 1 }, # dollar
 
-  { actions = ["RightBracket", "LT(1,Space,Direct)"], output = "WM(Kc4,LShift)", layer = 2 }, # dollar
+  { actions = ["RightBracket", "LT(1,Space,TapPreferred)"], output = "WM(Kc4,LShift)", layer = 2 }, # dollar
 
-  { actions = ["R", "LT(1,Space,Direct)"], output = "WM(Kc4,LShift)", layer = 5 }, # dollar
+  { actions = ["R", "LT(1,Space,TapPreferred)"], output = "WM(Kc4,LShift)", layer = 5 }, # dollar
 
-  { actions = ["R", "LT(1,Space,Direct)"], output = "WM(Kc4,LShift)", layer = 6 }, # dollar
+  { actions = ["R", "LT(1,Space,TapPreferred)"], output = "WM(Kc4,LShift)", layer = 6 }, # dollar
 
-  { actions = ["R", "LT(1,Space,Direct)"], output = "WM(Kc4,LShift)", layer = 7 }, # dollar
+  { actions = ["R", "LT(1,Space,TapPreferred)"], output = "WM(Kc4,LShift)", layer = 7 }, # dollar
 
   { actions = ["R", "MediaPlayPause"], output = "WM(Kc4,LShift)", layer = 9 }, # dollar
 
-  { actions = ["R", "LT(1,Space,Direct)"], output = "WM(Kc4,LShift)", layer = 11 }, # dollar
+  { actions = ["R", "LT(1,Space,TapPreferred)"], output = "WM(Kc4,LShift)", layer = 11 }, # dollar
 
-  { actions = ["E", "LT(1,Space,Direct)"], output = "WM(Kc3,LShift)", layer = 0 }, # hash
+  { actions = ["E", "LT(1,Space,TapPreferred)"], output = "WM(Kc3,LShift)", layer = 0 }, # hash
 
-  { actions = ["W", "LT(1,Space,Direct)"], output = "WM(Kc2,LShift)", layer = 0 }, # at
+  { actions = ["W", "LT(1,Space,TapPreferred)"], output = "WM(Kc2,LShift)", layer = 0 }, # at
 
-  { actions = ["TD(0)", "LT(1,Space,Direct)"], output = "WM(Kc1,LShift)", layer = 0 }, # bang
+  { actions = ["TD(0)", "LT(1,Space,TapPreferred)"], output = "WM(Kc1,LShift)", layer = 0 }, # bang
 
   { actions = ["E", "R"], output = "Escape", layer = 0 }, # esc
 

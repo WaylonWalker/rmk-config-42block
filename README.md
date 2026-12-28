@@ -2,7 +2,7 @@
 
 An experimental Rust/RMK port of [WaylonWalker/zmk-config-42block](https://github.com/WaylonWalker/zmk-config-42block), not a replacement for the known-good ZMK daily driver.
 
-**Status: source migration and offline structural checks completed. Firmware compilation and hardware testing pending. Do not flash an unverified artifact.** The build workflow will attempt compilation and produce a UF2 only after a successful build.
+**Status: source migration, structural checks and a successful compiler build completed; physical hardware testing is pending.** Download the most recent green [build artifact](https://github.com/WaylonWalker/rmk-config-42block/actions/workflows/build.yml), verify its checksum, and use a spare board first. The initial successful build is recorded [here](https://github.com/WaylonWalker/rmk-config-42block/actions/runs/52348580497). The follow-up fixes the Space layer-tap to match ZMK's tap-preferred mode.
 
 ## Hardware
 
@@ -19,6 +19,7 @@ An experimental Rust/RMK port of [WaylonWalker/zmk-config-42block](https://githu
 | Matrix | Exact physical pin order and 42-position transform |
 | Layers | 12 layers × 42 keys, including gaming, gaming2, symbols, numpad, vimmy, window actions, fkeys, media and Fkeys2 |
 | Hold/tap | Named home-row profile: 200 ms hold, 200 ms quick tap, 75 ms prior idle; closest RMK normal-mode/flow-tap approximation |
+| Space layer-tap | Tap-preferred normal mode, 200 ms, no quick/flow tap; gaming Ctrl/Escape remains hold-preferred. |
 | Gaming tap dance | Triple Q enters gaming; double right-shift on gaming2 returns to base. Check holds and tap timing on hardware. |
 | Macros | All three original definitions, including unused vim___w |
 | Combos | 31/32 source combos represented with 140 layer-scoped entries; the guarded bootloader chord is intentionally not emitted |
@@ -36,7 +37,8 @@ See `migration.json` for every source binding and mapped action, original combo 
 * Several application-launch usages in Fkeys2 have no matching RMK keycode and are explicit no-ops: browser launch, text editor, audio, database, graphics editor, network chat, AV capture. Calculator, file browser and control panel are mapped. Linux can alternatively bind shortcut keys to launch those applications.
 * ZMK's asymmetric press/release debounce is approximated with RMK's 20ms setting. Native stack interval/idle settings are not identical. This build has not proven ten simultaneously connected hosts, battery life, or instant switching.
 * SoftDevice-backed RMK and ZMK differ in flash use and pairing format. Keep the original ZMK UF2, verify your spare controller's recovery method and bootloader version, and be prepared to re-pair or reinstall the ZMK bootloader via SWD if required. Do not erase or replace the bootloader casually. Neither Bluetooth bonds nor Rynk edits are migrated from a live board.
-* RMK and Embassy revisions are pinned to upstream source commits, but no Cargo.lock is yet generated; first successful compilation should commit the lockfile.
+* RMK and Embassy revisions are pinned to upstream source commits. `Cargo.lock` comes from the successful build and `scripts/build.sh` now uses `cargo build --locked`.
+* Firmware changes do not automatically override Rynk-edited layout stored on the controller. For an existing RMK installation use a one-time `clear_layout = true` build to restore firmware layout and behavior while preserving BLE bonds, then restore `false`. A fresh RMK installation does not need this. Do not use `clear_storage = true` for layout changes.
 * This is a lab experiment, not validated production firmware.
 
 ## Build locally (Arch Linux or a Linux server)
@@ -76,7 +78,7 @@ Open <http://localhost:8000> in Chromium or Chrome and choose the bonded keyboar
 - [ ] Confirm correct bootloader and exact board variant; keep original ZMK firmware and recovery access.
 - [ ] Build success and verify UF2 checksum. Bootloader drive appears on double reset.
 - [ ] USB typing; verify all 42 physical keys and test layer navigation.
-- [ ] Check home-row typing/rolling, space hold, symbol macros, UI vs UIO, gaming entry/exit.
+- [ ] Check home-row typing/rolling, short Space rolls versus deliberate 200ms Space hold, symbol macros, UI vs UIO, gaming entry/exit.
 - [ ] Pair 2 hosts; switch directly between them, test first character after switching.
 - [ ] Pair remaining 8 incrementally; check all ten stay connected and measure median and worst switch delay versus ZMK.
 - [ ] BLE configuration with Rynk, edit a harmless key, test unlock and restart persistence.

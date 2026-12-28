@@ -19,6 +19,17 @@ assert m['row_pins']==migration['matrix']['rows'] and m['col_pins']==migration['
 assert k['layers']==len(k['layer'])==12
 for layer in k['layer']:
     assert len(layer['keys'].split())==42,layer['name']
+# Match ZMK's default layer-tap (tap-preferred), not its hold-preferred mod-tap.
+space = 'LT(1,Space,TapPreferred)'
+profiles = d['behavior']['morse']['profiles']
+assert k['layer'][0]['keys'].split()[40] == space
+assert positions[40] == (3,7)
+assert profiles['TapPreferred'] == {
+    'normal_mode': True, 'enable_flow_tap': False,
+    'hold_timeout': '200ms', 'quick_tap_timeout': '0ms',
+}
+assert profiles['Direct']['hold_on_other_press'] is True
+assert all('LT(1,Space,Direct)' not in layer['keys'] for layer in k['layer'])
 assert r['num_ble_profiles']==d['ble']['max_connections']==10
 # RMK's SetMacro request includes an index plus count varint and the full macro.
 # Bound GetMacro's success wrapper too, then account for the 3-byte header and COBS.
@@ -29,6 +40,10 @@ assert r['rynk_buffer_size'] >= frame+frame//254+2, 'Rynk buffer cannot hold a f
 assert d['host']['rynk_enabled'] and not d['host']['vial_enabled'] and d['host']['write_requires_unlock']
 combos=d['behavior']['combo']['combos']
 assert len(combos)<=r['max_combos']
+assert all('LT(1,Space,Direct)' not in c['actions'] for c in combos)
+assert sum(space in c['actions'] for c in combos) == 21
+assert next(x for x in migration['layers'] if x['layer']=='default_layer' and x['index']==40)['rmk'] == space
+assert all(x['rmk'] != 'LT(1,Space,Direct)' for x in migration['layers'])
 for c in combos:
     assert len(c['actions'])<=r['max_combo_keys']
     assert len(set(c['actions']))==len(c['actions'])

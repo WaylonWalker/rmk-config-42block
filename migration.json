@@ -601,7 +601,7 @@
         7
       ],
       "source": "lt 1 SPACE",
-      "rmk": "LT(1,Space,Direct)"
+      "rmk": "LT(1,Space,TapPreferred)"
     },
     {
       "layer": "default_layer",
