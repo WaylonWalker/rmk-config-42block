@@ -24,7 +24,7 @@ impl SocketBinding {
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Identity {pub product:String,pub serial:String,pub vendor_id:u16,pub product_id:u16}
 impl Identity {
-    fn valid(&self)->bool {
+    pub(crate) fn valid(&self)->bool {
         self.vendor_id==VID&&self.product_id==PID&&!self.product.trim().is_empty()&&self.product.len()<=128&&
         self.serial.strip_prefix("rynk:").is_some_and(|s| !s.is_empty()&&s.len()<=27&&
             !s.eq_ignore_ascii_case("rmk")&&s.bytes().all(|b|b.is_ascii_graphic()))
@@ -130,7 +130,8 @@ impl OwnerGate {
         Ok(Self{socket,instance:nonce.iter().map(|b|format!("{b:02x}")).collect(),
             manual_edits,auto_follow,generation:0,next_capture:1,session:None,capture:None,phase:Phase::NeedsCapture})
     }
-    pub fn revoke(&mut self) {self.session=None;self.capture=None;self.phase=Phase::NeedsCapture;}
+    pub fn revoke(&mut self) {self.session=None;self.invalidate_capture();}
+    pub fn invalidate_capture(&mut self){self.capture=None;self.phase=Phase::NeedsCapture;}
     /// For USB independent is the selected USB descriptor tuple; for BLE an
     /// exact previously verified physical tuple selected by the owner. Live
     /// GetDeviceInfo must match all four fields; display names are insufficient.
