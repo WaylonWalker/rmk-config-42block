@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'">
+<title>TMK · Mobile connection probe</title>
+<link rel="stylesheet" href="./probe.css">
+<script type="module" src="./probe.mjs"></script>
+</head>
+<body>
+<header><strong>tmk.</strong><span>RYNK · READ-ONLY PROBE</span></header>
+<main>
+<p class="tag">EXPERIMENTAL · NOT A CONFIGURATOR</p>
+<h1>Can your phone reach your keyboard?</h1>
+<p>This diagnostic uses the same pinned Rust protocol as the Linux manager. It reads device identity and basic status only, then closes the connection. Nothing is saved or written to configuration.</p>
+<div id="availability" role="status">Checking browser support…</div>
+<section>
+<h2>1 / USB cable</h2>
+<p>Use Chrome on Android and a USB-C data cable or OTG adapter. Plug in a spare TMK/RMK keyboard, then choose it. Only the vendor configuration interface is claimed; the keyboard HID interface is left alone.</p>
+<button id="usb" disabled>Choose USB keyboard</button>
+</section>
+<section>
+<h2>2 / Bluetooth test</h2>
+<p>Try an already paired and connected keyboard. Enter the name from Bluetooth settings, including its profile suffix if known. Browser access to bonded HID accessories may be blocked even though the firmware has a custom encrypted service. No automatic pairing, switching or forgetting of bonds. If the OS unexpectedly requests pairing, cancel and report the result.</p>
+<label for="bleName">Advertised name or prefix</label>
+<input id="bleName" maxlength="64" placeholder="shortblock_2" autocomplete="off" spellcheck="false">
+<button id="ble" disabled>Choose Bluetooth keyboard</button>
+</section>
+<section>
+<h2>Expected identity (optional for USB)</h2>
+<p>USB verifies its own descriptor. For Bluetooth, enter the exact firmware product and Rynk serial from your existing board (for example, <code>rmk-status --list</code> on Linux) to read status. Without both, the probe reports observed identity only, never enrolled trust.</p>
+<label for="expectedProduct">Firmware product name</label>
+<input id="expectedProduct" maxlength="128" placeholder="shortblock" autocomplete="off" spellcheck="false">
+<label for="expectedSerial">Physical Rynk serial</label>
+<input id="expectedSerial" maxlength="32" placeholder="rynk:…" autocomplete="off" spellcheck="false">
+</section>
+<section aria-live="polite">
+<h2>Result</h2>
+<p id="state">No device selected.</p>
+<pre id="result" tabindex="0">Choose a transport above.</pre>
+<button id="cancel" disabled>Close probe</button>
+</section>
+<footer>Local diagnostic only. No telemetry, saved identities, key logging, keymap edits, unlock, reboot or firmware update. Android and iPhone hardware validation is still required.</footer>
+</main>
+</body></html>

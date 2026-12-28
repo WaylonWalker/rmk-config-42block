@@ -1,0 +1,89 @@
+name: Build experimental mobile Rynk probe
+on:
+  pull_request:
+    paths: ['tools/rmk-mobile-probe/**', '.github/workflows/mobile-probe.yml']
+  push:
+    branches: [main]
+    paths: ['tools/rmk-mobile-probe/**', '.github/workflows/mobile-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: rmk-rs/rmk
+          ref: 357ec559547a709292ce95663c8834aefffebd3c
+          path: upstream-rmk
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack@0.13.1
+          fallback: none
+      - name: Test browser byte transport only
+        run: |
+          node --test tools/rmk-mobile-probe/transport.test.mjs
+          node --check tools/rmk-mobile-probe/probe.mjs
+      - name: Build and test pinned upstream Rynk WASM
+        working-directory: upstream-rmk/rynk/rynk-wasm
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 357ec559547a709292ce95663c8834aefffebd3c
+          wasm-pack test --node
+          wasm-pack build --dev --target web
+      - name: Verify generated typed API and assemble static probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p mobile-probe-dist/pkg
+          cp tools/rmk-mobile-probe/{index.html,probe.css,probe.mjs,transport.mjs,README.md} mobile-probe-dist/
+          cp -a upstream-rmk/rynk/rynk-wasm/pkg/. mobile-probe-dist/pkg/
+          rm -f mobile-probe-dist/pkg/.gitignore
+          cp upstream-rmk/rynk/Cargo.lock mobile-probe-dist/RYNK_CARGO.lock
+          cp upstream-rmk/LICENSE-MIT upstream-rmk/LICENSE-APACHE mobile-probe-dist/
+          git -C upstream-rmk rev-parse HEAD > mobile-probe-dist/RYNK_SOURCE_REVISION
+          node --input-type=module <<'JS'
+          import {readFileSync} from 'node:fs';
+          import assert from 'node:assert/strict';
+          import init,{connect,RynkClient} from './mobile-probe-dist/pkg/rynk_wasm.js';
+          await init({module_or_path:readFileSync('./mobile-probe-dist/pkg/rynk_wasm_bg.wasm')});
+          assert.equal(typeof connect,'function');
+          for(const method of ['get_device_info','get_version','get_current_layer','get_battery_status','get_connection_status','get_wpm'])
+            assert.equal(typeof RynkClient.prototype[method],'function',method);
+          console.log('Actual pinned WASM exports the typed read-only probe calls');
+          JS
+          cargo +stable metadata --locked --format-version 1 --filter-platform wasm32-unknown-unknown --manifest-path upstream-rmk/rynk/rynk-wasm/Cargo.toml > wasm-metadata.json
+          python3 - <<'PY'
+          import json,pathlib,re
+          d=json.load(open("wasm-metadata.json"))
+          out=pathlib.Path("mobile-probe-dist/THIRD_PARTY_NOTICES.txt")
+          lines=["Pinned Rynk WASM resolved dependency inventory (conservative, includes build/dev crates); source licenses below when shipped.", ""]
+          names=re.compile(r"(^|[._-])(LICEN[CS]E|COPYING|NOTICE|COPYRIGHT)(?:$|[._-])",re.I)
+          for p in sorted(d["packages"],key=lambda p:(p["name"],p["version"])):
+              lines.append(f'{p["name"]} {p["version"]}: {p.get("license") or p.get("license_file") or "unspecified"}')
+              root=pathlib.Path(p["manifest_path"]).parent
+              for q in sorted(root.iterdir()):
+                  if q.is_file() and names.search(q.name) and q.stat().st_size<1024*1024:
+                      try: lines.extend([q.name,q.read_text(),""])
+                      except (UnicodeError,OSError): pass
+              lines.append("")
+          out.write_text("\n".join(lines))
+          PY
+          (cd mobile-probe-dist && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-probe-static
+          path: mobile-probe-dist/
+          if-no-files-found: error
