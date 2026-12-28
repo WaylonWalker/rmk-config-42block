@@ -78,3 +78,21 @@ When the packaged `tmk-rmk-owner` helper is installed beside `rmk-status` (or av
 With the matching installed owner helper, Your Boards lists explicitly enrolled labels and last checked owner-service state. Select a board to open its independently verified private socket. Adding another board uses the same USB + paired BLE physical confirmation, with a label; disconnecting or switching the viewer never stops other owners. The selected board has its actual USB/BLE link shown in live status; other rows show service state, not assumed device connectivity. Pin a board to select it for Waybar and default app launch. `tmk-rmk --profile ID` requests an exact saved profile (validated via the helper); it cannot combine with `--socket`. Existing explicit socket and standalone direct modes remain available without the installed helper, but a requested profile never falls back to a direct claim. No automatic writes or activity-based switching.
 
 After upgrading, an existing read-only owner is not interrupted automatically. **Restart selected owner** explicitly restarts only the verified selected profile to load the newly installed backend, preserving login enablement and other owners. If stopped, use the separately labeled **Start & enable at login**. A v0.1 owner lacks the new pinned Waybar protocol until restarted.
+
+## Experimental guarded single-key editor (Linux USB source build)
+
+The normal installed owner remains read-only. The editor requires a separately and deliberately started identity-bound USB owner, using a matching source-built backend and desktop (not the existing v0.2.0 installer). A different owner for this board cannot run concurrently; the GUI does not stop it, start an edit owner, or change service settings. Use independently verified exact product and non-default Rynk serial from your spare keyboard's USB identity. In a terminal, deliberately launch the matching backend:
+
+```sh
+rmk-status --serve --socket "$XDG_RUNTIME_DIR/tmk-rmk/edit.sock" \\
+  --allow-key-edits --exact-device --transport usb \\
+  --device 'EXACT_PRODUCT' --bound-edit-serial 'rynk:EXACT_SERIAL'
+```
+
+Then open the matching desktop with the explicit socket:
+
+```sh
+rmk-desktop --socket "$XDG_RUNTIME_DIR/tmk-rmk/edit.sock"
+```
+
+Pick a physical key in the default layout and a preview layer. **Edit this key** appears eligible only for the fresh locked capture, exact owner and ordinary single-HID action. Choose the replacement, check the preview, then explicitly confirm and hold the displayed physical challenge keys. One change is acknowledged only after exact readback and verified relock. If interrupted, do not retry; re-read the same verified board and lock first. BLE editing and physical persistence testing remain outstanding. CI uses a synthetic local owner only; no hardware edit has been claimed.
