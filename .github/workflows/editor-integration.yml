@@ -73,7 +73,10 @@ jobs:
             # Single glyph OCR is unreliable; synthetic owner rejects any other candidate.
             xdotool mousemove --window "$win" 325 440 click 1
             sleep 1
-            click candidate "Check change"
+            import -window "$win" editor-integration-dist/candidate.png
+            # Observed selected-candidate screenshot: Check change button.
+            xdotool mousemove --window "$win" 826 574 click 1
+            sleep 1
             grep -qx preview "$log"
             ! grep -qx apply "$log"
             click preview "hold keys"

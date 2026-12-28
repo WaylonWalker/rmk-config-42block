@@ -887,6 +887,7 @@ impl Desktop {
             reply.owner_identity.as_deref()!=Some(session.serial.as_str())||reply.device.as_deref()!=Some(session.product.as_str()){return None}
         let capture=reply.capture_id.filter(|&c|c>0)?;
         let layout=reply.layout.as_ref()?;
+        if self.variant!=layout.default_variant{return None}
         let variant=layout.variants.get(layout.default_variant)?;
         let k=reply.keymap.as_ref()?;
         let (layer,row,col)=(usize::from(pos.layer),usize::from(pos.row),usize::from(pos.col));
@@ -1747,6 +1748,12 @@ mod tests {
         d.layout=Some(serde_json::from_value(layout.clone()).unwrap());d.editor_layout_revision=1;
         let p=editor_state::Position{layer:0,row:0,col:0};
         assert!(d.editor_selection(p).is_some());
+        // Even identical matrix coordinates in an alternate displayed geometry
+        // must not be eligible for a default-physical bound edit.
+        let mut alternate=layout.clone();alternate["layout"]["variants"].as_array_mut().unwrap().push(layout["layout"]["variants"][0].clone());
+        d.layout=Some(serde_json::from_value(alternate).unwrap());d.variant=1;
+        assert!(d.editor_selection(p).is_none());d.variant=0;
+        d.layout=Some(serde_json::from_value(layout.clone()).unwrap());
         assert!(d.editor_selection(editor_state::Position{col:1,..p}).is_none());
         d.status.as_mut().unwrap().guarded_single_hid_enabled=Some(false);
         assert!(d.editor_selection(p).is_none());
