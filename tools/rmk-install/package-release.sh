@@ -2,8 +2,8 @@
 # Build a release archive from two already-built, locked native ELF binaries.
 set -euo pipefail
 export LC_ALL=C
-(( $#==5 )) || { echo 'Usage: package-release.sh VERSION SOURCE_SHA STATUS_BIN DESKTOP_BIN OUT_DIR' >&2; exit 2; }
-version=$1; revision=$2; status=$3; desktop=$4; out=$5
+(( $#==6 )) || { echo 'Usage: package-release.sh VERSION SOURCE_SHA STATUS_BIN DESKTOP_BIN OUT_DIR NOTICES_FILE' >&2; exit 2; }
+version=$1; revision=$2; status=$3; desktop=$4; out=$5; notices=$6
 [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && $revision =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid release metadata' >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -20,6 +20,10 @@ manifest=manifest-$version-linux-x86_64.json
 install -m 755 "$status" "$work/rmk-status"
 install -m 755 "$desktop" "$work/rmk-desktop"
 install -m 755 "$here/tmk-rmk" "$work/tmk-rmk"
+install -m 755 "$here/tmk-rmk-owner" "$work/tmk-rmk-owner"
+install -m 644 "$here/tmk-rmk-owner.service" "$work/tmk-rmk-owner.service"
+[[ -s $notices ]] || { echo "Missing dependency notices" >&2; exit 1; }
+install -m 644 "$notices" "$work/THIRD_PARTY_NOTICES.txt"
 install -m 644 "$here/README.md" "$work/README.md"
 install -m 644 "$here/HOOKS.md" "$work/HOOKS.md"
 install -m 644 "$repo/tools/rmk-status/waybar.jsonc" "$work/waybar.jsonc"
@@ -27,7 +31,7 @@ install -m 644 "$repo/tools/rmk-status/waybar.css" "$work/waybar.css"
 printf '%s\n' "$version" > "$work/VERSION"
 printf '%s\n' "$revision" > "$work/SOURCE_REVISION"
 printf '%s\n' "$glibc_min" > "$work/GLIBC_MIN"
-files=(rmk-status rmk-desktop tmk-rmk VERSION SOURCE_REVISION GLIBC_MIN README.md HOOKS.md waybar.jsonc waybar.css)
+files=(rmk-status rmk-desktop tmk-rmk tmk-rmk-owner tmk-rmk-owner.service VERSION SOURCE_REVISION GLIBC_MIN README.md HOOKS.md THIRD_PARTY_NOTICES.txt waybar.jsonc waybar.css)
 (cd "$work" && sha256sum "${files[@]}" > SHA256SUMS)
 # Explicit regular-file names, no paths, links or build cache.
 tar --format=ustar --owner=0 --group=0 --numeric-owner --mtime="@0" -czf "$out/$archive" -C "$work" "${files[@]}" SHA256SUMS

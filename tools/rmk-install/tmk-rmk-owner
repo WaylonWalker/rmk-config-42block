@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""Local user service enrollment; read-only auto-follow, no automatic trust."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+UNIT = "tmk-rmk-owner.service"
+HERE = Path(__file__).resolve().parent
+BACKEND = HERE / "rmk-status"
+CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+CONFIG_DIR = CONFIG_HOME / "ticklemykeys" / "rmk"
+CONFIG = CONFIG_DIR / "owner.json"
+UNIT_PATH = CONFIG_HOME / "systemd" / "user" / UNIT
+RUNTIME = os.environ.get("XDG_RUNTIME_DIR")
+SOCKET = str(Path(RUNTIME) / "tmk-rmk" / "status.sock") if RUNTIME and Path(RUNTIME).is_absolute() else None
+
+
+def command(args, timeout=10):
+    return subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
+
+
+def systemctl(*args, timeout=10):
+    return command(["systemctl", "--user", *args], timeout=timeout)
+
+
+def safe_config():
+    if not CONFIG_HOME.is_absolute():
+        raise ValueError("XDG_CONFIG_HOME must be absolute")
+    if not CONFIG.exists() and not CONFIG.is_symlink():
+        return None
+    directory = CONFIG_DIR.lstat()
+    if not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid() or directory.st_mode & 0o077:
+        raise ValueError("Enrollment directory is not private and owner-owned")
+    info = CONFIG.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("Enrollment file is not a private owner-owned regular file")
+    if info.st_size > 8192:
+        raise ValueError("Enrollment data exceeds size bound")
+    # Refuse symlink replacement even if it raced the lstat.
+    fd = os.open(CONFIG, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "r", encoding="utf-8") as f:
+        config = json.load(f)
+    if set(config) != {"device", "owner_identity", "ble_id"}:
+        raise ValueError("Invalid enrollment schema")
+    validate(config["device"], config["owner_identity"], config["ble_id"])
+    return config
+
+
+def validate(device, serial, ble_id):
+    if not isinstance(device, str) or not device.strip() or len(device) > 128 or device.startswith("--"):
+        raise ValueError("Select an exact USB product name")
+    if not isinstance(serial, str) or not serial.startswith("rynk:") or len(serial) > 32:
+        raise ValueError("Select a non-default Rynk USB serial")
+    ident = serial[5:]
+    if not ident or ident.lower() == "rmk" or any(ord(c) < 33 or ord(c) > 126 for c in serial):
+        raise ValueError("Select a non-default printable Rynk USB serial")
+    if not isinstance(ble_id, str) or not ble_id or len(ble_id) > 2048 or any(c in ble_id for c in "\r\n"):
+        raise ValueError("Select the exact paired BLE identity from discovery")
+    json.loads(ble_id)  # upstream validates the typed OS identifier again
+    return {"device": device, "owner_identity": serial, "ble_id": ble_id}
+
+
+def discovery_matches(config):
+    result = command([str(BACKEND), "--list"], timeout=15)
+    if result.returncode:
+        raise ValueError("Device discovery failed; reconnect USB and pair/connect BLE in the OS")
+    if len(result.stdout) > 1024 * 1024:
+        raise ValueError("Discovery exceeded size bound")
+    devices = json.loads(result.stdout).get("devices", [])
+    usb = [d for d in devices if d.get("transport") == "usb"
+           and d.get("usb_serial") == config["owner_identity"]]
+    ble = [d for d in devices if d.get("transport") == "ble"
+           and d.get("ble_id") == config["ble_id"]]
+    if len(usb) != 1 or usb[0].get("name") != config["device"] or len(ble) != 1 or ble[0].get("paired") is not True:
+        raise ValueError("Enrollment requires exactly one matching USB serial/product and one currently paired/connected exact BLE ID; no automatic selection")
+
+
+def owned_service():
+    # A user-modified or unrelated service is never started/stopped by this helper.
+    try:
+        return UNIT_PATH.is_file() and not UNIT_PATH.is_symlink() and UNIT_PATH.read_bytes() == (HERE / UNIT).read_bytes()
+    except OSError:
+        return False
+
+
+def service_state():
+    try:
+        available = bool(SOCKET and shutil.which("systemctl") and owned_service()
+                         and systemctl("show-environment", timeout=3).returncode == 0)
+        if not available:
+            return False, False, False
+        active = systemctl("is-active", "--quiet", UNIT, timeout=3).returncode == 0
+        enabled = systemctl("is-enabled", "--quiet", UNIT, timeout=3).returncode == 0
+        return True, active, enabled
+    except (OSError, subprocess.TimeoutExpired):
+        return False, False, False
+
+
+def status(error=None):
+    try:
+        config = safe_config()
+    except (OSError, ValueError, TypeError, json.JSONDecodeError) as e:
+        config = None
+        error = error or f"Enrollment unavailable: {e}"
+    available, active, enabled = service_state()
+    return {"configured": config is not None,
+            "device": config["device"] if config else None,
+            "owner_identity": config["owner_identity"] if config else None,
+            "service_available": available, "active": active, "enabled": enabled,
+            "socket": SOCKET, "error": error}
+
+
+def write_config(config):
+    CONFIG_DIR.mkdir(parents=True, mode=0o700, exist_ok=True)
+    info = CONFIG_DIR.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("Enrollment directory must be private and owner-owned")
+    # safe_config refuses an existing unrelated/symlink path before this call.
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=CONFIG_DIR, mode="w", encoding="utf-8", delete=False) as f:
+            temp = Path(f.name)
+            json.dump(config, f, sort_keys=True)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(temp, 0o600)
+        os.replace(temp, CONFIG)
+    finally:
+        if temp is not None and temp.exists():
+            temp.unlink()
+
+
+def ensure_service():
+    available, active, _ = service_state()
+    if not available:
+        raise ValueError("Managed systemd --user service is unavailable; use the direct read-only viewer")
+    return active
+
+
+def check(result, description):
+    if result.returncode:
+        # Do not echo command arguments, BLE IDs or enrollment serials to logs.
+        raise ValueError(f"{description} failed; inspect your local systemd user service")
+
+
+def socket_identity(config):
+    if not SOCKET or not Path(SOCKET).is_socket():
+        return False
+    result = command([str(BACKEND), "--socket", SOCKET], timeout=4)
+    if result.returncode or len(result.stdout) > 1024 * 1024:
+        return False
+    snapshot = json.loads(result.stdout)
+    return snapshot.get("owner_identity") == config["owner_identity"] and snapshot.get("device") == config["device"]
+
+
+def start():
+    config = safe_config()
+    if config is None:
+        raise ValueError("Enroll a specific physical board first")
+    active = ensure_service()
+    if not active and SOCKET and os.path.lexists(SOCKET):
+        raise ValueError("Default owner socket already exists; stop its owner explicitly or inspect a stale socket. Nothing was removed.")
+    check(systemctl("daemon-reload"), "Reload user services")
+    check(systemctl("enable", "--now", UNIT, timeout=30), "Enable/start owner")
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if socket_identity(config):
+            return
+        time.sleep(0.1)
+    raise ValueError("Owner service started but matching private socket is not ready; inspect service status and reconnect")
+
+
+def stop(disable=False):
+    ensure_service()
+    if disable:
+        check(systemctl("disable", "--now", UNIT, timeout=30), "Disable owner")
+    else:
+        check(systemctl("stop", UNIT, timeout=30), "Stop owner")
+
+
+def run():
+    config = safe_config()
+    if not config or not SOCKET:
+        raise ValueError("No enrolled board or private runtime socket location")
+    # No --allow-key-edits; the backend verifies physical identity on every
+    # session/transport and has its own single-owner guards.
+    os.execv(BACKEND, [str(BACKEND), "--serve", "--socket", SOCKET,
+                     "--device", config["device"], "--follow-serial", config["owner_identity"],
+                     "--ble-id", config["ble_id"]])
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Explicit physical board enrollment for the read-only TMK owner")
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("status", "start", "stop", "disable", "run", "service-stop"):
+        sub.add_parser(name)
+    enroll = sub.add_parser("enroll")
+    enroll.add_argument("--device", required=True)
+    enroll.add_argument("--follow-serial", required=True)
+    enroll.add_argument("--ble-id", required=True)
+    enroll.add_argument("--start", action="store_true")
+    enroll.add_argument("--replace", action="store_true")
+    args = parser.parse_args()
+    try:
+        if os.geteuid() == 0:
+            raise ValueError("Run as your desktop user, not root")
+        if args.command == "run":
+            run()
+        elif args.command == "service-stop":
+            config = safe_config()
+            # Graceful systemd shutdown only for this exact enrolled owner.
+            # If the owner died or the socket belongs to another process,
+            # systemd may terminate its own PID; never stop the other owner.
+            if config and socket_identity(config):
+                result = command([str(BACKEND), "--socket", SOCKET, "--stop"], timeout=5)
+                if result.returncode:
+                    return 1
+                return 0
+            return 1
+        elif args.command == "enroll":
+            config = validate(args.device, args.follow_serial, args.ble_id)
+            old = safe_config()
+            if old != config:
+                if old is not None and not args.replace:
+                    raise ValueError("Already enrolled; explicit --replace confirmation required")
+                discovery_matches(config)
+                if args.start or old is not None:
+                    active = ensure_service()
+                    if active:
+                        stop()
+                    if args.start and SOCKET and os.path.lexists(SOCKET):
+                        raise ValueError("Default owner socket already exists; enrollment was not saved. Inspect the existing socket before starting the managed service.")
+                write_config(config)
+            if args.start:
+                start()
+        elif args.command == "start":
+            start()
+        elif args.command in ("stop", "disable"):
+            stop(args.command == "disable")
+        print(json.dumps(status()))
+    except (ValueError, OSError, TypeError, subprocess.SubprocessError, json.JSONDecodeError) as e:
+        if args.command in ("run", "service-stop"):
+            # systemd only; do not log raw identities.
+            print("TMK enrolled owner could not start; inspect local enrollment/service", file=sys.stderr)
+            return 1
+        print(json.dumps(status(str(e))))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

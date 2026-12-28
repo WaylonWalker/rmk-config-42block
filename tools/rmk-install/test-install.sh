@@ -3,7 +3,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 source_sha=1111111111111111111111111111111111111111
-export HOME="$work/home with space" XDG_DATA_HOME="$work/home with space/data" XDG_RUNTIME_DIR="$work/runtime"
+export HOME="$work/home with space" XDG_DATA_HOME="$work/home with space/data" XDG_CONFIG_HOME="$work/home with space/config" XDG_RUNTIME_DIR="$work/runtime"
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
 # Actual small native executable fixture; performs no I/O beyond printing args.
 cat > "$work/fake.c" <<'C'
@@ -11,8 +11,9 @@ cat > "$work/fake.c" <<'C'
 int main(int argc,char **argv) { for (int i=1;i<argc;i++) puts(argv[i]); return 0; }
 C
 cc -O2 "$work/fake.c" -o "$work/fixture"
-bash "$here/package-release.sh" v0.1.0 "$source_sha" "$work/fixture" "$work/fixture" "$work/v0.1.0"
-bash "$here/package-release.sh" v0.1.1 "$source_sha" "$work/fixture" "$work/fixture" "$work/v0.1.1"
+printf 'Fixture-only notices, not release attribution.\n' > "$work/notices.txt"
+bash "$here/package-release.sh" v0.1.0 "$source_sha" "$work/fixture" "$work/fixture" "$work/v0.1.0" "$work/notices.txt"
+bash "$here/package-release.sh" v0.1.1 "$source_sha" "$work/fixture" "$work/fixture" "$work/v0.1.1" "$work/notices.txt"
 install_it(){ bash "$here/install.sh" --non-interactive "$@"; }
 install_it --from-dir "$work/v0.1.0" --dry-run
 test ! -e "$HOME/.local/bin"
@@ -21,17 +22,42 @@ root="$XDG_DATA_HOME/ticklemykeys/rmk"; bin="$HOME/.local/bin"
 test "$(readlink "$root/current")" = releases/v0.1.0
 test "$(readlink "$bin/rmk-status")" = "$root/current/rmk-status"
 test "$("$bin/tmk-rmk" --version)" = v0.1.0
+test -x "$bin/tmk-rmk-owner" && test -f "$XDG_CONFIG_HOME/systemd/user/tmk-rmk-owner.service"
+test ! -e "$XDG_CONFIG_HOME/systemd/user/default.target.wants/tmk-rmk-owner.service"
 "$bin/tmk-rmk" --version-json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["version"]=="v0.1.0" and d["hook_schema"]==1 and len(d["archive_sha256"])==64'
 "$bin/tmk-rmk" | grep -Fx -- '--backend'
 TMK_RMK_SOCKET="$work/nonexistent-explicit.sock" "$bin/tmk-rmk" | grep -Fx -- "$work/nonexistent-explicit.sock"
 grep -F 'Exec="' "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
 if command -v desktop-file-validate >/dev/null; then desktop-file-validate "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"; fi
 
-# Same version is immutable and idempotent; upgrade switches current.
+# Same verified version is idempotent; upgrade switches current.
 install_it --from-dir "$work/v0.1.0"
-install_it --version v0.1.1 --from-dir "$work/v0.1.1"
+# Failure after backup and current switch restores old current and both original files.
+rm "$bin/rmk-status"; printf 'manual fixture\n' > "$bin/rmk-status"
+printf 'user edit before upgrade\n' >> "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
+mkdir "$work/failpath"; cat > "$work/failpath/mv" <<'MV'
+#!/usr/bin/env bash
+last="${@: -1}"
+if [[ $last == */applications/com.ticklemykeys.rmk.desktop && ! -e "$TMK_FAIL_MARK" ]]; then
+  : > "$TMK_FAIL_MARK"; exit 1
+fi
+exec /usr/bin/mv "$@"
+MV
+chmod +x "$work/failpath/mv"
+if PATH="$work/failpath:$PATH" TMK_FAIL_MARK="$work/failed" install_it --yes --version v0.1.1 --from-dir "$work/v0.1.1"; then echo 'Injected install failure accepted' >&2; exit 1; fi
+test -f "$work/failed"; test "$(readlink "$root/current")" = releases/v0.1.0
+grep -Fx 'manual fixture' "$bin/rmk-status"
+grep -Fx 'user edit before upgrade' "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
+test ! -e "$root/.install-lock"
+# Retry must obtain explicit permission; then upgrade.
+install_it --yes --version v0.1.1 --from-dir "$work/v0.1.1"
 test "$("$bin/tmk-rmk" --version)" = v0.1.1
 test -d "$root/releases/v0.1.0"
+mkdir "$root/.install-lock"
+if install_it --from-dir "$work/v0.1.0"; then echo 'Concurrent install accepted' >&2; exit 1; fi
+if install_it --uninstall; then echo 'Concurrent uninstall accepted' >&2; exit 1; fi
+rmdir "$root/.install-lock"
+test "$("$bin/tmk-rmk" --version)" = v0.1.1
 
 # Refuse a damaged archive before changing current.
 bad="$work/bad"; mkdir "$bad"; cp "$work/v0.1.0/"*.tar.gz* "$bad/"
@@ -64,9 +90,16 @@ if install_it --from-dir "$work/v0.1.0"; then echo 'Unapproved replacement accep
 grep -Fx 'my own command' "$bin/rmk-status"
 install_it --yes --from-dir "$work/v0.1.0"
 test "$("$bin/tmk-rmk" --version)" = v0.1.0
-grep -Fx 'my own command' "$root"/backup.*/rmk-status
+grep -hFx 'my own command' "$root"/backup.*/rmk-status
 install_it --uninstall
 test ! -L "$bin/rmk-status" && test ! -e "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
+test ! -e "$XDG_CONFIG_HOME/systemd/user/tmk-rmk-owner.service"
+# Symlink-managed root and reserved Desktop Exec characters are refused.
+mkdir -p "$work/symlink-data/ticklemykeys" "$work/untouched"
+ln -s "$work/untouched" "$work/symlink-data/ticklemykeys/rmk"
+if XDG_DATA_HOME="$work/symlink-data" install_it --from-dir "$work/v0.1.0"; then echo 'Symlink root accepted' >&2; exit 1; fi
+test -z "$(ls -A "$work/untouched")"
+if HOME="$work/home%reserved" install_it --dry-run --from-dir "$work/v0.1.0"; then echo 'Reserved path accepted' >&2; exit 1; fi
 
 # Unsupported platform has no install side effects.
 mkdir "$work/fakepath"; cat > "$work/fakepath/uname" <<'UNAME'

@@ -1,0 +1,17 @@
+# Managed by the ticklemykeys RMK installer
+[Unit]
+Description=Tickle My Keys explicitly enrolled read-only RMK owner
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/tmk-rmk-owner run
+ExecStop=%h/.local/bin/tmk-rmk-owner service-stop
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

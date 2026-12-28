@@ -18,6 +18,12 @@ case "$variant" in
     config="$PWD/target/variants/$variant/keyboard.toml"
     python3 scripts/variant.py "$variant" "$config"
     ;;
+  wyatt-macro15)
+    firmware="$variant-rmk"
+    target_dir="target/$variant"
+    config="$PWD/variants/$variant.toml"
+    python3 scripts/validate_macro15.py "$config"
+    ;;
   *) echo "Unknown firmware variant: $variant" >&2; exit 2 ;;
 esac
 

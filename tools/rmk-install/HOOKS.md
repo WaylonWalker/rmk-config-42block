@@ -29,7 +29,7 @@ rmk-status --transport usb --device shortblock --exact-device --layout
 ```
 
 `--list` returns one JSON object `{"devices":[{"name":"…","transport":"usb|ble"}],"errors":[]}`.
-Additional discovery metadata may appear in later releases. Select the **actual**
+Auto-follow capable discovery also returns USB usb_serial (rynk:…) and BLE ble_id (JSON-encoded local OS identity), paired (boolean). Treat these as local identity metadata only. Select the **actual**
 transport and exact case-sensitive advertised name; duplicate exact labels are
 refused and exact selection never falls back to another profile. No pairing or
 active scan is performed. BLE requires OS-paired, connected, Rynk-capable device.
@@ -92,3 +92,28 @@ read back and relock. Stale/cancelled/disconnected/indeterminate results must no
 be retried automatically. Do not infer authorization from an agent request,
 key press, telemetry, existing unlock, or previous session. No bulk writes, raw
 matrix/key events, bond changes, reset, bootloader or storage clearing.
+
+## Explicit persistent auto-follow owner (GUI integration)
+
+```sh
+tmk-rmk-owner status
+# Only after user identifies the exact currently discovered physical USB board
+# and the matching paired BLE device, and explicitly confirms enrollment:
+tmk-rmk-owner enroll --device PRODUCT --follow-serial 'rynk:SERIAL' --ble-id 'JSON_ENCODED_OS_ID' --start
+tmk-rmk-owner start
+tmk-rmk-owner stop
+tmk-rmk-owner disable
+```
+
+The helper status JSON has configured, device, owner_identity (exact Rynk
+serial, local only), service_available, active, enabled, socket, error.
+Expected errors are delivered as JSON; check error even on process success.
+The helper verifies fresh exact discovery and persists private owner-only
+enrollment under XDG_CONFIG_HOME/ticklemykeys/rmk/owner.json.
+It starts/enables only its own read-only systemd user service on explicit
+--start/start; does not pair, claim an unrelated device, or remove an existing
+socket. The backend independently verifies product and serial on every
+transport session, follows only the enrolled paired BLE identity, and refuses
+ambiguous duplicate identities. A GUI must compare real owner_identity and
+device against saved enrollment and never fall back to direct mode for a
+configured owner. Do not publish the serial/BLE ID in logs or remote telemetry.

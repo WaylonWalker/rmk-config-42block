@@ -29,7 +29,7 @@ you approve that backup/replacement. Use `--version vMAJOR.MINOR.PATCH` to choos
 an exact public release, `--dry-run` to inspect a plan, or `--uninstall`
 to remove only the installer's launchers/current symlink (release cache and
 backups remain). Reinstalling the same verified version is idempotent; upgrading
-switches one current symlink. Unknown modified cached files are refused.
+switches one current symlink; a failed installation rolls back prior launchers and current link. Unknown modified cached files are refused. Install/uninstall operations share a local lock. Supported home/data/config paths must be canonical, owner-owned, ordinary absolute paths (spaces allowed). The exact tag and local digest are pinned; GitHub itself may allow asset replacements, so do not assume global immutability.
 
 ## Launch and connect
 
@@ -39,12 +39,15 @@ Open **Tickle My Keys · RMK Workbench** from your desktop application menu, or:
 ~/.local/bin/tmk-rmk
 ```
 
-The launcher uses an already-running standard shared owner socket, or starts the
-read-only direct viewer if none exists. To use a different explicitly selected
-owner socket, set `TMK_RMK_SOCKET=/absolute/path/to/socket`. An unavailable socket
-does not silently switch devices. The installer does not start a daemon, scan
-or auto-enroll devices by itself. If the backend and Waybar both claim USB
-directly, stop that monitor first or use a shared owner (below).
+The default launcher starts the native GUI, which checks the adjacent
+`tmk-rmk-owner status` helper before choosing any connection. With no saved
+enrollment choose one exact USB product/serial and the actually paired BLE
+identity in the GUI; confirm the physical board, then start the shared owner.
+The installer installs a disabled systemd user unit but does not enable/start
+it or auto-enroll anything. Configured startup verifies the saved physical
+identity; unplug/reconnect follows that board only. No automatic direct-claim
+fallback. If you deliberately need a manual existing socket, pass
+`tmk-rmk --socket /absolute/path/to/socket` (or set TMK_RMK_SOCKET).
 
 ```sh
 rmk-status --list
@@ -59,9 +62,7 @@ rmk-status --socket "$SOCKET" --stop
 
 Use the exact name and transport shown by discovery, not a guessed keyboard.
 For BLE, first pair and connect using your OS Bluetooth settings; select the
-actual advertised profile name (e.g. shortblock_2). A dedicated owner for
-automatic USB↔BLE following needs explicit physical identity enrollment and
-is not automatically installed by this release packaging.
+actual advertised profile name (e.g. shortblock_2). The optional managed read-only owner follows USB↔BLE only after explicit physical identity enrollment; it cannot authorize an edit. The GUI offers start/reconnect for an existing enrollment without a terminal. No system-wide service or pairing changes.
 
 Waybar sample config and CSS are in the installed release directory. Add
 `"custom/rmk"` to your bar and point its exec to the shared status command
@@ -76,7 +77,7 @@ On Arch/Omarchy, typical native runtime packages are `dbus`, `bluez`,
 `libxkbcommon`, `libxkbcommon-x11`, `libglvnd`, `wayland`, `libx11`.
 On other glibc distributions install the equivalent X11/Wayland/OpenGL and
 BlueZ/DBus runtime packages if missing; nothing is installed with sudo.
-The native client discovers only already-connected BLE devices exposing Rynk.
+The native client discovers only already-connected BLE devices exposing Rynk. Python3 is used by the small enrollment/service helper. The enabled follow owner requires a functioning systemd --user manager; direct read-only viewer remains available without one.
 
 For USB permission errors, inspect the optional narrow rule using
 `bash install.sh --print-udev-rule`. It is scoped to TMK's USB VID/PID
@@ -87,9 +88,9 @@ Close competing configurator tabs rather than detaching HID drivers.
 
 The native release CI builds both locked Rust crates from an exact source
 revision on Linux x86-64, stages a regular-file tarball, inner/outer checksums,
-metadata manifest and installer. Release tags are separate from firmware:
+metadata manifest, third-party dependency license inventory/shipped notices, and installer. Review packages lacking located license text before publishing. Release tags are separate from firmware:
 `tmk-tools-vMAJOR.MINOR.PATCH`. Only tagging a reviewed main commit publishes
-an immutable public release. Do not update the live website installer until
+a versioned public release. Do not update the live website installer until
 the exact pinned public asset and checksum can be downloaded without login.
 
 ## Software hooks

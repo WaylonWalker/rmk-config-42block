@@ -26,6 +26,7 @@ jobs:
           bash -n tools/rmk-install/tmk-rmk
           bash -n tools/rmk-install/package-release.sh
           bash tools/rmk-install/test-install.sh
+          python3 tools/rmk-install/test-owner.py
   package:
     needs: installer-fixtures
     runs-on: ubuntu-22.04
@@ -44,7 +45,7 @@ jobs:
         timeout-minutes: 6
         run: |
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
-          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils imagemagick desktop-file-utils
       - name: Test and build locked host
         working-directory: tools/rmk-status
         run: |
@@ -71,19 +72,41 @@ jobs:
           fi
           grep -Fx "VERSION_DEFAULT=$version" tools/rmk-install/install.sh
           revision=$(git rev-parse HEAD)
+          python3 tools/rmk-install/make-notices.py release-notices.txt
           bash tools/rmk-install/package-release.sh "$version" "$revision" \
             tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status \
-            tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop release-dist
+            tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop release-dist release-notices.txt
           temp=$(mktemp -d)
           trap 'rm -rf "$temp"' EXIT
-          export HOME="$temp/home" XDG_DATA_HOME="$temp/data" XDG_RUNTIME_DIR="$temp/run"
+          export HOME="$temp/home" XDG_DATA_HOME="$temp/data" XDG_CONFIG_HOME="$temp/config" XDG_RUNTIME_DIR="$temp/run"
           mkdir -p "$HOME" "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
           bash tools/rmk-install/install.sh --from-dir "$PWD/release-dist" --version "$version" --non-interactive
           test "$("$HOME/.local/bin/tmk-rmk" --version)" = "$version"
           "$HOME/.local/bin/tmk-rmk" --version-json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["source_revision"]==sys.argv[1] and d["version"]==sys.argv[2]' "$revision" "$version"
           "$HOME/.local/bin/rmk-status" --transport usb --device __ci_release_nonexistent__ --exact-device | python3 -c 'import json,sys; assert not json.load(sys.stdin)["connected"]'
+          "$HOME/.local/bin/tmk-rmk-owner" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["configured"] and not d["active"]'
+          test -f "$XDG_CONFIG_HOME/systemd/user/tmk-rmk-owner.service"
+          test ! -e "$XDG_CONFIG_HOME/systemd/user/default.target.wants/tmk-rmk-owner.service"
+          desktop-file-validate "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
+          mkdir -p release-proof
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+            "$1" >release-proof/installed-viewer.log 2>&1 &
+            app=$!
+            trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+            win=""
+            for i in $(seq 1 50); do win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}"); test -z "$win" || break; sleep .2; done
+            kill -0 "$app"; test -n "$win"; sleep 1
+            import -window "$win" release-proof/installed-viewer.png
+            test "$(identify -format "%k" release-proof/installed-viewer.png)" -gt 100
+          ' _ "$HOME/.local/bin/tmk-rmk"
           bash tools/rmk-install/install.sh --uninstall
           test ! -L "$HOME/.local/bin/rmk-status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-install-proof
+          path: release-proof/
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         with:
           name: native-release-candidate
@@ -109,7 +132,7 @@ jobs:
         with:
           name: native-release-candidate
           path: release-dist
-      - name: Verify and publish immutable release
+      - name: Verify and publish versioned release
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
