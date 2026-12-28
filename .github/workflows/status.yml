@@ -76,6 +76,21 @@ jobs:
           "$bin" --socket "$socket" --stop | python3 -c 'import json,sys; assert json.load(sys.stdin)["stopped"]'
           wait "$owner"
           test ! -e "$socket"
+          "$bin" --serve --socket "$socket" --transport usb --device __ci_nonexistent__ --exact-device --allow-key-edits --bound-edit-serial rynk:fixture &
+          owner=$!
+          for i in $(seq 1 50); do test -S "$socket" && break; sleep .1; done
+          "$bin" --socket "$socket" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["connected"] and d["guarded_single_hid_enabled"] is False'
+          "$bin" --socket "$socket" --edit-preview 1 2 3 F11 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["ok"] and not d["write_attempted"] and "Legacy" in d["error"]'
+          python3 - "$socket" <<'PY'
+          import json,socket,sys
+          for frame in (b'{bad json}\n', b'{"version":2}\n'):
+              with socket.socket(socket.AF_UNIX) as s:
+                  s.connect(sys.argv[1]);s.sendall(frame)
+                  reply=json.loads(s.makefile().readline());assert not reply["ok"] and not reply["write_attempted"]
+          PY
+          "$bin" --socket "$socket" --stop | python3 -c 'import json,sys; assert json.load(sys.stdin)["stopped"]'
+          wait "$owner"
+          test ! -e "$socket"
           rc=0
           timeout 5s "$bin" --transport usb --device __ci_nonexistent__ --watch > offline.jsonl || rc=$?
           test "$rc" = 124
