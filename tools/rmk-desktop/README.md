@@ -2,7 +2,7 @@
 Native Rust / egui desktop client for RMK + Rynk. Linux Wayland or X11. No webview, no browser, no raw key capture. This first version is deliberately **read-only**: no keymap mutation, profile switch, reboot, unlock, or firmware writes.
 
 ## Run
-Use Rust stable and the native host build of the adjacent rmk-status tool (2026-12-28 main, exact-device and layout support at commit b410220 or later). From this folder:
+Use Rust stable and the native host build of the adjacent rmk-status tool (2026-12-28 main, exact-device and layout support at commit b410220 or later; shared mode requires 3770ffd or later). From this folder:
     cargo +stable build --locked --release
     ./target/x86_64-unknown-linux-gnu/release/rmk-desktop --backend /absolute/path/to/rmk-status
 
@@ -10,7 +10,26 @@ Or put rmk-status on PATH; RMK_STATUS_BIN is also accepted. Linux build dependen
 
 Stop the existing Waybar rmk-status watcher before connecting a USB device here: the vendor HID interface is exclusive. The app owns one worker and one backend watcher at a time; discovery/selection stops and reaps the old watcher, reads layout in a bounded one-shot session, then starts the status stream. Close/disconnect reaps the monitor. This avoids repeated USB polling or concurrent USB claims within the app. Waybar integration is unchanged.
 
-The device list is discovered, not a fixture. Duplicate exact names on the same transport are not selectable because the current CLI cannot distinguish them. BLE uses the exact selected advertising name with numeric profile suffix; product identity from telemetry is checked against it. Profile labels are zero-based (BT0). Unknown status values show dashes; disconnected status is not represented as live. Layout/keymap comes from the actual device response, and is shown only while connected; no fabricated keys. Layout preview is read at connection, not a firmware edit or live keypress visualization. Hover a key for its raw reported action; click a layer to view that layer locally. Re-read layout explicitly stops the old monitor, refreshes the snapshot and starts the same exact selected watcher. If the device reconnects automatically, the previous layout is labeled stale until re-read. The desktop requires the backend --exact-device guard; older backends report an error rather than falling back to another device.
+The device list is discovered, not a fixture. Duplicate exact names on the same transport are not selectable because the current CLI cannot distinguish them. BLE uses the exact selected advertising name with numeric profile suffix; product identity from telemetry is checked against it. Profile labels are zero-based (BT0). Unknown status values show dashes; disconnected status is not represented as live. Layout/keymap comes from the actual device response, and is shown only while connected; no fabricated keys. Layout preview is read at connection, not a firmware edit or live keypress visualization. Common HID/layer/tap-hold faces are derived from typed Rynk actions; hover a key for its exact reported debug label and serialized action; click a layer to view that layer locally. Re-read layout explicitly stops the old monitor, refreshes the snapshot and starts the same exact selected watcher. If the device reconnects automatically, the previous layout is labeled stale until re-read. The desktop requires the backend --exact-device guard; older backends report an error rather than falling back to another device.
+
+## Share the keyboard with Waybar
+
+Start one explicit owner with the exact device name from `rmk-status --list`:
+```sh
+SOCKET="$XDG_RUNTIME_DIR/tmk-rmk/status.sock"
+rmk-status --serve --socket "$SOCKET" --transport usb --device shortblock --exact-device
+```
+Run the desktop and Waybar as subscribers in separate processes:
+```sh
+rmk-desktop --backend /absolute/path/to/rmk-status --socket "$SOCKET"
+rmk-status --socket "$SOCKET" --watch --waybar
+```
+The desktop displays the owner's actual reported device and layout. It never scans,
+claims USB/BLE, starts or stops the owner, or falls back to direct mode. If the
+owner is unavailable, use Reconnect to owner after starting it. Re-read layout
+refreshes the viewer without interrupting other subscribers. Disconnect viewer
+or close the window only detaches the viewer; stop the owner explicitly with
+`rmk-status --socket "$SOCKET" --stop`. Use one owner per physical keyboard.
 
 ## Verification
-Unit tests cover schema, zero profile and WPM, matrix/layer indexing, exact device/transport identity, geometry rotation, a test-only 42-key fixture derived from the authored source layout, capture cancellation and serial layout/monitor lifecycle with an explicitly fake test backend. CI builds native binaries and attempts Xvfb screenshot in a real no-device environment, not a hardware claim.
+Unit tests cover schema, zero profile and WPM, matrix/layer indexing, exact device/transport identity, geometry rotation, a test-only 42-key fixture derived from the authored source layout, capture cancellation and serial layout/monitor lifecycle with an explicitly fake test backend. Tests also verify shared viewer only invokes socket layout/watch commands, never direct claims or owner stop. CI builds native binaries and captures Xvfb screenshot in a real no-device environment, not a hardware claim.

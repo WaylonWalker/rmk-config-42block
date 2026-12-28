@@ -62,6 +62,36 @@ jobs:
             test "$colors" -gt 100
             kill -0 "$app"
           ' _ "$bin" "$backend"
+          runtime=$(mktemp -d)
+          chmod 700 "$runtime"
+          export XDG_RUNTIME_DIR="$runtime"
+          socket="$runtime/tmk-rmk/status.sock"
+          "$backend" --serve --socket "$socket" --transport usb --device __ci_nonexistent__ --exact-device >desktop-dist/shared-owner.log 2>&1 &
+          owner=$!
+          watch=""
+          trap 'if test -n "$watch"; then kill "$watch" 2>/dev/null || true; wait "$watch" 2>/dev/null || true; fi; kill "$owner" 2>/dev/null || true; wait "$owner" 2>/dev/null || true; rm -rf "$runtime"' EXIT
+          for i in $(seq 1 50); do test -S "$socket" && break; sleep .1; done
+          test -S "$socket"
+          "$backend" --socket "$socket" --watch --waybar >desktop-dist/shared-waybar.jsonl &
+          watch=$!
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+            "$1" --backend "$2" --socket "$3" >desktop-dist/shared-smoke.log 2>&1 &
+            app=$!
+            trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+            sleep 6
+            kill -0 "$app"
+            win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}")
+            test -n "$win"
+            import -window "$win" desktop-dist/shared-no-device-native.png
+            test "$(identify -format "%k" desktop-dist/shared-no-device-native.png)" -gt 100
+            kill -0 "$app"
+          ' _ "$bin" "$backend" "$socket"
+          kill -0 "$owner"
+          kill -0 "$watch"
+          python3 -c 'import json; assert json.loads(open("desktop-dist/shared-waybar.jsonl").readline())["class"] == "disconnected"'
+          "$backend" --socket "$socket" --stop | python3 -c 'import json,sys; assert json.load(sys.stdin)["stopped"]'
+          wait "$owner"
+          test ! -e "$socket"
           cp "$bin" "$backend" desktop-dist/
           cp tools/rmk-desktop/{Cargo.lock,README.md} desktop-dist/
           (cd desktop-dist && sha256sum rmk-desktop rmk-status > SHA256SUMS)
