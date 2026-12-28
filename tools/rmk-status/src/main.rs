@@ -6,6 +6,7 @@ use std::{future::Future, path::PathBuf, time::Duration};
 mod shared;
 mod edit;
 mod follow;
+mod edit_identity;
 
 use rynk::{Client, RynkDevice, RynkHostError};
 use rynk::rmk_types::{
@@ -45,6 +46,7 @@ struct Options {
     allow_key_edits: bool,
     key_edit: Option<EditCli>,
     follow: Option<follow::Enrollment>,
+    bound_edit: Option<shared::bound::BoundSelection>,
 }
 #[derive(Debug)]
 enum EditCli { Preview(edit::Position,String), Apply(String) }
@@ -59,6 +61,8 @@ Read-only by default. Auto prefers USB; BLE uses already-connected devices.\n\
 --follow-serial SERIAL --ble-id JSON   Read-only auto-follow one explicitly enrolled board (requires --device exact product and --serve)\n\
 --stop          Stop that local owner process; no keyboard command is sent\n\
 --allow-key-edits   Explicit owner opt-in for guarded ordinary-HID edits\n\
+--bound-edit-serial SERIAL   Manual identity-bound versioned edit owner; requires exact product/transport, rejects legacy unbound commands\n\
+--bound-edit-ble-id JSON     Required only for explicit paired BLE bound edit mode\n\
 --edit-preview L R C HID   Socket-only read/preview (e.g. 1 2 3 F11)\n\
 --edit-apply TOKEN   Socket-only confirmation; then hold physical challenge keys\n\
 --list          Discover available devices without opening/configuring them\n\
@@ -69,9 +73,11 @@ Default is one JSON snapshot. No device is a valid disconnected status.\n";
 
 fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String> {
     let mut args = args.into_iter();
-    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, exact_device: false, socket: None, serve: false, stop: false, allow_key_edits: false, key_edit: None, follow: None };
+    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, exact_device: false, socket: None, serve: false, stop: false, allow_key_edits: false, key_edit: None, follow: None, bound_edit:None };
     let mut follow_serial=None;
     let mut ble_id=None;
+    let mut bound_serial=None;
+    let mut bound_ble_id=None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => return Ok(None),
@@ -97,6 +103,14 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
             "--follow-serial" => {
                 if follow_serial.is_some(){return Err("Specify one serial".into())}
                 follow_serial=Some(args.next().ok_or("--follow-serial needs SERIAL")?);
+            },
+            "--bound-edit-serial" => {
+                if bound_serial.is_some(){return Err("Specify one bound edit serial".into())}
+                bound_serial=Some(args.next().ok_or("--bound-edit-serial needs SERIAL")?);
+            },
+            "--bound-edit-ble-id" => {
+                if bound_ble_id.is_some(){return Err("Specify one bound edit BLE ID".into())}
+                bound_ble_id=Some(args.next().ok_or("--bound-edit-ble-id needs JSON ID")?);
             },
             "--ble-id" => {
                 if ble_id.is_some(){return Err("Specify one BLE ID".into())}
@@ -133,6 +147,14 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
         }
         let product=opt.device.clone().ok_or("Auto-follow requires exact USB product via --device")?;
         opt.follow=Some(follow::Enrollment::new(product,follow_serial.ok_or("Auto-follow needs --follow-serial")?,ble_id.ok_or("Auto-follow needs --ble-id")?)?);
+    }
+    if bound_serial.is_some() || bound_ble_id.is_some() {
+        if !opt.serve||!opt.allow_key_edits||opt.socket.is_none()||!opt.exact_device||opt.follow.is_some()||
+            opt.transport==Transport::Auto {
+            return Err("Bound edits require manual --serve --socket PATH --allow-key-edits --exact-device --transport usb|ble --device PRODUCT --bound-edit-serial SERIAL".into())
+        }
+        opt.bound_edit=Some(shared::bound::BoundSelection::new(opt.device.clone().ok_or("Expected exact product")?,
+            bound_serial.ok_or("Expected exact physical serial")?,opt.transport,bound_ble_id)?);
     }
     if opt.serve {
         if opt.socket.is_none() || (!opt.exact_device && opt.follow.is_none()) || opt.watch || opt.layout || opt.list || opt.waybar || opt.stop || opt.key_edit.is_some() {
@@ -252,6 +274,10 @@ struct Status {
     // Stable only for explicit local enrollment; not an authorization token.
     owner_identity: Option<String>,
     session_generation: Option<u64>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    edit_session: Option<edit_identity::Session>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    guarded_single_hid_enabled: Option<bool>,
     layer: Option<u8>,
     layer_name: Option<String>,
     battery_percent: Option<u8>,
@@ -288,7 +314,8 @@ fn known_product(name: &str) -> bool {
 
 impl Status {
     fn disconnected(opt: &Options, error: Option<String>) -> Self {
-        Self { device: opt.device.clone(), owner_identity:opt.follow.as_ref().map(|e|e.serial.clone()), error, ..Self::default() }
+        Self { device: opt.device.clone(), owner_identity:opt.follow.as_ref().map(|e|e.serial.clone()),
+            guarded_single_hid_enabled:opt.bound_edit.as_ref().map(|_|false),error, ..Self::default() }
     }
     fn layer(&mut self, v: u8, labels: &[String]) {
         self.layer = Some(v);
@@ -690,5 +717,18 @@ mod tests {
         assert!(!s.connected);
         assert!(waybar(&s)["text"].as_str().unwrap().contains("offline"));
         assert!(parse(["--transport","bogus"].map(str::to_string)).is_err());
+    }
+
+    #[test]
+    fn bound_edits_require_manual_opt_in_exact_identity_and_transport() {
+        let parse_owner=|extra:&[&str]|{
+            let mut args=vec!["--serve","--socket","/tmp/test.sock","--transport","usb","--device","shortblock","--exact-device"];
+            args.extend_from_slice(extra);parse(args.into_iter().map(str::to_owned))
+        };
+        assert!(parse_owner(&["--bound-edit-serial","rynk:fixture"]).is_err());
+        assert!(parse_owner(&["--allow-key-edits","--bound-edit-serial","rynk:RMK"]).is_err());
+        assert!(parse_owner(&["--allow-key-edits","--bound-edit-serial","rynk:fixture"]).unwrap().unwrap().bound_edit.is_some());
+        assert!(parse_owner(&["--allow-key-edits","--bound-edit-serial","rynk:fixture","--bound-edit-ble-id","invalid"]).is_err());
+        assert!(parse_owner(&["--allow-key-edits","--follow-serial","rynk:fixture","--ble-id","invalid","--bound-edit-serial","rynk:fixture"]).is_err());
     }
 }
