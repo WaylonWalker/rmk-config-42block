@@ -129,9 +129,23 @@ impl Keymap {
     }
 }
 
+#[derive(Clone)]
+enum Target {
+    Direct(Device),
+    Shared(PathBuf),
+}
+impl Target {
+    fn backend_args(&self) -> Result<Vec<&str>, String> {
+        match self {
+            Self::Direct(d) if d.supported() => Ok(vec!["--transport", d.transport.as_str(), "--device", d.name.as_str(), "--exact-device"]),
+            Self::Direct(_) => Err("Unsupported device transport".into()),
+            Self::Shared(path) => Ok(vec!["--socket", path.to_str().ok_or("Shared socket path must be UTF-8")?]),
+        }
+    }
+}
 enum Request {
     Discover(u64),
-    Connect(u64, Device),
+    Connect(u64, Target),
     Stop,
     Shutdown,
 }
@@ -198,16 +212,15 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, 
                     .and_then(|s| serde_json::from_str::<Discovery>(&s).map_err(|e| e.to_string()));
                 let _ = events.send(Event::Devices(generation, r));
             }
-            Ok(Request::Connect(generation, device)) => {
+            Ok(Request::Connect(generation, target)) => {
                 if epoch.load(Ordering::Acquire) != generation { continue; }
                 stop(&mut child);
-                if !device.supported() {
-                    let _ = events.send(Event::Error(generation, "Unsupported device transport".into()));
-                    continue;
-                }
-                // An older status binary may not implement --layout. Show
-                // the real error and continue streaming status.
-                let shared = ["--transport", device.transport.as_str(), "--device", device.name.as_str(), "--exact-device"];
+                let shared = match target.backend_args() {
+                    Ok(args) => args,
+                    Err(e) => { let _ = events.send(Event::Error(generation, e)); continue; }
+                };
+                // In shared mode both children are subscribers only; neither
+                // opens a device, spawns an owner or issues --stop.
                 let mut args = shared.to_vec();
                 args.push("--layout");
                 let layout = capture(&backend, &args, Duration::from_secs(45), &epoch, generation)
@@ -264,6 +277,7 @@ struct Desktop {
     devices: Vec<Device>,
     errors: Vec<String>,
     selected: Option<Device>,
+    socket: Option<PathBuf>,
     status: Option<Status>,
     layout: Option<LayoutReply>,
     layout_error: Option<String>,
@@ -274,16 +288,16 @@ struct Desktop {
     preview_layer: Option<usize>,
 }
 impl Desktop {
-    fn new(backend: PathBuf) -> Self {
+    fn new(backend: PathBuf, socket: Option<PathBuf>) -> Self {
         let (tx, requests) = mpsc::channel();
         let (events, rx) = mpsc::channel();
         let epoch = Arc::new(AtomicU64::new(0));
         let worker_epoch = Arc::clone(&epoch);
         let worker = Some(thread::spawn(move || worker(backend, requests, events, worker_epoch)));
         let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), errors: Vec::new(),
-            selected: None, status: None, layout: None, layout_error: None, layout_stale: false, busy: false,
+            selected: None, socket, status: None, layout: None, layout_error: None, layout_stale: false, busy: false,
             monitoring: false, variant: 0, preview_layer: None };
-        this.discover();
+        if this.socket.is_some() { this.connect_shared(); } else { this.discover(); }
         this
     }
     fn reset_session(&mut self) {
@@ -299,6 +313,7 @@ impl Desktop {
         self.monitoring = false;
     }
     fn discover(&mut self) {
+        if self.socket.is_some() { return; }
         self.reset_session();
         self.selected = None;
         self.busy = true;
@@ -306,11 +321,33 @@ impl Desktop {
         let _ = self.tx.send(Request::Discover(self.generation));
     }
     fn connect(&mut self, d: Device) {
+        if self.socket.is_some() { return; }
         self.reset_session();
         self.selected = Some(d.clone());
         self.busy = true;
         self.monitoring = true;
-        let _ = self.tx.send(Request::Connect(self.generation, d));
+        let _ = self.tx.send(Request::Connect(self.generation, Target::Direct(d)));
+    }
+    fn connect_shared(&mut self) {
+        let Some(path) = self.socket.clone() else { return; };
+        self.reset_session();
+        self.selected = None;
+        self.busy = true;
+        self.monitoring = true;
+        let _ = self.tx.send(Request::Connect(self.generation, Target::Shared(path)));
+    }
+    // The owner gives actual product + transport, not a local discovery
+    // selection. Bind both live streams to the same exact reported identity.
+    fn accept_identity(&mut self, name: Option<&str>, transport: Option<&str>) -> bool {
+        if self.socket.is_none() {
+            return self.selected.as_ref().is_some_and(|d| d.matches_product(name, transport));
+        }
+        let (Some(name), Some(transport)) = (name, transport) else { return false; };
+        let d = Device { name: name.into(), transport: transport.into() };
+        if !d.supported() { return false; }
+        if let Some(previous) = &self.selected { return *previous == d; }
+        self.selected = Some(d);
+        true
     }
     fn disconnect(&mut self) {
         self.reset_session();
@@ -329,8 +366,7 @@ impl Desktop {
                 }
                 Event::Layout(g, result) if g == self.generation => {
                     match result {
-                        Ok(r) if r.connected && self.selected.as_ref().is_some_and(|d|
-                            d.matches_product(r.device.as_deref(), r.transport.as_deref())) => {
+                        Ok(r) if r.connected && self.accept_identity(r.device.as_deref(), r.transport.as_deref()) => {
                             self.variant = r.layout.as_ref().map_or(0, |l| l.default_variant);
                             self.layout = Some(r);
                             self.layout_stale = false;
@@ -346,8 +382,7 @@ impl Desktop {
                 }
                 Event::Status(g, status) if g == self.generation => {
                     self.busy = false;
-                    if status.connected && self.selected.as_ref().is_none_or(|d|
-                        !d.matches_product(status.device.as_deref(), status.transport.as_deref())) {
+                    if status.connected && !self.accept_identity(status.device.as_deref(), status.transport.as_deref()) {
                         self.reset_session();
                         self.errors.push("Monitor returned a different device identity. Monitor stopped.".into());
                         let _ = self.tx.send(Request::Stop);
@@ -364,8 +399,12 @@ impl Desktop {
                     }
                 }
                 Event::Ended(g) if g == self.generation => {
+                    let prior = self.errors.last().cloned().or_else(|| self.layout_error.clone());
                     self.reset_session();
-                    self.errors.push("Status monitor exited. Reconnect to retry.".into());
+                    if self.socket.is_some() { self.selected = None; }
+                    self.errors.push(prior.unwrap_or_else(|| if self.socket.is_some() {
+                        "Shared owner unavailable or subscription closed. Reconnect to retry.".into()
+                    } else { "Status monitor exited. Reconnect to retry.".into() }));
                 }
                 _ => {}
             }
@@ -453,7 +492,7 @@ impl eframe::App for Desktop {
                 ui.separator();
                 ui.vertical(|ui| {
                     ui.label(RichText::new("DEVICE WORKBENCH").small().strong().color(INK));
-                    ui.label(RichText::new("RYNK / READ-ONLY").monospace().small().color(MUTED));
+                    ui.label(RichText::new(if self.socket.is_some() { "RYNK / SHARED / READ-ONLY" } else { "RYNK / READ-ONLY" }).monospace().small().color(MUTED));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (label, color) = if self.status.as_ref().is_some_and(|s| s.connected) { ("●  LIVE", ACCENT) }
@@ -463,6 +502,24 @@ impl eframe::App for Desktop {
             });
         });
         egui::SidePanel::left("devices").resizable(false).default_width(238.).frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(16))).show(ctx, |ui| {
+            if let Some(path) = self.socket.clone() {
+                ui.label(RichText::new("01 / SHARED OWNER").small().strong().color(MUTED));
+                ui.add_space(12.);
+                ui.label(RichText::new(path.display().to_string()).small().monospace().color(MUTED));
+                if self.monitoring {
+                    if ui.button("Disconnect viewer").clicked() { self.disconnect(); }
+                    if ui.add_enabled(!self.busy, egui::Button::new("Re-read layout")).clicked() { self.connect_shared(); }
+                } else if ui.button("Reconnect to owner").clicked() { self.connect_shared(); }
+                if let Some(d) = &self.selected {
+                    ui.add_space(12.);
+                    ui.label(RichText::new(format!("{} · {}", d.name, d.transport.to_uppercase())).strong().color(INK));
+                } else if let Some(owner) = self.status.as_ref().and_then(|s| s.device.as_ref()) {
+                    ui.label(RichText::new(format!("Owner selected: {owner}")).color(MUTED));
+                }
+                ui.add_space(14.);
+                ui.separator();
+                ui.label(RichText::new("The owner stays running. Waybar may subscribe to this same socket. This viewer never claims USB/BLE.").small().color(MUTED));
+            } else {
             ui.label(RichText::new("01 / DEVICES").small().strong().color(MUTED));
             ui.add_space(12.);
             let scan = ui.add_enabled(!self.busy, egui::Button::new("Scan devices"));
@@ -487,13 +544,14 @@ impl eframe::App for Desktop {
             ui.add_space(14.);
             ui.separator();
             ui.label(RichText::new("USB monitor is exclusive. Stop Waybar before connecting here.").small().color(MUTED));
+            }
         });
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(24))).show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let live = self.status.as_ref().filter(|s| s.connected);
-                let title = self.selected.as_ref().map(|d| d.name.as_str()).unwrap_or("Find your keyboard");
+                let title = self.selected.as_ref().map(|d| d.name.as_str()).unwrap_or(if self.socket.is_some() { "Shared keyboard" } else { "Find your keyboard" });
                 ui.heading(RichText::new(title).size(32.).strong().color(INK));
-                ui.label(RichText::new(if self.selected.is_some() { "Device overview · Nothing is written to the board." } else { "Connect a USB keyboard or an already-connected Bluetooth device." }).color(MUTED));
+                ui.label(RichText::new(if self.socket.is_some() { "Read-only view of the selected local owner · No direct device claim." } else if self.selected.is_some() { "Device overview · Nothing is written to the board." } else { "Connect a USB keyboard or an already-connected Bluetooth device." }).color(MUTED));
                 ui.add_space(18.);
                 ui.horizontal_wrapped(|ui| {
                     metric(ui, "ACTIVE LAYER", live.and_then(|s| s.layer_name.clone().or_else(|| s.layer.map(|n| n.to_string()))).unwrap_or("—".into()));
@@ -556,12 +614,24 @@ impl eframe::App for Desktop {
         });
     }
 }
+fn parse_launch(args: Vec<std::ffi::OsString>) -> Result<(PathBuf, Option<PathBuf>), String> {
+    let mut backend = None;
+    let mut socket = None;
+    let mut args = args.into_iter();
+    while let Some(flag) = args.next() {
+        let dest = if flag == "--backend" { &mut backend } else if flag == "--socket" { &mut socket } else { return Err("Unknown option".into()); };
+        if dest.is_some() { return Err("Duplicate option".into()); }
+        let path = args.next().ok_or("Missing option path")?;
+        if path.is_empty() || path.to_string_lossy().starts_with("--") { return Err("Missing option path".into()); }
+        *dest = Some(PathBuf::from(path));
+    }
+    if socket.as_ref().is_some_and(|p| !p.is_absolute() || p.to_str().is_none()) { return Err("Shared socket must be an absolute UTF-8 path".into()); }
+    Ok((backend.or_else(|| std::env::var_os("RMK_STATUS_BIN").map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("rmk-status")), socket))
+}
 fn main() -> eframe::Result<()> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let backend = match args.as_slice() {
-        [] => std::env::var_os("RMK_STATUS_BIN").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("rmk-status")),
-        [flag, path] if flag == "--backend" => PathBuf::from(path),
-        _ => { eprintln!("Usage: rmk-desktop [--backend PATH]"); return Ok(()); }
+    let (backend, socket) = match parse_launch(std::env::args_os().skip(1).collect()) {
+        Ok(args) => args,
+        Err(e) => { eprintln!("{e}\nUsage: rmk-desktop [--backend PATH] [--socket PATH]"); std::process::exit(2); }
     };
     let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1120., 760.]).with_min_inner_size([760., 520.]), ..Default::default() };
     eframe::run_native("TMK · Device Workbench", options, Box::new(move |cc| {
@@ -571,7 +641,7 @@ fn main() -> eframe::Result<()> {
         visuals.widgets.inactive.bg_fill = Color32::from_rgb(41, 46, 49);
         visuals.selection.bg_fill = Color32::from_rgb(73, 83, 39);
         cc.egui_ctx.set_visuals(visuals);
-        Ok(Box::new(Desktop::new(backend)))
+        Ok(Box::new(Desktop::new(backend, socket)))
     }))
 }
 
@@ -636,12 +706,51 @@ esac
         let epoch=Arc::new(AtomicU64::new(1)); let other=Arc::clone(&epoch);
         let executable=path.clone();
         let child=thread::spawn(move ||worker(executable,requests,events,other));
-        tx.send(Request::Connect(1,Device{name:"fixture".into(),transport:"usb".into()})).unwrap();
+        tx.send(Request::Connect(1,Target::Direct(Device{name:"fixture".into(),transport:"usb".into()}))).unwrap();
         assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::Layout(1,Ok(_))));
         assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::Status(1,Status{profile:Some(0),..})));
         let start=Instant::now(); epoch.store(2,Ordering::Release); tx.send(Request::Shutdown).unwrap();
         child.join().unwrap(); std::fs::remove_file(path).unwrap();
         assert!(start.elapsed()<Duration::from_secs(3));
+    }
+    #[test]
+    fn shared_launch_arguments_never_claim_a_device() {
+        let (backend, socket)=parse_launch(["--socket","/run/user/1000/tmk-rmk/status.sock","--backend","/tmp/bin"].map(Into::into).to_vec()).unwrap();
+        assert_eq!(backend,PathBuf::from("/tmp/bin"));
+        let target=Target::Shared(socket.unwrap());
+        assert_eq!(target.backend_args().unwrap(),vec!["--socket","/run/user/1000/tmk-rmk/status.sock"]);
+        assert!(parse_launch(["--socket","relative"].map(Into::into).to_vec()).is_err());
+        assert!(parse_launch(["--socket","--backend"].map(Into::into).to_vec()).is_err());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn shared_worker_uses_only_socket_subscribers_and_keeps_owner_untouched() {
+        use std::os::unix::fs::PermissionsExt;
+        let path=std::env::temp_dir().join(format!("rmk-desktop-shared-test-{}.sh",std::process::id()));
+        let fake=r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.log"
+if [ "$#" != 3 ] || [ "$1" != "--socket" ] || [ "$2" != "/tmp/test-owner.sock" ]; then exit 12; fi
+case "$3" in
+  --layout) printf '%s\n' '{"connected":true,"device":"fixture","transport":"usb"}' ;;
+  --watch) printf '%s\n' '{"connected":true,"device":"fixture","transport":"usb","profile":0}'; exec sleep 30 ;;
+  *) exit 13 ;;
+esac
+"#;
+        // Use a sidecar named by the fake script, not a real owner socket.
+        let log=PathBuf::from(format!("{}.log",path.display()));
+        let _=std::fs::remove_file(&log);
+        std::fs::write(&path,fake).unwrap();
+        std::fs::set_permissions(&path,std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (tx,requests)=mpsc::channel(); let (events,rx)=mpsc::channel();
+        let epoch=Arc::new(AtomicU64::new(1)); let other=Arc::clone(&epoch);
+        let executable=path.clone();
+        let child=thread::spawn(move ||worker(executable,requests,events,other));
+        tx.send(Request::Connect(1,Target::Shared(PathBuf::from("/tmp/test-owner.sock")))).unwrap();
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::Layout(1,Ok(LayoutReply{connected:true,..}))));
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::Status(1,Status{profile:Some(0),..})));
+        epoch.store(2,Ordering::Release); tx.send(Request::Shutdown).unwrap(); child.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&log).unwrap(),"--socket /tmp/test-owner.sock --layout\n--socket /tmp/test-owner.sock --watch\n");
+        std::fs::remove_file(path).unwrap(); std::fs::remove_file(log).unwrap();
     }
     #[test]
     fn authored_42_geometry_fixture_uses_final_centers_and_rotation_once() {
