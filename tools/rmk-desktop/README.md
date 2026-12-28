@@ -8,7 +8,7 @@ Use Rust stable and the native host build of the adjacent rmk-status tool (2026-
 
 Or put rmk-status on PATH; RMK_STATUS_BIN is also accepted. Linux build dependencies: pkg-config, libxkbcommon-dev, libgl1-mesa-dev, libwayland-dev, libx11-dev. Enable a real Wayland or X11 desktop to run.
 
-Stop the existing Waybar rmk-status watcher before connecting a USB device here: the vendor HID interface is exclusive. The app owns one worker and one backend watcher at a time; discovery/selection stops and reaps the old watcher, reads layout in a bounded one-shot session, then starts the status stream. Close/disconnect reaps the monitor. This avoids repeated USB polling or concurrent USB claims within the app. Waybar integration is unchanged.
+Stop the existing Waybar rmk-status watcher before connecting a USB device here: the vendor HID interface is exclusive. The app owns one worker and one backend watcher at a time; discovery/selection stops and reaps the old watcher, reads layout in a bounded one-shot session, then starts the status stream. Close/disconnect reaps the monitor. This avoids repeated USB polling or concurrent USB claims within the app. For simultaneous Waybar and desktop, use the shared session below instead of direct mode.
 
 The device list is discovered, not a fixture. Duplicate exact names on the same transport are not selectable because the current CLI cannot distinguish them. BLE uses the exact selected advertising name with numeric profile suffix; product identity from telemetry is checked against it. Profile labels are zero-based (BT0). Unknown status values show dashes; disconnected status is not represented as live. Layout/keymap comes from the actual device response, and is shown only while connected; no fabricated keys. Layout preview is read at connection, not a firmware edit or live keypress visualization. Common HID/layer/tap-hold faces are derived from typed Rynk actions; hover a key for its exact reported debug label and serialized action; click a layer to view that layer locally. Re-read layout explicitly stops the old monitor, refreshes the snapshot and starts the same exact selected watcher. If the device reconnects automatically, the previous layout is labeled stale until re-read. The desktop requires the backend --exact-device guard; older backends report an error rather than falling back to another device.
 
@@ -18,8 +18,10 @@ Start one explicit owner with the exact device name from `rmk-status --list`:
 ```sh
 SOCKET="$XDG_RUNTIME_DIR/tmk-rmk/status.sock"
 rmk-status --serve --socket "$SOCKET" --transport usb --device shortblock --exact-device
+# OR, with the keyboard already paired/connected over Bluetooth:
+rmk-status --serve --socket "$SOCKET" --transport ble --device shortblock_1 --exact-device
 ```
-Run the desktop and Waybar as subscribers in separate processes:
+Choose only one of those owner commands, using the exact name from `--list`. The desktop and Waybar use the same socket regardless of transport; neither opens USB or BLE. Run the desktop and Waybar as subscribers in separate processes:
 ```sh
 rmk-desktop --backend /absolute/path/to/rmk-status --socket "$SOCKET"
 rmk-status --socket "$SOCKET" --watch --waybar
@@ -31,5 +33,34 @@ refreshes the viewer without interrupting other subscribers. Disconnect viewer
 or close the window only detaches the viewer; stop the owner explicitly with
 `rmk-status --socket "$SOCKET" --stop`. Use one owner per physical keyboard.
 
+### One-click Waybar manager
+
+Install both matching binaries into `~/.local/bin`, then start the owner once
+using the exact device selection shown above. Copy the adjacent
+`tools/rmk-status/waybar.jsonc` module named `custom/rmk` into your Waybar config.
+Its status process and left-click launch use the exact same owner socket. The launcher uses `flock` (util-linux) to allow one Waybar-launched manager at a time; if already open, switch to its existing window with your window manager. It does not claim to raise the window automatically.
+
+```jsonc
+"exec": "$HOME/.local/bin/rmk-status --socket \"$XDG_RUNTIME_DIR/tmk-rmk/status.sock\" --watch --waybar",
+"on-click": "flock -n -o \"$XDG_RUNTIME_DIR/tmk-rmk-viewer.lock\" \"$HOME/.local/bin/rmk-desktop\" --backend \"$HOME/.local/bin/rmk-status\" --socket \"$XDG_RUNTIME_DIR/tmk-rmk/status.sock\""
+```
+
+The legacy direct monitor is available as `custom/rmk-direct`; do not start it
+for a keyboard already owned by the shared process. No second USB claim or
+firmware flash is necessary.
+
+## Find any binding across layers
+
+Ctrl+F focuses global key search. Query by action/key face, layer name or
+number, aliases (return, spacebar, escape, control, super), modifier combos
+(e.g. `ctrl+a`) or matrix position. Combine terms:
+`layer:symbols key:enter`, `layer:8`, `row:3 col:4`.
+Results group by layer and include actual action label and coordinates. Numeric layer selectors are exact; Ctrl+A searches a real modified key action, not a tap/hold with Ctrl on hold. Search stays visible while moving through the keyboard; all matching entries remain scrollable. Arrow
+keys navigate, Enter or click jumps to the exact physical key and previews its
+layer locally; a selected key is outlined and its raw binding remains visible.
+Esc or Clear empties the search. Only positions present in the selected live
+layout appear; unused matrix cells are excluded. No typing data is captured and
+no keyboard action, active layer change or configuration write is sent.
+
 ## Verification
-Unit tests cover schema, zero profile and WPM, matrix/layer indexing, exact device/transport identity, geometry rotation, a test-only 42-key fixture derived from the authored source layout, capture cancellation and serial layout/monitor lifecycle with an explicitly fake test backend. Tests also verify shared viewer only invokes socket layout/watch commands, never direct claims or owner stop. CI builds native binaries and captures Xvfb screenshot in a real no-device environment, not a hardware claim.
+Unit tests cover schema, zero profile and WPM, matrix/layer indexing, exact device/transport identity, geometry rotation, a test-only 42-key fixture derived from the authored source layout, capture cancellation and serial layout/monitor lifecycle with an explicitly fake test backend. Tests also verify shared viewer only invokes socket layout/watch commands, never direct claims or owner stop. CI builds native binaries and captures Xvfb screenshots with real no-device backends. A separate explicitly labeled CI fixture exercises search against source-derived 42-key geometry and synthetic bindings, never live hardware.

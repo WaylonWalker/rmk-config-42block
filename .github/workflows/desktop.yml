@@ -32,7 +32,7 @@ jobs:
       - name: Native prerequisites
         run: |
           sudo apt-get -o Acquire::Retries=2 update
-          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils imagemagick
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick
       - name: Test and build native desktop
         working-directory: tools/rmk-desktop
         run: |
@@ -92,8 +92,32 @@ jobs:
           "$backend" --socket "$socket" --stop | python3 -c 'import json,sys; assert json.load(sys.stdin)["stopped"]'
           wait "$owner"
           test ! -e "$socket"
+          # Actual native window with an explicitly labeled CI-only source fixture.
+          fixture="$PWD/tools/rmk-desktop/tests/fixtures/search_backend.py"
+          chmod +x "$fixture"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+            "$1" --backend "$2" --socket /tmp/tmk-search-ci-fixture.sock >desktop-dist/search-fixture.log 2>&1 &
+            app=$!
+            trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+            sleep 5
+            kill -0 "$app"
+            win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}")
+            test -n "$win"
+            xdotool windowfocus --sync "$win"
+            xdotool key ctrl+f
+            xdotool type --clearmodifiers "return"
+            sleep 1
+            import -window "$win" desktop-dist/search-fixture-native.png
+            test "$(identify -format "%k" desktop-dist/search-fixture-native.png)" -gt 100
+            xdotool key Down Return
+            sleep 1
+            import -window "$win" desktop-dist/search-fixture-jump-native.png
+            test "$(identify -format "%k" desktop-dist/search-fixture-jump-native.png)" -gt 100
+            kill -0 "$app"
+          ' _ "$bin" "$fixture"
           cp "$bin" "$backend" desktop-dist/
           cp tools/rmk-desktop/{Cargo.lock,README.md} desktop-dist/
+          cp tools/rmk-status/waybar.jsonc desktop-dist/
           (cd desktop-dist && sha256sum rmk-desktop rmk-status > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         if: always()

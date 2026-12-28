@@ -290,6 +290,8 @@ struct Desktop {
     monitoring: bool,
     variant: usize,
     preview_layer: Option<usize>,
+    search: SearchState,
+    selected_key: Option<(usize,usize,usize)>,
 }
 impl Desktop {
     fn new(backend: PathBuf, socket: Option<PathBuf>) -> Self {
@@ -300,7 +302,7 @@ impl Desktop {
         let worker = Some(thread::spawn(move || worker(backend, requests, events, worker_epoch)));
         let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), errors: Vec::new(),
             selected: None, socket, status: None, layout: None, layout_error: None, layout_stale: false, busy: false,
-            monitoring: false, variant: 0, preview_layer: None };
+            monitoring: false, variant: 0, preview_layer: None, search: SearchState::default(), selected_key: None };
         if this.socket.is_some() { this.connect_shared(); } else { this.discover(); }
         this
     }
@@ -313,6 +315,8 @@ impl Desktop {
         self.layout_stale = false;
         self.errors.clear();
         self.preview_layer = None;
+        self.search = SearchState::default();
+        self.selected_key = None;
         self.busy = false;
         self.monitoring = false;
     }
@@ -373,6 +377,7 @@ impl Desktop {
                         Ok(r) if r.connected && self.accept_identity(r.device.as_deref(), r.transport.as_deref()) => {
                             self.variant = r.layout.as_ref().map_or(0, |l| l.default_variant);
                             self.layout = Some(r);
+                            self.search.variant=None;
                             self.layout_stale = false;
                         }
                         Ok(r) if r.connected => {
@@ -480,6 +485,143 @@ fn key_action_label(v: &serde_json::Value) -> Option<String> {
     }
     None
 }
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct SearchHit {
+    layer: usize, row: usize, col: usize,
+    face: String, layer_name: String, raw_label: String,
+    rank: u8,
+}
+fn layer_title(keymap:&Keymap, layer:usize)->String {
+    keymap.layer_names.get(layer).filter(|s|!s.is_empty())
+        .cloned().unwrap_or_else(||format!("L{layer}"))
+}
+fn face_at(keymap:&Keymap,layer:usize,row:usize,col:usize)->String {
+    keymap.action(layer,row,col).and_then(key_action_label)
+        .unwrap_or_else(||keymap.label(layer,row,col).unwrap_or("—").into())
+}
+// Index only actual positions from the selected layout. Cache the index by
+// layout/variant and filter only when the query changes.
+struct SearchEntry {
+    hit:SearchHit, face_lower:String, raw_lower:String, layer_lower:String,
+    tokens:Vec<String>, chords:Vec<Vec<String>>,
+}
+#[derive(Default)]
+struct SearchState {
+    query:String, previous_query:Option<String>, cursor:usize,
+    variant:Option<usize>, index:Vec<SearchEntry>, hits:Vec<SearchHit>,
+}
+fn alias(term:&str)->&str {
+    match term {
+        "return"=>"enter", "spacebar"=>"space", "escape"=>"esc", "backspace"=>"bksp",
+        "control"=>"ctrl", "super"|"command"|"cmd"|"win"=>"gui", "option"=>"alt", _=>term,
+    }
+}
+fn hid_tokens(name:&str)->Vec<String> {
+    let mut t=vec![name.to_ascii_lowercase(),hid_label(name).to_ascii_lowercase()];
+    match name {
+        "KpPlus"=>t.push("+".into()),"KpAsterisk"=>t.push("*".into()),
+        "KpMinus"=>t.push("-".into()),"KpSlash"=>t.push("/".into()),_=>{}
+    }
+    if let Some(n)=name.strip_prefix("Kp").filter(|s|s.len()==1&&s.bytes().all(|b|b.is_ascii_digit())) {t.push(n.into());}
+    t
+}
+fn modifiers(v:&serde_json::Value)->Vec<String> {
+    [("left_ctrl","lctrl","ctrl"),("left_shift","lshift","shift"),("left_alt","lalt","alt"),("left_gui","lgui","gui"),
+     ("right_ctrl","rctrl","ctrl"),("right_shift","rshift","shift"),("right_alt","ralt","alt"),("right_gui","rgui","gui")]
+        .iter().flat_map(|(name,side,generic)|if v.get(*name).and_then(|v|v.as_bool())==Some(true) {
+            vec![(*side).into(),(*generic).into()]
+        } else {Vec::new()}).collect()
+}
+fn index_action(v:&serde_json::Value,tokens:&mut Vec<String>,chords:&mut Vec<Vec<String>>) {
+    if let Some(n)=v.get("Key").and_then(|x|x.get("Hid")).and_then(|x|x.as_str()) {tokens.extend(hid_tokens(n));}
+    if let Some(m)=v.get("Modifier") {tokens.extend(modifiers(m));}
+    if let Some(a)=v.get("KeyWithModifier").and_then(|x|x.as_array()).filter(|a|a.len()==2) {
+        if let Some(n)=a[0].as_str() {
+            let mut parts=hid_tokens(n);parts.extend(modifiers(&a[1]));
+            tokens.extend(parts.iter().cloned());chords.push(parts);
+        }
+    }
+}
+fn action_index(v:&serde_json::Value)->(Vec<String>,Vec<Vec<String>>) {
+    let mut tokens=Vec::new();let mut chords=Vec::new();
+    if let Some(a)=v.get("Single").or_else(||v.get("Tap")) {index_action(a,&mut tokens,&mut chords);}
+    if let Some(a)=v.get("TapHold").and_then(|x|x.as_array()).filter(|a|a.len()==3) {
+        index_action(&a[0],&mut tokens,&mut chords);index_action(&a[1],&mut tokens,&mut chords);
+    }
+    if let Some(a)=v.get("Sticky").and_then(|x|x.as_array()).filter(|a|a.len()==2) {index_action(&a[0],&mut tokens,&mut chords);}
+    (tokens,chords)
+}
+fn build_search_index(variant:&Variant,keymap:&Keymap)->Vec<SearchEntry> {
+    let mut positions:Vec<_>=variant.keys.iter().map(|k|(k.row,k.col)).collect();
+    positions.sort_unstable();positions.dedup();
+    let mut out=Vec::new();
+    for layer in 0..keymap.layers.min(256) {
+        let name=layer_title(keymap,layer);
+        for &(row,col) in &positions {
+            let Some(raw)=keymap.label(layer,row,col) else {continue;};
+            let face=face_at(keymap,layer,row,col);
+            let (tokens,chords)=keymap.action(layer,row,col).map(action_index).unwrap_or_default();
+            out.push(SearchEntry{face_lower:face.to_ascii_lowercase(),raw_lower:raw.to_ascii_lowercase(),
+                layer_lower:name.to_ascii_lowercase(),tokens,chords,
+                hit:SearchHit{layer,row,col,face,layer_name:name.clone(),raw_label:raw.into(),rank:2}});
+        }
+    }
+    out
+}
+fn filter_search(index:&[SearchEntry],query:&str)->Vec<SearchHit> {
+    let q=query.trim().to_ascii_lowercase();
+    if q.is_empty(){return Vec::new();}
+    let terms:Vec<_>=q.split_whitespace().collect();
+    let mut out=Vec::new();
+    for e in index {
+        let h=&e.hit;
+        let layer_number=format!("l{}",h.layer);
+        let one=|term:&str| {
+            let term=alias(term);
+            if term.len()==1 {e.face_lower==term||e.tokens.iter().any(|t|t==term)}
+            else {e.face_lower.contains(term)||e.raw_lower.contains(term)||e.tokens.iter().any(|t|t==term)}
+        };
+        let action_matches=|term:&str| {
+            if term.contains('+')&&term!="+" {
+                let (prefix,plus)=term.strip_suffix("++").map_or((term,false),|x|(x,true));
+                let mut parts:Vec<_>=prefix.split('+').map(alias).collect();
+                if plus {parts.push("+");}
+                // Components must coexist in one typed chord, not merely
+                // occur separately in a tap-hold action.
+                !parts.iter().any(|p|p.is_empty())&&e.chords.iter().any(|chord|parts.iter().all(|p|chord.iter().any(|c|c.as_str()==*p)))
+            } else {one(term)}
+        };
+        let matches=terms.iter().all(|&term| {
+            if let Some(v)=term.strip_prefix("layer:") {
+                if let Ok(n)=v.parse::<usize>() {h.layer==n}
+                else if let Some(n)=v.strip_prefix('l').and_then(|n|n.parse::<usize>().ok()) {h.layer==n}
+                else {!v.is_empty()&&e.layer_lower.contains(v)}
+            } else if let Some(v)=term.strip_prefix("key:") {!v.is_empty()&&action_matches(v)}
+            else if let Some(v)=term.strip_prefix("row:") {v.parse::<usize>().ok()==Some(h.row)}
+            else if let Some(v)=term.strip_prefix("col:") {v.parse::<usize>().ok()==Some(h.col)}
+            else {action_matches(term)||(term.len()>1&&(e.layer_lower.contains(term)||layer_number==term))}
+        });
+        if matches {
+            let mut h=h.clone();h.rank=if e.face_lower==q {0}else if e.face_lower.starts_with(&q){1}else{2};
+            out.push(h);
+        }
+    }
+    out.sort_by_key(|h|(h.layer,h.rank,h.row,h.col));out
+}
+impl SearchState {
+    fn ensure_index(&mut self,variant:usize,geometry:&Variant,keymap:&Keymap) {
+        if self.variant!=Some(variant) {
+            self.index=build_search_index(geometry,keymap);
+            self.variant=Some(variant);self.previous_query=None;self.cursor=0;
+        }
+    }
+    fn refresh(&mut self) {
+        if self.previous_query.as_ref()!=Some(&self.query) {
+            self.hits=filter_search(&self.index,&self.query);
+            self.previous_query=Some(self.query.clone());self.cursor=0;
+        }
+    }
+}
 // Upstream Rynk layout Key.rect/r are final geometry. The optional pivot is editor metadata only, never applied again.
 fn geometry_points(g: Geometry, degrees: f32, anchor: (f32, f32)) -> Option<[Pos2; 4]> {
     if ![g.x, g.y, g.w, g.h, degrees].iter().all(|v| v.is_finite() && v.abs() < 1000.0)
@@ -492,7 +634,7 @@ fn geometry_points(g: Geometry, degrees: f32, anchor: (f32, f32)) -> Option<[Pos
         Pos2::new(cx + x * cos - y * sin, cy + x * sin + y * cos)
     }))
 }
-fn keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer: usize) {
+fn keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer: usize, selected: Option<(usize,usize)>, matches: &[(usize,usize)], jump:bool) -> Option<(usize,usize)> {
     let keys: Vec<_> = variant.keys.iter().filter_map(|key| {
         let a = (key.rect.x, key.rect.y);
         let polygon = geometry_points(key.rect, key.r, a)?;
@@ -501,8 +643,9 @@ fn keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer
     }).collect();
     if keys.is_empty() || keys.len() != variant.keys.len() {
         ui.label(RichText::new("Device returned invalid or empty key geometry.").color(ERR));
-        return;
+        return None;
     }
+    let mut picked=None;
     let mut bounds = Rect::NOTHING;
     for (_, a, b) in &keys {
         for p in a.iter().chain(b.iter().flatten()) { bounds.extend_with(*p); }
@@ -511,6 +654,7 @@ fn keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer
     let scale = ((width - 30.0).max(1.) / bounds.width().max(0.1)).min(52.0);
     let height = bounds.height() * scale + 36.0;
     let (space, _) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
+    if jump {ui.scroll_to_rect(space,Some(egui::Align::Center));}
     let p = ui.painter_at(space);
     let origin = space.center() - bounds.center().to_vec2() * scale;
     let map = |xy: Pos2| origin + xy.to_vec2() * scale;
@@ -518,10 +662,16 @@ fn keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer
         let label = keymap.and_then(|k| k.label(layer, key.row, key.col)).unwrap_or("—");
         let raw = keymap.and_then(|k| k.action(layer,key.row,key.col));
         let face = raw.and_then(key_action_label).unwrap_or_else(||label.into());
+        let pos=(key.row,key.col);
+        let focused=selected==Some(pos);
+        let matched=matches.contains(&pos);
         let shape = |r: [Pos2; 4]| {
             let center = r.iter().fold(Vec2::ZERO, |a, p| a + p.to_vec2()) / 4.0;
             let pts: Vec<Pos2> = r.map(|p| map((center + (p.to_vec2()-center)*0.92).to_pos2())).to_vec();
-            Shape::convex_polygon(pts, Color32::from_rgb(42, 47, 50), Stroke::new(1., Color32::from_rgb(70, 77, 79)))
+            let (fill,stroke)=if focused {(Color32::from_rgb(70,86,37),Stroke::new(2.5,ACCENT))}
+                else if matched {(Color32::from_rgb(49,59,35),Stroke::new(1.5,ACCENT))}
+                else {(Color32::from_rgb(42,47,50),Stroke::new(1.,Color32::from_rgb(70,77,79)))};
+            Shape::convex_polygon(pts,fill,stroke)
         };
         p.add(shape(a));
         if let Some(b) = b { p.add(shape(b)); }
@@ -531,10 +681,85 @@ fn keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer
         let font=(scale*0.24).min(max_font).clamp(6.,13.);
         p.text(center, egui::Align2::CENTER_CENTER, face, FontId::monospace(font), INK);
         let key_box = Rect::from_points(&a.map(map));
-        ui.interact(key_box, ui.id().with((key.row, key.col)), egui::Sense::hover())
-            .on_hover_text(format!("Row {} · Col {}\n{}{}", key.row, key.col, label,
+        let response=ui.interact(key_box,ui.id().with((key.row,key.col)),egui::Sense::click())
+            .on_hover_text(format!("Row {} · Col {}\n{}{}",key.row,key.col,label,
                 raw.map(|v|format!("\n{v}")).unwrap_or_default()));
+        if response.clicked() {picked=Some(pos);}
     }
+    picked
+}
+fn search_view(ui:&mut egui::Ui,state:&mut SearchState)->Option<SearchHit> {
+    let ctx=ui.ctx().clone();
+    let field_id=egui::Id::new("cross-layer-search");
+    let focused=ctx.memory(|m|m.has_focus(field_id));
+    let (jump,next,prev,clear,focus)=ctx.input_mut(|i|(
+        focused&&i.consume_key(egui::Modifiers::NONE,egui::Key::Enter),
+        focused&&i.consume_key(egui::Modifiers::NONE,egui::Key::ArrowDown),
+        focused&&i.consume_key(egui::Modifiers::NONE,egui::Key::ArrowUp),
+        focused&&i.consume_key(egui::Modifiers::NONE,egui::Key::Escape),
+        i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND,egui::Key::F))
+    ));
+    let mut chosen=None;
+    egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12)).corner_radius(8).show(ui,|ui|{
+        ui.horizontal(|ui|{
+            ui.label(RichText::new("FIND ANY KEY").small().strong().color(ACCENT));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                ui.label(RichText::new("Ctrl+F · Up/Down · Enter").small().color(MUTED));
+            });
+        });
+        if clear {state.query.clear();}
+        ui.horizontal(|ui|{
+            let response=ui.add(egui::TextEdit::singleline(&mut state.query)
+                .id(field_id).hint_text("Search all layers… e.g. return, layer:symbols, key:a")
+                .desired_width((ui.available_width()-58.).max(100.)));
+            if focus {response.request_focus();}
+            if ui.add_enabled(!state.query.is_empty(),egui::Button::new("Clear")).clicked() {state.query.clear();response.request_focus();}
+        });
+        state.refresh();
+        let hits=&state.hits;
+        if state.query.trim().is_empty() {
+            ui.label(RichText::new("Action, key face, layer, or matrix coordinates · Try ctrl+a or row:3 col:4").small().color(MUTED));
+        } else {
+            ui.label(RichText::new(format!("{} matches across {} layers",hits.len(),
+                hits.iter().map(|h|h.layer).collect::<std::collections::BTreeSet<_>>().len())).small().color(MUTED));
+            if hits.is_empty() {ui.label("No matching keys. Try fewer search terms.");}
+            else {
+                state.cursor=state.cursor.min(hits.len()-1);
+                if next {state.cursor=(state.cursor+1).min(hits.len()-1);}
+                if prev {state.cursor=state.cursor.saturating_sub(1);}
+                if jump {chosen=Some(hits[state.cursor].clone());}
+                let mut rows=Vec::with_capacity(hits.len()+256);
+                let mut last_layer=None;
+                for (i,h) in hits.iter().enumerate() {
+                    if last_layer!=Some(h.layer){rows.push((i,true));last_layer=Some(h.layer);}
+                    rows.push((i,false));
+                }
+                // Virtualize every result, not only the first N keys.
+                let mut area=egui::ScrollArea::vertical().id_salt("search-results").max_height(125.);
+                if next||prev {
+                    if let Some(row)=rows.iter().position(|&(i,heading)|i==state.cursor&&!heading) {
+                        area=area.vertical_scroll_offset((row.saturating_sub(2) as f32)*(24.+ui.spacing().item_spacing.y));
+                    }
+                }
+                area.show_rows(ui,24.,rows.len(),|ui,range|{
+                    for row in range {
+                        let (i,heading)=rows[row];let hit=&hits[i];
+                        if heading {
+                            ui.add_sized([ui.available_width(),24.],egui::Label::new(RichText::new(format!("L{}  {}",hit.layer,hit.layer_name)).small().strong().color(ACCENT)));
+                        } else {
+                            ui.push_id(i,|ui|{
+                                let text=format!("{:<12} R{} C{}  ·  {}",compact(&hit.face),hit.row,hit.col,hit.raw_label);
+                                let r=ui.add_sized([ui.available_width(),24.],egui::Button::new(RichText::new(text).monospace()).selected(i==state.cursor));
+                                if r.clicked(){state.cursor=i;chosen=Some(hit.clone());}
+                                r.on_hover_text(&hit.raw_label);
+                            });
+                        }
+                    }
+                });
+            }
+        }
+    });
+    chosen
 }
 fn metric(ui: &mut egui::Ui, title: &str, value: String) {
     egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(14)).corner_radius(10).show(ui, |ui| {
@@ -566,11 +791,16 @@ impl eframe::App for Desktop {
             if let Some(path) = self.socket.clone() {
                 ui.label(RichText::new("01 / SHARED OWNER").small().strong().color(MUTED));
                 ui.add_space(12.);
+                ui.label(RichText::new("USB or paired Bluetooth owner").small().strong().color(INK));
                 ui.label(RichText::new(path.display().to_string()).small().monospace().color(MUTED));
                 if self.monitoring {
                     if ui.button("Disconnect viewer").clicked() { self.disconnect(); }
                     if ui.add_enabled(!self.busy, egui::Button::new("Re-read layout")).clicked() { self.connect_shared(); }
-                } else if ui.button("Reconnect to owner").clicked() { self.connect_shared(); }
+                } else {
+                    if ui.button("Reconnect to owner").clicked() { self.connect_shared(); }
+                    ui.label(RichText::new("Start one owner in a terminal using an exact device from rmk-status --list.").small().color(MUTED));
+                    ui.label(RichText::new("USB: --serve --socket PATH --transport usb --device NAME --exact-device\nBLE: --serve --socket PATH --transport ble --device NAME --exact-device").small().monospace().color(MUTED));
+                }
                 if let Some(d) = &self.selected {
                     ui.add_space(12.);
                     ui.label(RichText::new(format!("{} · {}", d.name, d.transport.to_uppercase())).strong().color(INK));
@@ -579,7 +809,7 @@ impl eframe::App for Desktop {
                 }
                 ui.add_space(14.);
                 ui.separator();
-                ui.label(RichText::new("The owner stays running. Waybar may subscribe to this same socket. This viewer never claims USB/BLE.").small().color(MUTED));
+                ui.label(RichText::new("The owner stays running. Use the same socket for USB or paired Bluetooth; Waybar may subscribe too. This viewer never claims either transport.").small().color(MUTED));
             } else {
             ui.label(RichText::new("01 / DEVICES").small().strong().color(MUTED));
             ui.add_space(12.);
@@ -608,11 +838,26 @@ impl eframe::App for Desktop {
             }
         });
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(24))).show(ctx, |ui| {
+            let mut jump=false;
+            if self.status.as_ref().is_some_and(|s|s.connected) {
+                if let Some(reply)=&self.layout {
+                    if let (Some(v),Some(k))=(reply.layout.as_ref().and_then(|l|l.variants.get(self.variant)),reply.keymap.as_ref()) {
+                        self.search.ensure_index(self.variant,v,k);
+                        if self.layout_stale {ui.label(RichText::new("Prior connection snapshot — Re-read layout to refresh search.").small().color(ERR));}
+                        if let Some(hit)=search_view(ui,&mut self.search) {
+                            jump=true;
+                            self.preview_layer=Some(hit.layer);
+                            self.selected_key=Some((hit.layer,hit.row,hit.col));
+                        }
+                        ui.add_space(8.);
+                    }
+                }
+            }
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let live = self.status.as_ref().filter(|s| s.connected);
                 let title = self.selected.as_ref().map(|d| d.name.as_str()).unwrap_or(if self.socket.is_some() { "Shared keyboard" } else { "Find your keyboard" });
                 ui.heading(RichText::new(title).size(32.).strong().color(INK));
-                ui.label(RichText::new(if self.socket.is_some() { "Read-only view of the selected local owner · No direct device claim." } else if self.selected.is_some() { "Device overview · Nothing is written to the board." } else { "Connect a USB keyboard or an already-connected Bluetooth device." }).color(MUTED));
+                ui.label(RichText::new(if self.socket.is_some() { "Read-only view of the local USB or Bluetooth owner · No direct device claim." } else if self.selected.is_some() { "Device overview · Nothing is written to the board." } else { "Connect a USB keyboard or an already-connected Bluetooth device." }).color(MUTED));
                 ui.add_space(18.);
                 ui.horizontal_wrapped(|ui| {
                     metric(ui, "ACTIVE LAYER", live.and_then(|s| s.layer_name.clone().or_else(|| s.layer.map(|n| n.to_string()))).unwrap_or("—".into()));
@@ -641,20 +886,35 @@ impl eframe::App for Desktop {
                         self.variant = self.variant.min(max);
                         ui.horizontal_wrapped(|ui| {
                             for (i, variant) in layout.variants.iter().enumerate() {
-                                if ui.selectable_label(self.variant == i, &variant.name).clicked() { self.variant = i; }
+                                if ui.selectable_label(self.variant == i, &variant.name).clicked() { self.variant = i; self.selected_key=None; }
                             }
                             if let Some(keymap) = &reply.keymap {
                                 let active = live.and_then(|s| s.layer).unwrap_or(0);
-                                if ui.selectable_label(self.preview_layer.is_none(), "Follow live").clicked() { self.preview_layer = None; }
-                                for i in 0..keymap.layers.min(64) {
+                                if ui.selectable_label(self.preview_layer.is_none(), "Follow live").clicked() { self.preview_layer = None; self.selected_key=None; }
+                                for i in 0..keymap.layers.min(256) {
                                     let title = keymap.layer_names.get(i).map(String::as_str).filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(|| i.to_string());
-                                    if ui.selectable_label(self.preview_layer == Some(i), title).clicked() { self.preview_layer = Some(i); }
+                                    if ui.selectable_label(self.preview_layer == Some(i), title).clicked() { self.preview_layer = Some(i); self.selected_key=None; }
                                 }
                                 ui.label(RichText::new(format!("Layer {active} active")).small().color(ACCENT));
                             }
                         });
                         if let Some(v) = layout.variants.get(self.variant) {
-                            keyboard(ui, v, reply.keymap.as_ref(), self.preview_layer.or_else(|| live.and_then(|s| s.layer)).unwrap_or(0));
+                            let layer=self.preview_layer.or_else(||live.and_then(|s|s.layer)).unwrap_or(0);
+                            let selected=self.selected_key.filter(|(l,_,_)|*l==layer).map(|(_,r,c)|(r,c));
+                            let matches:Vec<_>=if self.search.variant==Some(self.variant) {self.search.hits.iter().filter(|h|h.layer==layer).map(|h|(h.row,h.col)).collect()}else{Vec::new()};
+                            ui.add_space(6.);
+                            if let Some((r,c))=keyboard(ui,v,reply.keymap.as_ref(),layer,selected,&matches,jump) {
+                                self.selected_key=Some((layer,r,c));
+                            }
+                            if let Some((l,r,c))=self.selected_key.filter(|(l,_,_)|*l==layer) {
+                                if let Some(k)=&reply.keymap {
+                                    egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12)).corner_radius(8).show(ui,|ui|{
+                                        ui.label(RichText::new(format!("{}  ·  L{} {}  ·  Row {} / Col {}",face_at(k,l,r,c),l,layer_title(k,l),r,c)).strong().color(ACCENT));
+                                        ui.label(RichText::new(k.label(l,r,c).unwrap_or("Unavailable")).monospace().small());
+                                        ui.label(RichText::new("Preview only — no layer change or write sent to keyboard.").small().color(MUTED));
+                                    });
+                                }
+                            }
                         }
                         if let Some(l) = &reply.lock { ui.label(RichText::new(if l.unlocking { "Device was unlocking (layout snapshot)" } else if l.locked { "Device lock at layout read: locked" } else { "Device lock at layout read: unlocked; app read-only" }).small().color(MUTED)); }
                         ui.label(RichText::new("Device geometry read at connection. Select a preview layer; this does not alter the active layer. Hover a key for its raw action label.").small().color(MUTED));
@@ -663,6 +923,7 @@ impl eframe::App for Desktop {
                     egui::Frame::new().fill(PANEL).corner_radius(10).inner_margin(egui::Margin::same(24)).show(ui, |ui| {
                         ui.set_min_width((ui.available_width()-12.).max(1.));
                         ui.label(RichText::new("No live layout").size(21.).strong());
+                        ui.label(RichText::new("Cross-layer key search becomes available when the device reports its live keymap.").small().color(ACCENT));
                         ui.label(RichText::new(if self.busy { "Waiting for the read-only device response." } else { "A keyboard appears here when the selected device provides its actual geometry and keymap." }).color(MUTED));
                     });
                 }
@@ -751,6 +1012,47 @@ mod tests {
         assert!(k.action(0,1,0).is_none());
     }
     #[test]
+    fn cross_layer_search_matches_aliases_coordinates_and_real_positions_only() {
+        use serde_json::json;
+        let v:Variant=serde_json::from_value(json!({"name":"fixture","keys":[
+            {"row":0,"col":0,"rect":{"x":0.0,"y":0.0,"w":1.0,"h":1.0}},
+            {"row":0,"col":2,"rect":{"x":2.0,"y":0.0,"w":1.0,"h":1.0}}
+        ]})).unwrap();
+        let k:Keymap=serde_json::from_value(json!({"rows":1,"cols":3,"layers":2,"layer_names":["Base","Symbols"],
+            "labels":["Single(Key(Hid(A)))","Single(Key(Hid(Enter)))","Single(Key(Hid(Enter)))",
+                "Single(Key(Hid(Backspace)))","No","TapHold(Key(Hid(A)),Modifier(LCtrl),255)"],
+            "actions":[{"Single":{"Key":{"Hid":"A"}}},{"Single":{"Key":{"Hid":"Enter"}}},{"Single":{"Key":{"Hid":"Enter"}}},
+                {"Single":{"Key":{"Hid":"Backspace"}}},"No",{"TapHold":[{"Key":{"Hid":"A"}},{"Modifier":{"left_ctrl":true,"left_shift":false,"left_alt":false,"left_gui":false,"right_ctrl":false,"right_shift":false,"right_alt":false,"right_gui":false}},255]}]
+        })).unwrap();
+        let index=build_search_index(&v,&k);
+        let enter=filter_search(&index,"return");
+        assert_eq!(enter.len(),1); assert_eq!((enter[0].layer,enter[0].col),(0,2));
+        assert_eq!(filter_search(&index,"a").len(),2);
+        assert_eq!(filter_search(&index,"layer:symbols key:a")[0].layer,1);
+        assert!(filter_search(&index,"layer:1 control+a").is_empty()); // tap/hold is not a chord
+        assert_eq!(filter_search(&index,"row:0 col:2").len(),2);
+        assert_eq!(filter_search(&index,"backspace")[0].face,"Bksp");
+        assert!(filter_search(&index,"col:1").is_empty());
+        assert!(filter_search(&index,"").is_empty());
+    }
+    #[test]
+    fn exact_layer_and_literal_chords_do_not_blend_tap_hold() {
+        use serde_json::json;
+        let v:Variant=serde_json::from_value(json!({"name":"fixture","keys":[{"row":0,"col":0,"rect":{"x":0.0,"y":0.0,"w":1.0,"h":1.0}}]})).unwrap();
+        let mods=json!({"left_ctrl":true,"left_shift":false,"left_alt":false,"left_gui":false,"right_ctrl":false,"right_shift":false,"right_alt":false,"right_gui":false});
+        let mut actions=vec![json!("No");11];let mut labels=vec!["No".to_owned();11];
+        actions[1]=json!({"Single":{"KeyWithModifier":["Kc1",mods.clone()]}});labels[1]="Single(KeyWithModifier(Kc1,LCtrl))".into();
+        actions[10]=json!({"TapHold":[{"Key":{"Hid":"Kc1"}},{"Modifier":mods},255]});labels[10]="TapHold(Key(Hid(Kc1)),Modifier(LCtrl),255)".into();
+        let k:Keymap=serde_json::from_value(json!({"rows":1,"cols":1,"layers":11,"layer_names":(0..11).map(|n|format!("Layer {n}")).collect::<Vec<_>>(),"labels":labels,"actions":actions})).unwrap();
+        let index=build_search_index(&v,&k);
+        assert_eq!(filter_search(&index,"layer:1").iter().map(|h|h.layer).collect::<Vec<_>>(),vec![1]);
+        assert_eq!(filter_search(&index,"ctrl+1").iter().map(|h|h.layer).collect::<Vec<_>>(),vec![1]);
+        assert_eq!(filter_search(&index,"key:1").len(),2);
+        let mut state=SearchState::default();state.query="ctrl+1".into();
+        state.ensure_index(0,&v,&k);state.refresh();assert_eq!(state.hits.len(),1);
+        assert_eq!(state.previous_query.as_deref(),Some("ctrl+1"));
+    }
+    #[test]
     fn discovery_uses_exact_transport_name() {
         let d: Discovery = serde_json::from_str(r#"{"devices":[{"name":"same","transport":"usb"},{"name":"same","transport":"ble"}],"errors":[]}"#).unwrap();
         assert_ne!(d.devices[0], d.devices[1]);
@@ -777,7 +1079,8 @@ mod tests {
     #[test]
     fn worker_layout_then_status_and_shutdown_fixture() {
         use std::os::unix::fs::PermissionsExt;
-        let path = std::env::temp_dir().join(format!("rmk-desktop-test-{}.sh", std::process::id()));
+        let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("rmk-desktop-test-{}-{nonce}.sh", std::process::id()));
         let fake = r#"#!/bin/sh
 case "$*" in
   *--layout*) printf '%s\n' '{"connected":true,"device":"fixture","transport":"usb"}' ;;
@@ -792,7 +1095,7 @@ esac
         let executable=path.clone();
         let child=thread::spawn(move ||worker(executable,requests,events,other));
         tx.send(Request::Connect(1,Target::Direct(Device{name:"fixture".into(),transport:"usb".into()}))).unwrap();
-        assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::Layout(1,Ok(_))));
+        match rx.recv_timeout(Duration::from_secs(5)).unwrap(){Event::Layout(1,Ok(_))=>{},Event::Layout(_,Err(e))=>panic!("fixture layout: {e}"),_=>panic!("unexpected fixture event")};
         assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::Status(1,Status{profile:Some(0),..})));
         let start=Instant::now(); epoch.store(2,Ordering::Release); tx.send(Request::Shutdown).unwrap();
         child.join().unwrap(); std::fs::remove_file(path).unwrap();

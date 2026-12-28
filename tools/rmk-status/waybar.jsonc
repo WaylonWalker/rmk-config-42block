@@ -1,6 +1,17 @@
 {
+  // Shared owner mode (recommended): start one rmk-status --serve owner first.
   // Add "custom/rmk" to modules-left, modules-center, or modules-right.
   "custom/rmk": {
+    "exec": "$HOME/.local/bin/rmk-status --socket \"$XDG_RUNTIME_DIR/tmk-rmk/status.sock\" --watch --waybar",
+    "on-click": "flock -n -o \"$XDG_RUNTIME_DIR/tmk-rmk-viewer.lock\" \"$HOME/.local/bin/rmk-desktop\" --backend \"$HOME/.local/bin/rmk-status\" --socket \"$XDG_RUNTIME_DIR/tmk-rmk/status.sock\"",
+    "return-type": "json",
+    "format": "{}",
+    "tooltip": true,
+    "restart-interval": 3
+  },
+  // Legacy standalone monitor. Do not run this alongside a shared owner for
+  // the same keyboard: the USB vendor endpoint has one claimant.
+  "custom/rmk-direct": {
     "exec": "$HOME/.local/bin/rmk-status --device shortblock --watch --waybar",
     "return-type": "json",
     "format": "{}",
