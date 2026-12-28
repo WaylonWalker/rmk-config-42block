@@ -1,0 +1,16 @@
+# TMK Device Workbench
+Native Rust / egui desktop client for RMK + Rynk. Linux Wayland or X11. No webview, no browser, no raw key capture. This first version is deliberately **read-only**: no keymap mutation, profile switch, reboot, unlock, or firmware writes.
+
+## Run
+Use Rust stable and the native host build of the adjacent rmk-status tool (2026-12-28 main, layout support at commit 4cd4aa8 or later). From this folder:
+    cargo +stable build --release
+    ./target/release/rmk-desktop --backend /absolute/path/to/rmk-status
+
+Or put rmk-status on PATH; RMK_STATUS_BIN is also accepted. Linux build dependencies: pkg-config, libxkbcommon-dev, libgl1-mesa-dev, libwayland-dev, libx11-dev. Enable a real Wayland or X11 desktop to run.
+
+Stop the existing Waybar rmk-status watcher before connecting a USB device here: the vendor HID interface is exclusive. The app owns one worker and one backend watcher at a time; discovery/selection stops and reaps the old watcher, reads layout in a bounded one-shot session, then starts the status stream. Close/disconnect reaps the monitor. This avoids repeated USB polling or concurrent USB claims within the app. Waybar integration is unchanged.
+
+The device list is discovered, not a fixture. Duplicate exact names on the same transport are not selectable because the current CLI cannot distinguish them. BLE uses the exact selected advertising name with numeric profile suffix; product identity from telemetry is checked against it. Profile labels are zero-based (BT0). Unknown status values show dashes; disconnected status is not represented as live. Layout/keymap comes from the actual device response, and is shown only while connected; no fabricated keys. Layout preview is read at connection, not a firmware edit or live keypress visualization. Hover a key for its raw reported action; click a layer to view that layer locally. Reconnect to refresh geometry. Older backend binaries may not support layout; the status monitor still works and reports the layout error.
+
+## Verification
+Unit tests cover schema, zero profile and WPM, matrix/layer indexing, exact device/transport identity, and actual geometry rotation. CI builds native binaries and attempts Xvfb screenshot in a real no-device environment, not a hardware claim.
