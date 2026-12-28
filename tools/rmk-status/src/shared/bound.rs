@@ -13,6 +13,7 @@ impl BoundSelection {
         if transport!=Transport::Usb{return Err("Bound editing is USB-only until paired BLE identity is physically qualified".into())}
         Ok(Self{expected})
     }
+    pub(crate) fn expected_serial(&self)->&str{&self.expected.serial}
     async fn discover(&self)->Result<Option<(Device,gate::Identity)>,String>{
         // Independently match all four USB descriptor fields to the actual
         // discovered device handle, not a name or a persisted bus/address.
@@ -206,6 +207,19 @@ async fn bound_accept(listener:UnixListener,uid:u32,state:watch::Receiver<Status
         tokio::spawn(async move {let _permit=permit;let _=bound_peer(stream,peer_uid,state,layouts,stop,editing).await;});
     }
 }
+fn bind_layout_identity(answer:&mut Value,session:&gate::Session,capture:Option<u64>){
+    let connected=answer.get("connected")==Some(&json!(true));
+    let capture=if connected{capture}else{None};
+    if connected{
+        // Existing shared viewer checks these top-level fields against status.
+        // Preserve the exact verified identity even when lock/capture is absent.
+        answer["owner_identity"]=json!(&session.serial);
+        answer["session_generation"]=json!(session.generation);
+        answer["edit_session"]=json!(session);
+        if let Some(id)=capture{answer["capture_id"]=json!(id);}
+    }
+    answer["guarded_single_hid_enabled"]=json!(capture.is_some());
+}
 async fn bound_session<D:RynkDevice>(device:D,transport:&'static str,independent:&gate::Identity,labels:&[String],
     state:&watch::Sender<Status>,layouts:&mut mpsc::Receiver<OwnerRequest>,editing:&AtomicBool,
     bound:&mut BoundState,path:&Path,uid:u32,clock:&Instant)->Result<(),String>{
@@ -234,11 +248,8 @@ async fn bound_session<D:RynkDevice>(device:D,transport:&'static str,independent
                         let _=reply.send(layout_error(status.device.clone(),"Bound layout identity mismatch".into()));
                         return Err("Bound layout identity changed".into())
                     }
-                    if let Ok(capture_id)=bound.capture(&answer,&reported){
-                        answer["capture_id"]=json!(capture_id);
-                        answer["edit_session"]=json!(&session);
-                        answer["guarded_single_hid_enabled"]=json!(true);
-                    }else{answer["guarded_single_hid_enabled"]=json!(false);}
+                    let capture=bound.capture(&answer,&reported).ok();
+                    bind_layout_identity(&mut answer,&session,capture);
                     if reply.send(answer).is_err(){bound.invalidate();}
                 },
                 Some(OwnerRequest::Bound(req,peer_uid,reply))=>{
@@ -357,5 +368,56 @@ mod tests {
         let mut line=String::new();BufReader::new(a).read_line(&mut line).await.unwrap();
         assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["write_attempted"],false);
         peer.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn bound_status_and_layout_share_verified_identity_even_when_capture_unavailable() {
+        let opt=parse(["--serve","--socket","/tmp/test.sock","--transport","usb","--device","shortblock","--exact-device",
+            "--allow-key-edits","--bound-edit-serial","rynk:fixture"].map(str::to_owned)).unwrap().unwrap();
+        let mut gate=BoundState::new(gate::SocketBinding{path:"/tmp/test.sock".into(),uid:1000,dev:1,ino:2},[7;16]).unwrap();
+        let id=gate::Identity{product:"shortblock".into(),serial:"rynk:fixture".into(),vendor_id:0x4c4b,product_id:0x4643};
+        let first=gate.start(&id,&id).unwrap();
+        let status_for=|s:&gate::Session|Status{connected:true,device:Some(s.product.clone()),transport:Some("usb"),
+            owner_identity:Some(s.serial.clone()),session_generation:Some(s.generation),
+            edit_session:Some(s.clone()),guarded_single_hid_enabled:Some(true),..Status::default()};
+        let (state,rx)=watch::channel(status_for(&first));
+        let (tx,mut requests)=mpsc::channel(4);let (stop,_)=mpsc::channel(1);
+        let flag=Arc::new(AtomicBool::new(false));
+        async fn command(value:&str,rx:watch::Receiver<Status>,tx:mpsc::Sender<OwnerRequest>,
+            stop:mpsc::Sender<()>,flag:Arc<AtomicBool>)->(UnixStream,tokio::task::JoinHandle<Result<(),String>>){
+            let (mut a,b)=UnixStream::pair().unwrap();
+            let peer=tokio::spawn(bound_peer(b,1000,rx,tx,stop,flag));
+            a.write_all(format!("{value}\n").as_bytes()).await.unwrap();(a,peer)
+        }
+        let (stream,peer)=command("status",rx.clone(),tx.clone(),stop.clone(),flag.clone()).await;
+        let mut line=String::new();BufReader::new(stream).read_line(&mut line).await.unwrap();peer.await.unwrap().unwrap();
+        let observed:Value=serde_json::from_str(&line).unwrap();
+        for capture in [Some(4),None] {
+            let (stream,peer)=command("layout",rx.clone(),tx.clone(),stop.clone(),flag.clone()).await;
+            let OwnerRequest::Layout(reply)=requests.recv().await.unwrap() else{panic!("expected layout")};
+            let mut layout=json!({"connected":true,"layout":{"fixture":true}});
+            bind_layout_identity(&mut layout,&first,capture);reply.send(layout).unwrap();
+            line.clear();BufReader::new(stream).read_line(&mut line).await.unwrap();peer.await.unwrap().unwrap();
+            let l:Value=serde_json::from_str(&line).unwrap();
+            assert_eq!(l["owner_identity"],observed["owner_identity"]);
+            assert_eq!(l["session_generation"],observed["session_generation"]);
+            assert_eq!(l["edit_session"],observed["edit_session"]);
+            assert_eq!(l["guarded_single_hid_enabled"],capture.is_some());
+            assert_eq!(l.get("capture_id").is_some(),capture.is_some());
+        }
+        gate.clear();publish(&state,Status::disconnected(&opt,Some("fixture offline".into())));
+        let (stream,peer)=command("status",rx.clone(),tx.clone(),stop.clone(),flag.clone()).await;
+        line.clear();BufReader::new(stream).read_line(&mut line).await.unwrap();peer.await.unwrap().unwrap();
+        let offline:Value=serde_json::from_str(&line).unwrap();
+        assert_eq!(offline["connected"],false);assert_eq!(offline["owner_identity"],observed["owner_identity"]);
+        assert!(offline["session_generation"].is_null());assert!(offline.get("edit_session").is_none());
+        assert_eq!(offline["guarded_single_hid_enabled"],false);
+        let second=gate.start(&id,&id).unwrap();assert!(second.generation>first.generation);
+        publish(&state,status_for(&second));
+        let (stream,peer)=command("status",rx,tx,stop,flag).await;
+        line.clear();BufReader::new(stream).read_line(&mut line).await.unwrap();peer.await.unwrap().unwrap();
+        let again:Value=serde_json::from_str(&line).unwrap();
+        assert_eq!(again["owner_identity"],observed["owner_identity"]);
+        assert_ne!(again["session_generation"],observed["session_generation"]);
     }
 }
