@@ -46,6 +46,14 @@ See `migration.json` for every source binding and mapped action, original combo 
 
 Choose `shortblock-rmk` or `portajohn-rmk` in the Actions artifacts. They share all 42 electrical positions, exact PortaJohn-derived display layout, 12 layers, behavior, Bluetooth capacity and secure W+P unlock. Only the advertised USB and Bluetooth device identity differs: `shortblock` or `portajohn`. The existing `42block-rmk-experimental` build remains available with the `42block-RMK` identity. The `ironhorse-rmk` standalone artifact is for the Ironhorse without the optional View peripheral. It uses the original central's exact reversed 42-position transform (`col → 11-col`), same GPIO pins, all 12 layers' first 42 bindings, secure physical W+P unlock (raw positions `(0,9)` and `(0,1)`), 10 Bluetooth profiles/links and no split/OLED/extra nine View actions. Its GUI layout is a **schematic**, not a dimensioned CAD recreation; no original Ironhorse geometry was available. Do not flash this standalone image if you need the View peripheral.
 
+### Wyatt 3×5 (15 keys; not the 18-key gaming model)
+
+The separate `wyatt-macro15-rmk` artifact ports [the active Wyatt 3×5 ZMK configuration](https://github.com/wyattbubbylee/zmk-config-wyatt-3x5/tree/60f452f99fda4afc7c47f0e60da7ce3fd3c), using `config/wyatt-3x5.keymap` rather than the stale shield-local keymap. Five layers (75 active binding slots), mouse movement and buttons, layer toggles, all 15 original matrix positions and all eight original pins are mapped. GPIO direction remains col-to-row; source snapshots are checked by exact Git blob hashes. The GUI is a standard, flat 3×5 1u layout. No thumbs or dimensional CAD claims.
+
+Rynk writes require the physical Esc + F challenge (top-left and middle-right); ten BLE slots and extended advertising are requested. The original four-corner bootloader chord is emitted only on the default layer, where all actions are unique; double-tap the physical reset button for bootloader access regardless of layer. The original Ctrl+Z-position layer-tap combo is emitted on default, layer 1, and layer 3 only. Layer 2 has a transparent trigger; music has a potentially duplicate Space; these are intentionally not emitted because RMK combos use actions, not physical positions. The source's unused tap-dance, macro, and hold-tap declarations are not instantiated; the active layer-tap combo uses the closest tap-preferred 200ms RMK profile. Mouse acceleration/step timing may differ. Layer stacking, chord timing, Bluetooth behavior and physical wiring still require real hardware tests.
+
+Do not flash this artifact onto the 18-key gaming board or 42-key boards. Retain the verified original ZMK UF2 and confirm bootloader recovery before testing. The source is public; the original CAD is not included.
+
 ## Build locally (Arch Linux or a Linux server)
 
 Install Rust via your usual rustup setup and Python 3.11+, plus the ARM C compiler and libclang required for the Nordic radio and P-256 dependencies. On Arch: `sudo pacman -S arm-none-eabi-gcc arm-none-eabi-newlib clang`. On Debian/Ubuntu: `sudo apt install gcc-arm-none-eabi libnewlib-arm-none-eabi libclang-dev`. Then:
@@ -58,6 +66,7 @@ bash scripts/build.sh              # experimental 42block
 bash scripts/build.sh shortblock   # dist/shortblock-rmk.uf2
 bash scripts/build.sh portajohn    # dist/portajohn-rmk.uf2
 bash scripts/build.sh ironhorse    # dist/ironhorse-rmk.uf2, standalone only
+bash scripts/build.sh wyatt-macro15 # dist/wyatt-macro15-rmk.uf2, 15 keys only
 ```
 
 The first build downloads and compiles the embedded dependencies. Later builds reuse Cargo's cache. On GitHub, use the **Build experimental RMK firmware** workflow, and download the artifact for your keyboard after a green run. Each ZIP contains its distinct UF2, checksum, and resolved Cargo.lock. The named variants are generated from the single shared `keyboard.toml`; no duplicated keymap. Ironhorse's original transform/keymap/conf/overlay snapshots under `source/` are checked at generation time to preserve exact physical positions and all 42 shared logical bindings. The Python checks alone are **not** a compiler result.
