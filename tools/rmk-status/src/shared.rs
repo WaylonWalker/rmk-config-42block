@@ -303,9 +303,18 @@ mod tests {
         let mut line=String::new();
         reader.read_line(&mut line).await.unwrap();
         assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["layer"],0);
+        let (mut a2,b2)=UnixStream::pair().unwrap();
+        let peer2=tokio::spawn(serve_peer(b2,rx.clone(),layout_tx.clone(),stop_tx.clone()));
+        a2.write_all(b"watch\n").await.unwrap();
+        let mut reader2=BufReader::new(a2);
+        let mut line2=String::new();
+        reader2.read_line(&mut line2).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&line2).unwrap()["layer"],0);
         publish(&state,Status{connected:true,device:Some("shortblock".into()),layer:Some(4),..Status::default()});
         line.clear(); reader.read_line(&mut line).await.unwrap();
         assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["layer"],4);
+        line2.clear(); reader2.read_line(&mut line2).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&line2).unwrap()["layer"],4);
 
         let (mut c,d)=UnixStream::pair().unwrap();
         let inspector=tokio::spawn(serve_peer(d,rx,layout_tx,stop_tx));
@@ -317,6 +326,34 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(&result).unwrap()["layout"]["fixture"],true);
         inspector.await.unwrap().unwrap();
         drop(reader); peer.await.unwrap().unwrap();
+        drop(reader2); peer2.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn refuses_duplicate_bind_and_preserves_regular_files_and_symlinks() {
+        // Fresh, private runtime root; do not touch actual user runtime paths.
+        let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root=std::env::temp_dir().join(format!("rmk-socket-test-{}-{nonce}",std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let path=root.join("tmk-rmk/test.sock");
+        safe_path_in(&root,&path,true).unwrap();
+        let (listener,guard)=bind(&path).unwrap();
+        assert!(bind(&path).is_err());
+        assert!(fs::symlink_metadata(&path).unwrap().file_type().is_socket());
+        assert_eq!(fs::symlink_metadata(&path).unwrap().mode()&0o777,0o600);
+        drop(listener); drop(guard);
+        assert!(!path.exists());
+        fs::write(&path,b"not a socket").unwrap();
+        assert!(bind(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(),b"not a socket");
+        fs::remove_file(&path).unwrap();
+        let target=root.join("target");
+        fs::write(&target,b"unrelated").unwrap();
+        std::os::unix::fs::symlink(&target,&path).unwrap();
+        assert!(bind(&path).is_err());
+        assert!(fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(&target).unwrap(),b"unrelated");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

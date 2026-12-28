@@ -170,7 +170,10 @@ snapshot and explicitly requested layout reads use that same session. Stop any
 direct-mode watcher/browser before starting the owner. Client commands cannot
 select a different device or fall back to direct transport. The selected
 keyboard reconnects only by the same exact advertised label and transport;
-duplicate labels remain ambiguous. No device commands are sent by `--stop`.
+duplicate labels remain ambiguous. Only a duplicate bind of the **same socket path**
+is rejected by the local owner guard. This is not a system-wide keyboard lock:
+different socket filenames or direct-mode clients can still contend for the
+same physical interface. Choose one owner per keyboard. No device commands are sent by `--stop`.
 Use it instead of killing the owner to remove its socket cleanly. If a crash
 leaves a stale socket, check no owner process is running and manually remove
 that socket before restarting. The owner deliberately refuses to unlink any
