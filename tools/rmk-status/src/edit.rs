@@ -361,6 +361,8 @@ mod tests {
         let c=bound.capture(&capture,&identity).unwrap();
         let (preview,_)=bound.process(&f,Request::Preview(request(&s,c)),1000,&peer,&flag,&clock,||false).await;
         assert_eq!(preview["result"]["ok"],true);assert_eq!(f.writes.get(),0);
+        // Rejected non-transaction traffic never reaches or consumes the pending preview.
+        crate::shared::bound::rejected_noise_never_enqueues().await;
         let token=preview["result"]["token"].as_str().unwrap().to_owned();
         let req=ApplyRequest{session:s.clone(),capture_id:c,request_id:2,preview_request_id:1,
             position:crate::edit_identity::Position{layer:1,row:2,col:3},expected_old:serde_json::to_value(hid("A")).unwrap(),
