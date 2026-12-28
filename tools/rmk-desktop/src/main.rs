@@ -16,12 +16,22 @@ const MUTED: Color32 = Color32::from_rgb(149, 159, 163);
 const ACCENT: Color32 = Color32::from_rgb(213, 242, 90);
 const ERR: Color32 = Color32::from_rgb(255, 151, 126);
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 struct Device {
     name: String,
     transport: String,
+    usb_serial:Option<String>,
+    ble_id:Option<String>,
+    paired:Option<bool>,
 }
 impl Device {
+    fn eligible_usb(&self)->bool{
+        self.transport=="usb" && self.usb_serial.as_deref().and_then(|s|s.strip_prefix("rynk:"))
+            .is_some_and(|s|!s.is_empty()&&!s.eq_ignore_ascii_case("RMK"))
+    }
+    fn eligible_ble(&self)->bool{
+        self.transport=="ble"&&self.paired==Some(true)&&self.ble_id.as_ref().is_some_and(|s|!s.is_empty())
+    }
     fn supported(&self) -> bool {
         !self.name.is_empty() && matches!(self.transport.as_str(), "usb" | "ble")
     }
@@ -43,11 +53,45 @@ struct Discovery {
     #[serde(default)]
     errors: Vec<String>,
 }
+#[derive(Clone,Default,Debug,Deserialize)]
+struct OwnerState{
+    configured:bool,
+    device:Option<String>,
+    owner_identity:Option<String>,
+    service_available:bool,
+    active:bool,
+    enabled:bool,
+    socket:Option<PathBuf>,
+    error:Option<String>,
+}
+enum OwnerAction{
+    Status,
+    Start,
+    Enroll{product:String,serial:String,ble_id:String},
+}
+impl OwnerAction{
+    fn args(&self)->Vec<&str>{
+        match self{
+            Self::Status=>vec!["status"],
+            Self::Start=>vec!["start"],
+            Self::Enroll{product,serial,ble_id}=>vec!["enroll","--device",product,"--follow-serial",serial,"--ble-id",ble_id,"--start"],
+        }
+    }
+}
+fn find_owner_helper(backend:&PathBuf)->Option<PathBuf>{
+    // Packaged helper ships beside the backend; local developer launch may
+    // use PATH. No shell or service startup is implicit here.
+    let sibling=backend.parent().filter(|p|!p.as_os_str().is_empty()).map(|p|p.join("tmk-rmk-owner"));
+    sibling.into_iter().chain(std::env::var_os("PATH").into_iter().flat_map(|p|std::env::split_paths(&p).collect::<Vec<_>>()).map(|p|p.join("tmk-rmk-owner")))
+        .find(|p|p.is_absolute()&&p.is_file())
+}
 #[derive(Default, Debug, Deserialize)]
 struct Status {
     connected: bool,
     device: Option<String>,
     transport: Option<String>,
+    owner_identity: Option<String>,
+    session_generation: Option<u64>,
     layer: Option<usize>,
     layer_name: Option<String>,
     battery_percent: Option<u8>,
@@ -73,6 +117,8 @@ struct LayoutReply {
     connected: bool,
     device: Option<String>,
     transport: Option<String>,
+    owner_identity: Option<String>,
+    session_generation: Option<u64>,
     error: Option<String>,
     layout: Option<Layout>,
     keymap: Option<Keymap>,
@@ -150,13 +196,18 @@ impl Target {
 enum Request {
     Discover(u64),
     Connect(u64, Target),
+    RefreshShared(u64, u64, PathBuf),
+    Owner(u64,PathBuf,OwnerAction),
     Stop,
     Shutdown,
 }
 enum Event {
     Devices(u64, Result<Discovery, String>),
     Layout(u64, Result<LayoutReply, String>),
+    SharedLayout(u64, u64, Result<LayoutReply, String>),
+    Owner(u64,Result<OwnerState,String>),
     Status(u64, Status),
+    InvalidStatus(u64,String),
     Error(u64, String),
     Ended(u64),
 }
@@ -164,7 +215,11 @@ enum Event {
 // A single serial worker owns all backend process lifetimes. No second USB
 // claimant exists: layout process is reaped before the watch child starts.
 fn capture(backend: &PathBuf, args: &[&str], timeout: Duration, epoch: &AtomicU64, generation: u64) -> Result<String, String> {
-    if epoch.load(Ordering::Acquire) != generation { return Err("Request cancelled".into()); }
+    capture_guarded(backend,args,timeout,epoch,generation,None)
+}
+fn capture_guarded(backend:&PathBuf,args:&[&str],timeout:Duration,epoch:&AtomicU64,generation:u64,refresh:Option<(&AtomicU64,u64)>)->Result<String,String>{
+    let current=||epoch.load(Ordering::Acquire)==generation && refresh.is_none_or(|(latest,id)|latest.load(Ordering::Acquire)==id);
+    if !current(){return Err("Request cancelled".into())}
     let mut child = Command::new(backend).args(args)
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().map_err(|e| format!("Cannot start rmk-status: {e}"))?;
@@ -181,14 +236,14 @@ fn capture(backend: &PathBuf, args: &[&str], timeout: Duration, epoch: &AtomicU6
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
-            Ok(None) if started.elapsed() < timeout && epoch.load(Ordering::Acquire) == generation => thread::sleep(Duration::from_millis(30)),
+            Ok(None) if started.elapsed() < timeout && current() => thread::sleep(Duration::from_millis(30)),
             Ok(None) => { let _ = child.kill(); let _ = child.wait(); break None; }
             Err(e) => { let _ = child.kill(); let _ = child.wait(); return Err(e.to_string()); }
         }
     };
     let bytes = out.join().map_err(|_| "Backend reader failed")?.map_err(|e| e.to_string())?;
     let errors = err.join().map_err(|_| "Backend reader failed")?.map_err(|e| e.to_string())?;
-    let Some(status) = status else { return Err(if epoch.load(Ordering::Acquire) != generation { "Request cancelled".into() } else { "rmk-status request timed out".into() }); };
+    let Some(status) = status else { return Err(if !current() { "Request cancelled".into() } else { "rmk-status request timed out".into() }); };
     if !status.success() {
         return Err(format!("rmk-status {status}: {}", String::from_utf8_lossy(&errors).trim()));
     }
@@ -200,7 +255,7 @@ fn stop(child: &mut Option<(u64, Child)>) {
         let _ = c.wait();
     }
 }
-fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, epoch: Arc<AtomicU64>) {
+fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, epoch: Arc<AtomicU64>,latest_refresh:Arc<AtomicU64>) {
     let mut child = None;
     loop {
         match requests.recv_timeout(Duration::from_millis(150)) {
@@ -216,6 +271,26 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, 
                     .and_then(|s| serde_json::from_str::<Discovery>(&s).map_err(|e| e.to_string()));
                 let _ = events.send(Event::Devices(generation, r));
             }
+            Ok(Request::Owner(generation,helper,action))=>{
+                if epoch.load(Ordering::Acquire)!=generation{continue}
+                // Explicit GUI selection invokes the local helper as argv;
+                // no shell and no direct Rynk transport claim.
+                let result=capture(&helper,&action.args(),Duration::from_secs(60),&epoch,generation)
+                    .and_then(|s|serde_json::from_str::<OwnerState>(&s).map_err(|e|format!("Invalid owner helper response: {e}")));
+                let _=events.send(Event::Owner(generation,result));
+            }
+            Ok(Request::RefreshShared(generation, request_id, path)) => {
+                if epoch.load(Ordering::Acquire) != generation || latest_refresh.load(Ordering::Acquire)!=request_id { continue; }
+                // A shared layout read is another socket subscriber, not a
+                // second physical claimant or a restart of the live watch.
+                let target=Target::Shared(path);
+                let result=target.backend_args().and_then(|mut args|{
+                    args.push("--layout");
+                    capture_guarded(&backend,&args,Duration::from_secs(45),&epoch,generation,Some((&latest_refresh,request_id)))
+                        .and_then(|s|serde_json::from_str::<LayoutReply>(&s).map_err(|e|e.to_string()))
+                });
+                let _=events.send(Event::SharedLayout(generation,request_id,result));
+            }
             Ok(Request::Connect(generation, target)) => {
                 if epoch.load(Ordering::Acquire) != generation { continue; }
                 stop(&mut child);
@@ -223,14 +298,17 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, 
                     Ok(args) => args,
                     Err(e) => { let _ = events.send(Event::Error(generation, e)); continue; }
                 };
-                // In shared mode both children are subscribers only; neither
-                // opens a device, spawns an owner or issues --stop.
-                let mut args = shared.to_vec();
-                args.push("--layout");
-                let layout = capture(&backend, &args, Duration::from_secs(45), &epoch, generation)
-                    .and_then(|s| serde_json::from_str::<LayoutReply>(&s).map_err(|e| e.to_string()));
-                if epoch.load(Ordering::Acquire) != generation { continue; }
-                let _ = events.send(Event::Layout(generation, layout));
+                // A direct physical session is reaped before watch starts.
+                // Shared watch starts first; the GUI requests a layout only
+                // after the owner has verified a live session identity.
+                if matches!(&target,Target::Direct(_)) {
+                    let mut args = shared.to_vec();
+                    args.push("--layout");
+                    let layout = capture(&backend, &args, Duration::from_secs(45), &epoch, generation)
+                        .and_then(|s| serde_json::from_str::<LayoutReply>(&s).map_err(|e| e.to_string()));
+                    if epoch.load(Ordering::Acquire) != generation { continue; }
+                    let _ = events.send(Event::Layout(generation, layout));
+                }
                 let result = Command::new(&backend).args(shared).arg("--watch")
                     .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
                 match result {
@@ -243,11 +321,15 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, 
                                 match line {
                                     Ok(line) => match serde_json::from_str::<Status>(&line) {
                                         Ok(s) => { if tx.send(Event::Status(generation, s)).is_err() { break; } }
-                                        Err(e) => { let _ = tx.send(Event::Error(generation, format!("Invalid status JSON: {e}"))); }
+                                        Err(e) => { let _ = tx.send(Event::InvalidStatus(generation, format!("Invalid status JSON: {e}"))); break; }
                                     },
-                                    Err(e) => { let _ = tx.send(Event::Error(generation, e.to_string())); break; }
+                                    Err(e) => { let _ = tx.send(Event::InvalidStatus(generation,format!("Status stream I/O or UTF-8 error: {e}"))); break; }
                                 }
                             }
+                            // EOF itself is terminal even if backend still
+                            // lives. GUI invalidates layout and epoch, worker
+                            // reaps child without waiting for try_wait.
+                            let _=tx.send(Event::Ended(generation));
                         });
                         let tx = events.clone();
                         thread::spawn(move || {
@@ -272,6 +354,46 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, 
     }
 }
 
+fn valid_owner_serial(serial:&str)->bool{
+    serial.len()<=32 && serial.bytes().all(|b|b.is_ascii_graphic()) &&
+        serial.strip_prefix("rynk:").is_some_and(|id|!id.is_empty()&&!id.eq_ignore_ascii_case("RMK"))
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct SharedIdentity {
+    product:String,
+    transport:String,
+    owner:Option<String>,
+    generation:Option<u64>,
+}
+impl SharedIdentity {
+    fn live(product:Option<&str>,transport:Option<&str>,owner:Option<&str>,generation:Option<u64>)->Result<Self,String>{
+        let product=product.filter(|s|!s.is_empty()).ok_or("Missing shared product")?;
+        let transport=transport.filter(|s|matches!(*s,"usb"|"ble")).ok_or("Missing or invalid shared transport")?;
+        if !matches!((owner,generation),(None,None)|(Some(_),Some(_))) ||
+            owner.is_some_and(|s|!valid_owner_serial(s)) || generation==Some(0) {
+            return Err("Incomplete enrolled owner identity".into())
+        }
+        Ok(Self{product:product.into(),transport:transport.into(),owner:owner.map(str::to_owned),generation})
+    }
+    fn transition(&self,next:&Self)->Result<bool,String>{
+        if self.product!=next.product || self.owner!=next.owner {
+            return Err("Shared owner identity changed; viewer stopped".into())
+        }
+        match (self.generation,next.generation) {
+            (None,None) if self.transport==next.transport=>Ok(false),
+            (Some(a),Some(b)) if b>a=>Ok(true),
+            (Some(a),Some(b)) if a==b && self.transport==next.transport=>Ok(false),
+            _=>Err("Shared owner generation/transport changed without a matching enrollment; viewer stopped".into())
+        }
+    }
+    fn status(s:&Status)->Result<Self,String>{
+        Self::live(s.device.as_deref(),s.transport.as_deref(),s.owner_identity.as_deref(),s.session_generation)
+    }
+    fn layout(r:&LayoutReply)->Result<Self,String>{
+        Self::live(r.device.as_deref(),r.transport.as_deref(),r.owner_identity.as_deref(),r.session_generation)
+    }
+}
+
 struct Desktop {
     tx: Sender<Request>,
     rx: Receiver<Event>,
@@ -282,6 +404,16 @@ struct Desktop {
     errors: Vec<String>,
     selected: Option<Device>,
     socket: Option<PathBuf>,
+    shared_identity: Option<SharedIdentity>,
+    announced_owner:Option<(String,String)>,
+    latest_refresh:Arc<AtomicU64>,
+    helper:Option<PathBuf>,
+    owner_state:Option<OwnerState>,
+    enrollment_usb:Option<usize>,
+    enrollment_ble:Option<usize>,
+    enrollment_confirmed:bool,
+    refresh_seq:u64,
+    pending_refresh:Option<u64>,
     status: Option<Status>,
     layout: Option<LayoutReply>,
     layout_error: Option<String>,
@@ -295,21 +427,32 @@ struct Desktop {
 }
 impl Desktop {
     fn new(backend: PathBuf, socket: Option<PathBuf>) -> Self {
+        let helper=if socket.is_none(){find_owner_helper(&backend)}else{None};
         let (tx, requests) = mpsc::channel();
         let (events, rx) = mpsc::channel();
         let epoch = Arc::new(AtomicU64::new(0));
         let worker_epoch = Arc::clone(&epoch);
-        let worker = Some(thread::spawn(move || worker(backend, requests, events, worker_epoch)));
+        let latest_refresh=Arc::new(AtomicU64::new(0));
+        let worker_refresh=Arc::clone(&latest_refresh);
+        let worker = Some(thread::spawn(move || worker(backend, requests, events, worker_epoch,worker_refresh)));
         let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), errors: Vec::new(),
-            selected: None, socket, status: None, layout: None, layout_error: None, layout_stale: false, busy: false,
+            selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
+            enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,refresh_seq:0,pending_refresh:None,
+            status: None, layout: None, layout_error: None, layout_stale: false, busy: false,
             monitoring: false, variant: 0, preview_layer: None, search: SearchState::default(), selected_key: None };
-        if this.socket.is_some() { this.connect_shared(); } else { this.discover(); }
+        if this.socket.is_some(){this.connect_shared();}
+        else if this.helper.is_some(){this.owner_action(OwnerAction::Status);}
+        else{this.discover();}
         this
     }
     fn reset_session(&mut self) {
         self.generation += 1;
         self.epoch.store(self.generation, Ordering::Release);
         self.status = None;
+        self.shared_identity=None;
+        self.announced_owner=None;
+        self.pending_refresh=None;
+        self.latest_refresh.store(0,Ordering::Release);
         self.layout = None;
         self.layout_error = None;
         self.layout_stale = false;
@@ -320,16 +463,65 @@ impl Desktop {
         self.busy = false;
         self.monitoring = false;
     }
+    fn owner_action(&mut self,action:OwnerAction){
+        let Some(helper)=self.helper.clone() else{return};
+        self.busy=true;
+        let _=self.tx.send(Request::Owner(self.generation,helper,action));
+    }
+    fn apply_owner_state(&mut self,result:Result<OwnerState,String>){
+        self.busy=false;
+        let state=match result{Ok(s)=>s,Err(e)=>{self.errors.push(e);return}};
+        let failed=state.error.is_some();
+        if let Some(e)=state.error.clone(){self.errors.push(e);}
+        let changed=self.owner_state.as_ref().is_some_and(|old|old.configured && state.configured &&
+            (old.device!=state.device||old.owner_identity!=state.owner_identity||old.socket!=state.socket));
+        self.owner_state=Some(state.clone());
+        if changed{
+            self.stop_mismatch("Local enrollment changed. Check owner again only if you intended that change.".into());return
+        }
+        if state.configured{
+            // Installed configured owner never falls back to manual/direct
+            // device claims; fail closed if helper identity/path is missing.
+            if state.owner_identity.as_deref().is_none_or(|s|!valid_owner_serial(s)) || state.device.as_ref().is_none_or(|s|s.is_empty()){
+                self.errors.push("Configured owner returned incomplete identity; refresh owner setup".into());return
+            }
+            let Some(path)=state.socket.filter(|p|p.is_absolute()&&p.to_str().is_some()) else{
+                self.errors.push("Configured owner did not return an absolute socket".into());return
+            };
+            self.socket=Some(path);
+            if state.active && !failed && !self.monitoring {self.connect_shared();}
+            else if !state.active && self.monitoring {
+                self.disconnect();
+                self.errors.push("User owner is stopped. Choose Start configured owner to restore monitoring.".into());
+            }
+        } else if state.service_available && !failed {
+            if self.socket.is_some(){self.disconnect();self.socket=None;}
+            self.discover();
+        }
+    }
+    fn enroll_selected(&mut self){
+        if !self.enrollment_confirmed || self.owner_state.as_ref().is_none_or(|s|s.configured||!s.service_available){return}
+        let (Some(u),Some(b))=(self.enrollment_usb.and_then(|i|self.devices.get(i)),self.enrollment_ble.and_then(|i|self.devices.get(i))) else{return};
+        if !u.eligible_usb()||!b.eligible_ble(){return}
+        let (Some(serial),Some(id))=(u.usb_serial.clone(),b.ble_id.clone()) else{return};
+        if self.devices.iter().filter(|d|d.usb_serial.as_ref()==Some(&serial)).count()!=1 ||
+            self.devices.iter().filter(|d|d.ble_id.as_ref()==Some(&id)).count()!=1{
+            self.errors.push("Ambiguous enrollment choices; remove duplicates and scan again".into());return
+        }
+        let product=u.name.clone();
+        self.owner_action(OwnerAction::Enroll{product,serial,ble_id:id});
+    }
     fn discover(&mut self) {
         if self.socket.is_some() { return; }
         self.reset_session();
         self.selected = None;
+        self.enrollment_usb=None;self.enrollment_ble=None;self.enrollment_confirmed=false;
         self.busy = true;
         self.devices.clear();
         let _ = self.tx.send(Request::Discover(self.generation));
     }
     fn connect(&mut self, d: Device) {
-        if self.socket.is_some() { return; }
+        if self.socket.is_some()||self.helper.is_some(){return;}
         self.reset_session();
         self.selected = Some(d.clone());
         self.busy = true;
@@ -344,18 +536,112 @@ impl Desktop {
         self.monitoring = true;
         let _ = self.tx.send(Request::Connect(self.generation, Target::Shared(path)));
     }
-    // The owner gives actual product + transport, not a local discovery
-    // selection. Bind both live streams to the same exact reported identity.
-    fn accept_identity(&mut self, name: Option<&str>, transport: Option<&str>) -> bool {
-        if self.socket.is_none() {
-            return self.selected.as_ref().is_some_and(|d| d.matches_product(name, transport));
+    fn accept_direct_identity(&self,name:Option<&str>,transport:Option<&str>)->bool{
+        self.selected.as_ref().is_some_and(|d|d.matches_product(name,transport))
+    }
+    fn clear_layout(&mut self){
+        // Invalidate raw actions, search index and selected key together.
+        self.layout=None;
+        self.layout_error=None;
+        self.layout_stale=false;
+        self.preview_layer=None;
+        self.search=SearchState::default();
+        self.selected_key=None;
+        self.variant=0;
+        self.pending_refresh=None;
+        self.latest_refresh.store(0,Ordering::Release);
+    }
+    fn stop_mismatch(&mut self,error:String){
+        self.reset_session();
+        self.selected=None;
+        self.errors.push(error);
+        let _=self.tx.send(Request::Stop);
+    }
+    fn refresh_shared(&mut self){
+        let Some(path)=self.socket.clone() else{return};
+        if self.pending_refresh.is_some() || !self.status.as_ref().is_some_and(|s|s.connected) {return}
+        self.refresh_seq=self.refresh_seq.wrapping_add(1);
+        let id=self.refresh_seq;
+        self.pending_refresh=Some(id);
+        self.latest_refresh.store(id,Ordering::Release);
+        self.busy=true;
+        self.layout_error=None;
+        let _=self.tx.send(Request::RefreshShared(self.generation,id,path));
+    }
+    fn apply_shared_status(&mut self,status:Status){
+        if let Some(serial)=status.owner_identity.as_deref(){
+            let Some(product)=status.device.as_deref().filter(|p|!p.is_empty()) else{
+                self.stop_mismatch("Enrolled status has no product identity".into());return
+            };
+            if !valid_owner_serial(serial){self.stop_mismatch("Malformed enrolled owner identity".into());return}
+            let announced=(product.to_owned(),serial.to_owned());
+            if self.announced_owner.as_ref().is_some_and(|old|old!=&announced){
+                self.stop_mismatch("Shared owner changed its announced identity; viewer stopped".into());return
+            }
+            self.announced_owner=Some(announced);
+        }else if self.announced_owner.is_some(){
+            self.stop_mismatch("Enrolled owner identity disappeared; viewer stopped".into());return
         }
-        let (Some(name), Some(transport)) = (name, transport) else { return false; };
-        let d = Device { name: name.into(), transport: transport.into() };
-        if !d.supported() { return false; }
-        if let Some(previous) = &self.selected { return *previous == d; }
-        self.selected = Some(d);
-        true
+        if let Some(expected)=self.owner_state.as_ref().filter(|s|s.configured){
+            if expected.owner_identity!=status.owner_identity || expected.device!=status.device {
+                self.stop_mismatch("Shared status does not match the configured local enrollment; viewer stopped".into());return
+            }
+        }
+        if !status.connected {
+            // Offline events for an enrolled owner must preserve its identity.
+            // Generation may be absent offline; never render the old keymap.
+            if self.shared_identity.as_ref().is_some_and(|old|
+                old.owner!=status.owner_identity ||
+                status.device.as_ref().is_some_and(|name|name!=&old.product)) {
+                self.stop_mismatch("Offline status changed shared owner identity; viewer stopped".into());return
+            }
+            self.clear_layout();
+            self.status=Some(status);
+            self.busy=false;
+            return
+        }
+        let next=match SharedIdentity::status(&status){Ok(i)=>i,Err(e)=>{self.stop_mismatch(e);return}};
+        let changed=match self.shared_identity.as_ref(){
+            None=>true,
+            Some(old)=>match old.transition(&next){Ok(c)=>c,Err(e)=>{self.stop_mismatch(e);return}}
+        };
+        let recovering=!self.status.as_ref().is_some_and(|s|s.connected);
+        if changed || recovering {self.clear_layout();}
+        self.selected=Some(Device{name:next.product.clone(),transport:next.transport.clone(),..Device::default()});
+        self.shared_identity=Some(next);
+        self.status=Some(status);
+        if changed || recovering {self.refresh_shared();}
+        else {self.busy=self.pending_refresh.is_some();}
+    }
+    fn apply_shared_layout(&mut self,id:u64,result:Result<LayoutReply,String>){
+        if self.pending_refresh!=Some(id) {return}
+        self.pending_refresh=None;self.latest_refresh.store(0,Ordering::Release);self.busy=false;
+        if !self.status.as_ref().is_some_and(|s|s.connected) {return}
+        match result{
+            Ok(r) if r.connected=>{
+                let got=match SharedIdentity::layout(&r){Ok(i)=>i,Err(e)=>{self.stop_mismatch(e);return}};
+                let Some(expected)=self.shared_identity.as_ref() else{return};
+                if expected.product!=got.product || expected.owner!=got.owner {
+                    self.stop_mismatch("Layout returned a different shared owner identity; viewer stopped".into());return
+                }
+                if expected.generation==got.generation && expected.transport!=got.transport {
+                    self.stop_mismatch("Layout transport disagrees with the live session; viewer stopped".into());return
+                }
+                if expected!=&got {
+                    // A late reply can belong to the preceding or next
+                    // generation. Do not display it or adopt identity from
+                    // layout alone. Wait for status, or explicitly re-read.
+                    self.layout_error=Some("Layout arrived from a different session; waiting for matching live status.".into());
+                    return
+                }
+                self.variant=r.layout.as_ref().map_or(0,|l|l.default_variant);
+                self.layout=Some(r);
+                self.search.variant=None;
+                self.layout_stale=false;
+            }
+            Ok(r)=>self.layout_error=Some(r.error.unwrap_or("Layout unavailable for current owner session".into())),
+            Err(e)=>self.layout_error=Some(e)
+        }
     }
     fn disconnect(&mut self) {
         self.reset_session();
@@ -374,7 +660,7 @@ impl Desktop {
                 }
                 Event::Layout(g, result) if g == self.generation => {
                     match result {
-                        Ok(r) if r.connected && self.accept_identity(r.device.as_deref(), r.transport.as_deref()) => {
+                        Ok(r) if r.connected && self.accept_direct_identity(r.device.as_deref(), r.transport.as_deref()) => {
                             self.variant = r.layout.as_ref().map_or(0, |l| l.default_variant);
                             self.layout = Some(r);
                             self.search.variant=None;
@@ -389,9 +675,12 @@ impl Desktop {
                         Err(e) => self.layout_error = Some(e),
                     }
                 }
+                Event::Owner(g,result) if g==self.generation=>self.apply_owner_state(result),
+                Event::SharedLayout(g,id,result) if g==self.generation=>self.apply_shared_layout(id,result),
+                Event::Status(g,status) if g==self.generation && self.socket.is_some()=>self.apply_shared_status(status),
                 Event::Status(g, status) if g == self.generation => {
                     self.busy = false;
-                    if status.connected && !self.accept_identity(status.device.as_deref(), status.transport.as_deref()) {
+                    if status.connected && !self.accept_direct_identity(status.device.as_deref(), status.transport.as_deref()) {
                         self.reset_session();
                         self.errors.push("Monitor returned a different device identity. Monitor stopped.".into());
                         let _ = self.tx.send(Request::Stop);
@@ -399,6 +688,10 @@ impl Desktop {
                         if !status.connected && self.layout.is_some() { self.layout_stale = true; }
                         self.status = Some(status);
                     }
+                }
+                Event::InvalidStatus(g,e) if g==self.generation=>{
+                    if self.socket.is_some(){self.stop_mismatch(e);}
+                    else{self.busy=false;self.errors.push(e);}
                 }
                 Event::Error(g, e) if g == self.generation => {
                     self.busy = false;
@@ -793,13 +1086,21 @@ impl eframe::App for Desktop {
                 ui.add_space(12.);
                 ui.label(RichText::new("USB or paired Bluetooth owner").small().strong().color(INK));
                 ui.label(RichText::new(path.display().to_string()).small().monospace().color(MUTED));
+                if let Some(owner)=self.owner_state.as_ref(){ui.label(RichText::new(if owner.enabled{"User service enabled"}else{"User service not enabled"}).small().color(MUTED));}
                 if self.monitoring {
                     if ui.button("Disconnect viewer").clicked() { self.disconnect(); }
-                    if ui.add_enabled(!self.busy, egui::Button::new("Re-read layout")).clicked() { self.connect_shared(); }
+                    if ui.add_enabled(!self.busy, egui::Button::new("Re-read layout")).clicked() { self.clear_layout(); self.refresh_shared(); }
                 } else {
-                    if ui.button("Reconnect to owner").clicked() { self.connect_shared(); }
-                    ui.label(RichText::new("Start one owner in a terminal using an exact device from rmk-status --list.").small().color(MUTED));
-                    ui.label(RichText::new("USB: --serve --socket PATH --transport usb --device NAME --exact-device\nBLE: --serve --socket PATH --transport ble --device NAME --exact-device").small().monospace().color(MUTED));
+                    if self.helper.is_some(){
+                        // An ended subscription doesn't prove whether the
+                        // daemon is alive. Recheck instead of trusting cached
+                        // active=true forever; explicit start is idempotent.
+                        if ui.add_enabled(!self.busy,egui::Button::new("Check owner")).clicked(){self.owner_action(OwnerAction::Status);}
+                        if ui.add_enabled(!self.busy,egui::Button::new("Start configured owner")).clicked(){self.owner_action(OwnerAction::Start);}
+                        ui.label(RichText::new("If the saved board is wrong, stop and correct its enrollment using the owner helper. This viewer never replaces it.").small().color(MUTED));
+                    } else if ui.button("Reconnect to owner").clicked() { self.connect_shared(); }
+                    ui.label(RichText::new("Reconnect to your configured local owner. The viewer never starts a direct device connection.").small().color(MUTED));
+                    
                 }
                 if let Some(d) = &self.selected {
                     ui.add_space(12.);
@@ -809,7 +1110,38 @@ impl eframe::App for Desktop {
                 }
                 ui.add_space(14.);
                 ui.separator();
-                ui.label(RichText::new("The owner stays running. Use the same socket for USB or paired Bluetooth; Waybar may subscribe too. This viewer never claims either transport.").small().color(MUTED));
+                ui.label(RichText::new("An enrolled owner follows the same physical keyboard across USB and paired Bluetooth. Search and layout refresh automatically on connection changes. Waybar can subscribe too.").small().color(MUTED));
+            } else if self.helper.is_some(){
+                ui.label(RichText::new("01 / ENROLL KEYBOARD").small().strong().color(MUTED));
+                ui.add_space(12.);
+                ui.label(RichText::new("Set up once. Pair and connect the keyboard in your desktop Bluetooth settings, then plug in USB.").small());
+                if self.owner_state.as_ref().is_some_and(|s|s.configured){
+                    ui.label(RichText::new("A configured owner needs attention. No direct device connection will be attempted.").small().color(ERR));
+                    if ui.add_enabled(!self.busy,egui::Button::new("Check owner")).clicked(){self.owner_action(OwnerAction::Status);}
+                }else if self.owner_state.as_ref().is_some_and(|s|s.service_available){
+                    if ui.add_enabled(!self.busy,egui::Button::new("Scan devices")).clicked(){self.discover();}
+                    ui.add_space(8.);ui.label("1 / USB keyboard");
+                    for (i,d) in self.devices.iter().enumerate().filter(|(_,d)|d.eligible_usb()){
+                        let text=format!("{} · {}",d.name,d.usb_serial.as_deref().unwrap_or(""));
+                        if ui.selectable_label(self.enrollment_usb==Some(i),text).clicked(){self.enrollment_usb=Some(i);self.enrollment_confirmed=false;}
+                    }
+                    ui.add_space(8.);ui.label("2 / Already paired Bluetooth");
+                    for (i,d) in self.devices.iter().enumerate().filter(|(_,d)|d.eligible_ble()){
+                        let text=format!("{} · {}",d.name,d.ble_id.as_deref().unwrap_or(""));
+                        if ui.selectable_label(self.enrollment_ble==Some(i),text).clicked(){self.enrollment_ble=Some(i);self.enrollment_confirmed=false;}
+                    }
+                    if !self.devices.iter().any(Device::eligible_usb)||!self.devices.iter().any(Device::eligible_ble){
+                        ui.label(RichText::new("Connect USB and the already paired Rynk Bluetooth profile, then scan again.").small().color(MUTED));
+                    }
+                    ui.add_space(8.);
+                    ui.checkbox(&mut self.enrollment_confirmed,"Both entries are the same physical keyboard.");
+                    if ui.add_enabled(!self.busy&&self.enrollment_usb.is_some()&&self.enrollment_ble.is_some()&&self.enrollment_confirmed,
+                        egui::Button::new("Enroll & start read-only owner")).clicked(){self.enroll_selected();}
+                    ui.label(RichText::new("Starts a local user service, including future sign-ins. No pairing or keymap writes.").small().color(MUTED));
+                } else{
+                    ui.label(RichText::new(if self.busy{"Checking owner service…"}else{"Automatic owner service unavailable. Check setup."}).color(MUTED));
+                    if ui.add_enabled(!self.busy,egui::Button::new("Retry owner check")).clicked(){self.owner_action(OwnerAction::Status);}
+                }
             } else {
             ui.label(RichText::new("01 / DEVICES").small().strong().color(MUTED));
             ui.add_space(12.);
@@ -823,7 +1155,7 @@ impl eframe::App for Desktop {
             for device in self.devices.clone() {
                 let active = self.selected.as_ref() == Some(&device);
                 let label = format!("{}\n{}", device.name, device.transport.to_uppercase());
-                let unique = self.devices.iter().filter(|x| *x == &device).count() == 1;
+                let unique = self.devices.iter().filter(|x|x.name==device.name&&x.transport==device.transport).count() == 1;
                 if ui.add_enabled(!self.busy && unique, egui::Button::new(label).selected(active).min_size(Vec2::new(195., 48.))).clicked() {
                     self.connect(device);
                 }
@@ -970,6 +1302,189 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn test_viewer()->(Desktop,Receiver<Request>){
+        let (tx,requests)=mpsc::channel();
+        let (_events,rx)=mpsc::channel();
+        let d=Desktop{tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],errors:vec![],
+            selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
+            enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,refresh_seq:0,pending_refresh:None,
+            status:None,layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
+            preview_layer:None,search:SearchState::default(),selected_key:None};
+        (d,requests)
+    }
+    fn enrolled_status(serial:&str,g:u64,transport:&str)->Status{
+        serde_json::from_value(serde_json::json!({"connected":true,"device":"shortblock","transport":transport,
+            "owner_identity":serial,"session_generation":g,"layer":2})).unwrap()
+    }
+    fn enrolled_layout(serial:&str,g:u64,transport:&str)->LayoutReply{
+        serde_json::from_value(serde_json::json!({"connected":true,"device":"shortblock","transport":transport,
+            "owner_identity":serial,"session_generation":g,"keymap":{"rows":1,"cols":1,"layers":1,"labels":["A"],"actions":["No"]}})).unwrap()
+    }
+    #[test]
+    fn enrolled_usb_ble_transition_discards_old_layout_and_preserves_socket(){
+        let (mut d,requests)=test_viewer();
+        d.apply_shared_status(enrolled_status("rynk:abc",7,"usb"));
+        assert!(matches!(requests.try_recv().unwrap(),Request::RefreshShared(1,1,_)));
+        d.apply_shared_layout(1,Ok(enrolled_layout("rynk:abc",7,"usb")));
+        assert!(d.layout.is_some());
+        d.preview_layer=Some(0);d.selected_key=Some((0,0,0));d.search.query="A".into();
+        d.apply_shared_status(enrolled_status("rynk:abc",8,"ble"));
+        assert!(d.layout.is_none()&&d.preview_layer.is_none()&&d.selected_key.is_none()&&d.search.query.is_empty());
+        assert!(matches!(requests.try_recv().unwrap(),Request::RefreshShared(1,2,_)));
+        d.apply_shared_layout(1,Ok(enrolled_layout("rynk:abc",7,"usb")));
+        assert!(d.layout.is_none()); // obsolete request
+        d.apply_shared_layout(2,Ok(enrolled_layout("rynk:abc",8,"ble")));
+        assert!(d.layout.is_some());
+        assert_eq!(d.selected.as_ref().unwrap().transport,"ble");
+        d.apply_shared_status(Status{connected:false,device:Some("shortblock".into()),owner_identity:Some("rynk:abc".into()),..Status::default()});
+        assert!(d.layout.is_none());
+        d.apply_shared_status(enrolled_status("rynk:abc",9,"usb"));
+        assert!(matches!(requests.try_recv().unwrap(),Request::RefreshShared(1,3,_)));
+        assert!(d.layout.is_none());
+        d.apply_shared_layout(3,Ok(enrolled_layout("rynk:abc",9,"usb")));
+        assert!(d.layout.is_some());
+    }
+    #[test]
+    fn conflicting_or_regressing_owner_never_displays_or_claims(){
+        for (serial,g,transport) in [("rynk:other",8,"ble"),("rynk:abc",7,"ble"),("rynk:abc",6,"usb")]{
+            let (mut d,requests)=test_viewer();
+            d.apply_shared_status(enrolled_status("rynk:abc",7,"usb"));
+            let _=requests.try_recv();
+            d.apply_shared_layout(1,Ok(enrolled_layout("rynk:abc",7,"usb")));
+            d.apply_shared_status(enrolled_status(serial,g,transport));
+            assert!(d.layout.is_none()&&d.status.is_none()&&!d.monitoring);
+            assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
+        }
+    }
+    #[test]
+    fn legacy_socket_retains_exact_transport_and_rejects_enrollment_upgrade(){
+        let (mut d,requests)=test_viewer();
+        d.apply_shared_status(Status{connected:true,device:Some("shortblock".into()),transport:Some("usb".into()),..Status::default()});
+        let _=requests.try_recv();
+        d.apply_shared_status(enrolled_status("rynk:abc",1,"ble"));
+        assert!(d.status.is_none()&&d.layout.is_none());
+        assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
+    }
+    #[test]
+    fn layout_cannot_change_identity_or_session(){
+        let (mut d,requests)=test_viewer();
+        d.apply_shared_status(enrolled_status("rynk:abc",7,"usb"));
+        let _=requests.try_recv();
+        d.apply_shared_layout(1,Ok(enrolled_layout("rynk:abc",8,"ble")));
+        assert!(d.layout.is_none()&&d.status.is_some());
+        d.refresh_shared();let _=requests.try_recv();
+        d.apply_shared_layout(2,Ok(enrolled_layout("rynk:other",7,"usb")));
+        assert!(d.layout.is_none()&&d.status.is_none());
+        assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
+    }
+    #[test]
+    fn onboarding_requires_explicit_pair_confirmation_and_passes_argv_only(){
+        let (mut d,requests)=test_viewer();
+        d.socket=None;d.helper=Some("/tmp/test-owner-helper".into());
+        d.owner_state=Some(OwnerState{service_available:true,..OwnerState::default()});
+        d.devices=serde_json::from_value(serde_json::json!([
+            {"name":"shortblock","transport":"usb","usb_serial":"rynk:abc"},
+            {"name":"shortblock_2","transport":"ble","ble_id":"\"local-id\"","paired":true},
+            {"name":"other","transport":"ble","ble_id":"\"other\"","paired":false}
+        ])).unwrap();
+        d.enrollment_usb=Some(0);d.enrollment_ble=Some(1);
+        d.enroll_selected();
+        assert!(requests.try_recv().is_err());
+        d.enrollment_confirmed=true;d.enrollment_ble=Some(2);
+        d.enroll_selected();assert!(requests.try_recv().is_err());
+        d.enrollment_ble=Some(1);d.enroll_selected();
+        match requests.try_recv().unwrap(){
+            Request::Owner(1,_,action)=>assert_eq!(action.args(),vec!["enroll","--device","shortblock","--follow-serial","rynk:abc","--ble-id","\"local-id\"","--start"]),
+            _=>panic!("expected explicit enrollment command")
+        }
+    }
+    #[test]
+    fn configured_owner_rejects_first_status_with_wrong_enrollment(){
+        let (mut d,requests)=test_viewer();
+        d.owner_state=Some(OwnerState{configured:true,device:Some("shortblock".into()),owner_identity:Some("rynk:abc".into()),..OwnerState::default()});
+        d.apply_shared_status(enrolled_status("rynk:other",1,"usb"));
+        assert!(d.status.is_none()&&d.layout.is_none());
+        assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
+    }
+    #[test]
+    fn stopped_owner_clears_viewer_and_can_be_explicitly_started(){
+        let (mut d,requests)=test_viewer();
+        d.helper=Some("/tmp/test-owner-helper".into());
+        let configured=OwnerState{configured:true,device:Some("shortblock".into()),
+            owner_identity:Some("rynk:abc".into()),active:true,service_available:true,socket:d.socket.clone(),..OwnerState::default()};
+        d.owner_state=Some(configured.clone());
+        d.apply_shared_status(enrolled_status("rynk:abc",1,"usb"));
+        let _=requests.try_recv();d.apply_shared_layout(1,Ok(enrolled_layout("rynk:abc",1,"usb")));
+        d.apply_owner_state(Ok(OwnerState{active:false,..configured}));
+        assert!(!d.monitoring&&d.status.is_none()&&d.layout.is_none());
+        assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
+        d.owner_action(OwnerAction::Start);
+        assert!(matches!(requests.try_recv().unwrap(),Request::Owner(_,_,OwnerAction::Start)));
+    }
+    #[test]
+    fn malformed_or_changed_announced_owner_is_never_adopted(){
+        for serial in ["", "rynk:", "other","rynk:RMK","rynk:bad id","rynk:012345678901234567890123456789012345"]{
+            let (mut d,requests)=test_viewer();
+            d.apply_shared_status(enrolled_status(serial,1,"usb"));
+            assert!(d.status.is_none()&&d.layout.is_none()&&!d.monitoring);
+            assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
+        }
+        let (mut d,requests)=test_viewer();
+        d.apply_shared_status(Status{connected:false,device:Some("shortblock".into()),owner_identity:Some("rynk:abc".into()),..Status::default()});
+        d.apply_shared_status(enrolled_status("rynk:def",1,"ble"));
+        assert!(d.status.is_none()&&!d.monitoring);
+        assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
+    }
+    #[test]
+    fn terminal_stream_events_clear_live_and_cancel_pending_layout(){
+        for invalid in [true,false] {
+            let (mut d,requests)=test_viewer();
+            let (events,rx)=mpsc::channel();d.rx=rx;
+            d.apply_shared_status(enrolled_status("rynk:abc",1,"usb"));
+            let _=requests.try_recv();
+            d.apply_shared_layout(1,Ok(enrolled_layout("rynk:abc",1,"usb")));
+            d.refresh_shared();let _=requests.try_recv();
+            assert_ne!(d.latest_refresh.load(Ordering::Acquire),0);
+            events.send(if invalid{Event::InvalidStatus(1,"malformed stream".into())}else{Event::Ended(1)}).unwrap();
+            d.drain();
+            assert!(d.status.is_none()&&d.layout.is_none()&&!d.monitoring);
+            assert_eq!(d.latest_refresh.load(Ordering::Acquire),0);
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn obsolete_shared_layout_capture_is_cancelled_and_reaped(){
+        let epoch=AtomicU64::new(1);
+        let latest=Arc::new(AtomicU64::new(7));let other=latest.clone();
+        let t=thread::spawn(move||{thread::sleep(Duration::from_millis(150));other.store(8,Ordering::Release);});
+        let start=Instant::now();
+        let result=capture_guarded(&"/bin/sh".into(),&["-c","exec sleep 30"],Duration::from_secs(45),&epoch,1,Some((&latest,7)));
+        t.join().unwrap();
+        assert!(result.unwrap_err().contains("cancelled")&&start.elapsed()<Duration::from_secs(3));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn real_watch_worker_reports_eof_and_invalid_utf8_while_child_still_alive(){
+        use std::os::unix::fs::PermissionsExt;
+        for invalid in [true,false]{
+            let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            let path=std::env::temp_dir().join(format!("rmk-watch-eof-{}-{nonce}",std::process::id()));
+            let tail=if invalid{"printf '\\377\\n'; exec sleep 30"}else{"exec 1>&-; exec sleep 30"};
+            std::fs::write(&path,format!("#!/bin/sh\nprintf '%s\\n' '{{\"connected\":true,\"device\":\"fixture\",\"transport\":\"usb\"}}'\n{tail}\n")).unwrap();
+            std::fs::set_permissions(&path,std::fs::Permissions::from_mode(0o700)).unwrap();
+            let (tx,requests)=mpsc::channel();let (events,rx)=mpsc::channel();
+            let epoch=Arc::new(AtomicU64::new(1));let e=epoch.clone();
+            let executable=path.clone();
+            let w=thread::spawn(move||worker(executable,requests,events,e,Arc::new(AtomicU64::new(0))));
+            tx.send(Request::Connect(1,Target::Shared("/tmp/test-owner.sock".into()))).unwrap();
+            assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::Status(1,_)));
+            let terminal=rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            if invalid{assert!(matches!(terminal,Event::InvalidStatus(1,_)));}else{assert!(matches!(terminal,Event::Ended(1)));}
+            let start=Instant::now();epoch.store(2,Ordering::Release);tx.send(Request::Shutdown).unwrap();w.join().unwrap();
+            assert!(start.elapsed()<Duration::from_secs(3));
+            std::fs::remove_file(path).unwrap();
+        }
+    }
     #[test]
     fn status_zero_is_valid_and_missing_is_unknown() {
         let s: Status = serde_json::from_str(r#"{"connected":true,"profile":0,"layer":0,"wpm":0,"device":"TEST","transport":"usb"}"#).unwrap();
@@ -1057,8 +1572,8 @@ mod tests {
         let d: Discovery = serde_json::from_str(r#"{"devices":[{"name":"same","transport":"usb"},{"name":"same","transport":"ble"}],"errors":[]}"#).unwrap();
         assert_ne!(d.devices[0], d.devices[1]);
         assert!(d.devices.iter().all(Device::supported));
-        assert!(Device {name:"shortblock_1".into(),transport:"ble".into()}.matches_product(Some("shortblock"),Some("ble")));
-        assert!(!Device {name:"shortblock_1".into(),transport:"ble".into()}.matches_product(Some("ironhorse"),Some("ble")));
+        assert!(Device {name:"shortblock_1".into(),transport:"ble".into(),..Device::default()}.matches_product(Some("shortblock"),Some("ble")));
+        assert!(!Device {name:"shortblock_1".into(),transport:"ble".into(),..Device::default()}.matches_product(Some("ironhorse"),Some("ble")));
     }
     #[cfg(unix)]
     #[test]
@@ -1093,8 +1608,8 @@ esac
         let (tx,requests)=mpsc::channel(); let (events,rx)=mpsc::channel();
         let epoch=Arc::new(AtomicU64::new(1)); let other=Arc::clone(&epoch);
         let executable=path.clone();
-        let child=thread::spawn(move ||worker(executable,requests,events,other));
-        tx.send(Request::Connect(1,Target::Direct(Device{name:"fixture".into(),transport:"usb".into()}))).unwrap();
+        let child=thread::spawn(move ||worker(executable,requests,events,other,Arc::new(AtomicU64::new(7))));
+        tx.send(Request::Connect(1,Target::Direct(Device{name:"fixture".into(),transport:"usb".into(),..Device::default()}))).unwrap();
         match rx.recv_timeout(Duration::from_secs(5)).unwrap(){Event::Layout(1,Ok(_))=>{},Event::Layout(_,Err(e))=>panic!("fixture layout: {e}"),_=>panic!("unexpected fixture event")};
         assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::Status(1,Status{profile:Some(0),..})));
         let start=Instant::now(); epoch.store(2,Ordering::Release); tx.send(Request::Shutdown).unwrap();
@@ -1132,12 +1647,13 @@ esac
         let (tx,requests)=mpsc::channel(); let (events,rx)=mpsc::channel();
         let epoch=Arc::new(AtomicU64::new(1)); let other=Arc::clone(&epoch);
         let executable=path.clone();
-        let child=thread::spawn(move ||worker(executable,requests,events,other));
+        let child=thread::spawn(move ||worker(executable,requests,events,other,Arc::new(AtomicU64::new(7))));
         tx.send(Request::Connect(1,Target::Shared(PathBuf::from("/tmp/test-owner.sock")))).unwrap();
-        assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::Layout(1,Ok(LayoutReply{connected:true,..}))));
         assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::Status(1,Status{profile:Some(0),..})));
+        tx.send(Request::RefreshShared(1,7,PathBuf::from("/tmp/test-owner.sock"))).unwrap();
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::SharedLayout(1,7,Ok(LayoutReply{connected:true,..}))));
         epoch.store(2,Ordering::Release); tx.send(Request::Shutdown).unwrap(); child.join().unwrap();
-        assert_eq!(std::fs::read_to_string(&log).unwrap(),"--socket /tmp/test-owner.sock --layout\n--socket /tmp/test-owner.sock --watch\n");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(),"--socket /tmp/test-owner.sock --watch\n--socket /tmp/test-owner.sock --layout\n");
         std::fs::remove_file(path).unwrap(); std::fs::remove_file(log).unwrap();
     }
     #[test]
