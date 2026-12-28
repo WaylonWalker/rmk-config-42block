@@ -32,7 +32,7 @@ jobs:
         run: |
           cargo +stable test --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu
           cargo +stable build --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu
-          cargo +stable build --manifest-path tools/rmk-status/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu
+          (cd tools/rmk-status && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu)
       - name: Native GUI drives only a fake private owner
         shell: bash
         run: |

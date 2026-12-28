@@ -81,7 +81,7 @@ impl Dialog{
         let mut action=None;
         let response=egui::Modal::new(egui::Id::new("guarded-key-editor"))
             .backdrop_color(Color32::from_black_alpha(155))
-            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.,BORDER))
+            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1_f32,BORDER))
               .corner_radius(14).inner_margin(egui::Margin::same(20)))
             .show(ctx,|ui|{
                 ui.set_width(620.);ui.set_max_width(620.);
@@ -100,7 +100,7 @@ impl Dialog{
                 muted(ui,format!("{} / {} / USB",target.session.product,target.session.serial));
                 ui.label(RichText::new(format!("L{} {} · Row {} / Col {}",target.position.layer,self.layer_name,target.position.row,target.position.col)).monospace().small());
                 ui.add_space(10.);
-                egui::Frame::new().fill(CARD).stroke(Stroke::new(1.,BORDER)).inner_margin(egui::Margin::same(12)).corner_radius(8).show(ui,|ui|{
+                egui::Frame::new().fill(CARD).stroke(Stroke::new(1_f32,BORDER)).inner_margin(egui::Margin::same(12)).corner_radius(8).show(ui,|ui|{
                     ui.horizontal(|ui|{
                         ui.vertical(|ui|{muted(ui,"CURRENT ACTION");cap(ui,&hid_label(old),false);});
                         change_arrow(ui);
@@ -143,7 +143,7 @@ impl Dialog{
                     }
                     Phase::Waiting(_)=>{
                         ui.spinner();muted(ui,"Owner is checking the selected action and protected keys. No write requested.");
-                        if button(ui,"Discard preview",true,false){self.close();}
+                        if button(ui,"Discard preview",true,false){self.close();action=Some(Action::Refresh);}
                     }
                     Phase::Ready(c)=>{
                         let remaining=c.expires_at_ms.saturating_sub(self.now()).div_ceil(1000);
@@ -156,7 +156,7 @@ impl Dialog{
                         challenge(ui,&c.challenge,geometry);
                         muted(ui,"After confirming, hold all highlighted physical keys simultaneously. The owner checks, writes once, reads back and relocks.");
                         ui.horizontal(|ui|{
-                            if button(ui,"Discard preview",true,false){self.close();}
+                            if button(ui,"Discard preview",true,false){self.close();action=Some(Action::Refresh);}
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                                 if button(ui,"Confirm & hold keys",remaining>0&&live==Some(&target),true){action=self.confirm(live);}
                             });
@@ -186,7 +186,10 @@ impl Dialog{
                 }
                 if let Some(note)=&self.note{ui.add_space(8.);ui.label(RichText::new(note).small().color(ERR));}
             });
-        if response.should_close(){self.close();}
+        if response.should_close(){
+            let discard=matches!(self.editor.phase(),Phase::Waiting(_)|Phase::Ready(_));
+            self.close();if discard{action=Some(Action::Refresh);}
+        }
         action
     }
 }
@@ -200,13 +203,13 @@ fn button(ui:&mut egui::Ui,text:&str,enabled:bool,primary:bool)->bool{
 fn cap(ui:&mut egui::Ui,text:&str,selected:bool){
     let (r,_)=ui.allocate_exact_size(Vec2::new(82.,58.),egui::Sense::hover());
     ui.painter().rect_filled(r,8.,if selected{Color32::from_rgb(61,71,35)}else{PANEL});
-    ui.painter().rect_stroke(r,8.,Stroke::new(1.5,if selected{ACCENT}else{BORDER}),egui::StrokeKind::Inside);
+    ui.painter().rect_stroke(r,8.,Stroke::new(1.5_f32,if selected{ACCENT}else{BORDER}),egui::StrokeKind::Inside);
     let font=if text.chars().count()>5{12.}else if text.chars().count()>3{18.}else{30.};
     ui.painter().text(r.center(),Align2::CENTER_CENTER,text,FontId::proportional(font),if selected{ACCENT}else{INK});
 }
 fn change_arrow(ui:&mut egui::Ui){
     let (r,_)=ui.allocate_exact_size(Vec2::new(42.,58.),egui::Sense::hover());
-    let c=r.center()+Vec2::new(0.,10.);let stroke=Stroke::new(2.,MUTED);
+    let c=r.center()+Vec2::new(0.,10.);let stroke=Stroke::new(2_f32,MUTED);
     for pair in [[c-Vec2::new(14.,0.),c+Vec2::new(13.,0.)],
                  [c+Vec2::new(5.,-7.),c+Vec2::new(13.,0.)],
                  [c+Vec2::new(5.,7.),c+Vec2::new(13.,0.)]]{ui.painter().line_segment(pair,stroke);}
@@ -214,8 +217,8 @@ fn change_arrow(ui:&mut egui::Ui){
 fn receipt(ui:&mut egui::Ui,text:&str){
     ui.horizontal(|ui|{
         let (r,_)=ui.allocate_exact_size(Vec2::new(22.,22.),egui::Sense::hover());
-        let c=r.center();let stroke=Stroke::new(2.,ACCENT);
-        ui.painter().circle_stroke(c,8.,Stroke::new(1.,ACCENT));
+        let c=r.center();let stroke=Stroke::new(2_f32,ACCENT);
+        ui.painter().circle_stroke(c,8.,Stroke::new(1_f32,ACCENT));
         ui.painter().line_segment([c+Vec2::new(-4.,0.),c+Vec2::new(-1.,3.)],stroke);
         ui.painter().line_segment([c+Vec2::new(-1.,3.),c+Vec2::new(5.,-4.)],stroke);
         ui.label(RichText::new(text).color(ACCENT).strong().size(17.));
