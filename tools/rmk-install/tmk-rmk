@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Default native GUI runs helper-backed enrollment/identity checks itself.
+set -euo pipefail
+dir=$(dirname "$(readlink -f -- "$0")")
+case "${1:-}" in
+  --version) [[ $# == 1 ]] || exit 2; cat "$dir/VERSION"; exit 0;;
+  --version-json) [[ $# == 1 ]] || exit 2; cat "$dir/manifest.json"; exit 0;;
+esac
+if (($#)); then exec "$dir/rmk-desktop" --backend "$dir/rmk-status" "$@"; fi
+if [[ -n ${TMK_RMK_SOCKET:-} ]]; then
+  exec "$dir/rmk-desktop" --backend "$dir/rmk-status" --socket "$TMK_RMK_SOCKET"
+fi
+exec "$dir/rmk-desktop" --backend "$dir/rmk-status"

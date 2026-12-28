@@ -1086,7 +1086,7 @@ impl eframe::App for Desktop {
                 ui.add_space(12.);
                 ui.label(RichText::new("USB or paired Bluetooth owner").small().strong().color(INK));
                 ui.label(RichText::new(path.display().to_string()).small().monospace().color(MUTED));
-                if let Some(owner)=self.owner_state.as_ref(){ui.label(RichText::new(if owner.enabled{"User service enabled"}else{"User service not enabled"}).small().color(MUTED));}
+                if let Some(owner)=self.owner_state.as_ref(){ui.label(RichText::new(if owner.enabled{"Starts at login"}else{"Not enabled at login"}).small().color(MUTED));}
                 if self.monitoring {
                     if ui.button("Disconnect viewer").clicked() { self.disconnect(); }
                     if ui.add_enabled(!self.busy, egui::Button::new("Re-read layout")).clicked() { self.clear_layout(); self.refresh_shared(); }
@@ -1096,7 +1096,7 @@ impl eframe::App for Desktop {
                         // daemon is alive. Recheck instead of trusting cached
                         // active=true forever; explicit start is idempotent.
                         if ui.add_enabled(!self.busy,egui::Button::new("Check owner")).clicked(){self.owner_action(OwnerAction::Status);}
-                        if ui.add_enabled(!self.busy,egui::Button::new("Start configured owner")).clicked(){self.owner_action(OwnerAction::Start);}
+                        if ui.add_enabled(!self.busy,egui::Button::new("Start & enable at login")).clicked(){self.owner_action(OwnerAction::Start);}
                         ui.label(RichText::new("If the saved board is wrong, stop and correct its enrollment using the owner helper. This viewer never replaces it.").small().color(MUTED));
                     } else if ui.button("Reconnect to owner").clicked() { self.connect_shared(); }
                     ui.label(RichText::new("Reconnect to your configured local owner. The viewer never starts a direct device connection.").small().color(MUTED));
@@ -1136,8 +1136,8 @@ impl eframe::App for Desktop {
                     ui.add_space(8.);
                     ui.checkbox(&mut self.enrollment_confirmed,"Both entries are the same physical keyboard.");
                     if ui.add_enabled(!self.busy&&self.enrollment_usb.is_some()&&self.enrollment_ble.is_some()&&self.enrollment_confirmed,
-                        egui::Button::new("Enroll & start read-only owner")).clicked(){self.enroll_selected();}
-                    ui.label(RichText::new("Starts a local user service, including future sign-ins. No pairing or keymap writes.").small().color(MUTED));
+                        egui::Button::new("Enroll, start & enable at login")).clicked(){self.enroll_selected();}
+                    ui.label(RichText::new("Starts the read-only owner now and at future sign-ins. Disconnecting the viewer leaves the owner running. No pairing or keymap writes.").small().color(MUTED));
                 } else{
                     ui.label(RichText::new(if self.busy{"Checking owner service…"}else{"Automatic owner service unavailable. Check setup."}).color(MUTED));
                     if ui.add_enabled(!self.busy,egui::Button::new("Retry owner check")).clicked(){self.owner_action(OwnerAction::Status);}
@@ -1302,6 +1302,39 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Use a committed immutable executable rather than writing executable
+    // scripts concurrently with subprocess spawning. Each test gets its own
+    // symlink and sidecar log; no shared mutable fixture or real owner socket.
+    #[cfg(unix)]
+    struct TestBackend { dir: PathBuf, path: PathBuf }
+    #[cfg(unix)]
+    impl TestBackend {
+        fn new(name: &str) -> Self {
+            static NONCE: AtomicU64 = AtomicU64::new(0);
+            let n=NONCE.fetch_add(1,Ordering::Relaxed);
+            let nanos=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            let dir=std::env::temp_dir().join(format!("rmk-desktop-fixture-{}-{nanos}-{n}",std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            let path=dir.join(name);
+            std::os::unix::fs::symlink(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/backend.sh"),&path).unwrap();
+            Self{dir,path}
+        }
+    }
+    #[cfg(unix)]
+    impl Drop for TestBackend { fn drop(&mut self) { let _=std::fs::remove_dir_all(&self.dir); } }
+    #[cfg(unix)]
+    fn event_description(event: &Event) -> String {
+        match event {
+            Event::Status(g,status)=>format!("Status({g}, {status:?})"),
+            Event::Error(g,e)=>format!("Error({g}, {e})"),
+            Event::InvalidStatus(g,e)=>format!("InvalidStatus({g}, {e})"),
+            Event::Ended(g)=>format!("Ended({g})"),
+            Event::Layout(g,r)=>format!("Layout({g}, {:?})",r.as_ref().map(|l|l.connected)),
+            Event::SharedLayout(g,id,r)=>format!("SharedLayout({g}, {id}, {:?})",r.as_ref().map(|l|l.connected)),
+            Event::Devices(g,_)=>format!("Devices({g})"),
+            Event::Owner(g,_)=>format!("Owner({g})"),
+        }
+    }
     fn test_viewer()->(Desktop,Receiver<Request>){
         let (tx,requests)=mpsc::channel();
         let (_events,rx)=mpsc::channel();
@@ -1465,24 +1498,20 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn real_watch_worker_reports_eof_and_invalid_utf8_while_child_still_alive(){
-        use std::os::unix::fs::PermissionsExt;
         for invalid in [true,false]{
-            let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let path=std::env::temp_dir().join(format!("rmk-watch-eof-{}-{nonce}",std::process::id()));
-            let tail=if invalid{"printf '\\377\\n'; exec sleep 30"}else{"exec 1>&-; exec sleep 30"};
-            std::fs::write(&path,format!("#!/bin/sh\nprintf '%s\\n' '{{\"connected\":true,\"device\":\"fixture\",\"transport\":\"usb\"}}'\n{tail}\n")).unwrap();
-            std::fs::set_permissions(&path,std::fs::Permissions::from_mode(0o700)).unwrap();
+            let fixture=TestBackend::new(if invalid{"invalid.sh"}else{"eof.sh"});
+            let path=fixture.path.clone();
             let (tx,requests)=mpsc::channel();let (events,rx)=mpsc::channel();
             let epoch=Arc::new(AtomicU64::new(1));let e=epoch.clone();
             let executable=path.clone();
             let w=thread::spawn(move||worker(executable,requests,events,e,Arc::new(AtomicU64::new(0))));
             tx.send(Request::Connect(1,Target::Shared("/tmp/test-owner.sock".into()))).unwrap();
-            assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::Status(1,_)));
+            let observed=rx.recv_timeout(Duration::from_secs(5)).expect("fixture status within 5s");
+            assert!(matches!(&observed,Event::Status(1,_)),"unexpected fixture event: {}",event_description(&observed));
             let terminal=rx.recv_timeout(Duration::from_secs(5)).unwrap();
             if invalid{assert!(matches!(terminal,Event::InvalidStatus(1,_)));}else{assert!(matches!(terminal,Event::Ended(1)));}
             let start=Instant::now();epoch.store(2,Ordering::Release);tx.send(Request::Shutdown).unwrap();w.join().unwrap();
             assert!(start.elapsed()<Duration::from_secs(3));
-            std::fs::remove_file(path).unwrap();
         }
     }
     #[test]
@@ -1593,27 +1622,18 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn worker_layout_then_status_and_shutdown_fixture() {
-        use std::os::unix::fs::PermissionsExt;
-        let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let path = std::env::temp_dir().join(format!("rmk-desktop-test-{}-{nonce}.sh", std::process::id()));
-        let fake = r#"#!/bin/sh
-case "$*" in
-  *--layout*) printf '%s\n' '{"connected":true,"device":"fixture","transport":"usb"}' ;;
-  *--watch*) printf '%s\n' '{"connected":true,"device":"fixture","transport":"usb","profile":0}'; exec sleep 30 ;;
-  *--list*) printf '%s\n' '{"devices":[{"name":"fixture","transport":"usb"}],"errors":[]}' ;;
-esac
-"#;
-        std::fs::write(&path, fake).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let fixture=TestBackend::new("direct.sh");
+        let path=fixture.path.clone();
         let (tx,requests)=mpsc::channel(); let (events,rx)=mpsc::channel();
         let epoch=Arc::new(AtomicU64::new(1)); let other=Arc::clone(&epoch);
         let executable=path.clone();
         let child=thread::spawn(move ||worker(executable,requests,events,other,Arc::new(AtomicU64::new(7))));
         tx.send(Request::Connect(1,Target::Direct(Device{name:"fixture".into(),transport:"usb".into(),..Device::default()}))).unwrap();
         match rx.recv_timeout(Duration::from_secs(5)).unwrap(){Event::Layout(1,Ok(_))=>{},Event::Layout(_,Err(e))=>panic!("fixture layout: {e}"),_=>panic!("unexpected fixture event")};
-        assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::Status(1,Status{profile:Some(0),..})));
+        let observed=rx.recv_timeout(Duration::from_secs(5)).expect("fixture status within 5s");
+        assert!(matches!(&observed,Event::Status(1,Status{profile:Some(0),..})),"unexpected fixture event: {}",event_description(&observed));
         let start=Instant::now(); epoch.store(2,Ordering::Release); tx.send(Request::Shutdown).unwrap();
-        child.join().unwrap(); std::fs::remove_file(path).unwrap();
+        child.join().unwrap();
         assert!(start.elapsed()<Duration::from_secs(3));
     }
     #[test]
@@ -1628,33 +1648,21 @@ esac
     #[cfg(unix)]
     #[test]
     fn shared_worker_uses_only_socket_subscribers_and_keeps_owner_untouched() {
-        use std::os::unix::fs::PermissionsExt;
-        let path=std::env::temp_dir().join(format!("rmk-desktop-shared-test-{}.sh",std::process::id()));
-        let fake=r#"#!/bin/sh
-printf '%s\n' "$*" >> "$0.log"
-if [ "$#" != 3 ] || [ "$1" != "--socket" ] || [ "$2" != "/tmp/test-owner.sock" ]; then exit 12; fi
-case "$3" in
-  --layout) printf '%s\n' '{"connected":true,"device":"fixture","transport":"usb"}' ;;
-  --watch) printf '%s\n' '{"connected":true,"device":"fixture","transport":"usb","profile":0}'; exec sleep 30 ;;
-  *) exit 13 ;;
-esac
-"#;
-        // Use a sidecar named by the fake script, not a real owner socket.
+        let fixture=TestBackend::new("shared.sh");
+        let path=fixture.path.clone();
         let log=PathBuf::from(format!("{}.log",path.display()));
-        let _=std::fs::remove_file(&log);
-        std::fs::write(&path,fake).unwrap();
-        std::fs::set_permissions(&path,std::fs::Permissions::from_mode(0o700)).unwrap();
         let (tx,requests)=mpsc::channel(); let (events,rx)=mpsc::channel();
         let epoch=Arc::new(AtomicU64::new(1)); let other=Arc::clone(&epoch);
         let executable=path.clone();
         let child=thread::spawn(move ||worker(executable,requests,events,other,Arc::new(AtomicU64::new(7))));
         tx.send(Request::Connect(1,Target::Shared(PathBuf::from("/tmp/test-owner.sock")))).unwrap();
-        assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::Status(1,Status{profile:Some(0),..})));
+        let observed=rx.recv_timeout(Duration::from_secs(5)).expect("fixture status within 5s");
+        assert!(matches!(&observed,Event::Status(1,Status{profile:Some(0),..})),"unexpected fixture event: {}",event_description(&observed));
         tx.send(Request::RefreshShared(1,7,PathBuf::from("/tmp/test-owner.sock"))).unwrap();
-        assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::SharedLayout(1,7,Ok(LayoutReply{connected:true,..}))));
+        let observed=rx.recv_timeout(Duration::from_secs(5)).expect("fixture layout within 5s");
+        assert!(matches!(&observed,Event::SharedLayout(1,7,Ok(LayoutReply{connected:true,..}))),"unexpected fixture event: {}",event_description(&observed));
         epoch.store(2,Ordering::Release); tx.send(Request::Shutdown).unwrap(); child.join().unwrap();
         assert_eq!(std::fs::read_to_string(&log).unwrap(),"--socket /tmp/test-owner.sock --watch\n--socket /tmp/test-owner.sock --layout\n");
-        std::fs::remove_file(path).unwrap(); std::fs::remove_file(log).unwrap();
     }
     #[test]
     fn authored_42_geometry_fixture_uses_final_centers_and_rotation_once() {

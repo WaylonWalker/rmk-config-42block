@@ -1,0 +1,372 @@
+[
+  {
+    "path": "licenses/egui-0.31.1/LICENSE-APACHE",
+    "source": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/LICENSE-APACHE",
+    "git_blob_sha1": "11069edd79019f7dafbe3138841cf289209270dd",
+    "version": "0.31.1",
+    "packages": [
+      "ecolor",
+      "eframe",
+      "egui",
+      "egui-wgpu",
+      "egui-winit",
+      "egui_glow",
+      "emath",
+      "epaint",
+      "epaint_default_fonts"
+    ]
+  },
+  {
+    "path": "licenses/egui-0.31.1/LICENSE-MIT",
+    "source": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/LICENSE-MIT",
+    "git_blob_sha1": "673ea5f0505d6fa65c6a2b6a753c93b8e19d11b9",
+    "version": "0.31.1",
+    "packages": [
+      "ecolor",
+      "eframe",
+      "egui",
+      "egui-wgpu",
+      "egui-winit",
+      "egui_glow",
+      "emath",
+      "epaint",
+      "epaint_default_fonts"
+    ]
+  },
+  {
+    "path": "licenses/egui-0.31.1/fonts/Hack-Regular.txt",
+    "source": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/crates/epaint_default_fonts/fonts/Hack-Regular.txt",
+    "git_blob_sha1": "b0ec74488ab8a68acc95060414c7790a44a27172",
+    "version": "0.31.1",
+    "packages": [
+      "epaint_default_fonts"
+    ]
+  },
+  {
+    "path": "licenses/egui-0.31.1/fonts/OFL.txt",
+    "source": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/crates/epaint_default_fonts/fonts/OFL.txt",
+    "git_blob_sha1": "d952d62c065f3f35fb83a173496e90b21525aef3",
+    "version": "0.31.1",
+    "packages": [
+      "epaint_default_fonts"
+    ]
+  },
+  {
+    "path": "licenses/egui-0.31.1/fonts/UFL.txt",
+    "source": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/crates/epaint_default_fonts/fonts/UFL.txt",
+    "git_blob_sha1": "ae78a8f94eae372cb1ca4e14b67244342fce604e",
+    "version": "0.31.1",
+    "packages": [
+      "epaint_default_fonts"
+    ]
+  },
+  {
+    "path": "licenses/egui-0.31.1/fonts/emoji-icon-font-mit-license.txt",
+    "source": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/crates/epaint_default_fonts/fonts/emoji-icon-font-mit-license.txt",
+    "git_blob_sha1": "99016e120b21a6c77e3388d415968eaf6b504b4a",
+    "version": "0.31.1",
+    "packages": [
+      "epaint_default_fonts"
+    ]
+  },
+  {
+    "path": "licenses/codespan/LICENSE",
+    "source": "https://github.com/brendanzab/codespan/blob/fd389a13f5bb6d625b71e2e4694b26e127f393f9/LICENSE",
+    "git_blob_sha1": "261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64",
+    "version": "0.11.1",
+    "packages": [
+      "codespan-reporting"
+    ]
+  },
+  {
+    "path": "licenses/embassy/LICENSE-APACHE",
+    "source": "https://github.com/embassy-rs/embassy/blob/3e8d8fec15286eb25b8bba7d103c8fc279544551/LICENSE-APACHE",
+    "git_blob_sha1": "8f7956e2054b5f0c2731d8e53988cebb69510b65",
+    "version": "0.1.2",
+    "packages": [
+      "embassy-futures"
+    ]
+  },
+  {
+    "path": "licenses/embassy/LICENSE-MIT",
+    "source": "https://github.com/embassy-rs/embassy/blob/3e8d8fec15286eb25b8bba7d103c8fc279544551/LICENSE-MIT",
+    "git_blob_sha1": "1fe5730a49b22d22611e5eb8747ab709fb1146ca",
+    "version": "0.1.2",
+    "packages": [
+      "embassy-futures"
+    ]
+  },
+  {
+    "path": "licenses/embassy/LICENSE-APACHE",
+    "source": "https://github.com/embassy-rs/embassy/blob/5b9fb268e6ca989ca1698063a970134f4b7a9a4c/LICENSE-APACHE",
+    "git_blob_sha1": "8f7956e2054b5f0c2731d8e53988cebb69510b65",
+    "version": "0.9.0",
+    "packages": [
+      "embassy-sync"
+    ]
+  },
+  {
+    "path": "licenses/embassy/LICENSE-MIT",
+    "source": "https://github.com/embassy-rs/embassy/blob/5b9fb268e6ca989ca1698063a970134f4b7a9a4c/LICENSE-MIT",
+    "git_blob_sha1": "1fe5730a49b22d22611e5eb8747ab709fb1146ca",
+    "version": "0.9.0",
+    "packages": [
+      "embassy-sync"
+    ]
+  },
+  {
+    "path": "licenses/gpu-alloc/COPYING",
+    "source": "https://github.com/zakarumych/gpu-alloc/blob/61020bdcb4eb04fca6bbf748aeb9570e859236e0/COPYING",
+    "git_blob_sha1": "1787983c037783b8855a688f5d9c0b6a2ec30b40",
+    "version": "0.6.2",
+    "packages": [
+      "gpu-alloc"
+    ]
+  },
+  {
+    "path": "licenses/gpu-alloc/license/MIT",
+    "source": "https://github.com/zakarumych/gpu-alloc/blob/61020bdcb4eb04fca6bbf748aeb9570e859236e0/license/MIT",
+    "git_blob_sha1": "3746e3bb20fc30b6f07688c561b87ee1eb7a439d",
+    "version": "0.6.2",
+    "packages": [
+      "gpu-alloc"
+    ]
+  },
+  {
+    "path": "licenses/gpu-alloc/license/APACHE",
+    "source": "https://github.com/zakarumych/gpu-alloc/blob/61020bdcb4eb04fca6bbf748aeb9570e859236e0/license/APACHE",
+    "git_blob_sha1": "690245e2787c89e4332ff4c674112bea22dc41e3",
+    "version": "0.6.2",
+    "packages": [
+      "gpu-alloc"
+    ]
+  },
+  {
+    "path": "licenses/gpu-alloc/COPYING",
+    "source": "https://github.com/zakarumych/gpu-alloc/blob/7ddd1fe576fcfc503347eb97e476a47581479f22/COPYING",
+    "git_blob_sha1": "1787983c037783b8855a688f5d9c0b6a2ec30b40",
+    "version": "0.3.1",
+    "packages": [
+      "gpu-alloc-types"
+    ]
+  },
+  {
+    "path": "licenses/gpu-alloc/license/MIT",
+    "source": "https://github.com/zakarumych/gpu-alloc/blob/7ddd1fe576fcfc503347eb97e476a47581479f22/license/MIT",
+    "git_blob_sha1": "3746e3bb20fc30b6f07688c561b87ee1eb7a439d",
+    "version": "0.3.1",
+    "packages": [
+      "gpu-alloc-types"
+    ]
+  },
+  {
+    "path": "licenses/gpu-alloc/license/APACHE",
+    "source": "https://github.com/zakarumych/gpu-alloc/blob/7ddd1fe576fcfc503347eb97e476a47581479f22/license/APACHE",
+    "git_blob_sha1": "690245e2787c89e4332ff4c674112bea22dc41e3",
+    "version": "0.3.1",
+    "packages": [
+      "gpu-alloc-types"
+    ]
+  },
+  {
+    "path": "licenses/gpu-descriptor/COPYING",
+    "source": "https://github.com/zakarumych/gpu-descriptor/blob/bb28b4e55b742e0ea3e7a0968e7ee6287ba0e06a/COPYING",
+    "git_blob_sha1": "9eca5fed017db6917cc476f67dcff36b0364bd48",
+    "version": "0.3.2",
+    "packages": [
+      "gpu-descriptor"
+    ]
+  },
+  {
+    "path": "licenses/gpu-descriptor/license/MIT",
+    "source": "https://github.com/zakarumych/gpu-descriptor/blob/bb28b4e55b742e0ea3e7a0968e7ee6287ba0e06a/license/MIT",
+    "git_blob_sha1": "6fb305333b5577c09ea210cdf2e1fcf6793e9b01",
+    "version": "0.3.2",
+    "packages": [
+      "gpu-descriptor"
+    ]
+  },
+  {
+    "path": "licenses/gpu-descriptor/license/APACHE",
+    "source": "https://github.com/zakarumych/gpu-descriptor/blob/bb28b4e55b742e0ea3e7a0968e7ee6287ba0e06a/license/APACHE",
+    "git_blob_sha1": "cfaf4615fc4eafe17df4df25b135ae82a73f142d",
+    "version": "0.3.2",
+    "packages": [
+      "gpu-descriptor"
+    ]
+  },
+  {
+    "path": "licenses/gpu-descriptor/COPYING",
+    "source": "https://github.com/zakarumych/gpu-descriptor/blob/9f2fb9546591322e7b77ee1e79385e01effd85e4/COPYING",
+    "git_blob_sha1": "9eca5fed017db6917cc476f67dcff36b0364bd48",
+    "version": "0.2.0",
+    "packages": [
+      "gpu-descriptor-types"
+    ]
+  },
+  {
+    "path": "licenses/gpu-descriptor/license/MIT",
+    "source": "https://github.com/zakarumych/gpu-descriptor/blob/9f2fb9546591322e7b77ee1e79385e01effd85e4/license/MIT",
+    "git_blob_sha1": "6fb305333b5577c09ea210cdf2e1fcf6793e9b01",
+    "version": "0.2.0",
+    "packages": [
+      "gpu-descriptor-types"
+    ]
+  },
+  {
+    "path": "licenses/gpu-descriptor/license/APACHE",
+    "source": "https://github.com/zakarumych/gpu-descriptor/blob/9f2fb9546591322e7b77ee1e79385e01effd85e4/license/APACHE",
+    "git_blob_sha1": "cfaf4615fc4eafe17df4df25b135ae82a73f142d",
+    "version": "0.2.0",
+    "packages": [
+      "gpu-descriptor-types"
+    ]
+  },
+  {
+    "path": "licenses/scoped-mutex/LICENSE-APACHE",
+    "source": "https://github.com/tosc-rs/scoped-mutex/blob/545a521cc1763cfd7783f9eb7f50760bb9f8ce69/LICENSE-APACHE",
+    "git_blob_sha1": "16fe87b06e802f094b3fbb0894b137bca2b16ef1",
+    "version": "1.0.1",
+    "packages": [
+      "mutex-traits"
+    ]
+  },
+  {
+    "path": "licenses/scoped-mutex/LICENSE-MIT",
+    "source": "https://github.com/tosc-rs/scoped-mutex/blob/545a521cc1763cfd7783f9eb7f50760bb9f8ce69/LICENSE-MIT",
+    "git_blob_sha1": "5f37924052582cf026537ffe38755a296478e8bc",
+    "version": "1.0.1",
+    "packages": [
+      "mutex-traits"
+    ]
+  },
+  {
+    "path": "licenses/wgpu/LICENSE.APACHE",
+    "source": "https://github.com/gfx-rs/wgpu/blob/dc1e50e08cd4a5c8d6c3e8a180e93535d40bec4a/LICENSE.APACHE",
+    "git_blob_sha1": "d9a10c0d8e868ebf8da0b3dc95bb0be634c34bfe",
+    "version": "24.0.0",
+    "packages": [
+      "naga"
+    ]
+  },
+  {
+    "path": "licenses/wgpu/LICENSE.MIT",
+    "source": "https://github.com/gfx-rs/wgpu/blob/dc1e50e08cd4a5c8d6c3e8a180e93535d40bec4a/LICENSE.MIT",
+    "git_blob_sha1": "4699691b8ed37738afcbcd591c91f7759472c3d0",
+    "version": "24.0.0",
+    "packages": [
+      "naga"
+    ]
+  },
+  {
+    "path": "licenses/profiling/LICENSE-APACHE",
+    "source": "https://github.com/aclysma/profiling/blob/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-APACHE",
+    "git_blob_sha1": "139dce95d473c201a8561ef17536314d8b8cda65",
+    "version": "1.0.18",
+    "packages": [
+      "profiling"
+    ]
+  },
+  {
+    "path": "licenses/profiling/LICENSE-MIT",
+    "source": "https://github.com/aclysma/profiling/blob/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-MIT",
+    "git_blob_sha1": "6a84e059ad8b43e03c2b06bc2af4dc1d8442808d",
+    "version": "1.0.18",
+    "packages": [
+      "profiling"
+    ]
+  },
+  {
+    "path": "licenses/rspirv/LICENSE",
+    "source": "https://github.com/gfx-rs/rspirv/blob/e91a5debc10c395b36db7721dfff6326d697a1e2/LICENSE",
+    "git_blob_sha1": "d645695673349e3947e8e5ae42332d0ac3164cd7",
+    "version": "0.3.0+sdk-1.3.268.0",
+    "packages": [
+      "spirv"
+    ]
+  },
+  {
+    "path": "licenses/zune-image/LICENSE.md",
+    "source": "https://github.com/etemesi254/zune-image/blob/f8fbb123d5ed04441e8324a555bfcda0cb1bd28f/LICENSE.md",
+    "git_blob_sha1": "4761bfa9a6eb62b4a85927b479294df2fdf1a307",
+    "version": "0.4.12",
+    "packages": [
+      "zune-core"
+    ]
+  },
+  {
+    "path": "licenses/zune-image/LICENSE-ZLIB",
+    "source": "https://github.com/etemesi254/zune-image/blob/f8fbb123d5ed04441e8324a555bfcda0cb1bd28f/LICENSE-ZLIB",
+    "git_blob_sha1": "582ec653390adaf4893b71f3e113a6ac4d392463",
+    "version": "0.4.12",
+    "packages": [
+      "zune-core"
+    ]
+  },
+  {
+    "path": "licenses/zune-image/LICENSE.md",
+    "source": "https://github.com/etemesi254/zune-image/blob/fa2c767a01d7d9373911d0bf63e0588553d67e0e/LICENSE.md",
+    "git_blob_sha1": "4761bfa9a6eb62b4a85927b479294df2fdf1a307",
+    "version": "0.4.21",
+    "packages": [
+      "zune-jpeg"
+    ]
+  },
+  {
+    "path": "licenses/zune-image/LICENSE-ZLIB",
+    "source": "https://github.com/etemesi254/zune-image/blob/fa2c767a01d7d9373911d0bf63e0588553d67e0e/LICENSE-ZLIB",
+    "git_blob_sha1": "582ec653390adaf4893b71f3e113a6ac4d392463",
+    "version": "0.4.21",
+    "packages": [
+      "zune-jpeg"
+    ]
+  },
+  {
+    "path": "licenses/custom-debug/Cargo.toml",
+    "source": "https://github.com/panicbit/custom_debug/blob/5e3d98809be2b621160122720828b69ac9d335c2/Cargo.toml",
+    "git_blob_sha1": "0f27fc3ee89e1613d04e7da4f1b6b18aabd517e3",
+    "version": "0.6.2",
+    "packages": [
+      "custom_debug"
+    ],
+    "kind": "declaration"
+  },
+  {
+    "path": "licenses/custom-debug/custom_debug_derive/Cargo.toml",
+    "source": "https://github.com/panicbit/custom_debug/blob/5e3d98809be2b621160122720828b69ac9d335c2/custom_debug_derive/Cargo.toml",
+    "git_blob_sha1": "9797bcdb474651cd98333bd1673f97f55cbf498f",
+    "version": "0.6.2",
+    "packages": [
+      "custom_debug_derive"
+    ],
+    "kind": "declaration"
+  },
+  {
+    "path": "licenses/hexf/parse/Cargo.toml",
+    "source": "https://github.com/lifthrasiir/hexf/blob/4225763d744183d720f575ae96d04161b4d08ea0/parse/Cargo.toml",
+    "git_blob_sha1": "2833f557b25322ab20cc78254e057f132c6e6a0e",
+    "version": "0.2.1",
+    "packages": [
+      "hexf-parse"
+    ],
+    "kind": "declaration"
+  },
+  {
+    "path": "licenses/gl-rs/LICENSE",
+    "source": "https://github.com/rust-windowing/gl-rs/blob/ea503e8d5fb6d73c6030e6191ce738cd3bf3433e/LICENSE",
+    "git_blob_sha1": "d645695673349e3947e8e5ae42332d0ac3164cd7",
+    "version": "0.14.0",
+    "packages": [
+      "gl_generator"
+    ]
+  },
+  {
+    "path": "licenses/gl-rs/LICENSE",
+    "source": "https://github.com/rust-windowing/gl-rs/blob/f150967b1c44ae888e6676f93f639ebc82771bdc/LICENSE",
+    "git_blob_sha1": "d645695673349e3947e8e5ae42332d0ac3164cd7",
+    "version": "3.1.0",
+    "packages": [
+      "khronos_api"
+    ]
+  }
+]

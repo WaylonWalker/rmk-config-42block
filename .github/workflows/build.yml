@@ -5,12 +5,16 @@ on:
     paths-ignore:
       - 'tools/rmk-status/**'
       - 'tools/rmk-desktop/**'
+      - 'tools/rmk-install/**'
+      - '.github/workflows/native-release.yml'
       - '.github/workflows/desktop.yml'
       - '.github/workflows/status.yml'
   pull_request:
     paths-ignore:
       - 'tools/rmk-status/**'
       - 'tools/rmk-desktop/**'
+      - 'tools/rmk-install/**'
+      - '.github/workflows/native-release.yml'
       - '.github/workflows/desktop.yml'
       - '.github/workflows/status.yml'
   workflow_dispatch:

@@ -1,0 +1,109 @@
+# Tickle My Keys · native RMK tools
+
+Linux x86-64, glibc, Wayland or X11. A native keyboard workbench and Waybar-ready
+status tool for the experimental RMK firmware. No browser or firmware reflash
+required for the desktop software.
+
+## Install
+
+Once the public release and website script have both been published:
+
+```sh
+curl -fsSL https://ticklemykeys.com/install.sh | bash
+```
+
+For inspecting the installer before running it, download the script first.
+It uses only pinned public GitHub Release assets from
+[WaylonWalker/rmk-config-42block](https://github.com/WaylonWalker/rmk-config-42block),
+checks the archive and per-file SHA256 checksums, verifies the detected glibc
+and linked libraries, and installs versioned files in
+`$XDG_DATA_HOME/ticklemykeys/rmk` (default `~/.local/share/ticklemykeys/rmk`)
+with launchers under `~/.local/bin` and a desktop application entry.
+No credentials, sudo, firmware changes, automatically enabled services, or
+changes to existing Waybar config. A checksum verifies integrity, not an
+independent cryptographic publisher signature.
+
+If existing unmanaged same-name launchers exist, the installer asks before
+backing them up and replacing them. In unattended mode use `--yes` only if
+you approve that backup/replacement. Use `--version vMAJOR.MINOR.PATCH` to choose
+an exact public release, `--dry-run` to inspect a plan, or `--uninstall`
+to remove only the installer's launchers/current symlink (release cache and
+backups remain). Reinstalling the same verified version is idempotent; upgrading
+switches one current symlink; a failed installation rolls back prior launchers and current link. Unknown modified cached files are refused. Install/uninstall operations share a local lock. Supported home/data/config paths must be canonical, owner-owned, ordinary absolute paths (spaces allowed). The exact tag and local digest are pinned; GitHub itself may allow asset replacements, so do not assume global immutability.
+
+## Launch and connect
+
+Open **Tickle My Keys · RMK Workbench** from your desktop application menu, or:
+
+```sh
+~/.local/bin/tmk-rmk
+```
+
+The default launcher starts the native GUI, which checks the adjacent
+`tmk-rmk-owner status` helper before choosing any connection. With no saved
+enrollment choose one exact USB product/serial and the actually paired BLE
+identity in the GUI; confirm the physical board, then start and enable the shared owner for future user logins. The explicit enable/start action persists only this read-only service. Temporary stop keeps login enablement; disable stops it and disables future logins.
+The installer installs a disabled systemd user unit but does not enable/start
+it or auto-enroll anything. Configured startup verifies the saved physical
+identity; unplug/reconnect follows that board only. No automatic direct-claim
+fallback. If you deliberately need a manual existing socket, pass
+`tmk-rmk --socket /absolute/path/to/socket` (or set TMK_RMK_SOCKET).
+
+```sh
+rmk-status --list
+SOCKET="$XDG_RUNTIME_DIR/tmk-rmk/status.sock"
+rmk-status --serve --socket "$SOCKET" --transport usb --device shortblock --exact-device
+# In another terminal:
+tmk-rmk
+rmk-status --socket "$SOCKET" --watch --waybar
+# Optional clean local shutdown, no keyboard command:
+rmk-status --socket "$SOCKET" --stop
+```
+
+Use the exact name and transport shown by discovery, not a guessed keyboard.
+For BLE, first pair and connect using your OS Bluetooth settings; select the
+actual advertised profile name (e.g. shortblock_2). The optional managed read-only owner follows USB↔BLE only after explicit physical identity enrollment; it cannot authorize an edit. The GUI offers start/reconnect for an existing enrollment without a terminal. No system-wide service or pairing changes.
+
+Waybar sample config and CSS are in the installed release directory. Add
+`"custom/rmk"` to your bar and point its exec to the shared status command
+above. Set `"on-click": "$HOME/.local/bin/tmk-rmk"`; do not automatically
+overwrite your existing bar or reload it during installation.
+
+## Runtime and access
+
+The archive records the actual minimum glibc from both built executables.
+Other Linux architectures, musl/Alpine, macOS and Windows are not released.
+On Arch/Omarchy, typical native runtime packages are `dbus`, `bluez`,
+`libxkbcommon`, `libxkbcommon-x11`, `libglvnd`, `wayland`, `libx11`.
+On other glibc distributions install the equivalent X11/Wayland/OpenGL and
+BlueZ/DBus runtime packages if missing; nothing is installed with sudo.
+The native client discovers only already-connected BLE devices exposing Rynk. Python3 is used by the small enrollment/service helper. The enabled follow owner requires a functioning systemd --user manager; without one the enrollment UI reports unavailable; direct read-only status CLI remains usable. A shadowed user unit or any systemd drop-ins are refused instead of starting/stopping a modified service. The helper checks the actual managed PID before graceful socket shutdown.
+
+For USB permission errors, inspect the optional narrow rule using
+`bash install.sh --print-udev-rule`. It is scoped to TMK's USB VID/PID
+`4c4b:4643`, requires your explicit system permission and a replug.
+Close competing configurator tabs rather than detaching HID drivers.
+
+## Build/release
+
+The native release CI builds both locked Rust crates from an exact source
+revision on Linux x86-64, stages a regular-file tarball, inner/outer checksums,
+metadata manifest, third-party dependency license inventory/shipped notices,
+and installer. For v0.1.0, the inventory includes byte-verified pinned upstream
+license texts, including fonts and build-only dependencies. Three packages
+(`custom_debug`, `custom_debug_derive`, and `hexf-parse`) have upstream Cargo
+manifest license declarations but no standalone license text located at the
+pinned commits; these are separately identified with source and canonical terms
+references. This is attribution evidence, not a license-compliance guarantee.
+Review any newly unresolved dependency before publishing. Release tags are separate from firmware:
+`tmk-tools-vMAJOR.MINOR.PATCH`. Only tagging a reviewed main commit publishes
+a versioned public release. Do not update the live website installer until
+the exact pinned public asset and checksum can be downloaded without login.
+
+## Software hooks
+
+See [HOOKS.md](HOOKS.md) for version probes, JSON discovery/status/layout,
+subscriptions and the safe shared owner boundary. Read-only defaults, no raw
+key events or matrix capture. Live hardware operation needs validation on real
+keyboards; CI uses mock and deliberately nonexistent selectors, never hardware
+writes.

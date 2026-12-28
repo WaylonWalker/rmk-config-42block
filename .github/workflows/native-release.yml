@@ -1,0 +1,153 @@
+name: Package native TMK tools
+on:
+  pull_request:
+    paths:
+      - 'tools/rmk-install/**'
+      - '.github/workflows/native-release.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'tools/rmk-install/**'
+      - '.github/workflows/native-release.yml'
+    tags:
+      - 'tmk-tools-v*'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  installer-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test isolated installer and launcher
+        run: |
+          bash -n tools/rmk-install/install.sh
+          bash -n tools/rmk-install/tmk-rmk
+          bash -n tools/rmk-install/package-release.sh
+          bash -n tools/rmk-install/verify-installed-viewer.sh
+          bash tools/rmk-install/test-install.sh
+          python3 tools/rmk-install/test-owner.py
+  package:
+    needs: installer-fixtures
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            tools/rmk-desktop -> target
+            tools/rmk-status -> target
+      - name: Native dependencies
+        timeout-minutes: 6
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils imagemagick desktop-file-utils
+      - name: Test and build locked host
+        working-directory: tools/rmk-status
+        run: |
+          cargo +stable test --locked --release --target x86_64-unknown-linux-gnu
+          cargo +stable build --locked --release --target x86_64-unknown-linux-gnu
+      - name: Test and build locked native viewer
+        working-directory: tools/rmk-desktop
+        run: |
+          cargo +stable test --locked --release --target x86_64-unknown-linux-gnu
+          cargo +stable build --locked --release --target x86_64-unknown-linux-gnu
+      - name: Package and install from exact archive in disposable HOME
+        shell: bash
+        run: |
+          version=$(python3 - <<'PY'
+          # Ubuntu 22.04 may ship Python 3.10 without tomllib.
+          import re
+          def version(path):
+              return re.search(r'^version = "([0-9]+\.[0-9]+\.[0-9]+)"$',open(path).read(),re.M).group(1)
+          a=version("tools/rmk-status/Cargo.toml"); b=version("tools/rmk-desktop/Cargo.toml")
+          assert a==b, "Host/desktop package versions must match"
+          print("v"+a)
+          PY
+          )
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "tmk-tools-$version"
+          fi
+          grep -Fx "VERSION_DEFAULT=$version" tools/rmk-install/install.sh
+          revision=$(git rev-parse HEAD)
+          python3 tools/rmk-install/make-notices.py release-notices.txt
+          bash tools/rmk-install/package-release.sh "$version" "$revision" \
+            tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status \
+            tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop release-dist release-notices.txt
+          temp=$(mktemp -d)
+          trap 'rm -rf "$temp"' EXIT
+          export HOME="$temp/home" XDG_DATA_HOME="$temp/data" XDG_CONFIG_HOME="$temp/config" XDG_RUNTIME_DIR="$temp/run"
+          mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$temp/fakebin"; chmod 700 "$XDG_RUNTIME_DIR"
+          printf '#!/bin/sh\nexit 1\n' > "$temp/fakebin/systemctl"; chmod +x "$temp/fakebin/systemctl"
+          export PATH="$temp/fakebin:$PATH"
+          bash tools/rmk-install/install.sh --from-dir "$PWD/release-dist" --version "$version" --non-interactive
+          test "$("$HOME/.local/bin/tmk-rmk" --version)" = "$version"
+          "$HOME/.local/bin/tmk-rmk" --version-json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["source_revision"]==sys.argv[1] and d["version"]==sys.argv[2]' "$revision" "$version"
+          "$HOME/.local/bin/rmk-status" --transport usb --device __ci_release_nonexistent__ --exact-device | python3 -c 'import json,sys; assert not json.load(sys.stdin)["connected"]'
+          "$HOME/.local/bin/tmk-rmk-owner" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["configured"] and not d["active"]'
+          test -f "$XDG_CONFIG_HOME/systemd/user/tmk-rmk-owner.service"
+          test ! -e "$XDG_CONFIG_HOME/systemd/user/default.target.wants/tmk-rmk-owner.service"
+          desktop-file-validate "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
+          mkdir -p release-proof
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" \
+            bash tools/rmk-install/verify-installed-viewer.sh "$HOME/.local/bin/tmk-rmk"
+          bash tools/rmk-install/install.sh --uninstall
+          test ! -L "$HOME/.local/bin/rmk-status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-install-proof
+          path: release-proof/
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-release-candidate
+          path: release-dist/
+          if-no-files-found: error
+  publish:
+    # The only publishing event is an explicit reviewed main release tag.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/tmk-tools-v')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify release tag belongs to main
+        run: |
+          git fetch origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          test "$GITHUB_REF_NAME" = "tmk-tools-$(sed -n 's/^version = "\(.*\)"$/v\1/p' tools/rmk-status/Cargo.toml | head -n1)"
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-release-candidate
+          path: release-dist
+      - name: Verify and publish versioned release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          version=${GITHUB_REF_NAME#tmk-tools-}
+          archive=rmk-tools-$version-linux-x86_64.tar.gz
+          manifest=manifest-$version-linux-x86_64.json
+          (cd release-dist && sha256sum -c "$archive.sha256")
+          python3 - "$version" "$GITHUB_SHA" "$archive" "$manifest" <<'PY'
+          import json,sys,pathlib,hashlib
+          version,revision,archive,manifest=sys.argv[1:]
+          root=pathlib.Path("release-dist")
+          data=json.loads((root/manifest).read_text())
+          assert data["version"]==version and data["source_revision"]==revision and data["archive"]==archive
+          assert data["archive_sha256"]==hashlib.sha256((root/archive).read_bytes()).hexdigest()
+          PY
+          cmp tools/rmk-install/install.sh release-dist/install.sh
+          # Never overwrite an existing release or mutable asset.
+          gh release create "$GITHUB_REF_NAME" \
+            "release-dist/$archive" "release-dist/$archive.sha256" "release-dist/$manifest" release-dist/install.sh \
+            --verify-tag --latest=false --title "TMK RMK Tools $version" --notes-file tools/rmk-install/README.md
