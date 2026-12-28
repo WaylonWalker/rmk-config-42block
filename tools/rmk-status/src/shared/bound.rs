@@ -5,24 +5,15 @@ use crate::edit_identity as gate;
 use std::{collections::{BTreeMap,BTreeSet},time::Instant};
 
 #[derive(Debug)]
-pub(crate) struct BoundSelection {expected:gate::Identity,transport:Transport,ble:Option<follow::Enrollment>}
+pub(crate) struct BoundSelection {expected:gate::Identity}
 impl BoundSelection {
-    pub(crate) fn new(product:String,serial:String,transport:Transport,ble_id:Option<String>)->Result<Self,String>{
+    pub(crate) fn new(product:String,serial:String,transport:Transport)->Result<Self,String>{
         let expected=gate::Identity{product:product.clone(),serial:serial.clone(),vendor_id:0x4c4b,product_id:0x4643};
         if !expected.valid(){return Err("Expected independently USB-verified product and non-default Rynk serial".into())}
-        let ble=match (transport,ble_id) {
-            (Transport::Usb,None)=>None,
-            (Transport::Ble,Some(id))=>Some(follow::Enrollment::new(product,serial,id)?),
-            _=>return Err("Bound USB uses no BLE ID; bound BLE requires exact previously paired OS ID".into())
-        };
-        Ok(Self{expected,transport,ble})
+        if transport!=Transport::Usb{return Err("Bound editing is USB-only until paired BLE identity is physically qualified".into())}
+        Ok(Self{expected})
     }
     async fn discover(&self)->Result<Option<(Device,gate::Identity)>,String>{
-        if self.transport==Transport::Ble {
-            let e=self.ble.as_ref().ok_or("Missing verified BLE OS ID")?;
-            // Existing inert, exact paired+connected-only OS identity selection.
-            return Ok(follow::ble(e).await?.map(|d|(Device::Ble(d),self.expected.clone())))
-        }
         // Independently match all four USB descriptor fields to the actual
         // discovered device handle, not a name or a persisted bus/address.
         let devices=tokio::time::timeout(DISCOVERY_TIMEOUT,UsbDevice::discover()).await
@@ -254,6 +245,15 @@ async fn bound_session<D:RynkDevice>(device:D,transport:&'static str,independent
                     let socket=match live_socket(path,uid){Ok(s)=>s,Err(e)=>{
                         bound.invalidate();let _=reply.send(edit::rejected(e));return Err("Bound socket changed".into())
                     }};
+                    // Immediately verify the same live driver's exact identity for each request.
+                    let live=during_topics(&client,labels,state,&mut status,required(client.get_device_info())).await
+                        .and_then(|info|serde_json::to_value(info).map_err(|e|e.to_string()))
+                        .and_then(|info|info_identity(&info));
+                    if live.as_ref().ok()!=Some(&reported) {
+                        bound.invalidate();
+                        let _=reply.send(edit::rejected("Fresh bound protocol identity unavailable or changed"));
+                        return Err("Fresh bound protocol identity mismatch; restarting session".into())
+                    }
                     let (answer,reconnect)=during_topics(&client,labels,state,&mut status,
                         bound.process(&client,req.request,peer_uid,&socket,editing,clock,||reply.is_closed())).await;
                     if reply.send(answer).is_err(){bound.invalidate();}
@@ -276,7 +276,7 @@ async fn bound_owner_loop(opt:&Options,state:watch::Sender<Status>,mut layouts:m
         bound.clear();
         let result=match selection.discover().await {
             Ok(Some((Device::Usb(d),i)))=>bound_session(d,"usb",&i,&labels,&state,&mut layouts,&editing,&mut bound,path,uid,&clock).await,
-            Ok(Some((Device::Ble(d),i)))=>bound_session(d,"ble",&i,&labels,&state,&mut layouts,&editing,&mut bound,path,uid,&clock).await,
+            Ok(Some((Device::Ble(_),_)))=>Err("Bound BLE editing is not enabled".into()),
             Ok(None)=>Ok(()),Err(e)=>Err(e)
         };
         bound.clear();
@@ -298,7 +298,6 @@ pub(super) async fn serve(opt:&Options)->Result<(),String>{
     // Same per-serial lease name as read-only auto-follow; no simultaneous owner.
     let serial_name=format!("enrolled-{}.sock",selection.expected.serial.bytes().map(|b|format!("{b:02x}")).collect::<String>());
     let _serial_guard=bind(&dir.join(serial_name))?;
-    let _ble_guard=if let Some(e)=&selection.ble{Some(bind(&dir.join(e.ble_guard_name()))?)}else{None};
     let bound=BoundState::new(live_socket(path,uid)?,gate::owner_instance_nonce()?)?;
     let (state,rx)=watch::channel(Status::disconnected(opt,None));let (tx,requests)=mpsc::channel(4);
     let (stop_tx,mut stop_rx)=mpsc::channel(1);let editing=Arc::new(AtomicBool::new(false));
@@ -310,6 +309,19 @@ pub(super) async fn serve(opt:&Options)->Result<(),String>{
     }
 }
 
+#[cfg(test)]
+pub(crate) async fn rejected_noise_never_enqueues() {
+    let (_state,rx)=watch::channel(Status{connected:true,..Status::default()});
+    let (tx,mut requests)=mpsc::channel(4);let (stop,_)=mpsc::channel(1);
+    for command in ["edit-preview 1 2 3 B\n","edit-apply abc-1\n","{bad json}\n","{\"version\":2}\n"] {
+        let (mut a,b)=UnixStream::pair().unwrap();
+        let peer=tokio::spawn(bound_peer(b,1000,rx.clone(),tx.clone(),stop.clone(),Arc::new(AtomicBool::new(false))));
+        a.write_all(command.as_bytes()).await.unwrap();
+        let mut line=String::new();BufReader::new(a).read_line(&mut line).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["write_attempted"],false);
+        assert!(requests.try_recv().is_err());peer.await.unwrap().unwrap();
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
