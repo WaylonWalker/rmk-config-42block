@@ -20,7 +20,7 @@ jobs:
         with:
           targets: aarch64-apple-ios-sim
       - name: Test portable identity, selection and cleanup logic on macOS
-        run: cargo test --lib
+        run: cargo test --lib --target "$(rustc -vV | sed -n 's/^host: //p')"
       - name: Compile native Rust/CoreBluetooth transport for iOS Simulator
         run: |
           xcrun --sdk iphonesimulator --show-sdk-path
