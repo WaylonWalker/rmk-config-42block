@@ -1,0 +1,26 @@
+/* Optional accent layer for the read-only RMK custom module.
+ * Append or import AFTER your theme, not in place of it.
+ * Keeps the theme's background and typeface. */
+#custom-rmk, #custom-rmk-status {
+  padding: 0 9px;
+  margin: 3px 2px;
+  border-bottom: 2px solid transparent;
+  border-radius: 4px;
+  font-weight: bold;
+}
+#custom-rmk.disconnected, #custom-rmk-status.disconnected {
+  color: #9297a1;
+  border-color: transparent;
+}
+#custom-rmk.layer-0, #custom-rmk-status.layer-0 { color: #a6da95; border-color: #a6da95; }
+#custom-rmk.layer-1, #custom-rmk-status.layer-1 { color: #c6a0f6; border-color: #c6a0f6; }
+#custom-rmk.layer-2, #custom-rmk-status.layer-2 { color: #eed49f; border-color: #eed49f; }
+#custom-rmk.layer-3, #custom-rmk-status.layer-3,
+#custom-rmk.layer-10, #custom-rmk-status.layer-10 { color: #ed8796; border-color: #ed8796; }
+#custom-rmk.layer-4, #custom-rmk-status.layer-4 { color: #8bd5ca; border-color: #8bd5ca; }
+#custom-rmk.layer-5, #custom-rmk-status.layer-5,
+#custom-rmk.layer-6, #custom-rmk-status.layer-6,
+#custom-rmk.layer-7, #custom-rmk-status.layer-7 { color: #8aadf4; border-color: #8aadf4; }
+#custom-rmk.layer-8, #custom-rmk-status.layer-8,
+#custom-rmk.layer-11, #custom-rmk-status.layer-11 { color: #f5a97f; border-color: #f5a97f; }
+#custom-rmk.layer-9, #custom-rmk-status.layer-9 { color: #7dc4e4; border-color: #7dc4e4; }

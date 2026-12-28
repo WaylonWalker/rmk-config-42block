@@ -162,7 +162,7 @@ struct Status {
     battery_percent: Option<u8>,
     charge_state: Option<&'static str>,
     profile: Option<u8>,       // protocol zero-based index
-    profile_number: Option<u16>, // human-visible one-based number
+    profile_number: Option<u16>, // legacy one-based advertisement suffix, not the firmware label
     connected_profiles: Option<usize>,
     bonded_profiles: Option<usize>,
     active_transport: Option<&'static str>,
@@ -269,24 +269,40 @@ async fn refresh(client: &Client, status: &mut Status, labels: &[String]) -> Res
 fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
+// Compact aliases for this family's named layers; the tooltip preserves the
+// exact source name and numeric layer. Unknown products keep their L<number>.
+fn layer_badge(name: &str) -> &str {
+    match name {
+        "default_layer" => "BASE", "symbols" => "SYM", "numpad" => "NUM",
+        "gaming" => "GAME", "vimmy" => "VIM", "switchwin" => "SWITCH",
+        "joinwin" => "JOIN", "sendwin" => "SEND", "fkeys" => "FN",
+        "media" => "MEDIA", "gaming2" => "GAME2", "Fkeys2" => "FN2",
+        other => other,
+    }
+}
 fn waybar(s: &Status) -> Value {
     if !s.connected {
         let title = s.device.as_deref().unwrap_or("RMK");
         let reason = s.error.as_deref().unwrap_or("No matching Rynk keyboard connected");
-        return json!({"text": format!("{} · offline", escape(title)), "tooltip": escape(reason), "class":"disconnected"});
+        return json!({"text": format!("○ {} · offline", escape(title)), "tooltip": escape(reason), "class":"disconnected"});
     }
     let name = s.device.as_deref().unwrap_or("RMK");
     let layer = s.layer_name.as_deref().unwrap_or("?");
-    let mut text = format!("{} · {}", escape(name), escape(layer));
-    if let Some(p) = s.profile_number { text.push_str(&format!(" · BT{p}")); }
+    let mut text = format!("⌨ {} · ◆ {}", escape(name), escape(layer_badge(layer)));
+    if let Some(p) = s.profile { text.push_str(&format!(" · BT{p}")); }
+    text.push_str(&match s.wpm {
+        Some(wpm) => format!(" · {wpm} WPM"),
+        None => " · — WPM".to_owned(),
+    });
     if let Some(b) = s.battery_percent { text.push_str(&format!(" · {b}%")); }
     if s.leds.as_ref().is_some_and(|l| l.caps_lock) { text.push_str(" · CAPS"); }
     let mut tooltip = format!("{}\nLayer {} ({})\nMonitor: {}\nActive input: {}", escape(name),
         s.layer.map_or("?".into(), |v|v.to_string()), escape(layer),
         s.transport.unwrap_or("?"), s.active_transport.unwrap_or("unavailable"));
     if let Some(wpm) = s.wpm { tooltip.push_str(&format!("\n{wpm} WPM")); }
+    else { tooltip.push_str("\nWPM unavailable"); }
     if s.battery_percent.is_none() { tooltip.push_str("\nBattery measurement unavailable"); }
-    if let Some(p) = s.profile_number { tooltip.push_str(&format!("\nSelected BLE profile {p}")); }
+    if let Some(p) = s.profile { tooltip.push_str(&format!("\nSelected BLE profile BT{p}")); }
     let classes = vec!["connected".to_owned(), format!("layer-{}", s.layer.unwrap_or(0))];
     json!({"text":text, "tooltip":tooltip, "class": classes})
 }
@@ -399,7 +415,30 @@ mod tests {
         assert_eq!(s.battery_percent,None);
         assert_eq!(s.active_transport,Some("usb"));
         assert!(waybar(&s)["text"].as_str().unwrap().contains("CAPS"));
+        assert!(waybar(&s)["text"].as_str().unwrap().contains("◆ SYM · BT9 · 64 WPM"));
+        assert!(waybar(&s)["class"].as_array().unwrap().iter().any(|v| v == "layer-1"));
+        assert!(waybar(&s)["tooltip"].as_str().unwrap().contains("BT9"));
         assert!(waybar(&s)["tooltip"].as_str().unwrap().contains("unavailable"));
+    }
+    #[test]
+    fn waybar_uses_raw_zero_based_profile_and_distinguishes_zero_wpm() {
+        let mut s = Status { connected:true, device:Some("shortblock".into()), ..Status::default() };
+        let mut c = ConnectionStatus::new();
+        c.ble.truncate(10);
+        c.selected=0;
+        s.connection(c);
+        assert_eq!(s.profile,Some(0));
+        assert_eq!(s.profile_number,Some(1));
+        assert!(waybar(&s)["text"].as_str().unwrap().contains("BT0 · — WPM"));
+        assert!(waybar(&s)["tooltip"].as_str().unwrap().contains("WPM unavailable"));
+        s.topic(TopicEvent::WpmUpdate(0), &layer_names());
+        assert!(waybar(&s)["text"].as_str().unwrap().contains("BT0 · 0 WPM"));
+        assert!(waybar(&s)["tooltip"].as_str().unwrap().contains("0 WPM"));
+        s.topic(TopicEvent::WpmUpdate(73), &layer_names());
+        assert!(waybar(&s)["text"].as_str().unwrap().contains("BT0 · 73 WPM"));
+        assert_eq!(layer_badge("default_layer"), "BASE");
+        assert_eq!(layer_badge("numpad"), "NUM");
+        assert_eq!(layer_badge("L7"), "L7");
     }
     #[test]
     fn offline_and_invalid_arguments() {

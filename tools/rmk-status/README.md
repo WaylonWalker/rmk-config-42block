@@ -69,8 +69,9 @@ If several keyboards match, the tool asks you to choose a name using
 can select distinct device names. BLE GATT and USB configuration sessions may be
 exclusive to a given device; don't run multiple monitors against one keyboard.
 
-The protocol `profile` field is zero-based; `profile_number` is one-based
-(as in the advertised BLE name). `transport` is the monitor's USB/BLE link;
+The protocol `profile` field is zero-based and Waybar displays it directly
+as BT0–BT9, matching the firmware. `profile_number` is a legacy one-based
+alias for the BLE advertisement suffix, retained for existing JSON consumers. `transport` is the monitor's USB/BLE link;
 `active_transport` is where keyboard input is going, which can differ. Missing
 or unsupported values are `null`. WPM is firmware's estimate, not logged
 keystrokes.
@@ -80,7 +81,16 @@ keystrokes.
 Copy the entry from `waybar.jsonc` into your Waybar config and add
 `"custom/rmk"` to the appropriate modules array. Change the device name if you
 want a particular board. This streams the live firmware layer name, profile,
-battery if available, and Caps Lock, with additional hover details.
+estimated WPM, battery if available, and Caps Lock, with additional hover
+details. Zero WPM means idle; — WPM means unavailable. The compact layer badges
+show abbreviated names (BASE, SYM, NUM, VIM, FN, etc.); the tooltip shows the
+exact firmware layer name and index. Standard Unicode symbols avoid a required
+Nerd Font. Optional `waybar.css` provides per-layer accents; import it into
+`~/.config/waybar/style.css` (keep your existing theme intact), or copy its
+rules into your current stylesheet. Both `custom/rmk` and `custom/rmk-status`
+IDs are supported by the stylesheet.
+
+Example output: `⌨ shortblock · ◆ SYM · BT0 · 73 WPM`.
 
 ```sh
 rmk-status --device shortblock --watch --waybar
@@ -93,7 +103,7 @@ connected RMK keyboard, or duplicate the module with explicit distinct names.
 ## Verification
 
 Unit tests cover actual protocol status topic types, layer labeling, missing
-battery, profile-number display, LEDs, and offline Waybar records. CI builds
+battery, zero-based profile display, live/zero/unavailable WPM, LEDs, and offline Waybar records. CI builds
 the native Linux executable and exercises real USB discovery with a deliberately
 nonexistent device selector to test the offline path. It cannot physically
 connect to your keyboard; USB and BLE hardware operation still need testing.
