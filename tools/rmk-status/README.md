@@ -146,3 +146,49 @@ representations for display, not protocol strings to parse. For example,
 `{"Single":{"LayerOn":1}}` has the label `Single(LayerOn(1))`. Names come from the
 shared config for known products otherwise L0, L1 etc. A complete keymap is
 required; incomplete snapshots return an explicit error.
+
+## Opt-in shared session (experimental Linux)
+
+Run one owner in a terminal, choosing the exact transport/name from `--list`:
+
+```sh
+SOCKET="$XDG_RUNTIME_DIR/tmk-rmk/status.sock"
+rmk-status --serve --socket "$SOCKET" --transport usb --device shortblock --exact-device
+```
+
+In separate terminals:
+
+```sh
+rmk-status --socket "$SOCKET" --watch --waybar
+rmk-status --socket "$SOCKET" --watch
+rmk-status --socket "$SOCKET" --layout
+rmk-status --socket "$SOCKET" --stop
+```
+
+Only the owner opens a Rynk link; status subscribers receive the same live
+snapshot and explicitly requested layout reads use that same session. Stop any
+direct-mode watcher/browser before starting the owner. Client commands cannot
+select a different device or fall back to direct transport. The selected
+keyboard reconnects only by the same exact advertised label and transport;
+duplicate labels remain ambiguous. Only a duplicate bind of the **same socket path**
+is rejected by the local owner guard. This is not a system-wide keyboard lock:
+different socket filenames or direct-mode clients can still contend for the
+same physical interface. Choose one owner per keyboard. No device commands are sent by `--stop`.
+Use it instead of killing the owner to remove its socket cleanly. If a crash
+leaves a stale socket, check no owner process is running and manually remove
+that socket before restarting. The owner deliberately refuses to unlink any
+pre-existing path. No TCP listener, configuration writes, unlock attempts or
+raw key/matrix requests.
+
+The socket is a named Unix stream under `$XDG_RUNTIME_DIR/tmk-rmk/`. Its directory
+must be owned by the current user and not accessible by others; the socket
+mode is 0600 and accepted peers must have the same UID. It serves only a small
+bounded request vocabulary (status/watch/layout/stop and Waybar variants).
+Slow clients time out, request queues and concurrent peers are bounded; layout
+requests remain read-only and may briefly delay status updates while fetching
+the live snapshot. There is no persisted daemon state or automatic process
+management. The desktop UI can adopt socket mode separately; direct mode
+remains unchanged.
+
+For Waybar, use an explicit absolute path in the custom module exec, e.g.
+`$HOME/.local/bin/rmk-status --socket "$XDG_RUNTIME_DIR/tmk-rmk/status.sock" --watch --waybar`.

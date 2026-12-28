@@ -52,6 +52,22 @@ jobs:
           "$bin" --transport usb --device __ci_nonexistent__ --list | python3 -c 'import json,sys; assert json.load(sys.stdin)["devices"] == []'
           "$bin" --transport usb --device __ci_nonexistent__ --layout | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["connected"] is False and d["layout"] is None and d["keymap"] is None and d["lock"] is None'
           "$bin" --transport usb --device __ci_nonexistent__ --exact-device --layout | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["connected"] is False and d["layout"] is None'
+          socket_dir=$(mktemp -d)
+          chmod 700 "$socket_dir"
+          export XDG_RUNTIME_DIR="$socket_dir"
+          socket="$socket_dir/tmk-rmk/status.sock"
+          "$bin" --serve --socket "$socket" --transport usb --device __ci_nonexistent__ --exact-device &
+          owner=$!
+          trap 'kill "$owner" 2>/dev/null || true; rm -rf "$socket_dir"' EXIT
+          for i in $(seq 1 50); do test -S "$socket" && break; sleep .1; done
+          test "$(stat -c %a "$socket")" = 600
+          if "$bin" --serve --socket "$socket" --transport usb --device __ci_nonexistent__ --exact-device; then exit 1; fi
+          test -S "$socket"
+          "$bin" --socket "$socket" | python3 -c 'import json,sys; assert json.load(sys.stdin)["connected"] is False'
+          "$bin" --socket "$socket" --layout | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["connected"] and d["layout"] is None'
+          "$bin" --socket "$socket" --stop | python3 -c 'import json,sys; assert json.load(sys.stdin)["stopped"]'
+          wait "$owner"
+          test ! -e "$socket"
           rc=0
           timeout 5s "$bin" --transport usb --device __ci_nonexistent__ --watch > offline.jsonl || rc=$?
           test "$rc" = 124

@@ -1,7 +1,8 @@
 //! Read-only Rynk 0.3 status client for the 42block family. No key events,
 //! configuration writes, unlocks, pairing or profile changes. Keymap reads
 //! require explicit --layout; ordinary status mode does not read them.
-use std::{future::Future, time::Duration};
+use std::{future::Future, path::PathBuf, time::Duration};
+mod shared;
 
 use rynk::{Client, RynkDevice, RynkHostError};
 use rynk::rmk_types::{
@@ -35,13 +36,19 @@ struct Options {
     list: bool,
     layout: bool,
     exact_device: bool,
+    socket: Option<PathBuf>,
+    serve: bool,
+    stop: bool,
 }
 
 const HELP: &str = "\
-rmk-status [--transport auto|usb|ble] [--device NAME] [--watch] [--waybar] [--list] [--layout] [--exact-device]\n\
+rmk-status [--transport auto|usb|ble] [--device NAME] [--watch] [--waybar] [--list] [--layout] [--exact-device] [--socket PATH] [--serve|--stop]\n\
 Read only live RMK/Rynk status. Auto prefers USB; BLE uses already-connected devices.\n\
 --device NAME   Select a product or BLE profile name (e.g. shortblock or shortblock_1)\n\
 --exact-device  Match exact advertised name; requires --device and explicit usb/ble transport\n\
+--socket PATH   Use the opt-in local shared session; never falls back to direct USB/BLE\n\
+--serve         Own one exact keyboard session and share read-only status/layout on PATH\n\
+--stop          Stop that local owner process; no keyboard command is sent\n\
 --list          Discover available devices without opening/configuring them\n\
 --layout        Read live physical geometry and complete keymap once (read-only)\n\
 --watch         Emit changed JSON lines; reconnect automatically\n\
@@ -50,7 +57,7 @@ Default is one JSON snapshot. No device is a valid disconnected status.\n";
 
 fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String> {
     let mut args = args.into_iter();
-    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, exact_device: false };
+    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, exact_device: false, socket: None, serve: false, stop: false };
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => return Ok(None),
@@ -68,6 +75,13 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
             "--list" => opt.list = true,
             "--layout" => opt.layout = true,
             "--exact-device" => opt.exact_device = true,
+            "--socket" => {
+                let path=args.next().ok_or("--socket needs PATH")?;
+                if path.is_empty() || path.starts_with("--") { return Err("--socket needs PATH".into()); }
+                opt.socket=Some(PathBuf::from(path));
+            }
+            "--serve" => opt.serve = true,
+            "--stop" => opt.stop = true,
             _ => return Err(format!("unknown argument {arg}")),
         }
     }
@@ -76,6 +90,15 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
     if opt.exact_device && (opt.device.is_none() || opt.transport == Transport::Auto) {
         return Err("--exact-device requires --device NAME and --transport usb|ble".into());
     }
+    if opt.serve {
+        if opt.socket.is_none() || !opt.exact_device || opt.watch || opt.layout || opt.list || opt.waybar || opt.stop {
+            return Err("--serve requires --socket PATH, --exact-device, --device NAME and explicit transport; no other mode".into());
+        }
+    } else if opt.socket.is_some() {
+        if opt.device.is_some() || opt.transport != Transport::Auto || opt.exact_device || opt.list || (opt.stop && (opt.watch || opt.layout || opt.waybar)) {
+            return Err("Socket clients inherit owner identity; use only --socket with --watch, --waybar, --layout or --stop".into());
+        }
+    } else if opt.stop { return Err("--stop requires --socket PATH".into()); }
     Ok(Some(opt))
 }
 
@@ -425,6 +448,11 @@ async fn main() {
         Ok(None) => { print!("{HELP}"); return; }
         Err(err) => { eprintln!("{err}\n{HELP}"); std::process::exit(2); }
     };
+    if opt.socket.is_some() {
+        let result=if opt.serve { shared::serve(&opt).await } else { shared::client(&opt).await };
+        if let Err(err)=result { eprintln!("{err}"); std::process::exit(1); }
+        return;
+    }
     if opt.list { println!("{}", discover_all(&opt).await); return }
     let labels = layer_names();
     let mut last = None;
@@ -568,6 +596,16 @@ mod tests {
         assert!(s["layout"].is_null() && s["keymap"].is_null() && s["lock"].is_null());
         assert!(parse(["--layout","--watch"].map(str::to_string)).is_err());
         assert!(parse(["--layout","--list"].map(str::to_string)).is_err());
+    }
+    #[test]
+    fn shared_modes_require_explicit_owner_and_no_client_fallback() {
+        let owner=parse(["--serve","--socket","/tmp/example.sock","--transport","usb","--device","shortblock","--exact-device"].map(str::to_string)).unwrap().unwrap();
+        assert!(owner.serve && owner.exact_device);
+        let subscriber=parse(["--socket","/tmp/example.sock","--watch","--waybar"].map(str::to_string)).unwrap().unwrap();
+        assert!(!subscriber.serve && subscriber.watch && subscriber.waybar && subscriber.device.is_none());
+        assert!(parse(["--socket","/tmp/example.sock","--device","shortblock"].map(str::to_string)).is_err());
+        assert!(parse(["--serve","--socket","/tmp/example.sock"].map(str::to_string)).is_err());
+        assert!(parse(["--stop"].map(str::to_string)).is_err());
     }
     #[test]
     fn offline_and_invalid_arguments() {
