@@ -42,7 +42,7 @@ Open **Tickle My Keys · RMK Workbench** from your desktop application menu, or:
 The default launcher starts the native GUI, which checks the adjacent
 `tmk-rmk-owner status` helper before choosing any connection. With no saved
 enrollment choose one exact USB product/serial and the actually paired BLE
-identity in the GUI; confirm the physical board, then start the shared owner.
+identity in the GUI; confirm the physical board, then start and enable the shared owner for future user logins. The explicit enable/start action persists only this read-only service. Temporary stop keeps login enablement; disable stops it and disables future logins.
 The installer installs a disabled systemd user unit but does not enable/start
 it or auto-enroll anything. Configured startup verifies the saved physical
 identity; unplug/reconnect follows that board only. No automatic direct-claim
@@ -77,7 +77,7 @@ On Arch/Omarchy, typical native runtime packages are `dbus`, `bluez`,
 `libxkbcommon`, `libxkbcommon-x11`, `libglvnd`, `wayland`, `libx11`.
 On other glibc distributions install the equivalent X11/Wayland/OpenGL and
 BlueZ/DBus runtime packages if missing; nothing is installed with sudo.
-The native client discovers only already-connected BLE devices exposing Rynk. Python3 is used by the small enrollment/service helper. The enabled follow owner requires a functioning systemd --user manager; direct read-only viewer remains available without one.
+The native client discovers only already-connected BLE devices exposing Rynk. Python3 is used by the small enrollment/service helper. The enabled follow owner requires a functioning systemd --user manager; without one the enrollment UI reports unavailable; direct read-only status CLI remains usable. A shadowed user unit or any systemd drop-ins are refused instead of starting/stopping a modified service. The helper checks the actual managed PID before graceful socket shutdown.
 
 For USB permission errors, inspect the optional narrow rule using
 `bash install.sh --print-udev-rule`. It is scoped to TMK's USB VID/PID

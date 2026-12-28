@@ -1086,7 +1086,7 @@ impl eframe::App for Desktop {
                 ui.add_space(12.);
                 ui.label(RichText::new("USB or paired Bluetooth owner").small().strong().color(INK));
                 ui.label(RichText::new(path.display().to_string()).small().monospace().color(MUTED));
-                if let Some(owner)=self.owner_state.as_ref(){ui.label(RichText::new(if owner.enabled{"User service enabled"}else{"User service not enabled"}).small().color(MUTED));}
+                if let Some(owner)=self.owner_state.as_ref(){ui.label(RichText::new(if owner.enabled{"Starts at login"}else{"Not enabled at login"}).small().color(MUTED));}
                 if self.monitoring {
                     if ui.button("Disconnect viewer").clicked() { self.disconnect(); }
                     if ui.add_enabled(!self.busy, egui::Button::new("Re-read layout")).clicked() { self.clear_layout(); self.refresh_shared(); }
@@ -1096,7 +1096,7 @@ impl eframe::App for Desktop {
                         // daemon is alive. Recheck instead of trusting cached
                         // active=true forever; explicit start is idempotent.
                         if ui.add_enabled(!self.busy,egui::Button::new("Check owner")).clicked(){self.owner_action(OwnerAction::Status);}
-                        if ui.add_enabled(!self.busy,egui::Button::new("Start configured owner")).clicked(){self.owner_action(OwnerAction::Start);}
+                        if ui.add_enabled(!self.busy,egui::Button::new("Start & enable at login")).clicked(){self.owner_action(OwnerAction::Start);}
                         ui.label(RichText::new("If the saved board is wrong, stop and correct its enrollment using the owner helper. This viewer never replaces it.").small().color(MUTED));
                     } else if ui.button("Reconnect to owner").clicked() { self.connect_shared(); }
                     ui.label(RichText::new("Reconnect to your configured local owner. The viewer never starts a direct device connection.").small().color(MUTED));
@@ -1136,8 +1136,8 @@ impl eframe::App for Desktop {
                     ui.add_space(8.);
                     ui.checkbox(&mut self.enrollment_confirmed,"Both entries are the same physical keyboard.");
                     if ui.add_enabled(!self.busy&&self.enrollment_usb.is_some()&&self.enrollment_ble.is_some()&&self.enrollment_confirmed,
-                        egui::Button::new("Enroll & start read-only owner")).clicked(){self.enroll_selected();}
-                    ui.label(RichText::new("Starts a local user service, including future sign-ins. No pairing or keymap writes.").small().color(MUTED));
+                        egui::Button::new("Enroll, start & enable at login")).clicked(){self.enroll_selected();}
+                    ui.label(RichText::new("Starts the read-only owner now and at future sign-ins. Disconnecting the viewer leaves the owner running. No pairing or keymap writes.").small().color(MUTED));
                 } else{
                     ui.label(RichText::new(if self.busy{"Checking owner service…"}else{"Automatic owner service unavailable. Check setup."}).color(MUTED));
                     if ui.add_enabled(!self.busy,egui::Button::new("Retry owner check")).clicked(){self.owner_action(OwnerAction::Status);}

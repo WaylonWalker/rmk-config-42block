@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import struct
 import sys
 import tempfile
 import unittest
@@ -45,6 +46,9 @@ class Fixture(unittest.TestCase):
         self.calls = []
         self.active = False
         self.enabled = False
+        self.fragment = str(owner.UNIT_PATH)
+        self.dropins = ""
+        self.main_pid = 4321
         self.addCleanup(patch.stopall)
         patch.object(owner, "command", side_effect=self.command).start()
         patch.object(owner.shutil, "which", return_value="/fake/systemctl").start()
@@ -61,6 +65,8 @@ class Fixture(unittest.TestCase):
             raise AssertionError("Unexpected backend command " + repr(args))
         self.assertEqual(args[:2], ["systemctl", "--user"])
         cmd = args[2]
+        if cmd == "show":
+            return subprocess.CompletedProcess(args, 0, f"FragmentPath={self.fragment}\nDropInPaths={self.dropins}\nMainPID={self.main_pid}\n", "")
         if cmd == "is-active":
             return subprocess.CompletedProcess(args, 0 if self.active else 3, "", "")
         if cmd == "is-enabled":
@@ -109,6 +115,12 @@ class Fixture(unittest.TestCase):
         failed = self.cli("enroll", "--device", DEVICE, "--follow-serial", "rynk:different", "--ble-id", BLE, "--start")
         self.assertIn("--replace", failed["error"])
         self.assertEqual(failed["owner_identity"], SERIAL)
+        stopped=self.cli("stop")
+        self.assertTrue(stopped["configured"] and stopped["enabled"])
+        self.assertFalse(stopped["active"])
+        resumed=self.cli("start")
+        self.assertTrue(resumed["active"] and resumed["enabled"])
+        self.assertEqual(resumed["owner_identity"],SERIAL)
         self.assertTrue(self.cli("disable")["configured"])
         self.assertFalse(self.active or self.enabled)
 
@@ -137,12 +149,48 @@ class Fixture(unittest.TestCase):
         self.assertFalse(result["configured"])
         self.assertIn("private", result["error"])
 
-    def test_service_stop_never_stops_wrong_owner(self):
+    def test_same_name_wrong_unit_is_never_started_or_stopped(self):
         self.cli("enroll", "--device", DEVICE, "--follow-serial", SERIAL, "--ble-id", BLE)
-        with patch.object(owner, "socket_identity", return_value=False):
+        self.fragment = "/other/owner.service"
+        result=self.cli("start")
+        self.assertIsNotNone(result["error"])
+        self.assertFalse(result["service_available"])
+        result=self.cli("stop")
+        self.assertIsNotNone(result["error"])
+        self.assertFalse(any("enable" in c or "stop" in c for c in self.calls))
+
+    def test_dropin_refuses_service_changes(self):
+        self.cli("enroll", "--device", DEVICE, "--follow-serial", SERIAL, "--ble-id", BLE)
+        self.dropins = "/some/override.conf"
+        self.assertIsNotNone(self.cli("start")["error"])
+        self.assertIsNotNone(self.cli("disable")["error"])
+        self.assertFalse(any("enable" in c or "disable" in c for c in self.calls))
+
+    def test_service_stop_verifies_pid_and_sends_only_on_same_socket(self):
+        self.cli("enroll", "--device", DEVICE, "--follow-serial", SERIAL, "--ble-id", BLE)
+        class FakeSocket:
+            def __init__(self,pid):
+                self.pid=pid
+                self.sent=[]
+                self.closed=False
+            def settimeout(self,_): pass
+            def connect(self,_): pass
+            def getsockopt(self,*_): return struct.pack("3i",self.pid,os.getuid(),os.getgid())
+            def sendall(self,command): self.sent.append(command)
+            def makefile(self,_): return io.BytesIO(b'{"stopped":true}\n')
+            def close(self): self.closed=True
+            def __enter__(self):return self
+            def __exit__(self,*_):self.close()
+        wrong=FakeSocket(9999)
+        with patch.object(owner,"check_socket_path"),patch.object(owner.socket,"socket",return_value=wrong):
             with patch.object(sys, "argv", ["tmk-rmk-owner", "service-stop"]):
                 self.assertEqual(owner.main(), 1)
-        self.assertFalse(any(c[-1] == "--stop" for c in self.calls))
+        self.assertEqual(wrong.sent,[]);self.assertTrue(wrong.closed)
+        correct=FakeSocket(self.main_pid)
+        with patch.object(owner,"check_socket_path"),patch.object(owner.socket,"socket",return_value=correct):
+            with patch.object(sys, "argv", ["tmk-rmk-owner", "service-stop"]):
+                self.assertEqual(owner.main(), 0)
+        self.assertEqual(correct.sent,[b"stop\n"]);self.assertTrue(correct.closed)
 
 
 if __name__ == "__main__":

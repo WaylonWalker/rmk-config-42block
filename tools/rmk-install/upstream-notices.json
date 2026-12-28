@@ -1,0 +1,72 @@
+[
+  {
+    "path": "licenses/egui-0.31.1/LICENSE-APACHE",
+    "source": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/LICENSE-APACHE",
+    "git_blob_sha1": "11069edd79019f7dafbe3138841cf289209270dd",
+    "version": "0.31.1",
+    "packages": [
+      "ecolor",
+      "eframe",
+      "egui",
+      "egui-wgpu",
+      "egui-winit",
+      "egui_glow",
+      "emath",
+      "epaint",
+      "epaint_default_fonts"
+    ]
+  },
+  {
+    "path": "licenses/egui-0.31.1/LICENSE-MIT",
+    "source": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/LICENSE-MIT",
+    "git_blob_sha1": "673ea5f0505d6fa65c6a2b6a753c93b8e19d11b9",
+    "version": "0.31.1",
+    "packages": [
+      "ecolor",
+      "eframe",
+      "egui",
+      "egui-wgpu",
+      "egui-winit",
+      "egui_glow",
+      "emath",
+      "epaint",
+      "epaint_default_fonts"
+    ]
+  },
+  {
+    "path": "licenses/egui-0.31.1/fonts/Hack-Regular.txt",
+    "source": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/crates/epaint_default_fonts/fonts/Hack-Regular.txt",
+    "git_blob_sha1": "b0ec74488ab8a68acc95060414c7790a44a27172",
+    "version": "0.31.1",
+    "packages": [
+      "epaint_default_fonts"
+    ]
+  },
+  {
+    "path": "licenses/egui-0.31.1/fonts/OFL.txt",
+    "source": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/crates/epaint_default_fonts/fonts/OFL.txt",
+    "git_blob_sha1": "d952d62c065f3f35fb83a173496e90b21525aef3",
+    "version": "0.31.1",
+    "packages": [
+      "epaint_default_fonts"
+    ]
+  },
+  {
+    "path": "licenses/egui-0.31.1/fonts/UFL.txt",
+    "source": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/crates/epaint_default_fonts/fonts/UFL.txt",
+    "git_blob_sha1": "ae78a8f94eae372cb1ca4e14b67244342fce604e",
+    "version": "0.31.1",
+    "packages": [
+      "epaint_default_fonts"
+    ]
+  },
+  {
+    "path": "licenses/egui-0.31.1/fonts/emoji-icon-font-mit-license.txt",
+    "source": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/crates/epaint_default_fonts/fonts/emoji-icon-font-mit-license.txt",
+    "git_blob_sha1": "99016e120b21a6c77e3388d415968eaf6b504b4a",
+    "version": "0.31.1",
+    "packages": [
+      "epaint_default_fonts"
+    ]
+  }
+]

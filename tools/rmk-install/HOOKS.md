@@ -110,9 +110,11 @@ serial, local only), service_available, active, enabled, socket, error.
 Expected errors are delivered as JSON; check error even on process success.
 The helper verifies fresh exact discovery and persists private owner-only
 enrollment under XDG_CONFIG_HOME/ticklemykeys/rmk/owner.json.
-It starts/enables only its own read-only systemd user service on explicit
---start/start; does not pair, claim an unrelated device, or remove an existing
-socket. The backend independently verifies product and serial on every
+It starts/enables only its exact read-only systemd user service on explicit
+--start/start (including future user logins). Stop is temporary; disable stops
+and disables future logins. It refuses shadowed unit paths or drop-ins, verifies
+the effective service MainPID/socket peer before graceful shutdown, and does not
+pair, claim an unrelated device, or remove an existing socket. The backend independently verifies product and serial on every
 transport session, follows only the enrolled paired BLE identity, and refuses
 ambiguous duplicate identities. A GUI must compare real owner_identity and
 device against saved enrollment and never fall back to direct mode for a

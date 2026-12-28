@@ -4,7 +4,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 source_sha=1111111111111111111111111111111111111111
 export HOME="$work/home with space" XDG_DATA_HOME="$work/home with space/data" XDG_CONFIG_HOME="$work/home with space/config" XDG_RUNTIME_DIR="$work/runtime"
-mkdir -p "$HOME" "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
+mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$work/no-service"; chmod 700 "$XDG_RUNTIME_DIR"
+printf '#!/bin/sh\nexit 1\n' > "$work/no-service/systemctl"; chmod +x "$work/no-service/systemctl"
+export PATH="$work/no-service:$PATH"
 # Actual small native executable fixture; performs no I/O beyond printing args.
 cat > "$work/fake.c" <<'C'
 #include <stdio.h>
@@ -27,6 +29,21 @@ test ! -e "$XDG_CONFIG_HOME/systemd/user/default.target.wants/tmk-rmk-owner.serv
 "$bin/tmk-rmk" --version-json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["version"]=="v0.1.0" and d["hook_schema"]==1 and len(d["archive_sha256"])==64'
 "$bin/tmk-rmk" | grep -Fx -- '--backend'
 TMK_RMK_SOCKET="$work/nonexistent-explicit.sock" "$bin/tmk-rmk" | grep -Fx -- "$work/nonexistent-explicit.sock"
+# A default existing socket cannot bypass helper enrollment in the default launcher.
+python3 - "$XDG_RUNTIME_DIR" "$bin/tmk-rmk" <<'PY'
+import os, pathlib, socket, subprocess, sys
+path=pathlib.Path(sys.argv[1])/"tmk-rmk"/"status.sock"; path.parent.mkdir()
+try:
+    sock=socket.socket(socket.AF_UNIX)
+    sock.bind(str(path))
+except PermissionError:
+    if os.environ.get("TMK_TEST_ALLOW_SOCKET_SKIP")!="1": raise
+    print("Socket bind unavailable in isolated local executor; CI must exercise this check.")
+else:
+    with sock:
+        out=subprocess.check_output([sys.argv[2]],text=True)
+        assert "--socket" not in out.splitlines() and "--backend" in out.splitlines()
+PY
 grep -F 'Exec="' "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
 if command -v desktop-file-validate >/dev/null; then desktop-file-validate "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"; fi
 
@@ -73,6 +90,26 @@ rm "$mal/stage/README.md"; ln -s /etc/passwd "$mal/stage/README.md"
 (cd "$mal" && sha256sum rmk-tools-v0.1.0-linux-x86_64.tar.gz > rmk-tools-v0.1.0-linux-x86_64.tar.gz.sha256)
 if install_it --from-dir "$mal"; then echo 'Symlink archive accepted' >&2; exit 1; fi
 test "$("$bin/tmk-rmk" --version)" = v0.1.1
+
+# Effective systemd unit verification must precede any uninstall action.
+mkdir "$work/shadow-systemctl"; cat > "$work/shadow-systemctl/systemctl" <<'CTL'
+#!/usr/bin/env bash
+case "$2" in
+  show-environment|daemon-reload) exit 0;;
+  show)
+    if [[ $TMK_TEST_MODE == dropin ]]; then printf 'FragmentPath=%s\nDropInPaths=/different/override.conf\n' "$TMK_TEST_UNIT"
+    else printf 'FragmentPath=/different/unit.service\nDropInPaths=\n'; fi;;
+  *) printf 'unexpected action\n' >> "$TMK_TEST_ACTION"; exit 1;;
+esac
+CTL
+chmod +x "$work/shadow-systemctl/systemctl"
+for mode in dropin shadow; do
+  if PATH="$work/shadow-systemctl:$PATH" TMK_TEST_MODE="$mode" TMK_TEST_UNIT="$XDG_CONFIG_HOME/systemd/user/tmk-rmk-owner.service" TMK_TEST_ACTION="$work/unexpected-action" install_it --uninstall; then
+    echo 'Overridden effective user unit accepted' >&2; exit 1
+  fi
+  test ! -e "$work/unexpected-action"
+  test -L "$bin/rmk-status" && test -f "$XDG_CONFIG_HOME/systemd/user/tmk-rmk-owner.service"
+done
 
 # Uninstall only managed symlinks and marked application entry; leave cache and
 # user-modified files alone.

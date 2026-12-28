@@ -158,9 +158,22 @@ if ((uninstall)); then
   # Stop/disable only our byte-identical unit, never a manually created owner.
   if owned_unit; then
     if systemd_user_available; then
+      systemctl --user daemon-reload || fail 'Could not reload user service metadata; nothing removed.'
+      properties=$(systemctl --user show "$UNIT" --property=FragmentPath --property=DropInPaths 2>/dev/null) || fail 'Cannot verify effective user service; nothing removed.'
+      grep -q '^FragmentPath=' <<<"$properties" && grep -q '^DropInPaths=' <<<"$properties" || fail 'Incomplete effective unit metadata; nothing removed.'
+      fragment=$(sed -n 's/^FragmentPath=//p' <<<"$properties")
+      dropins=$(sed -n 's/^DropInPaths=//p' <<<"$properties")
+      if [[ -n $dropins || $fragment != "$unit_path" ]]; then
+        fail 'Effective user unit is shadowed, not resolved, or has drop-ins; no service or launchers were removed. Inspect the override first.'
+      fi
       systemctl --user disable --now "$UNIT" || fail 'Could not disable the managed user service; fix it and retry uninstall.'
     fi
     rm -- "$unit_path"
+    wants=$units/default.target.wants/$UNIT
+    if [[ -L $wants ]]; then
+      target=$(readlink -- "$wants")
+      if [[ $target == "$unit_path" || $target == "../$UNIT" ]]; then rm -- "$wants"; fi
+    fi
     if systemd_user_available; then systemctl --user daemon-reload || true; fi
   elif [[ -e $unit_path || -L $unit_path ]]; then
     printf 'User-modified/unmanaged service retained: %s\n' "$unit_path" >&2
