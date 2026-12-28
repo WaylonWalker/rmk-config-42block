@@ -1,8 +1,10 @@
 //! Read-only Rynk 0.3 status client for the 42block family. No key events,
-//! configuration writes, unlocks, pairing or profile changes. Keymap reads
+//! configuration writes, unlocks, pairing or profile changes in default mode.
+//! An explicit shared owner opt-in permits one guarded ordinary-HID edit. Keymap reads
 //! require explicit --layout; ordinary status mode does not read them.
 use std::{future::Future, path::PathBuf, time::Duration};
 mod shared;
+mod edit;
 
 use rynk::{Client, RynkDevice, RynkHostError};
 use rynk::rmk_types::{
@@ -39,16 +41,23 @@ struct Options {
     socket: Option<PathBuf>,
     serve: bool,
     stop: bool,
+    allow_key_edits: bool,
+    key_edit: Option<EditCli>,
 }
+#[derive(Debug)]
+enum EditCli { Preview(edit::Position,String), Apply(String) }
 
 const HELP: &str = "\
-rmk-status [--transport auto|usb|ble] [--device NAME] [--watch] [--waybar] [--list] [--layout] [--exact-device] [--socket PATH] [--serve|--stop]\n\
-Read only live RMK/Rynk status. Auto prefers USB; BLE uses already-connected devices.\n\
+rmk-status [--transport auto|usb|ble] [--device NAME] [--watch] [--waybar] [--list] [--layout] [--exact-device] [--socket PATH] [--serve|--stop] [--allow-key-edits]\n\
+Read-only by default. Auto prefers USB; BLE uses already-connected devices.\n\
 --device NAME   Select a product or BLE profile name (e.g. shortblock or shortblock_1)\n\
 --exact-device  Match exact advertised name; requires --device and explicit usb/ble transport\n\
 --socket PATH   Use the opt-in local shared session; never falls back to direct USB/BLE\n\
 --serve         Own one exact keyboard session and share read-only status/layout on PATH\n\
 --stop          Stop that local owner process; no keyboard command is sent\n\
+--allow-key-edits   Explicit owner opt-in for guarded ordinary-HID edits\n\
+--edit-preview L R C HID   Socket-only read/preview (e.g. 1 2 3 F11)\n\
+--edit-apply TOKEN   Socket-only confirmation; then hold physical challenge keys\n\
 --list          Discover available devices without opening/configuring them\n\
 --layout        Read live physical geometry and complete keymap once (read-only)\n\
 --watch         Emit changed JSON lines; reconnect automatically\n\
@@ -57,7 +66,7 @@ Default is one JSON snapshot. No device is a valid disconnected status.\n";
 
 fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String> {
     let mut args = args.into_iter();
-    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, exact_device: false, socket: None, serve: false, stop: false };
+    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, exact_device: false, socket: None, serve: false, stop: false, allow_key_edits: false, key_edit: None };
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => return Ok(None),
@@ -82,6 +91,21 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
             }
             "--serve" => opt.serve = true,
             "--stop" => opt.stop = true,
+            "--allow-key-edits" => opt.allow_key_edits = true,
+            "--edit-preview" => {
+                if opt.key_edit.is_some() {return Err("Choose one edit command".into())}
+                let mut number=||args.next().ok_or("--edit-preview needs L R C HID")?.parse::<u8>().map_err(|_|"Invalid key coordinate");
+                let position=edit::Position{layer:number()?,row:number()?,col:number()?};
+                let key=args.next().ok_or("--edit-preview needs L R C HID")?;
+                if edit::replacement(&key).is_none() {return Err("Replacement is not an allowed ordinary HID key".into())}
+                opt.key_edit=Some(EditCli::Preview(position,key));
+            }
+            "--edit-apply" => {
+                if opt.key_edit.is_some() {return Err("Choose one edit command".into())}
+                let token=args.next().ok_or("--edit-apply needs TOKEN")?;
+                if token.is_empty()||token.len()>64||!token.bytes().all(|b|b.is_ascii_hexdigit()||b==b'-') {return Err("Invalid confirmation token".into())}
+                opt.key_edit=Some(EditCli::Apply(token));
+            }
             _ => return Err(format!("unknown argument {arg}")),
         }
     }
@@ -91,14 +115,17 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
         return Err("--exact-device requires --device NAME and --transport usb|ble".into());
     }
     if opt.serve {
-        if opt.socket.is_none() || !opt.exact_device || opt.watch || opt.layout || opt.list || opt.waybar || opt.stop {
+        if opt.socket.is_none() || !opt.exact_device || opt.watch || opt.layout || opt.list || opt.waybar || opt.stop || opt.key_edit.is_some() {
             return Err("--serve requires --socket PATH, --exact-device, --device NAME and explicit transport; no other mode".into());
         }
     } else if opt.socket.is_some() {
+        if opt.allow_key_edits || (opt.key_edit.is_some() && (opt.watch || opt.layout || opt.waybar || opt.stop || opt.list)) {
+            return Err("Edit clients require only explicit --socket and one edit command; --allow-key-edits belongs to the owner".into());
+        }
         if opt.device.is_some() || opt.transport != Transport::Auto || opt.exact_device || opt.list || (opt.stop && (opt.watch || opt.layout || opt.waybar)) {
             return Err("Socket clients inherit owner identity; use only --socket with --watch, --waybar, --layout or --stop".into());
         }
-    } else if opt.stop { return Err("--stop requires --socket PATH".into()); }
+    } else if opt.stop || opt.key_edit.is_some() || opt.allow_key_edits { return Err("Owner/edit commands require --socket PATH".into()); }
     Ok(Some(opt))
 }
 
@@ -606,6 +633,15 @@ mod tests {
         assert!(parse(["--socket","/tmp/example.sock","--device","shortblock"].map(str::to_string)).is_err());
         assert!(parse(["--serve","--socket","/tmp/example.sock"].map(str::to_string)).is_err());
         assert!(parse(["--stop"].map(str::to_string)).is_err());
+    }
+    #[test]
+    fn edits_require_explicit_owner_or_socket_client_mode() {
+        assert!(parse(["--edit-preview","1","2","3","A"].map(str::to_string)).is_err());
+        assert!(parse(["--socket","/tmp/test.sock","--edit-preview","1","2","3","KbPower"].map(str::to_string)).is_err());
+        assert!(parse(["--socket","/tmp/test.sock","--edit-preview","1","2","3","A","--watch"].map(str::to_string)).is_err());
+        assert!(parse(["--socket","/tmp/test.sock","--allow-key-edits"].map(str::to_string)).is_err());
+        let opt=parse(["--socket","/tmp/test.sock","--edit-preview","1","2","3","A"].map(str::to_string)).unwrap().unwrap();
+        assert!(matches!(opt.key_edit,Some(EditCli::Preview(edit::Position{layer:1,row:2,col:3},_))));
     }
     #[test]
     fn offline_and_invalid_arguments() {
