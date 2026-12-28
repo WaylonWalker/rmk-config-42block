@@ -91,14 +91,19 @@ async fn is_paired_connected(d:&BleDevice)->Result<bool,String> {
         board.is_paired().await.map_err(|e|format!("BLE pairing status: {e}"))
     }).await.map_err(|_|"BLE paired-device check timed out".to_string())?
 }
-async fn ble(e:&Enrollment)->Result<Option<BleDevice>,String> {
+pub(super) fn canonical_ble_id(value:&str)->Result<String,String>{
+    let parsed:bluest::DeviceId=serde_json::from_str(value).map_err(|_|"Expected exact JSON-encoded BLE ID from --list")?;
+    serde_json::to_string(&parsed).map_err(|e|e.to_string())
+}
+async fn ble(e:&Enrollment)->Result<Option<BleDevice>,String> { paired_ble(&e.ble_id).await }
+pub(super) async fn paired_ble(id:&str)->Result<Option<BleDevice>,String> {
     // Pinned Rynk discovery lists already-connected service devices only.
     // Explicit paired check additionally rules out unpaired connections.
     let devices=tokio::time::timeout(DISCOVERY_TIMEOUT,BleDevice::discover()).await
         .map_err(|_|"BLE Rynk discovery timed out".to_string())?
         .map_err(|e|format!("BLE discovery: {e}"))?;
     let mut matches=Vec::new();
-    for d in devices {if ble_identity(&d)?==e.ble_id {matches.push(d)}}
+    for d in devices {if ble_identity(&d)?==id {matches.push(d)}}
     let selected=choose_identity(matches,"BLE OS identity")?;
     if let Some(d)=selected {
         if is_paired_connected(&d).await? {Ok(Some(d))}
