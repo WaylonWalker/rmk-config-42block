@@ -290,6 +290,9 @@ struct Desktop {
     monitoring: bool,
     variant: usize,
     preview_layer: Option<usize>,
+    search: String,
+    search_cursor: usize,
+    selected_key: Option<(usize,usize,usize)>,
 }
 impl Desktop {
     fn new(backend: PathBuf, socket: Option<PathBuf>) -> Self {
@@ -300,7 +303,7 @@ impl Desktop {
         let worker = Some(thread::spawn(move || worker(backend, requests, events, worker_epoch)));
         let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), errors: Vec::new(),
             selected: None, socket, status: None, layout: None, layout_error: None, layout_stale: false, busy: false,
-            monitoring: false, variant: 0, preview_layer: None };
+            monitoring: false, variant: 0, preview_layer: None, search: String::new(), search_cursor: 0, selected_key: None };
         if this.socket.is_some() { this.connect_shared(); } else { this.discover(); }
         this
     }
@@ -313,6 +316,9 @@ impl Desktop {
         self.layout_stale = false;
         self.errors.clear();
         self.preview_layer = None;
+        self.search.clear();
+        self.search_cursor = 0;
+        self.selected_key = None;
         self.busy = false;
         self.monitoring = false;
     }
@@ -480,6 +486,70 @@ fn key_action_label(v: &serde_json::Value) -> Option<String> {
     }
     None
 }
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct SearchHit {
+    layer: usize, row: usize, col: usize,
+    face: String, layer_name: String, raw_label: String,
+    rank: u8,
+}
+fn layer_title(keymap:&Keymap, layer:usize)->String {
+    keymap.layer_names.get(layer).filter(|s|!s.is_empty())
+        .cloned().unwrap_or_else(||format!("L{layer}"))
+}
+fn face_at(keymap:&Keymap,layer:usize,row:usize,col:usize)->String {
+    keymap.action(layer,row,col).and_then(key_action_label)
+        .unwrap_or_else(||keymap.label(layer,row,col).unwrap_or("—").into())
+}
+// Only real coordinates from the chosen layout are indexed; unused matrix
+// cells are never returned. The search is local and never changes firmware.
+fn search_keymap(variant:&Variant,keymap:&Keymap,query:&str)->Vec<SearchHit> {
+    let q=query.trim().to_ascii_lowercase();
+    if q.is_empty() {return Vec::new();}
+    let terms:Vec<_>=q.split_whitespace().collect();
+    let mut positions:Vec<_>=variant.keys.iter().map(|k|(k.row,k.col)).collect();
+    positions.sort_unstable(); positions.dedup();
+    let mut out=Vec::new();
+    for layer in 0..keymap.layers.min(256) {
+        let name=layer_title(keymap,layer);
+        let layer_lower=name.to_ascii_lowercase();
+        let layer_number=format!("l{layer}");
+        for &(row,col) in &positions {
+            let Some(raw)=keymap.label(layer,row,col) else {continue;};
+            let face=face_at(keymap,layer,row,col);
+            let face_lower=face.to_ascii_lowercase();
+            let raw_lower=raw.to_ascii_lowercase();
+            // Single-character queries use whole HID/face tokens; searching A
+            // must not match every "Tap" or "Layer" debug wrapper.
+            let one=|term:&str| {
+                let term=match term {
+                    "return"=>"enter", "spacebar"=>"space", "escape"=>"esc",
+                    "backspace"=>"bksp", "control"=>"ctrl", "super"|"command"|"cmd"|"win"=>"gui",
+                    "option"=>"alt", _=>term,
+                };
+                let words=|v:&str|v.split(|c:char|!c.is_ascii_alphanumeric()).any(|w|w==term);
+                if term.len()==1 {face_lower==term || words(&face_lower) || words(&raw_lower)}
+                else {face_lower.contains(term)||raw_lower.contains(term)}
+            };
+            let action_matches=|term:&str| if term.contains('+')&&term!="+" {
+                term.split('+').all(|p|!p.is_empty()&&one(p))
+            } else {one(term)};
+            let matches=terms.iter().all(|&term| {
+                if let Some(v)=term.strip_prefix("layer:") {
+                    !v.is_empty()&&(layer_lower.contains(v)||layer_number==v||layer.to_string()==v)
+                } else if let Some(v)=term.strip_prefix("key:") { !v.is_empty()&&action_matches(v) }
+                else if let Some(v)=term.strip_prefix("row:") { v.parse::<usize>().ok()==Some(row) }
+                else if let Some(v)=term.strip_prefix("col:") { v.parse::<usize>().ok()==Some(col) }
+                else {action_matches(term)|| (term.len()>1&&(layer_lower.contains(term)||layer_number==term))}
+            });
+            if matches {
+                let rank=if face_lower==q {0} else if face_lower.starts_with(&q) {1} else {2};
+                out.push(SearchHit{layer,row,col,face,layer_name:name.clone(),raw_label:raw.into(),rank});
+            }
+        }
+    }
+    out.sort_by_key(|h|(h.layer,h.rank,h.row,h.col));
+    out
+}
 // Upstream Rynk layout Key.rect/r are final geometry. The optional pivot is editor metadata only, never applied again.
 fn geometry_points(g: Geometry, degrees: f32, anchor: (f32, f32)) -> Option<[Pos2; 4]> {
     if ![g.x, g.y, g.w, g.h, degrees].iter().all(|v| v.is_finite() && v.abs() < 1000.0)
@@ -492,7 +562,7 @@ fn geometry_points(g: Geometry, degrees: f32, anchor: (f32, f32)) -> Option<[Pos
         Pos2::new(cx + x * cos - y * sin, cy + x * sin + y * cos)
     }))
 }
-fn keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer: usize) {
+fn keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer: usize, selected: Option<(usize,usize)>, matches: &[(usize,usize)], jump:bool) -> Option<(usize,usize)> {
     let keys: Vec<_> = variant.keys.iter().filter_map(|key| {
         let a = (key.rect.x, key.rect.y);
         let polygon = geometry_points(key.rect, key.r, a)?;
@@ -501,8 +571,9 @@ fn keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer
     }).collect();
     if keys.is_empty() || keys.len() != variant.keys.len() {
         ui.label(RichText::new("Device returned invalid or empty key geometry.").color(ERR));
-        return;
+        return None;
     }
+    let mut picked=None;
     let mut bounds = Rect::NOTHING;
     for (_, a, b) in &keys {
         for p in a.iter().chain(b.iter().flatten()) { bounds.extend_with(*p); }
@@ -511,6 +582,7 @@ fn keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer
     let scale = ((width - 30.0).max(1.) / bounds.width().max(0.1)).min(52.0);
     let height = bounds.height() * scale + 36.0;
     let (space, _) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
+    if jump {ui.scroll_to_rect(space,Some(egui::Align::Center));}
     let p = ui.painter_at(space);
     let origin = space.center() - bounds.center().to_vec2() * scale;
     let map = |xy: Pos2| origin + xy.to_vec2() * scale;
@@ -518,10 +590,16 @@ fn keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer
         let label = keymap.and_then(|k| k.label(layer, key.row, key.col)).unwrap_or("—");
         let raw = keymap.and_then(|k| k.action(layer,key.row,key.col));
         let face = raw.and_then(key_action_label).unwrap_or_else(||label.into());
+        let pos=(key.row,key.col);
+        let focused=selected==Some(pos);
+        let matched=matches.contains(&pos);
         let shape = |r: [Pos2; 4]| {
             let center = r.iter().fold(Vec2::ZERO, |a, p| a + p.to_vec2()) / 4.0;
             let pts: Vec<Pos2> = r.map(|p| map((center + (p.to_vec2()-center)*0.92).to_pos2())).to_vec();
-            Shape::convex_polygon(pts, Color32::from_rgb(42, 47, 50), Stroke::new(1., Color32::from_rgb(70, 77, 79)))
+            let (fill,stroke)=if focused {(Color32::from_rgb(70,86,37),Stroke::new(2.5,ACCENT))}
+                else if matched {(Color32::from_rgb(49,59,35),Stroke::new(1.5,ACCENT))}
+                else {(Color32::from_rgb(42,47,50),Stroke::new(1.,Color32::from_rgb(70,77,79)))};
+            Shape::convex_polygon(pts,fill,stroke)
         };
         p.add(shape(a));
         if let Some(b) = b { p.add(shape(b)); }
@@ -531,10 +609,79 @@ fn keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer
         let font=(scale*0.24).min(max_font).clamp(6.,13.);
         p.text(center, egui::Align2::CENTER_CENTER, face, FontId::monospace(font), INK);
         let key_box = Rect::from_points(&a.map(map));
-        ui.interact(key_box, ui.id().with((key.row, key.col)), egui::Sense::hover())
-            .on_hover_text(format!("Row {} · Col {}\n{}{}", key.row, key.col, label,
+        let response=ui.interact(key_box,ui.id().with((key.row,key.col)),egui::Sense::click())
+            .on_hover_text(format!("Row {} · Col {}\n{}{}",key.row,key.col,label,
                 raw.map(|v|format!("\n{v}")).unwrap_or_default()));
+        if response.clicked() {picked=Some(pos);}
     }
+    picked
+}
+fn search_view(ui:&mut egui::Ui,variant:&Variant,keymap:&Keymap,query:&mut String,cursor:&mut usize) -> (Vec<SearchHit>,Option<SearchHit>) {
+    let ctx=ui.ctx().clone();
+    let field_id=egui::Id::new("cross-layer-search");
+    let focused=ctx.memory(|m|m.has_focus(field_id));
+    // Consume navigation before TextEdit interprets Enter/arrow keys.
+    let (jump,next,prev,clear,focus)=ctx.input_mut(|i|(
+        focused&&i.consume_key(egui::Modifiers::NONE,egui::Key::Enter),
+        focused&&i.consume_key(egui::Modifiers::NONE,egui::Key::ArrowDown),
+        focused&&i.consume_key(egui::Modifiers::NONE,egui::Key::ArrowUp),
+        focused&&i.consume_key(egui::Modifiers::NONE,egui::Key::Escape),
+        i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND,egui::Key::F))
+    ));
+    let mut chosen=None;
+    let hits=egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12)).corner_radius(8).show(ui,|ui|{
+        ui.horizontal(|ui|{
+            ui.label(RichText::new("FIND ANY KEY").small().strong().color(ACCENT));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                ui.label(RichText::new("Ctrl+F · ↑↓ · Enter").small().color(MUTED));
+            });
+        });
+        let mut changed=clear;
+        if clear {query.clear();}
+        ui.horizontal(|ui|{
+            let response=ui.add(egui::TextEdit::singleline(query)
+                .id(field_id).hint_text("Search all layers… e.g. return, layer:symbols, key:a")
+                .desired_width((ui.available_width()-58.).max(100.)));
+            changed|=response.changed();
+            if focus {response.request_focus();}
+            if ui.add_enabled(!query.is_empty(),egui::Button::new("Clear")).clicked() {query.clear();changed=true;response.request_focus();}
+        });
+        if changed {*cursor=0;}
+        let hits=search_keymap(variant,keymap,query);
+        if query.trim().is_empty() {
+            ui.label(RichText::new("Action, key face, layer, or matrix coordinates · Try ctrl+a or row:3 col:4").small().color(MUTED));
+        } else {
+            ui.label(RichText::new(format!("{} matches across {} layers",hits.len(),
+                hits.iter().map(|h|h.layer).collect::<std::collections::BTreeSet<_>>().len())).small().color(MUTED));
+            if hits.is_empty() {ui.label("No matching keys. Try fewer search terms.");}
+            else {
+                let shown=hits.len().min(250);
+                *cursor=(*cursor).min(shown-1);
+                if next {*cursor=(*cursor+1).min(shown-1);}
+                if prev {*cursor=cursor.saturating_sub(1);}
+                if jump {chosen=Some(hits[*cursor].clone());}
+                egui::ScrollArea::vertical().id_salt("search-results").max_height(160.).show(ui,|ui|{
+                    let mut last_layer=None;
+                    for (i,hit) in hits.iter().take(shown).enumerate() {
+                        if last_layer!=Some(hit.layer) {
+                            ui.label(RichText::new(format!("L{}  {}",hit.layer,hit.layer_name)).small().strong().color(ACCENT));
+                            last_layer=Some(hit.layer);
+                        }
+                        ui.push_id(i,|ui|{
+                            let text=format!("{:<12} R{} C{}  ·  {}",compact(&hit.face),hit.row,hit.col,hit.raw_label);
+                            let r=ui.add_sized([ui.available_width(),24.],egui::Button::new(RichText::new(text).monospace()).selected(i==*cursor));
+                            if r.clicked(){*cursor=i;chosen=Some(hit.clone());}
+                            if i==*cursor&&(next||prev) {r.scroll_to_me(Some(egui::Align::Center));}
+                            r.on_hover_text(&hit.raw_label);
+                        });
+                    }
+                });
+                if shown<hits.len(){ui.label(RichText::new("Showing first 250 matches; refine the query.").small().color(MUTED));}
+            }
+        }
+        hits
+    }).inner;
+    (hits,chosen)
 }
 fn metric(ui: &mut egui::Ui, title: &str, value: String) {
     egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(14)).corner_radius(10).show(ui, |ui| {
@@ -641,20 +788,46 @@ impl eframe::App for Desktop {
                         self.variant = self.variant.min(max);
                         ui.horizontal_wrapped(|ui| {
                             for (i, variant) in layout.variants.iter().enumerate() {
-                                if ui.selectable_label(self.variant == i, &variant.name).clicked() { self.variant = i; }
+                                if ui.selectable_label(self.variant == i, &variant.name).clicked() { self.variant = i; self.selected_key=None; self.search_cursor=0; }
                             }
                             if let Some(keymap) = &reply.keymap {
                                 let active = live.and_then(|s| s.layer).unwrap_or(0);
-                                if ui.selectable_label(self.preview_layer.is_none(), "Follow live").clicked() { self.preview_layer = None; }
-                                for i in 0..keymap.layers.min(64) {
+                                if ui.selectable_label(self.preview_layer.is_none(), "Follow live").clicked() { self.preview_layer = None; self.selected_key=None; }
+                                for i in 0..keymap.layers.min(256) {
                                     let title = keymap.layer_names.get(i).map(String::as_str).filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(|| i.to_string());
-                                    if ui.selectable_label(self.preview_layer == Some(i), title).clicked() { self.preview_layer = Some(i); }
+                                    if ui.selectable_label(self.preview_layer == Some(i), title).clicked() { self.preview_layer = Some(i); self.selected_key=None; }
                                 }
                                 ui.label(RichText::new(format!("Layer {active} active")).small().color(ACCENT));
                             }
                         });
                         if let Some(v) = layout.variants.get(self.variant) {
-                            keyboard(ui, v, reply.keymap.as_ref(), self.preview_layer.or_else(|| live.and_then(|s| s.layer)).unwrap_or(0));
+                            let mut hits=Vec::new();
+                            let mut jump=false;
+                            if let Some(keymap)=&reply.keymap {
+                                let (results,chosen)=search_view(ui,v,keymap,&mut self.search,&mut self.search_cursor);
+                                hits=results;
+                                if let Some(hit)=chosen {
+                                    jump=true;
+                                    self.preview_layer=Some(hit.layer);
+                                    self.selected_key=Some((hit.layer,hit.row,hit.col));
+                                }
+                            }
+                            let layer=self.preview_layer.or_else(||live.and_then(|s|s.layer)).unwrap_or(0);
+                            let selected=self.selected_key.filter(|(l,_,_)|*l==layer).map(|(_,r,c)|(r,c));
+                            let matches:Vec<_>=hits.iter().filter(|h|h.layer==layer).map(|h|(h.row,h.col)).collect();
+                            ui.add_space(6.);
+                            if let Some((r,c))=keyboard(ui,v,reply.keymap.as_ref(),layer,selected,&matches,jump) {
+                                self.selected_key=Some((layer,r,c));
+                            }
+                            if let Some((l,r,c))=self.selected_key.filter(|(l,_,_)|*l==layer) {
+                                if let Some(k)=&reply.keymap {
+                                    egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12)).corner_radius(8).show(ui,|ui|{
+                                        ui.label(RichText::new(format!("{}  ·  L{} {}  ·  Row {} / Col {}",face_at(k,l,r,c),l,layer_title(k,l),r,c)).strong().color(ACCENT));
+                                        ui.label(RichText::new(k.label(l,r,c).unwrap_or("Unavailable")).monospace().small());
+                                        ui.label(RichText::new("Preview only — no layer change or write sent to keyboard.").small().color(MUTED));
+                                    });
+                                }
+                            }
                         }
                         if let Some(l) = &reply.lock { ui.label(RichText::new(if l.unlocking { "Device was unlocking (layout snapshot)" } else if l.locked { "Device lock at layout read: locked" } else { "Device lock at layout read: unlocked; app read-only" }).small().color(MUTED)); }
                         ui.label(RichText::new("Device geometry read at connection. Select a preview layer; this does not alter the active layer. Hover a key for its raw action label.").small().color(MUTED));
@@ -663,6 +836,7 @@ impl eframe::App for Desktop {
                     egui::Frame::new().fill(PANEL).corner_radius(10).inner_margin(egui::Margin::same(24)).show(ui, |ui| {
                         ui.set_min_width((ui.available_width()-12.).max(1.));
                         ui.label(RichText::new("No live layout").size(21.).strong());
+                        ui.label(RichText::new("Cross-layer key search becomes available when the device reports its live keymap.").small().color(ACCENT));
                         ui.label(RichText::new(if self.busy { "Waiting for the read-only device response." } else { "A keyboard appears here when the selected device provides its actual geometry and keymap." }).color(MUTED));
                     });
                 }
@@ -749,6 +923,29 @@ mod tests {
         assert_eq!(k.label(0,0,0),Some("Single(Key(Hid(A)))"));
         assert_eq!(key_action_label(k.action(0,0,0).unwrap()).as_deref(),Some("A"));
         assert!(k.action(0,1,0).is_none());
+    }
+    #[test]
+    fn cross_layer_search_matches_aliases_coordinates_and_real_positions_only() {
+        use serde_json::json;
+        let v:Variant=serde_json::from_value(json!({"name":"fixture","keys":[
+            {"row":0,"col":0,"rect":{"x":0.0,"y":0.0,"w":1.0,"h":1.0}},
+            {"row":0,"col":2,"rect":{"x":2.0,"y":0.0,"w":1.0,"h":1.0}}
+        ]})).unwrap();
+        let k:Keymap=serde_json::from_value(json!({"rows":1,"cols":3,"layers":2,"layer_names":["Base","Symbols"],
+            "labels":["Single(Key(Hid(A)))","Single(Key(Hid(Enter)))","Single(Key(Hid(Enter)))",
+                "Single(Key(Hid(Backspace)))","No","TapHold(Key(Hid(A)),Modifier(LCtrl),255)"],
+            "actions":[{"Single":{"Key":{"Hid":"A"}}},{"Single":{"Key":{"Hid":"Enter"}}},{"Single":{"Key":{"Hid":"Enter"}}},
+                {"Single":{"Key":{"Hid":"Backspace"}}},"No",{"TapHold":[{"Key":{"Hid":"A"}},{"Modifier":{"left_ctrl":true,"left_shift":false,"left_alt":false,"left_gui":false,"right_ctrl":false,"right_shift":false,"right_alt":false,"right_gui":false}},255]}]
+        })).unwrap();
+        let enter=search_keymap(&v,&k,"return");
+        assert_eq!(enter.len(),1); assert_eq!((enter[0].layer,enter[0].col),(0,2));
+        assert_eq!(search_keymap(&v,&k,"a").len(),2);
+        assert_eq!(search_keymap(&v,&k,"layer:symbols key:a")[0].layer,1);
+        assert_eq!(search_keymap(&v,&k,"layer:1 control+a")[0].col,2);
+        assert_eq!(search_keymap(&v,&k,"row:0 col:2").len(),2);
+        assert_eq!(search_keymap(&v,&k,"backspace")[0].face,"Bksp");
+        assert!(search_keymap(&v,&k,"col:1").is_empty());
+        assert!(search_keymap(&v,&k,"").is_empty());
     }
     #[test]
     fn discovery_uses_exact_transport_name() {
