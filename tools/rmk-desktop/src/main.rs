@@ -77,6 +77,32 @@ struct OwnerRegistry{
 fn valid_profile_id(id:&str)->bool{
     id=="default" || id.strip_prefix("board-").is_some_and(|s|s.len()==12 && s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)))
 }
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct ProfileIdentity{
+    id:String,
+    product:String,
+    serial:String,
+    socket:PathBuf,
+}
+impl ProfileIdentity{
+    fn from_state(state:&OwnerState)->Result<Self,String>{
+        let id=state.profile_id.as_deref().filter(|id|valid_profile_id(id)).ok_or("Invalid board profile ID")?;
+        let product=state.device.as_deref().filter(|s|!s.is_empty()).ok_or("Missing board product")?;
+        let serial=state.owner_identity.as_deref().filter(|s|valid_owner_serial(s)).ok_or("Invalid board serial")?;
+        let path=state.socket.as_ref().filter(|p|p.is_absolute()&&p.to_str().is_some()).ok_or("Invalid board socket")?;
+        let filename=if id=="default"{"status.sock".to_owned()}else{format!("{id}.sock")};
+        if path.file_name().and_then(|p|p.to_str())!=Some(filename.as_str())||
+            path.parent().and_then(|p|p.file_name()).and_then(|p|p.to_str())!=Some("tmk-rmk"){
+            return Err("Board profile socket does not match its identity".into())
+        }
+        Ok(Self{id:id.into(),product:product.into(),serial:serial.into(),socket:path.clone()})
+    }
+}
+struct PendingEnrollment{
+    product:String,
+    serial:String,
+    new:bool,
+}
 enum OwnerAction{
     Status,
     Start,
@@ -440,6 +466,8 @@ struct Desktop {
     owner_state:Option<OwnerState>,
     registry:Option<OwnerRegistry>,
     selected_profile:Option<String>,
+    expected_profile:Option<ProfileIdentity>,
+    pending_enrollment:Option<PendingEnrollment>,
     launch_profile:Option<String>,
     adding_board:bool,
     enrollment_alias:String,
@@ -471,7 +499,7 @@ impl Desktop {
         let worker = Some(thread::spawn(move || worker(backend, requests, events, worker_epoch,worker_refresh)));
         let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), errors: Vec::new(),
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
-            registry:None,selected_profile:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
+            registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,refresh_seq:0,pending_refresh:None,
             status: None, layout: None, layout_error: None, layout_stale: false, busy: false,
             monitoring: false, variant: 0, preview_layer: None, search: SearchState::default(), selected_key: None };
@@ -512,19 +540,29 @@ impl Desktop {
         let action=self.selected_profile.clone().map(OwnerAction::ProfileStart).unwrap_or(OwnerAction::Start);
         self.owner_action(action);
     }
+    fn invalidate_profile(&mut self,error:String,clear_registry:bool){
+        self.stop_mismatch(error);
+        self.socket=None;self.owner_state=None;self.selected_profile=None;self.expected_profile=None;
+        self.pending_enrollment=None;self.adding_board=false;
+        // Keep registry initialized to prevent a subsequent refresh from
+        // silently opening a newly replaced pinned/default physical board.
+        if clear_registry{self.registry=Some(OwnerRegistry::default());}
+    }
     fn select_board(&mut self,id:&str){
-        if !valid_profile_id(id)||!self.registry.as_ref().is_some_and(|r|r.profiles.iter().any(|p|p.profile_id.as_deref()==Some(id))){return}
+        let Some(expected)=self.registry.as_ref().and_then(|r|r.profiles.iter().find(|p|p.profile_id.as_deref()==Some(id)))
+            .and_then(|p|ProfileIdentity::from_state(p).ok())else{return};
+        if !valid_profile_id(id){return}
         // Only detach this viewer subprocess. Never send --stop to a board
         // owner; every other enrolled owner continues independently.
         self.reset_session();let _=self.tx.send(Request::Stop);
         self.socket=None;self.owner_state=None;self.selected=None;
-        self.selected_profile=Some(id.into());self.adding_board=false;
+        self.selected_profile=Some(id.into());self.expected_profile=Some(expected);self.pending_enrollment=None;self.adding_board=false;
         self.owner_action(OwnerAction::ProfileStatus(id.into()));
     }
     fn add_board(&mut self){
         if self.helper.is_none()||!self.registry.as_ref().is_some_and(|r|r.service_available&&!r.profiles.is_empty()){return}
         self.reset_session();let _=self.tx.send(Request::Stop);
-        self.socket=None;self.selected=None;self.selected_profile=None;
+        self.socket=None;self.selected=None;self.selected_profile=None;self.expected_profile=None;self.pending_enrollment=None;
         self.owner_state=Some(OwnerState{service_available:true,..OwnerState::default()});
         self.adding_board=true;self.enrollment_alias.clear();
         self.discover();
@@ -540,7 +578,7 @@ impl Desktop {
             let (Some(id),Some(serial),Some(path))=(p.profile_id.as_deref(),p.owner_identity.as_deref(),p.socket.as_ref())else{
                 self.errors.push("Invalid board registry identity".into());return
             };
-            if !p.configured || !valid_profile_id(id)||!valid_owner_serial(serial)||!path.is_absolute()||
+            if !p.configured || ProfileIdentity::from_state(p).is_err()||!valid_profile_id(id)||!valid_owner_serial(serial)||!path.is_absolute()||
                 p.device.as_ref().is_none_or(|s|s.is_empty())||!ids.insert(id)||!serials.insert(serial)||!sockets.insert(path){
                 self.errors.push("Ambiguous or invalid board registry; no selection made".into());return
             }
@@ -548,6 +586,14 @@ impl Desktop {
         if registry.pinned_profile.as_ref().is_some_and(|p|!ids.contains(p.as_str()))||
             registry.default_profile.as_ref().is_some_and(|p|p!="default"||!ids.contains(p.as_str())){
             self.errors.push("Invalid pinned/default board registry selection".into());return
+        }
+        let replaced=self.expected_profile.as_ref().is_some_and(|expected|
+            registry.profiles.iter().find(|p|p.profile_id.as_deref()==Some(expected.id.as_str()))
+                .and_then(|p|ProfileIdentity::from_state(p).ok()).as_ref()!=Some(expected));
+        if replaced{
+            self.registry=Some(registry);
+            self.invalidate_profile("Selected board enrollment changed. Review and explicitly select the board again.".into(),false);
+            return
         }
         let initial=self.registry.is_none();
         let selection=self.launch_profile.take().or_else(||if initial{
@@ -564,28 +610,35 @@ impl Desktop {
     }
     fn apply_owner_state(&mut self,result:Result<OwnerState,String>){
         self.busy=false;
+        let pending=self.pending_enrollment.take();
         let state=match result{Ok(s)=>s,Err(e)=>{self.errors.push(e);return}};
         let failed=state.error.is_some();
         if let Some(e)=state.error.clone(){self.errors.push(e);}
+        let newly_enrolled=state.configured&&pending.is_some();
         if failed&&!state.configured&&self.adding_board{return}
-        let returned=state.profile_id.as_deref().unwrap_or("default");
-        if !valid_profile_id(returned)||self.selected_profile.as_ref().is_some_and(|id|id!=returned){
-            self.stop_mismatch("Owner helper returned a different board profile; viewer stopped".into());return
+        if state.configured{
+            let actual=match ProfileIdentity::from_state(&state){
+                Ok(i)=>i,Err(e)=>{self.invalidate_profile(e,true);return}
+            };
+            let verified=if let Some(expected)=self.expected_profile.as_ref(){
+                expected==&actual
+            }else if let Some(enrollment)=pending.as_ref(){
+                enrollment.product==actual.product&&enrollment.serial==actual.serial&&
+                    (enrollment.new==(actual.id!="default"))
+            }else{false};
+            if !verified{
+                self.invalidate_profile("Owner helper returned a different enrollment. Refresh and explicitly reselect the board.".into(),true);
+                return
+            }
+            self.selected_profile=Some(actual.id.clone());self.expected_profile=Some(actual);
+        }else if self.selected_profile.is_some(){
+            self.invalidate_profile("Selected board enrollment no longer exists; refresh the registry".into(),true);return
         }
-        let newly_enrolled=state.configured&&self.selected_profile.is_none()&&
-            (self.adding_board||self.registry.as_ref().is_some_and(|r|r.profiles.is_empty()));
-        if state.configured&&self.adding_board&&returned=="default"{
-            self.stop_mismatch("Adding another board cannot replace the default enrollment".into());return
-        }
-        if !state.configured&&self.selected_profile.is_some(){
-            self.stop_mismatch("Selected board enrollment no longer exists; refresh the registry".into());return
-        }
-        if state.configured{self.selected_profile=Some(returned.to_owned());}
         let changed=self.owner_state.as_ref().is_some_and(|old|old.configured && state.configured &&
             (old.device!=state.device||old.owner_identity!=state.owner_identity||old.socket!=state.socket));
         self.owner_state=Some(state.clone());
         if changed{
-            self.stop_mismatch("Local enrollment changed. Check owner again only if you intended that change.".into());return
+            self.invalidate_profile("Local enrollment changed. Refresh and explicitly select the board again.".into(),true);return
         }
         if state.configured{
             // Installed configured owner never falls back to manual/direct
@@ -622,8 +675,12 @@ impl Desktop {
         if self.adding_board{
             let alias=self.enrollment_alias.trim().to_owned();
             if alias.is_empty(){self.errors.push("Enter a label for this board".into());return}
+            self.pending_enrollment=Some(PendingEnrollment{product:product.clone(),serial:serial.clone(),new:true});
             self.owner_action(OwnerAction::EnrollNew{product,serial,ble_id:id,alias});
-        }else{self.owner_action(OwnerAction::Enroll{product,serial,ble_id:id});}
+        }else{
+            self.pending_enrollment=Some(PendingEnrollment{product:product.clone(),serial:serial.clone(),new:false});
+            self.owner_action(OwnerAction::Enroll{product,serial,ble_id:id});
+        }
     }
     fn discover(&mut self) {
         if self.socket.is_some() || (self.helper.is_none()&&self.launch_profile.is_some()) { return; }
@@ -1494,7 +1551,7 @@ mod tests {
         let (_events,rx)=mpsc::channel();
         let d=Desktop{tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],errors:vec![],
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
-            registry:None,selected_profile:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
+            registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,refresh_seq:0,pending_refresh:None,
             status:None,layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
             preview_layer:None,search:SearchState::default(),selected_key:None};
@@ -1598,9 +1655,11 @@ mod tests {
     fn stopped_owner_clears_viewer_and_can_be_explicitly_started(){
         let (mut d,requests)=test_viewer();
         d.helper=Some("/tmp/test-owner-helper".into());
-        let configured=OwnerState{configured:true,device:Some("shortblock".into()),
+        d.socket=Some("/tmp/tmk-rmk/status.sock".into());
+        let configured=OwnerState{configured:true,profile_id:Some("default".into()),device:Some("shortblock".into()),
             owner_identity:Some("rynk:abc".into()),active:true,service_available:true,socket:d.socket.clone(),..OwnerState::default()};
         d.owner_state=Some(configured.clone());
+        d.selected_profile=Some("default".into());d.expected_profile=Some(ProfileIdentity::from_state(&configured).unwrap());
         d.apply_shared_status(enrolled_status("rynk:abc",1,"usb"));
         let _=requests.try_recv();d.apply_shared_layout(1,Ok(enrolled_layout("rynk:abc",1,"usb")));
         d.apply_owner_state(Ok(OwnerState{active:false,..configured}));
@@ -1674,8 +1733,8 @@ mod tests {
             owner_identity:Some(serial.into()),service_available:true,active:true,enabled:true,socket:Some(socket.into()),error:None}
     }
     fn two_board_registry()->OwnerRegistry{
-        OwnerRegistry{profiles:vec![registry_profile("default","rynk:one","/tmp/default.sock"),
-            registry_profile("board-0123456789ab","rynk:two","/tmp/second.sock")],
+        OwnerRegistry{profiles:vec![registry_profile("default","rynk:one","/tmp/tmk-rmk/status.sock"),
+            registry_profile("board-0123456789ab","rynk:two","/tmp/tmk-rmk/board-0123456789ab.sock")],
             service_available:true,default_profile:Some("default".into()),pinned_profile:Some("default".into()),error:None}
     }
     #[test]
@@ -1691,16 +1750,16 @@ mod tests {
             Request::Owner(n,_,OwnerAction::ProfileStatus(id))=>{assert_eq!(n,g);assert_eq!(id,"board-0123456789ab");},
             _=>panic!("expected profile status")
         }
-        d.apply_owner_state(Ok(registry_profile("board-0123456789ab","rynk:two","/tmp/second.sock")));
-        assert!(matches!(requests.try_recv().unwrap(),Request::Connect(_,Target::Shared(path)) if path==PathBuf::from("/tmp/second.sock")));
+        d.apply_owner_state(Ok(registry_profile("board-0123456789ab","rynk:two","/tmp/tmk-rmk/board-0123456789ab.sock")));
+        assert!(matches!(requests.try_recv().unwrap(),Request::Connect(_,Target::Shared(path)) if path==PathBuf::from("/tmp/tmk-rmk/board-0123456789ab.sock")));
         d.apply_shared_status(enrolled_status("rynk:two",1,"ble"));
         let _=requests.try_recv();
         d.select_board("default");
         assert!(d.layout.is_none()&&d.status.is_none());
         assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
         assert!(matches!(requests.try_recv().unwrap(),Request::Owner(_,_,OwnerAction::ProfileStatus(id)) if id=="default"));
-        d.apply_owner_state(Ok(registry_profile("default","rynk:one","/tmp/default.sock")));
-        assert!(matches!(requests.try_recv().unwrap(),Request::Connect(_,Target::Shared(path)) if path==PathBuf::from("/tmp/default.sock")));
+        d.apply_owner_state(Ok(registry_profile("default","rynk:one","/tmp/tmk-rmk/status.sock")));
+        assert!(matches!(requests.try_recv().unwrap(),Request::Connect(_,Target::Shared(path)) if path==PathBuf::from("/tmp/tmk-rmk/status.sock")));
         d.apply_shared_status(enrolled_status("rynk:two",1,"usb"));
         assert!(d.status.is_none()&&!d.monitoring); // same name, wrong physical serial
     }
@@ -1721,6 +1780,60 @@ mod tests {
         assert!(d.adding_board&&d.socket.is_none()&&d.selected_profile.is_none());
         assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
         assert!(matches!(requests.try_recv().unwrap(),Request::Discover(_)));
+    }
+    #[test]
+    fn registry_selected_tuple_cannot_be_replaced_between_list_and_status(){
+        for altered in ["serial","product","socket"]{
+            let (mut d,requests)=test_viewer();
+            d.socket=None;d.helper=Some("/tmp/tmk-rmk-owner".into());
+            d.registry=Some(two_board_registry());d.select_board("default");
+            let _=requests.try_recv();let _=requests.try_recv();
+            let mut replacement=registry_profile("default","rynk:one","/tmp/tmk-rmk/status.sock");
+            match altered{"serial"=>replacement.owner_identity=Some("rynk:changed".into()),
+                "product"=>replacement.device=Some("different".into()),
+                _=>replacement.socket=Some("/other/tmk-rmk/status.sock".into())}
+            d.apply_owner_state(Ok(replacement));
+            assert!(d.socket.is_none()&&d.selected_profile.is_none()&&d.expected_profile.is_none());
+            assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
+            assert!(requests.try_recv().is_err()); // no new direct or shared claim
+            d.apply_registry(Ok(two_board_registry()));
+            assert!(d.selected_profile.is_none()&&requests.try_recv().is_err()); // explicit reselection required
+        }
+    }
+    #[test]
+    fn registry_refresh_detects_replacement_without_silent_switch(){
+        let (mut d,requests)=test_viewer();
+        d.helper=Some("/tmp/tmk-rmk-owner".into());d.registry=Some(two_board_registry());
+        d.selected_profile=Some("default".into());
+        d.expected_profile=Some(ProfileIdentity::from_state(&d.registry.as_ref().unwrap().profiles[0]).unwrap());
+        let mut changed=two_board_registry();changed.profiles[0].owner_identity=Some("rynk:changed".into());
+        d.apply_registry(Ok(changed));
+        assert!(d.socket.is_none()&&d.selected_profile.is_none()&&d.expected_profile.is_none());
+        assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
+        assert_eq!(d.registry.as_ref().unwrap().profiles[0].owner_identity.as_deref(),Some("rynk:changed"));
+    }
+    #[test]
+    fn newly_enrolled_profile_must_match_explicit_usb_product_and_serial(){
+        for altered in ["serial","product","default"]{
+            let (mut d,requests)=test_viewer();
+            d.socket=None;d.helper=Some("/tmp/tmk-rmk-owner".into());d.adding_board=true;
+            d.pending_enrollment=Some(PendingEnrollment{product:"shortblock".into(),serial:"rynk:two".into(),new:true});
+            let mut result=registry_profile("board-0123456789ab","rynk:two","/tmp/tmk-rmk/board-0123456789ab.sock");
+            match altered{"serial"=>result.owner_identity=Some("rynk:bad".into()),
+                "product"=>result.device=Some("other".into()),
+                _=>result=registry_profile("default","rynk:two","/tmp/tmk-rmk/status.sock")}
+            d.apply_owner_state(Ok(result));
+            assert!(d.socket.is_none()&&d.expected_profile.is_none());
+            assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
+            assert!(requests.try_recv().is_err());
+        }
+        let (mut d,requests)=test_viewer();
+        d.socket=None;d.helper=Some("/tmp/tmk-rmk-owner".into());d.adding_board=true;d.monitoring=false;
+        d.pending_enrollment=Some(PendingEnrollment{product:"shortblock".into(),serial:"rynk:two".into(),new:true});
+        d.apply_owner_state(Ok(registry_profile("board-0123456789ab","rynk:two","/tmp/tmk-rmk/board-0123456789ab.sock")));
+        assert_eq!(d.expected_profile.as_ref().unwrap().serial,"rynk:two");
+        assert!(matches!(requests.try_recv().unwrap(),Request::Connect(_,Target::Shared(_))));
+        assert!(matches!(requests.try_recv().unwrap(),Request::Owner(_,_,OwnerAction::List)));
     }
     #[test]
     fn status_zero_is_valid_and_missing_is_unknown() {

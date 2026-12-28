@@ -187,7 +187,10 @@ def discovery_matches(config):
         raise ValueError("Device discovery failed; reconnect USB and pair/connect BLE in the OS")
     if len(result.stdout) > 1024 * 1024:
         raise ValueError("Discovery exceeded size bound")
-    devices = json.loads(result.stdout).get("devices", [])
+    data = json.loads(result.stdout)
+    if not isinstance(data, dict) or not isinstance(data.get("devices"), list) or not all(isinstance(d, dict) for d in data["devices"]):
+        raise ValueError("Malformed device discovery response")
+    devices = data["devices"]
     usb = [d for d in devices if d.get("transport") == "usb"
            and d.get("usb_serial") == config["owner_identity"]]
     ble = [d for d in devices if d.get("transport") == "ble"
@@ -371,11 +374,13 @@ def pinned_waybar(profile):
                     if len(line) > 1024 * 1024:
                         raise ValueError("Pinned owner status exceeds size bound")
                     envelope = json.loads(line)
-                    status_value = envelope.get("status", {})
+                    if not isinstance(envelope, dict) or not isinstance(envelope.get("status"), dict):
+                        raise ValueError("Malformed pinned owner status envelope")
+                    status_value = envelope["status"]
                     if status_value.get("owner_identity") != config["owner_identity"] or status_value.get("device") != config["device"]:
                         raise ValueError("Pinned owner identity mismatch")
                     value = envelope.get("waybar")
-                    if not isinstance(value, dict):
+                    if not isinstance(value, dict) or not isinstance(value.get("text"), str):
                         raise ValueError("Pinned owner returned invalid Waybar status")
                     alias = config.get("alias")
                     if alias and alias != config["device"]:
@@ -437,7 +442,10 @@ def peer_json(command_name):
             line = reply.readline(1024 * 1024 + 1)
             if not line.endswith(b"\n") or len(line) > 1024 * 1024:
                 raise ValueError("Invalid private owner response")
-            return json.loads(line)
+            value = json.loads(line)
+            if not isinstance(value, dict):
+                raise ValueError("Malformed private owner response")
+            return value
 
 
 def socket_identity(config):
@@ -452,6 +460,7 @@ def start():
     config = safe_config()
     if config is None:
         raise ValueError("Enroll a specific physical board first")
+    assert_unique(config, all_configs())
     ensure_profile_unit()
     active = ensure_service()
     if not active and SOCKET and os.path.lexists(SOCKET):
@@ -468,6 +477,8 @@ def start():
 
 
 def stop(disable=False):
+    if PROFILE != "default" and safe_config() is None:
+        raise ValueError("Unknown board profile; no service changes made")
     ensure_service()
     check(systemctl("daemon-reload"), "Reload user services")
     effective_unit()
@@ -481,6 +492,7 @@ def run():
     config = safe_config()
     if not config or not SOCKET:
         raise ValueError("No enrolled board or private runtime socket location")
+    assert_unique(config, all_configs())
     # No --allow-key-edits; the backend verifies physical identity on every
     # session/transport and has its own single-owner guards.
     os.execv(BACKEND, [str(BACKEND), "--serve", "--socket", SOCKET,

@@ -207,6 +207,21 @@ class Fixture(unittest.TestCase):
             self.assertIn(serial2,argv)
             self.assertNotIn("--allow-key-edits",argv)
 
+    def test_manually_duplicated_registry_cannot_start_or_run(self):
+        self.cli("enroll","--device",DEVICE,"--follow-serial",SERIAL,"--ble-id",BLE)
+        pid="board-0123456789ab"
+        owner.select_profile(pid)
+        owner.write_config({"device":DEVICE,"owner_identity":SERIAL,"ble_id":'{"id":"other"}',"alias":"Duplicate"})
+        result=self.cli("start","--profile",pid)
+        self.assertIn("already belongs",result["error"])
+        self.assertFalse(any("enable" in c for c in self.calls))
+        with patch.object(owner.os,"execv") as execv:
+            with self.assertRaisesRegex(ValueError,"already belongs"):
+                owner.run()
+            execv.assert_not_called()
+        result=self.cli("stop","--profile","board-ffffffffffff")
+        self.assertIn("Unknown board profile",result["error"])
+
     def test_profile_template_is_never_overwritten(self):
         path=owner.UNIT_PATH.parent / owner.PROFILE_UNIT
         path.write_text("unrelated template")
@@ -238,6 +253,20 @@ class Fixture(unittest.TestCase):
         self.assertEqual(stream.sent,[b"watch-waybar-profile\n"])
         self.assertEqual(json.loads(output.getvalue())["text"],"valid")
         self.assertNotIn("owner_identity",output.getvalue())
+
+    def test_malformed_waybar_envelopes_fail_closed(self):
+        self.cli("enroll","--device",DEVICE,"--follow-serial",SERIAL,"--ble-id",BLE)
+        for payload in [[], {"status":[]}, {"status":{"device":DEVICE,"owner_identity":SERIAL},"waybar":[]},
+                        {"status":{"device":DEVICE,"owner_identity":SERIAL},"waybar":{"text":[]}}]:
+            class FakeStream:
+                def sendall(self,_):pass
+                def settimeout(self,_):pass
+                def recv(self,_):return (json.dumps(payload)+"\n").encode()
+                def __enter__(self):return self
+                def __exit__(self,*_):pass
+            with patch.object(owner,"managed_socket",return_value=FakeStream()):
+                with self.assertRaises(ValueError):
+                    owner.pinned_waybar("default")
 
     def test_explicit_pin_change_switches_only_waybar_subscriber(self):
         serial2="rynk:fixture789";ble2='{"id":"another-peer"}'
