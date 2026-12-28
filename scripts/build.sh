@@ -24,6 +24,12 @@ case "$variant" in
     config="$PWD/variants/$variant.toml"
     python3 scripts/validate_macro15.py "$config"
     ;;
+  tmk-sam)
+    firmware="$variant-rmk"
+    target_dir="target/$variant"
+    config="$PWD/variants/$variant.toml"
+    python3 scripts/validate_tmk_sam.py "$config"
+    ;;
   *) echo "Unknown firmware variant: $variant" >&2; exit 2 ;;
 esac
 
@@ -43,6 +49,9 @@ data = Path(filename).read_bytes()
 assert name.encode() in data, f"Missing {name!r} in compiled binary"
 assert b"42block-RMK" not in data, "Experimental identity leaked into named build"
 PY
+fi
+if [[ "$variant" == tmk-sam ]]; then
+  python3 scripts/verify_tmk_sam_compiled_layout.py "dist/$firmware.bin"
 fi
 python3 scripts/uf2.py "dist/$firmware.bin" "dist/$firmware.uf2"
 sha256sum "dist/$firmware.uf2" > dist/SHA256SUMS

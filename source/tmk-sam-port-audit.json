@@ -1,0 +1,309 @@
+{
+  "source_commit": "dafed3618a57a3a5abe473dc8ebbf50fe4eab2c6",
+  "source_repo": "wyattbubbylee/tmk-sam",
+  "source_blobs": {
+    "tmk-sam.overlay": "b726c643f8d80f5674d26ce7d715315097af0d5a",
+    "tmk-sam.keymap": "f438a101fc6f42598378cc640ce8e569443459c7",
+    "tmk-sam.conf": "c78d2f3c3893db1cd796d107bccb6038b045bbc8",
+    "tmk-sam.json": "893d1ab4cc57ee9134d7c0552182ce943e406593"
+  },
+  "geometry": {
+    "pitch_mm": 19,
+    "source": "User-provided measured native switch centers; Y transformed to editor down, source editor 1.5u Space not verified from keycap; show nominal 1u switches. Physical population unverified.",
+    "positions": [
+      {
+        "row": 0,
+        "col": 0,
+        "x_mm": -95,
+        "y_mm": 19,
+        "rotation_deg": 0,
+        "cx": 0.5,
+        "cy": 0.5
+      },
+      {
+        "row": 0,
+        "col": 1,
+        "x_mm": -76,
+        "y_mm": 19,
+        "rotation_deg": 0,
+        "cx": 1.5,
+        "cy": 0.5
+      },
+      {
+        "row": 0,
+        "col": 2,
+        "x_mm": -57,
+        "y_mm": 19,
+        "rotation_deg": 0,
+        "cx": 2.5,
+        "cy": 0.5
+      },
+      {
+        "row": 0,
+        "col": 3,
+        "x_mm": -38,
+        "y_mm": 19,
+        "rotation_deg": 0,
+        "cx": 3.5,
+        "cy": 0.5
+      },
+      {
+        "row": 0,
+        "col": 4,
+        "x_mm": -19,
+        "y_mm": 19,
+        "rotation_deg": 0,
+        "cx": 4.5,
+        "cy": 0.5
+      },
+      {
+        "row": 0,
+        "col": 5,
+        "x_mm": 0,
+        "y_mm": 19,
+        "rotation_deg": 0,
+        "cx": 5.5,
+        "cy": 0.5
+      },
+      {
+        "row": 1,
+        "col": 0,
+        "x_mm": -95,
+        "y_mm": 0,
+        "rotation_deg": 0,
+        "cx": 0.5,
+        "cy": 1.5
+      },
+      {
+        "row": 1,
+        "col": 1,
+        "x_mm": -76,
+        "y_mm": 0,
+        "rotation_deg": 0,
+        "cx": 1.5,
+        "cy": 1.5
+      },
+      {
+        "row": 1,
+        "col": 2,
+        "x_mm": -57,
+        "y_mm": 0,
+        "rotation_deg": 0,
+        "cx": 2.5,
+        "cy": 1.5
+      },
+      {
+        "row": 1,
+        "col": 3,
+        "x_mm": -38,
+        "y_mm": 0,
+        "rotation_deg": 0,
+        "cx": 3.5,
+        "cy": 1.5
+      },
+      {
+        "row": 1,
+        "col": 4,
+        "x_mm": -19,
+        "y_mm": 0,
+        "rotation_deg": 0,
+        "cx": 4.5,
+        "cy": 1.5
+      },
+      {
+        "row": 1,
+        "col": 5,
+        "x_mm": 0,
+        "y_mm": 0,
+        "rotation_deg": 0,
+        "cx": 5.5,
+        "cy": 1.5
+      },
+      {
+        "row": 2,
+        "col": 0,
+        "x_mm": -95,
+        "y_mm": -19,
+        "rotation_deg": 0,
+        "cx": 0.5,
+        "cy": 2.5
+      },
+      {
+        "row": 2,
+        "col": 1,
+        "x_mm": -76,
+        "y_mm": -19,
+        "rotation_deg": 0,
+        "cx": 1.5,
+        "cy": 2.5
+      },
+      {
+        "row": 2,
+        "col": 2,
+        "x_mm": -57,
+        "y_mm": -19,
+        "rotation_deg": 0,
+        "cx": 2.5,
+        "cy": 2.5
+      },
+      {
+        "row": 2,
+        "col": 3,
+        "x_mm": -38,
+        "y_mm": -19,
+        "rotation_deg": 0,
+        "cx": 3.5,
+        "cy": 2.5
+      },
+      {
+        "row": 2,
+        "col": 4,
+        "x_mm": -19,
+        "y_mm": -19,
+        "rotation_deg": 0,
+        "cx": 4.5,
+        "cy": 2.5
+      },
+      {
+        "row": 2,
+        "col": 5,
+        "x_mm": 0,
+        "y_mm": -19,
+        "rotation_deg": 0,
+        "cx": 5.5,
+        "cy": 2.5
+      },
+      {
+        "row": 3,
+        "col": 3,
+        "x_mm": -21.0918,
+        "y_mm": -39.7244,
+        "rotation_deg": 11,
+        "cx": 4.389905,
+        "cy": 3.590758
+      },
+      {
+        "row": 3,
+        "col": 4,
+        "x_mm": -2.4409,
+        "y_mm": -43.3497,
+        "rotation_deg": 11,
+        "cx": 5.371532,
+        "cy": 3.781563
+      },
+      {
+        "row": 3,
+        "col": 5,
+        "x_mm": 16.21,
+        "y_mm": -46.9751,
+        "rotation_deg": 11,
+        "cx": 6.353158,
+        "cy": 3.972374
+      }
+    ]
+  },
+  "electrical": "ZMK row2col active low rows / pull-up columns; RMK row2col=false active high columns / pull-down rows, preserving diode current from column to row.",
+  "combo_policy": {
+    "timeout_ms": 50,
+    "prior_idle_ms": 500,
+    "notes": "Global timing: source bootloader and thumbs 300ms, no source idle requirement. Explicit OUT_USB and OUT_BLE unavailable; T+G+B toggles, other omitted."
+  },
+  "combos": [
+    {
+      "name": "combo_bootloader_corners",
+      "positions": [
+        0,
+        5,
+        12,
+        17
+      ],
+      "source_action": "bootloader",
+      "output": "Bootloader",
+      "source_timeout_ms": 300,
+      "source_prior_idle_ms": null
+    },
+    {
+      "name": "combo_bt_sel_1",
+      "positions": [
+        0,
+        6,
+        12
+      ],
+      "source_action": "bt BT_SEL 1",
+      "output": "User1",
+      "source_timeout_ms": null,
+      "source_prior_idle_ms": 500
+    },
+    {
+      "name": "combo_bt_sel_2",
+      "positions": [
+        1,
+        7,
+        13
+      ],
+      "source_action": "bt BT_SEL 2",
+      "output": "User2",
+      "source_timeout_ms": null,
+      "source_prior_idle_ms": 500
+    },
+    {
+      "name": "combo_bt_sel_3",
+      "positions": [
+        2,
+        8,
+        14
+      ],
+      "source_action": "bt BT_SEL 3",
+      "output": "User3",
+      "source_timeout_ms": null,
+      "source_prior_idle_ms": 500
+    },
+    {
+      "name": "combo_bt_sel_4",
+      "positions": [
+        3,
+        9,
+        15
+      ],
+      "source_action": "bt BT_SEL 4",
+      "output": "User4",
+      "source_timeout_ms": null,
+      "source_prior_idle_ms": 500
+    },
+    {
+      "name": "combo_out_ble",
+      "positions": [
+        4,
+        10,
+        16
+      ],
+      "source_action": "out OUT_BLE",
+      "output": null,
+      "source_timeout_ms": null,
+      "source_prior_idle_ms": 500
+    },
+    {
+      "name": "combo_out_usb",
+      "positions": [
+        5,
+        11,
+        17
+      ],
+      "source_action": "out OUT_USB",
+      "output": "User8",
+      "source_timeout_ms": null,
+      "source_prior_idle_ms": 500
+    },
+    {
+      "name": "combo_test_thumbs_18_19",
+      "positions": [
+        18,
+        19
+      ],
+      "source_action": "kp N3",
+      "output": "Kc3",
+      "source_timeout_ms": 300,
+      "source_prior_idle_ms": null
+    }
+  ]
+}

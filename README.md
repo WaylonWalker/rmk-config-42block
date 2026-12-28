@@ -46,13 +46,28 @@ See `migration.json` for every source binding and mapped action, original combo 
 
 Choose `shortblock-rmk` or `portajohn-rmk` in the Actions artifacts. They share all 42 electrical positions, exact PortaJohn-derived display layout, 12 layers, behavior, Bluetooth capacity and secure W+P unlock. Only the advertised USB and Bluetooth device identity differs: `shortblock` or `portajohn`. The existing `42block-rmk-experimental` build remains available with the `42block-RMK` identity. The `ironhorse-rmk` standalone artifact is for the Ironhorse without the optional View peripheral. It uses the original central's exact reversed 42-position transform (`col → 11-col`), same GPIO pins, all 12 layers' first 42 bindings, secure physical W+P unlock (raw positions `(0,9)` and `(0,1)`), 10 Bluetooth profiles/links and no split/OLED/extra nine View actions. Its GUI layout is a **schematic**, not a dimensioned CAD recreation; no original Ironhorse geometry was available. Do not flash this standalone image if you need the View peripheral.
 
-### Wyatt 3×5 (15 keys; not the 18-key gaming model)
+### Wyatt 3×5 (15 keys; not the TMK SAM gaming model)
 
 The separate `wyatt-macro15-rmk` artifact ports [the active Wyatt 3×5 ZMK configuration](https://github.com/wyattbubbylee/zmk-config-wyatt-3x5/tree/60f452f99fda4afc7c47f0e60da7ce3fd3c), using `config/wyatt-3x5.keymap` rather than the stale shield-local keymap. Five layers (75 active binding slots), mouse movement and buttons, layer toggles, all 15 original matrix positions and all eight original pins are mapped. GPIO direction remains col-to-row; source snapshots are checked by exact Git blob hashes. The GUI is a standard, flat 3×5 1u layout. No thumbs or dimensional CAD claims.
 
 Rynk writes require the physical Esc + F challenge (top-left and middle-right); ten BLE slots and extended advertising are requested. The original four-corner bootloader chord is emitted only on the default layer, where all actions are unique; double-tap the physical reset button for bootloader access regardless of layer. The original Ctrl+Z-position layer-tap combo is emitted on default, layer 1, and layer 3 only. Layer 2 has a transparent trigger; music has a potentially duplicate Space; these are intentionally not emitted because RMK combos use actions, not physical positions. The source's unused tap-dance, macro, and hold-tap declarations are not instantiated; the active layer-tap combo uses the closest tap-preferred 200ms RMK profile. Mouse acceleration/step timing may differ. Layer stacking, chord timing, Bluetooth behavior and physical wiring still require real hardware tests.
 
-Do not flash this artifact onto the 18-key gaming board or 42-key boards. Retain the verified original ZMK UF2 and confirm bootloader recovery before testing. The source is public; the original CAD is not included.
+Do not flash this artifact onto the TMK SAM gaming board or 42-key boards. Retain the verified original ZMK UF2 and confirm bootloader recovery before testing. The source is public; the original CAD is not included.
+
+### TMK SAM gaming board (21 intended switch positions)
+
+Separate source-proven target from [Wyatt's TMK SAM configuration](https://github.com/wyattbubbylee/tmk-sam/tree/dafed3618a57a3a5abe473dc8ebbf50fe4eab2c6). Do not flash onto the unrelated Wyatt 15-key 3×5. SuperMini/nice!nano nRF52840, 3×6 main field and three angled thumb positions. The installed switch count is not yet physically confirmed. The physical layout uses measured 19 mm switch centers, 11° thumb rotation in the editor; source editor's 1.5u Space cap is not physically verified, so display uses nominal 1u switches.
+
+```text
+Esc    Q W E R T
+LShift A S D F G
+LCtrl  Z X C V B
+             1 2 Space
+```
+
+Raw rows/columns and logical keys match the production ZMK overlay. ZMK drives low rows with pull-up columns (row2col); RMK drives high columns and senses pull-down rows (row2col=false) for the same diode current direction. Five BLE profiles, BT 1–4 selection chords retained (no shortcut for profile 0 in source). T+G+B toggles preferred USB/BLE, rather than the original explicit USB selector. R+F+V explicit BLE is omitted because RMK has no separate explicit select action. Esc+T+LCtrl+B enters bootloader; 1+2 produces 3. Global combo window 50 ms and 500 ms prior idle; original bootloader and thumb windows were 300 ms, without the idle guard. Physical double reset is the reliable bootloader fallback. Rynk protected-write unlock is physical Esc+F, not a combo; no storage clear enabled.
+
+The exact raw source and machine-checked conversion audit are in `source/tmk-sam*`. Build success does not confirm physical scan polarity or populated keys. Confirm all keys and USB before testing BLE and chords. Do not assume the 15-key firmware has compatible pins.
 
 ## Build locally (Arch Linux or a Linux server)
 
@@ -67,6 +82,7 @@ bash scripts/build.sh shortblock   # dist/shortblock-rmk.uf2
 bash scripts/build.sh portajohn    # dist/portajohn-rmk.uf2
 bash scripts/build.sh ironhorse    # dist/ironhorse-rmk.uf2, standalone only
 bash scripts/build.sh wyatt-macro15 # dist/wyatt-macro15-rmk.uf2, 15 keys only
+bash scripts/build.sh tmk-sam       # dist/tmk-sam-rmk.uf2, 21 intended positions
 ```
 
 The first build downloads and compiles the embedded dependencies. Later builds reuse Cargo's cache. On GitHub, use the **Build experimental RMK firmware** workflow, and download the artifact for your keyboard after a green run. Each ZIP contains its distinct UF2, checksum, and resolved Cargo.lock. The named variants are generated from the single shared `keyboard.toml`; no duplicated keymap. Ironhorse's original transform/keymap/conf/overlay snapshots under `source/` are checked at generation time to preserve exact physical positions and all 42 shared logical bindings. The Python checks alone are **not** a compiler result.
@@ -107,7 +123,7 @@ When unlocking, press and hold the appropriate two physical keys **on the RMK ke
 |---|---|---|
 | 42block experimental, Shortblock, Portajohn | W + P | (0,2) and (0,10) |
 | Ironhorse standalone | W + P | (0,9) and (0,1) |
-| Wyatt 3×5 (15 keys only) | Esc + F | (0,0) and (1,4) |
+| Wyatt 3×5 (15 keys only), TMK SAM | Esc + F | (0,0) and (1,4) |
 
 Keep both held for a few seconds. The firmware reads the physical matrix, not the OS key codes, so other keyboards cannot unlock it. If progress remains zero, first verify those keys type normally, then report which keys register. The unlock chord is built into firmware, so reflashing it updates the challenge without clearing stored bonds, keymaps or layout. Do not disable the physical unlock gate.
 
@@ -125,12 +141,12 @@ For every firmware target:
 
 Wyatt 3×5 (15 keys only):
 
-- [ ] Check all 15 keys across five layers, toggles, mouse movement and clicks, default corner bootloader chord and supported layer-tap combos. The separate 18-key keyboard has no compatible build here.
+- [ ] Check all 15 keys across five layers, toggles, mouse movement and clicks, default corner bootloader chord and supported layer-tap combos. The separate TMK SAM target is documented below.
 
 Wireless and recovery, for every target:
 
 - [ ] Pair 2 hosts; switch using the available host controls for the selected build, test first character after switching.
-- [ ] Pair remaining 8 incrementally; check all ten stay connected and measure median and worst switch delay versus ZMK where switching is exposed.
+- [ ] Pair remaining slots incrementally (three for SAM, eight for 10-slot targets); check all configured slots stay connected and measure median and worst switch delay versus ZMK where switching is exposed.
 - [ ] BLE configuration with Rynk, edit a harmless key, test unlock and restart persistence.
 - [ ] Check battery drain and wake behavior over a normal day and long idle period.
 - [ ] Verify rollback to ZMK and then re-pair if needed.
