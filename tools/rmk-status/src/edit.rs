@@ -13,6 +13,8 @@ const UNLOCK_TIMEOUT:Duration=Duration::from_secs(20);
 const UNLOCK_POLL:Duration=Duration::from_millis(150);
 const GUARD_TIMEOUT:Duration=Duration::from_secs(30);
 const WRITE_TIMEOUT:Duration=Duration::from_secs(8);
+const RELOCK_WINDOW:Duration=Duration::from_millis(1000);
+const RELOCK_STATUS_POLL:Duration=Duration::from_millis(100);
 static NEXT_TOKEN:AtomicU64=AtomicU64::new(1);
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize)]
@@ -160,7 +162,18 @@ async fn physical_unlock<L:EditLink>(link:&L,p:&Preview,cancelled:&impl Fn()->bo
 }
 async fn relock<L:EditLink>(link:&L)->bool {
     if link.lock().await.is_err() {return false}
-    link.lock_status().await.is_ok_and(|s|s.locked&&!s.unlocking)
+    // The pinned HostLock::lock clears the unlocked bit but a previously
+    // armed challenge may remain "unlocking" until its ~500 ms poll window
+    // expires. Poll only passive GetLockStatus, never re-arm or retry a write.
+    tokio::time::timeout(RELOCK_WINDOW,async {
+        loop {
+            match link.lock_status().await {
+                Ok(s) if s.locked&&!s.unlocking=>return true,
+                Ok(s) if s.locked&&s.unlocking=>tokio::time::sleep(RELOCK_STATUS_POLL).await,
+                _=>return false
+            }
+        }
+    }).await.unwrap_or(false)
 }
 async fn apply<L:EditLink>(link:&L,p:Preview,cancelled:impl Fn()->bool)->ApplyResult {
     let fail=|e:String,reconnect:bool| ApplyResult{reply:rejected(e),reconnect};
@@ -214,10 +227,10 @@ mod tests {
     const POS:Position=Position{layer:1,row:2,col:3};
     struct Fake {
         g:Guard,current:Cell<KeyAction>,locked:Cell<bool>,polls:Cell<u32>,
-        writes:Cell<u32>,locks:Cell<u32>,fail_write:bool,allow_unlock:bool,fail_lock:bool,
+        writes:Cell<u32>,locks:Cell<u32>,fail_write:bool,allow_unlock:bool,fail_lock:bool,armed_reads:Cell<u32>,status_reads:Cell<u32>,
     }
     impl Fake {fn new()->Self {Self{g:fixture(),current:Cell::new(hid("A")),locked:Cell::new(true),
-        polls:Cell::new(0),writes:Cell::new(0),locks:Cell::new(0),fail_write:false,allow_unlock:true,fail_lock:false}}}
+        polls:Cell::new(0),writes:Cell::new(0),locks:Cell::new(0),fail_write:false,allow_unlock:true,fail_lock:false,armed_reads:Cell::new(0),status_reads:Cell::new(0)}}}
     impl EditLink for Fake {
         async fn guard(&self,_:Position)->Result<Guard,String> {
             let mut g=self.g.clone();g.old=self.current.get();g.lock=lock_status(self.locked.get());Ok(g)
@@ -225,7 +238,12 @@ mod tests {
         async fn read_key(&self,_:Position)->Result<KeyAction,String>{Ok(self.current.get())}
         async fn unlock_poll(&self)->Result<LockStatus,String>{self.polls.set(self.polls.get()+1);if self.allow_unlock {self.locked.set(false)};Ok(lock_status(self.locked.get()))}
         async fn lock(&self)->Result<(),String>{self.locks.set(self.locks.get()+1);if self.fail_lock{return Err("mock relock fault".into())};self.locked.set(true);Ok(())}
-        async fn lock_status(&self)->Result<LockStatus,String>{Ok(lock_status(self.locked.get()))}
+        async fn lock_status(&self)->Result<LockStatus,String>{
+            self.status_reads.set(self.status_reads.get()+1);
+            let mut status=lock_status(self.locked.get());
+            let n=self.armed_reads.get();if n>0 {status.unlocking=true;self.armed_reads.set(n-1)}
+            Ok(status)
+        }
         async fn write_key_once(&self,_:Position,new:KeyAction)->Result<(),String>{
             assert!(!self.locked.get());self.writes.set(self.writes.get()+1);self.current.set(new);
             if self.fail_write {Err("mock flash fault after RAM update".into())}else{Ok(())}
@@ -281,6 +299,26 @@ mod tests {
         let r=apply(&f,p,||false).await;
         assert_eq!(r.reply["ok"],false);assert_eq!(r.reply["lock_verified"],false);assert!(r.reconnect);
         assert_eq!(f.writes.get(),1);assert_eq!(f.locks.get(),1);
+    }
+    #[tokio::test]
+    async fn relock_waits_passively_for_armed_challenge_expiration() {
+        let mut f=Fake::new();f.allow_unlock=false;f.armed_reads.set(2);
+        let (p,_)=preview(&f,POS,hid("B")).await.unwrap();
+        let r=apply(&f,p,||f.polls.get()>0).await;
+        assert_eq!(r.reply["write_attempted"],false);
+        assert_eq!(r.reply["lock_verified"],true);assert!(!r.reconnect);
+        assert_eq!(f.status_reads.get(),3);assert_eq!(f.polls.get(),1);
+        assert_eq!(f.writes.get(),0);assert_eq!(f.locks.get(),1);
+    }
+    #[tokio::test]
+    async fn persistent_armed_challenge_times_out_and_reconnects_without_write() {
+        let mut f=Fake::new();f.allow_unlock=false;f.armed_reads.set(u32::MAX);
+        let (p,_)=preview(&f,POS,hid("B")).await.unwrap();
+        let r=apply(&f,p,||f.polls.get()>0).await;
+        assert_eq!(r.reply["write_attempted"],false);
+        assert_eq!(r.reply["lock_verified"],false);assert!(r.reconnect);
+        assert!(f.status_reads.get()>1);assert_eq!(f.polls.get(),1);
+        assert_eq!(f.writes.get(),0);assert_eq!(f.locks.get(),1);
     }
     #[tokio::test]
     async fn stale_cancel_and_flash_fault_are_not_retried() {
