@@ -64,6 +64,7 @@ jobs:
           if "$bin" --serve --socket "$socket" --transport usb --device __ci_nonexistent__ --exact-device; then exit 1; fi
           test -S "$socket"
           "$bin" --socket "$socket" | python3 -c 'import json,sys; assert json.load(sys.stdin)["connected"] is False'
+          "$bin" --socket "$socket" --edit-preview 1 2 3 F11 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["ok"] and not d["write_attempted"] and "read-only" in d["error"]'
           "$bin" --socket "$socket" --layout | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["connected"] and d["layout"] is None'
           "$bin" --socket "$socket" --stop | python3 -c 'import json,sys; assert json.load(sys.stdin)["stopped"]'
           wait "$owner"
