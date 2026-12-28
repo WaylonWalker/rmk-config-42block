@@ -1,0 +1,239 @@
+//! Actual GUI controller for an already explicitly started bound owner.
+//! I/O remains in editor_transport + existing worker. No owner start/stop.
+use super::{ACCENT,BG,ERR,INK,MUTED,PANEL,Variant,Keymap,keyboard,hid_label};
+use crate::{editor_state::{Editor,Selection,Position,Phase,BoundReply,exact_hid,hid,ORDINARY},
+    editor_transport::Request};
+use eframe::egui::{self,Color32,FontId,Align2,RichText,Stroke,Vec2};
+use std::time::Instant;
+
+pub enum Action{Send(Request),Refresh}
+pub struct Dialog{
+    editor:Editor,target:Option<Selection>,layer_name:String,candidate:Option<String>,
+    query:String,open:bool,clock:Instant,pending:Option<u64>,note:Option<String>,
+}
+impl Default for Dialog {
+    fn default()->Self{Self{editor:Editor::default(),target:None,layer_name:String::new(),candidate:None,
+        query:String::new(),open:false,clock:Instant::now(),pending:None,note:None}}
+}
+impl Dialog{
+    fn now(&self)->u64{self.clock.elapsed().as_millis().try_into().unwrap_or(u64::MAX)}
+    pub fn target(&self)->Option<&Selection>{self.target.as_ref()}
+    pub fn active(&self)->bool{self.open}
+    pub fn open(&mut self,target:Selection,layer_name:String)->Result<(),String>{
+        if self.open{return Err("An edit dialog is already open".into())}
+        if !target.editable(){return Err("A fresh, locked, explicitly edit-enabled physical capture is required".into())}
+        if !matches!(self.editor.phase(),Phase::Idle){
+            self.editor.reset_after_refresh(&target).map_err(str::to_owned)?;
+        }
+        self.target=Some(target);self.layer_name=layer_name;self.candidate=None;self.query.clear();
+        self.note=None;self.pending=None;self.open=true;Ok(())
+    }
+    pub fn observe(&mut self,live:Option<&Selection>){self.editor.observe(live)}
+    pub fn receive(&mut self,id:u64,result:Result<BoundReply,String>,live:Option<&Selection>)->bool{
+        if self.pending!=Some(id){return false}
+        self.pending=None;self.editor.observe(live);
+        match result{
+            Ok(reply)=>{
+                let now=self.now();
+                match self.editor.phase(){
+                    Phase::Waiting(_)=>self.editor.accept_preview(&reply,live,now),
+                    Phase::Applying(_)=>self.editor.accept_apply(&reply),
+                    _=>{}
+                }
+            },
+            Err(error)=>{self.note=Some(error);self.editor.abandon();}
+        }
+        matches!(self.editor.phase(),Phase::Complete)
+    }
+    pub fn complete_target(&self)->Option<(Selection,serde_json::Value)>{
+        if !matches!(self.editor.phase(),Phase::Complete){return None}
+        Some((self.target.clone()?,hid(self.candidate.as_deref()?)?))
+    }
+    pub fn note(&mut self,note:String){self.note=Some(note)}
+    pub fn close(&mut self){
+        if !matches!(self.editor.phase(),Phase::Applying(_)){
+            self.editor.abandon();self.open=false;
+        }
+    }
+    fn request_preview(&mut self,live:Option<&Selection>)->Option<Action>{
+        let s=self.target.as_ref()?;
+        if live!=Some(s){self.note=Some("Read the exact key again; the capture changed".into());return None}
+        let candidate=self.candidate.as_deref()?;
+        let now=self.now();
+        match self.editor.request_preview(s.clone(),candidate,now){
+            Ok(i)=>{self.pending=Some(i.request_id);i.wire().map(|r|Action::Send(Request::Preview(r)))},
+            Err(e)=>{self.note=Some(e.into());None}
+        }
+    }
+    fn confirm(&mut self,live:Option<&Selection>)->Option<Action>{
+        let now=self.now();
+        match self.editor.confirm(live,now){
+            Ok(i)=>{self.pending=Some(i.request_id);Some(Action::Send(Request::Apply(i.wire())))},
+            Err(e)=>{self.note=Some(e.into());None}
+        }
+    }
+    pub fn show(&mut self,ctx:&egui::Context,live:Option<&Selection>,geometry:Option<(&Variant,&Keymap)>)->Option<Action>{
+        self.observe(live);
+        if !self.open{return None}
+        let target=self.target.clone()?;
+        let old=exact_hid(&target.old).unwrap_or("Unavailable");
+        let phase=self.editor.phase().clone();
+        let mut action=None;
+        let response=egui::Modal::new(egui::Id::new("guarded-key-editor"))
+            .backdrop_color(Color32::from_black_alpha(155))
+            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1_f32,BORDER))
+              .corner_radius(14).inner_margin(egui::Margin::same(20)))
+            .show(ctx,|ui|{
+                ui.set_width(620.);ui.set_max_width(620.);
+                ui.horizontal(|ui|{
+                    ui.label(RichText::new("GUARDED SINGLE-KEY EDIT").size(12.).strong().color(ACCENT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                        ui.label(RichText::new("USB OWNER · EXPLICIT CONFIRM").size(12.).color(MUTED));
+                    });
+                });
+                ui.add_space(6.);
+                ui.heading(RichText::new(match &phase{
+                    Phase::Ready(_)=>"Review one key",Phase::Applying(_)=>"Hold the physical challenge",
+                    Phase::Complete=>"Change verified",Phase::Uncertain(_)=>"Outcome unknown",
+                    Phase::Rejected(_)=>"Change refused",Phase::Stale(_)=>"Preview stale",_=>"Edit one key"
+                }).size(27.).strong().color(INK));
+                muted(ui,format!("{} / {} / USB",target.session.product,target.session.serial));
+                ui.label(RichText::new(format!("L{} {} · Row {} / Col {}",target.position.layer,self.layer_name,target.position.row,target.position.col)).monospace().small());
+                ui.add_space(10.);
+                egui::Frame::new().fill(CARD).stroke(Stroke::new(1_f32,BORDER)).inner_margin(egui::Margin::same(12)).corner_radius(8).show(ui,|ui|{
+                    ui.horizontal(|ui|{
+                        ui.vertical(|ui|{muted(ui,"CURRENT ACTION");cap(ui,&hid_label(old),false);});
+                        change_arrow(ui);
+                        ui.vertical(|ui|{muted(ui,"PROPOSED ACTION");cap(ui,&self.candidate.as_deref().map(hid_label).unwrap_or("Select".into()),true);});
+                        ui.add_space(12.);
+                        ui.vertical(|ui|{
+                            ui.set_max_width(260.);
+                            ui.label(RichText::new("Single HID key").strong());
+                            muted(ui,"No macros, layers or modifiers. The device and coordinate are pinned.");
+                        });
+                    });
+                });
+                ui.add_space(12.);
+                match phase{
+                    Phase::Idle=>{
+                        ui.label(RichText::new("CHOOSE A REPLACEMENT").size(12.).strong().color(MUTED));
+                        ui.add(egui::TextEdit::singleline(&mut self.query)
+                            .hint_text("Search allowed key names, letters, digits…").desired_width(600.));
+                        let q=self.query.trim().to_ascii_lowercase();
+                        let mut names:Vec<String>=(b'A'..=b'Z').map(|v|(v as char).to_string()).collect();
+                        names.extend((0..=9).map(|v|format!("Kc{v}")));names.extend(ORDINARY.iter().map(|s|s.to_string()));
+                        egui::ScrollArea::vertical().max_height(110.).show(ui,|ui|{
+                            ui.horizontal_wrapped(|ui|for n in names.iter().filter(|s|q.is_empty()||
+                                s.to_ascii_lowercase().contains(&q)||hid_label(s).to_ascii_lowercase().contains(&q)){
+                                if ui.add_enabled(hid(n).as_ref()!=Some(&target.old),
+                                    egui::Button::new(hid_label(n)).selected(self.candidate.as_ref()==Some(n)).min_size(Vec2::new(45.,32.))).clicked(){
+                                    self.candidate=Some(n.clone());
+                                }
+                            });
+                        });
+                        muted(ui,"Checking a change never unlocks the keyboard or writes a key.");
+                        ui.horizontal(|ui|{
+                            if button(ui,"Close",true,false){self.close();}
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                                if button(ui,"Check change",self.candidate.is_some()&&live==Some(&target),true){
+                                    action=self.request_preview(live);
+                                }
+                            });
+                        });
+                    }
+                    Phase::Waiting(_)=>{
+                        ui.spinner();muted(ui,"Owner is checking the selected action and protected keys. No write requested.");
+                        if button(ui,"Discard preview",true,false){self.close();action=Some(Action::Refresh);}
+                    }
+                    Phase::Ready(c)=>{
+                        let remaining=c.expires_at_ms.saturating_sub(self.now()).div_ceil(1000);
+                        ui.horizontal(|ui|{
+                            ui.label(RichText::new("PHYSICAL CHALLENGE").size(12.).strong().color(MUTED));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                                ui.label(RichText::new(format!("Expires in {remaining}s")).monospace().color(ACCENT));
+                            });
+                        });
+                        challenge(ui,&c.challenge,geometry);
+                        muted(ui,"After confirming, hold all highlighted physical keys simultaneously. The owner checks, writes once, reads back and relocks.");
+                        ui.horizontal(|ui|{
+                            if button(ui,"Discard preview",true,false){self.close();action=Some(Action::Refresh);}
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                                if button(ui,"Confirm & hold keys",remaining>0&&live==Some(&target),true){action=self.confirm(live);}
+                            });
+                        });
+                    }
+                    Phase::Applying(a)=>{
+                        challenge(ui,&a.confirmation.challenge,geometry);
+                        ui.spinner();
+                        ui.label(RichText::new("Waiting for physical challenge, write, readback and relock.").strong());
+                        muted(ui,"Keep the owner running. Closing this application may leave the outcome unknown; no automatic retry.");
+                    }
+                    Phase::Complete=>{
+                        receipt(ui,"Change acknowledged");receipt(ui,"Exact action read back");receipt(ui,"Lock verified");
+                        muted(ui,"Verified in this session; persistence across reboot has not been tested.");
+                        if button(ui,"Close",true,true){self.close();}
+                    }
+                    Phase::Uncertain(message)=>{
+                        ui.label(RichText::new("Do not retry this edit.").strong().size(18.).color(ERR));
+                        ui.label(message);muted(ui,"Reconnect the same board and read the layout and lock before another edit.");
+                        if button(ui,"Close and re-read layout",true,false){self.close();action=Some(Action::Refresh);}
+                    }
+                    Phase::Rejected(message)|Phase::Stale(message)=>{
+                        ui.label(RichText::new(message).color(ERR));
+                        muted(ui,"A fresh locked layout is required before another edit.");
+                        if button(ui,"Close and re-read layout",true,false){self.close();action=Some(Action::Refresh);}
+                    }
+                }
+                if let Some(note)=&self.note{ui.add_space(8.);ui.label(RichText::new(note).small().color(ERR));}
+            });
+        if response.should_close(){
+            let discard=matches!(self.editor.phase(),Phase::Waiting(_)|Phase::Ready(_));
+            self.close();if discard{action=Some(Action::Refresh);}
+        }
+        action
+    }
+}
+const CARD:Color32=Color32::from_rgb(36,40,44);
+const BORDER:Color32=Color32::from_rgb(63,68,72);
+fn muted(ui:&mut egui::Ui,text:impl Into<String>){ui.label(RichText::new(text.into()).size(13.).color(MUTED));}
+fn button(ui:&mut egui::Ui,text:&str,enabled:bool,primary:bool)->bool{
+    ui.add_enabled(enabled,egui::Button::new(RichText::new(text).strong().color(if primary&&enabled{BG}else{INK}))
+        .fill(if primary&&enabled{ACCENT}else{CARD}).min_size(Vec2::new(0.,38.))).clicked()
+}
+fn cap(ui:&mut egui::Ui,text:&str,selected:bool){
+    let (r,_)=ui.allocate_exact_size(Vec2::new(82.,58.),egui::Sense::hover());
+    ui.painter().rect_filled(r,8.,if selected{Color32::from_rgb(61,71,35)}else{PANEL});
+    ui.painter().rect_stroke(r,8.,Stroke::new(1.5_f32,if selected{ACCENT}else{BORDER}),egui::StrokeKind::Inside);
+    let font=if text.chars().count()>5{12.}else if text.chars().count()>3{18.}else{30.};
+    ui.painter().text(r.center(),Align2::CENTER_CENTER,text,FontId::proportional(font),if selected{ACCENT}else{INK});
+}
+fn change_arrow(ui:&mut egui::Ui){
+    let (r,_)=ui.allocate_exact_size(Vec2::new(42.,58.),egui::Sense::hover());
+    let c=r.center()+Vec2::new(0.,10.);let stroke=Stroke::new(2_f32,MUTED);
+    for pair in [[c-Vec2::new(14.,0.),c+Vec2::new(13.,0.)],
+                 [c+Vec2::new(5.,-7.),c+Vec2::new(13.,0.)],
+                 [c+Vec2::new(5.,7.),c+Vec2::new(13.,0.)]]{ui.painter().line_segment(pair,stroke);}
+}
+fn receipt(ui:&mut egui::Ui,text:&str){
+    ui.horizontal(|ui|{
+        let (r,_)=ui.allocate_exact_size(Vec2::new(22.,22.),egui::Sense::hover());
+        let c=r.center();let stroke=Stroke::new(2_f32,ACCENT);
+        ui.painter().circle_stroke(c,8.,Stroke::new(1_f32,ACCENT));
+        ui.painter().line_segment([c+Vec2::new(-4.,0.),c+Vec2::new(-1.,3.)],stroke);
+        ui.painter().line_segment([c+Vec2::new(-1.,3.),c+Vec2::new(5.,-4.)],stroke);
+        ui.label(RichText::new(text).color(ACCENT).strong().size(17.));
+    });
+}
+fn challenge(ui:&mut egui::Ui,positions:&[(u8,u8)],geometry:Option<(&Variant,&Keymap)>){
+    let matches:Vec<_>=positions.iter().map(|&(r,c)|(usize::from(r),usize::from(c))).collect();
+    ui.horizontal_wrapped(|ui|for &(r,c) in &matches{
+        let label=geometry.map(|(_,k)|super::face_at(k,0,r,c)).unwrap_or_default();
+        ui.label(RichText::new(format!("{}  R{} C{}",label,r,c)).color(ACCENT).strong());
+    });
+    if let Some((v,k))=geometry{
+        muted(ui,"Default physical geometry · labels from base layer, use positions");
+        egui::ScrollArea::vertical().max_height(180.).show(ui,|ui|{
+            let _=keyboard(ui,v,Some(k),0,None,&matches,false);
+        });
+    }
+}
