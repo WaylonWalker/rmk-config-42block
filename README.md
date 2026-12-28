@@ -88,7 +88,7 @@ wasm-pack build --target web
 python3 -m http.server 8000
 ```
 
-Open <http://localhost:8000> in Chromium or Chrome and choose the bonded keyboard's Rynk HID device. For protected operations (including writes) hold physical W and P (top-row positions (0,2) and (0,10)) simultaneously when prompted. This is WebHID over the existing Bluetooth OS link, not direct Web Bluetooth. The pinned reference demo does not support USB Rynk; native Rynk USB tooling does. The hosted GUI implements WebUSB for the same vendor interface. On Linux, see the USB access instructions below.
+Open <http://localhost:8000> in Chromium or Chrome and choose the bonded keyboard's Rynk HID device. For protected operations (including writes), hold your variant's physical unlock chord simultaneously when prompted (see the table below). This is WebHID over the existing Bluetooth OS link, not direct Web Bluetooth. The pinned reference demo does not support USB Rynk; native Rynk USB tooling does. The hosted GUI implements WebUSB for the same vendor interface. On Linux, see the USB access instructions below.
 
 ### USB access on Linux (Arch/Omarchy)
 
@@ -101,16 +101,36 @@ sudo udevadm control --reload-rules
 
 Unplug/replug and close other configurator tabs before reconnecting. Verify the device with `lsusb -d 4c4b:4643`. The USB vendor interface is not a hidraw device. Use Chromium's `chrome://device-log` for open/claim errors.
 
-When unlocking, press and hold the physical top-row W and P **on the RMK keyboard**, simultaneously, while the dialog is open. Keep both held for a few seconds. The firmware reads the physical matrix, not the OS key codes, so other keyboards cannot unlock it. If progress remains zero, first verify those keys type normally, then report which keys register. The unlock chord is built into firmware, so reflashing it updates the challenge without clearing stored bonds, keymaps or layout. Do not disable the physical unlock gate.
+When unlocking, press and hold the appropriate two physical keys **on the RMK keyboard**, simultaneously, while the dialog is open.
+
+| Firmware target | Physical keys on default layer | Raw matrix positions |
+|---|---|---|
+| 42block experimental, Shortblock, Portajohn | W + P | (0,2) and (0,10) |
+| Ironhorse standalone | W + P | (0,9) and (0,1) |
+| Wyatt 3×5 (15 keys only) | Esc + F | (0,0) and (1,4) |
+
+Keep both held for a few seconds. The firmware reads the physical matrix, not the OS key codes, so other keyboards cannot unlock it. If progress remains zero, first verify those keys type normally, then report which keys register. The unlock chord is built into firmware, so reflashing it updates the challenge without clearing stored bonds, keymaps or layout. Do not disable the physical unlock gate.
 
 ## Spare keyboard validation checklist
 
+For every firmware target:
+
 - [ ] Confirm correct bootloader and exact board variant; keep original ZMK firmware and recovery access.
 - [ ] Build success and verify UF2 checksum. Bootloader drive appears on double reset.
-- [ ] USB typing; verify all 42 physical keys and test layer navigation.
-- [ ] Check home-row typing/rolling, short Space rolls versus deliberate 200ms Space hold, symbol macros, UI vs UIO, gaming entry/exit.
-- [ ] Pair 2 hosts; switch directly between them, test first character after switching.
-- [ ] Pair remaining 8 incrementally; check all ten stay connected and measure median and worst switch delay versus ZMK.
+- [ ] USB typing; verify every physical key and test layer navigation.
+
+42-key family only:
+
+- [ ] Check all 42 keys, home-row typing/rolling, short Space rolls versus deliberate 200ms Space hold, symbol macros, UI vs UIO, gaming entry/exit.
+
+Wyatt 3×5 (15 keys only):
+
+- [ ] Check all 15 keys across five layers, toggles, mouse movement and clicks, default corner bootloader chord and supported layer-tap combos. The separate 18-key keyboard has no compatible build here.
+
+Wireless and recovery, for every target:
+
+- [ ] Pair 2 hosts; switch using the available host controls for the selected build, test first character after switching.
+- [ ] Pair remaining 8 incrementally; check all ten stay connected and measure median and worst switch delay versus ZMK where switching is exposed.
 - [ ] BLE configuration with Rynk, edit a harmless key, test unlock and restart persistence.
 - [ ] Check battery drain and wake behavior over a normal day and long idle period.
 - [ ] Verify rollback to ZMK and then re-pair if needed.
