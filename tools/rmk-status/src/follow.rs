@@ -69,7 +69,7 @@ fn ble_identity(d:&BleDevice)->Result<String,String> {
 async fn is_paired_connected(d:&BleDevice)->Result<bool,String> {
     let id=d.id();
     tokio::time::timeout(DISCOVERY_TIMEOUT,async {
-        let adapter=bluest::Adapter::default().await.ok_or("No default BLE adapter")?;
+        let adapter=bluest::Adapter::default().await.map_err(|e|format!("No default BLE adapter: {e}"))?;
         let board=adapter.open_device(&id).await.map_err(|e|format!("BLE identity lookup: {e}"))?;
         if !board.is_connected().await {return Ok(false)}
         board.is_paired().await.map_err(|e|format!("BLE pairing status: {e}"))
