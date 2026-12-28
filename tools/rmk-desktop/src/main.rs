@@ -116,16 +116,20 @@ struct Keymap {
     layers: usize,
     labels: Vec<String>,
     #[serde(default)]
+    actions: Vec<serde_json::Value>,
+    #[serde(default)]
     layer_names: Vec<String>,
 }
 impl Keymap {
+    fn index(&self, layer: usize, row: usize, col: usize) -> Option<usize> {
+        if layer >= self.layers || row >= self.rows || col >= self.cols { return None; }
+        layer.checked_mul(self.rows)?.checked_add(row)?.checked_mul(self.cols)?.checked_add(col)
+    }
     fn label(&self, layer: usize, row: usize, col: usize) -> Option<&str> {
-        if layer >= self.layers || row >= self.rows || col >= self.cols {
-            return None;
-        }
-        let i = layer.checked_mul(self.rows)?.checked_add(row)?
-            .checked_mul(self.cols)?.checked_add(col)?;
-        self.labels.get(i).map(String::as_str)
+        self.labels.get(self.index(layer,row,col)?).map(String::as_str)
+    }
+    fn action(&self, layer: usize, row: usize, col: usize) -> Option<&serde_json::Value> {
+        self.actions.get(self.index(layer,row,col)?)
     }
 }
 
@@ -420,10 +424,61 @@ impl Drop for Desktop {
 }
 
 fn compact(s: &str) -> String {
-    let s = s.strip_prefix("Single(KeyCode(").and_then(|s| s.strip_suffix("))")).unwrap_or(s);
     if s.chars().count() <= 10 { s.to_string() } else {
         format!("{}…", s.chars().take(9).collect::<String>())
     }
+}
+// Pinned RMK 357ec559 rmk-types serde enums, not debug-string parsing.
+// Unknown or newly introduced actions keep their raw debug text as fallback.
+fn hid_label(name: &str) -> String {
+    if let Some(n)=name.strip_prefix("Kc").filter(|s| s.len()==1 && s.bytes().all(|c|c.is_ascii_digit())) { return n.into(); }
+    match name {
+        "No"=>"—", "Escape"=>"Esc", "Backspace"=>"Bksp", "Enter"=>"Enter",
+        "Space"=>"Space", "Minus"=>"-", "Equal"=>"=", "LeftBracket"=>"[", "RightBracket"=>"]",
+        "Backslash"=>"\\", "Semicolon"=>";", "Quote"=>"'", "Grave"=>"`", "Comma"=>",", "Dot"=>".", "Slash"=>"/",
+        "CapsLock"=>"Caps", "Delete"=>"Del", "Insert"=>"Ins", "PageUp"=>"PgUp", "PageDown"=>"PgDn",
+        "PrintScreen"=>"PrtSc", "ScrollLock"=>"ScrLk", "NumLock"=>"NumLk",
+        _=>name,
+    }.into()
+}
+fn mod_label(v: &serde_json::Value) -> Option<String> {
+    let fields=[("left_ctrl","LCtrl"),("left_shift","LShift"),("left_alt","LAlt"),("left_gui","LGui"),
+        ("right_ctrl","RCtrl"),("right_shift","RShift"),("right_alt","RAlt"),("right_gui","RGui")];
+    let object=v.as_object()?;
+    if !fields.iter().all(|(name,_)|object.get(*name).and_then(|x|x.as_bool()).is_some()) { return None; }
+    Some(fields.iter().filter(|(name,_)|object.get(*name).and_then(|x|x.as_bool())==Some(true))
+        .map(|(_,label)|*label).collect::<Vec<_>>().join("+"))
+}
+fn action_label(v: &serde_json::Value) -> Option<String> {
+    if v.as_str()==Some("No") { return Some("—".into()); }
+    if let Some(k)=v.get("Key") {
+        if let Some(n)=k.get("Hid").and_then(|x|x.as_str()) {return Some(hid_label(n));}
+        for kind in ["Consumer","SystemControl"] {
+            if let Some(n)=k.get(kind).and_then(|x|x.as_str()) {return Some(n.into());}
+        }
+    }
+    if let Some(m)=v.get("Modifier") { return mod_label(m); }
+    if let Some(a)=v.get("KeyWithModifier").and_then(|x|x.as_array()).filter(|a|a.len()==2) {
+        return Some(format!("{}+{}",mod_label(&a[1])?,hid_label(a[0].as_str()?)));
+    }
+    for (tag,prefix) in [("LayerOn","MO"),("LayerOff","OFF"),("LayerToggle","TG"),("DefaultLayer","DF"),
+        ("LayerToggleOnly","TO"),("OneShotLayer","OSL"),("PersistentDefaultLayer","PDF"),("TriggerMacro","M"),("User","U")] {
+        if let Some(n)=v.get(tag).and_then(|x|x.as_u64()) { return Some(format!("{prefix}{n}")); }
+    }
+    if let Some(n)=v.get("Special").and_then(|x|x.as_str()) { return Some(n.into()); }
+    None
+}
+fn key_action_label(v: &serde_json::Value) -> Option<String> {
+    match v.as_str() { Some("No")=>return Some("—".into()), Some("Transparent")=>return Some("Trns".into()), _=>{} }
+    if let Some(a)=v.get("Single").or_else(||v.get("Tap")) { return action_label(a); }
+    if let Some(a)=v.get("TapHold").and_then(|x|x.as_array()).filter(|a|a.len()==3) {
+        return Some(format!("{}/{}", action_label(&a[0])?,action_label(&a[1])?));
+    }
+    if let Some(n)=v.get("Morse").and_then(|x|x.as_u64()) {return Some(format!("Morse{n}"));}
+    if let Some(a)=v.get("Sticky").and_then(|x|x.as_array()).filter(|a|a.len()==2) {
+        return Some(format!("S:{}",action_label(&a[0])?));
+    }
+    None
 }
 // Upstream Rynk layout Key.rect/r are final geometry. The optional pivot is editor metadata only, never applied again.
 fn geometry_points(g: Geometry, degrees: f32, anchor: (f32, f32)) -> Option<[Pos2; 4]> {
@@ -461,6 +516,8 @@ fn keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer
     let map = |xy: Pos2| origin + xy.to_vec2() * scale;
     for (key, a, b) in keys {
         let label = keymap.and_then(|k| k.label(layer, key.row, key.col)).unwrap_or("—");
+        let raw = keymap.and_then(|k| k.action(layer,key.row,key.col));
+        let face = raw.and_then(key_action_label).unwrap_or_else(||label.into());
         let shape = |r: [Pos2; 4]| {
             let center = r.iter().fold(Vec2::ZERO, |a, p| a + p.to_vec2()) / 4.0;
             let pts: Vec<Pos2> = r.map(|p| map((center + (p.to_vec2()-center)*0.92).to_pos2())).to_vec();
@@ -469,10 +526,14 @@ fn keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer
         p.add(shape(a));
         if let Some(b) = b { p.add(shape(b)); }
         let center = map(Pos2::new(key.rect.x, key.rect.y));
-        p.text(center, egui::Align2::CENTER_CENTER, compact(label), FontId::monospace((scale * 0.24).clamp(8., 13.)), INK);
+        let face=compact(&face);
+        let max_font=(key.rect.w*scale*0.8)/(face.chars().count().max(1) as f32*0.64);
+        let font=(scale*0.24).min(max_font).clamp(6.,13.);
+        p.text(center, egui::Align2::CENTER_CENTER, face, FontId::monospace(font), INK);
         let key_box = Rect::from_points(&a.map(map));
         ui.interact(key_box, ui.id().with((key.row, key.col)), egui::Sense::hover())
-            .on_hover_text(format!("Row {} · Col {}\n{}", key.row, key.col, label));
+            .on_hover_text(format!("Row {} · Col {}\n{}{}", key.row, key.col, label,
+                raw.map(|v|format!("\n{v}")).unwrap_or_default()));
     }
 }
 fn metric(ui: &mut egui::Ui, title: &str, value: String) {
@@ -664,6 +725,30 @@ mod tests {
         assert_eq!(k.label(1,0,1), Some("5"));
         assert_eq!(k.label(2,0,0), None);
         assert_eq!(k.label(0,99,0), None);
+    }
+    #[test]
+    fn pinned_rynk_action_labels_use_typed_serde_and_keep_raw_hover() {
+        use serde_json::json;
+        let cases= [
+            (json!({"Single":{"Key":{"Hid":"A"}}}),"A"),
+            (json!({"Single":{"Key":{"Hid":"Kc3"}}}),"3"),
+            (json!({"Single":{"Key":{"Hid":"LeftBracket"}}}),"["),
+            (json!("Transparent"),"Trns"),
+            (json!("No"),"—"),
+            (json!({"Single":{"LayerOn":2}}),"MO2"),
+            (json!({"TapHold":[{"Key":{"Hid":"Space"}},{"LayerOn":1},255]}),"Space/MO1"),
+        ];
+        for (raw,expected) in cases { assert_eq!(key_action_label(&raw).as_deref(),Some(expected)); }
+        let mods=json!({"left_ctrl":true,"left_shift":false,"left_alt":false,"left_gui":false,
+            "right_ctrl":false,"right_shift":false,"right_alt":false,"right_gui":false});
+        assert_eq!(key_action_label(&json!({"Single":{"Modifier":mods}})).as_deref(),Some("LCtrl"));
+        let future=json!({"Single":{"FutureAction":7}});
+        assert_eq!(key_action_label(&future),None);
+        let k:Keymap=serde_json::from_value(json!({"rows":1,"cols":1,"layers":1,
+            "labels":["Single(Key(Hid(A)))"],"actions":[{"Single":{"Key":{"Hid":"A"}}}]})).unwrap();
+        assert_eq!(k.label(0,0,0),Some("Single(Key(Hid(A)))"));
+        assert_eq!(key_action_label(k.action(0,0,0).unwrap()).as_deref(),Some("A"));
+        assert!(k.action(0,1,0).is_none());
     }
     #[test]
     fn discovery_uses_exact_transport_name() {
