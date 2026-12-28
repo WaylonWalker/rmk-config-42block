@@ -21,7 +21,7 @@ static NEXT_TOKEN:AtomicU64=AtomicU64::new(1);
 pub(super) struct Position { pub layer:u8,pub row:u8,pub col:u8 }
 
 #[derive(Clone)]
-struct Guard {
+pub(super) struct Guard {
     old:KeyAction, lock:LockStatus, storage:bool, physical:bool, combos:Vec<Combo>, forks:Vec<Fork>,
 }
 pub(super) struct Preview {
@@ -86,7 +86,7 @@ fn validate(position:Position,new:KeyAction,g:&Guard)->Result<(),String> {
     Ok(())
 }
 
-trait EditLink {
+pub(super) trait EditLink {
     async fn guard(&self,p:Position)->Result<Guard,String>;
     async fn read_key(&self,p:Position)->Result<KeyAction,String>;
     async fn unlock_poll(&self)->Result<LockStatus,String>;
@@ -124,7 +124,7 @@ impl EditLink for Client {
     }
 }
 
-async fn preview<L:EditLink>(link:&L,p:Position,new:KeyAction)->Result<(Preview,Value),String> {
+pub(super) async fn preview<L:EditLink>(link:&L,p:Position,new:KeyAction)->Result<(Preview,Value),String> {
     let g=link.guard(p).await?;
     validate(p,new,&g)?;
     let time=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e|e.to_string())?.as_nanos();
@@ -175,7 +175,7 @@ async fn relock<L:EditLink>(link:&L)->bool {
         }
     }).await.unwrap_or(false)
 }
-async fn apply<L:EditLink>(link:&L,p:Preview,cancelled:impl Fn()->bool)->ApplyResult {
+pub(super) async fn apply<L:EditLink>(link:&L,p:Preview,cancelled:impl Fn()->bool)->ApplyResult {
     let fail=|e:String,reconnect:bool| ApplyResult{reply:rejected(e),reconnect};
     if cancelled() {return fail("Edit cancelled before write".into(),false)}
     let g=match link.guard(p.position).await {Ok(g)=>g,Err(e)=>return fail(e,false)};
@@ -334,5 +334,42 @@ mod tests {
         assert_eq!(r.reply["ok"],false);assert_eq!(r.reply["persistence"],"indeterminate");
         assert_eq!(r.reply["readback_action"],serde_json::to_value(hid("B")).unwrap());
         assert_eq!(f.writes.get(),1);assert!(f.locked.get());assert_eq!(f.locks.get(),1);
+    }
+
+    #[tokio::test]
+    async fn bound_owner_fixture_reuses_exact_guarded_setter_once() {
+        use crate::edit_identity::{Identity,SocketBinding,PreviewRequest,ApplyRequest,Request};
+        use crate::shared::bound::BoundState;
+        use std::sync::atomic::AtomicBool;
+        let peer=SocketBinding{path:"/run/user/1000/tmk-rmk/test.sock".into(),uid:1000,dev:1,ino:7};
+        let identity=Identity{product:"shortblock".into(),serial:"rynk:fixture".into(),vendor_id:0x4c4b,product_id:0x4643};
+        let mut bound=BoundState::new(peer.clone(),[7;16]).unwrap();
+        let s=bound.start(&identity,&identity).unwrap();
+        let mut actions=vec![json!("No");66];actions[(1*3+2)*11+3]=serde_json::to_value(hid("A")).unwrap();
+        let capture=json!({"device_info":{"product_name":"shortblock","serial_number":"rynk:fixture","vendor_id":0x4c4b,"product_id":0x4643},
+            "layout":{"default_variant":0,"variants":[{"keys":[{"row":2,"col":3},{"row":0,"col":2},{"row":0,"col":10}]}]},
+            "keymap":{"rows":3,"cols":11,"layers":2,"actions":actions},
+            "lock":{"locked":true,"unlocking":false}});
+        let f=Fake::new();let flag=AtomicBool::new(false);let clock=std::time::Instant::now();
+        let c=bound.capture(&capture,&identity).unwrap();
+        let request=|session:&crate::edit_identity::Session,capture_id|PreviewRequest{
+            session:session.clone(),capture_id,request_id:1,position:crate::edit_identity::Position{layer:1,row:2,col:3},
+            expected_old:serde_json::to_value(hid("A")).unwrap(),candidate_name:"B".into()};
+        let mut wrong=s.clone();wrong.serial="rynk:other".into();
+        let (wrong_result,_)=bound.process(&f,Request::Preview(request(&wrong,c)),1000,&peer,&flag,&clock,||false).await;
+        assert_eq!(wrong_result["ok"],false);assert_eq!(f.writes.get(),0);
+        let c=bound.capture(&capture,&identity).unwrap();
+        let (preview,_)=bound.process(&f,Request::Preview(request(&s,c)),1000,&peer,&flag,&clock,||false).await;
+        assert_eq!(preview["result"]["ok"],true);assert_eq!(f.writes.get(),0);
+        let token=preview["result"]["token"].as_str().unwrap().to_owned();
+        let req=ApplyRequest{session:s.clone(),capture_id:c,request_id:2,preview_request_id:1,
+            position:crate::edit_identity::Position{layer:1,row:2,col:3},expected_old:serde_json::to_value(hid("A")).unwrap(),
+            expected_new:serde_json::to_value(hid("B")).unwrap(),token};
+        let (applied,reconnect)=bound.process(&f,Request::Apply(req.clone()),1000,&peer,&flag,&clock,||false).await;
+        assert_eq!(applied["result"]["ok"],true);assert_eq!(applied["result"]["lock_verified"],true);
+        assert_eq!(applied["result"]["readback_action"],serde_json::to_value(hid("B")).unwrap());
+        assert!(!reconnect);assert_eq!(f.writes.get(),1);assert!(f.locked.get());
+        let (repeat,_)=bound.process(&f,Request::Apply(req),1000,&peer,&flag,&clock,||false).await;
+        assert_eq!(repeat["ok"],false);assert_eq!(f.writes.get(),1);
     }
 }
