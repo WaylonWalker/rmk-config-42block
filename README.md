@@ -41,7 +41,7 @@ See `migration.json` for every source binding and mapped action, original combo 
 
 ## Build locally (Arch Linux or a Linux server)
 
-Install Rust via your usual rustup setup and Python 3.11+; then:
+Install Rust via your usual rustup setup and Python 3.11+, plus the ARM C compiler and libclang required for the Nordic radio and P-256 dependencies. On Arch: `sudo pacman -S arm-none-eabi-gcc arm-none-eabi-newlib clang`. On Debian/Ubuntu: `sudo apt install gcc-arm-none-eabi libnewlib-arm-none-eabi libclang-dev`. Then:
 
 ```sh
 rustup target add thumbv7em-none-eabihf
@@ -50,13 +50,13 @@ cargo install flip-link --locked
 bash scripts/build.sh
 ```
 
-The first build downloads and compiles the embedded dependencies. Later builds reuse Cargo's cache. On GitHub, use the **Build experimental RMK firmware** workflow, and download the `42block-rmk-experimental` artifact after a green run. It contains the UF2 and checksum. The Python checks alone are **not** a compiler result.
+The first build downloads and compiles the embedded dependencies. Later builds reuse Cargo's cache. On GitHub, use the **Build experimental RMK firmware** workflow, and download the `42block-rmk-experimental` artifact after a green run. It contains the UF2, checksum, and resolved Cargo.lock. The Python checks alone are **not** a compiler result.
 
 RMK revision: [357ec559](https://github.com/rmk-rs/rmk/commit/357ec559547a709292ce95663c8834aefffebd3c). ZMK baseline: [c2981d6](https://github.com/WaylonWalker/zmk-config-42block/commit/c2981d66a193c91d52fea0bcc216458244953723).
 
 ## Rynk live config over BLE
 
-Pair the test keyboard with the OS first. Build RMK's matching reference web client once:
+Pair the test keyboard with the OS first. Try the hosted [RMK GUI](https://gui.rmk.rs/) in Chromium first (USB and Bluetooth choices are exposed by the hosted GUI). Protocol compatibility with this pinned experimental revision has not been tested. If it cannot connect, build RMK's matching reference web client once:
 
 ```sh
 git clone https://github.com/rmk-rs/rmk.git
@@ -69,7 +69,7 @@ wasm-pack build --target web
 python3 -m http.server 8000
 ```
 
-Open <http://localhost:8000> in Chromium or Chrome and choose the bonded keyboard's Rynk HID device. For protected operations (including writes) hold the two outermost top-row keys, positions (0,0) and (0,11), when prompted. This is WebHID over the existing Bluetooth OS link, not direct Web Bluetooth. The current browser demo does not support USB Rynk; native Rynk USB tooling does.
+Open <http://localhost:8000> in Chromium or Chrome and choose the bonded keyboard's Rynk HID device. For protected operations (including writes) hold the two outermost top-row keys, positions (0,0) and (0,11), when prompted. This is WebHID over the existing Bluetooth OS link, not direct Web Bluetooth. The pinned reference demo does not support USB Rynk; native Rynk USB tooling does. The newer hosted GUI offers a USB option.
 
 ## Spare keyboard validation checklist
 
