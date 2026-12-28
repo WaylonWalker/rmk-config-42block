@@ -33,9 +33,17 @@ jobs:
           cache-on-failure: true
           key: ${{ matrix.variant }}
       - name: Install Nordic build prerequisites
+        timeout-minutes: 6
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y gcc-arm-none-eabi libnewlib-arm-none-eabi libclang-dev
+          for attempt in 1 2 3; do
+            if timeout 60s sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update &&
+               timeout 120s sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install --no-install-recommends -y gcc-arm-none-eabi libnewlib-arm-none-eabi libclang-dev; then
+              exit 0
+            fi
+            echo "Nordic prerequisites failed on attempt $attempt; retrying"
+            sleep 5
+          done
+          exit 1
       - name: Install linker
         run: cargo install flip-link --locked
       - name: Validate and build
