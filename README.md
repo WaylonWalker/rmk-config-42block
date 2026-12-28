@@ -17,7 +17,7 @@ An experimental Rust/RMK port of [WaylonWalker/zmk-config-42block](https://githu
 | Item | Result |
 |---|---|
 | Matrix | Exact physical pin order and 42-position transform |
-| GUI geometry | Original 42block JSON layout: column stagger, ±6° halves, six individually positioned/rotated thumbs; key coordinates and actions unchanged |
+| GUI geometry | CAD-derived PortaJohn JSON layout: column stagger, ±6° halves, six individually positioned/rotated thumbs; key coordinates and actions unchanged |
 | Layers | 12 layers × 42 keys, including gaming, gaming2, symbols, numpad, vimmy, window actions, fkeys, media and Fkeys2 |
 | Hold/tap | Named home-row profile: 200 ms hold, 200 ms quick tap, 75 ms prior idle; closest RMK normal-mode/flow-tap approximation |
 | Space layer-tap | Tap-preferred normal mode, 200 ms, no quick/flow tap; gaming Ctrl/Escape remains hold-preferred. |
@@ -28,7 +28,7 @@ An experimental Rust/RMK port of [WaylonWalker/zmk-config-42block](https://githu
 | Live config | Rynk enabled, Vial disabled, storage enabled, writes require physical unlock |
 | Radio / sleep | +4 dBm, 1-hour central sleep setting; not an exact replica of Zephyr connection parameters or 30s idle behavior |
 
-See `migration.json` for every source binding and mapped action, original combo positions and timings, and layer-specific exclusions. It is an audit snapshot, not a runtime source of truth. The original source snapshots are in `source/`. `keyboard.toml` is the editable firmware configuration.
+See `migration.json` for every source binding and mapped action, original combo positions and timings, and layer-specific exclusions. It is an audit snapshot, not a runtime source of truth. The original source snapshots are in `source/`. `source/portajohn.json` is the corrected CAD-derived visual layout from the ZMK baseline; `source/42block.json` is the legacy approximate layout retained for provenance, not rendered. `keyboard.toml` is the editable firmware configuration.
 
 ## Intentional differences and risks
 

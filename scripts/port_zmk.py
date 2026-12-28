@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 src = ROOT / "source"
 s = (src / "42block.keymap").read_text()
 overlay = (src / "42block.overlay").read_text()
-physical = json.loads((src / "42block.json").read_text())["layouts"]["default_layout"]["layout"]
+physical = json.loads((src / "portajohn.json").read_text())["layouts"]["default_layout"]["layout"]
 q = json.dumps
 ALIASES = {
     "TAB":"Tab","ESC":"Escape","ESCAPE":"Escape","BACKSPACE":"Backspace","DELETE":"Delete","DEL":"Delete",
@@ -95,10 +95,11 @@ cols=pinlist("col")
 positions=[tuple(map(int,x)) for x in re.findall(r'RC\((\d+),(\d+)\)',overlay)]
 assert len(positions)==len(set(positions))==42
 assert [(k["row"], k["col"]) for k in physical]==positions
-# ZMK's JSON uses 1u key tops and world-space rotation pivots. RMK's render
+# The CAD-derived PortaJohn ZMK JSON uses 1u key tops and center pivots. RMK's render
 # walker starts each row at x=0 and advances 1u per key, then applies a shape
 # offset followed by rotation about the same pivot. Preserve the geometry
 # exactly, in the same key order; the electrical matrix and actions stay put.
+# The legacy 42block.json is retained only for provenance, not rendered.
 rendered_rows=[]
 shapes=[]
 for row in range(4):

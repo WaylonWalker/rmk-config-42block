@@ -17,8 +17,18 @@ assert all(0<=a<4 and 0<=b<12 for a,b in positions)
 assert [list(x) for x in positions]==migration['matrix']['positions']
 # Visual geometry is independent of electrical coordinates. Verify every
 # source cap top-left, rotation and pivot against the actual RMK render map.
-physical=json.loads((root/'source'/'42block.json').read_text())['layouts']['default_layout']['layout']
+physical=json.loads((root/'source'/'portajohn.json').read_text())['layouts']['default_layout']['layout']
 assert [(k['row'],k['col']) for k in physical]==positions
+# CAD-derived layout is center-pivoted, not the earlier approximate cluster pivots.
+assert all(abs(k['rx']-k['x']-.5)<1e-6 and abs(k['ry']-k['y']-.5)<1e-6 for k in physical)
+# Original PortaJohn42 is mirror-symmetric, including the six thumb caps.
+axis_x=(physical[0]['rx']+physical[11]['rx'])/2
+for a,b in zip(physical[36:39],reversed(physical[39:42])):
+    assert abs(a['y']-b['y'])<1e-6 and a['r']==-b['r']
+    assert abs((a['rx']+b['rx'])/2-axis_x)<1e-6
+# Source-native dimensional reference: negative/positive 96.914, 76.575,
+# 56.548 mm from center line, retaining the original 19 mm key pitch.
+assert all(abs((axis_x-k['rx'])*19-mm)<.002 for k,mm in zip(physical[36:39],(96.914,76.575,56.548)))
 rendered=[]
 for row,line in enumerate(l['map'].strip().splitlines()):
     rotation=None
