@@ -390,7 +390,7 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, 
                 // A direct physical session is reaped before watch starts.
                 // Shared watch starts first; the GUI requests a layout only
                 // after the owner has verified a live session identity.
-                let mut paired_serial=None;
+                let mut paired_identity=None;
                 if matches!(&target,Target::Direct(_)|Target::PairedBle(_)) {
                     let mut args = shared.to_vec();
                     args.push("--layout");
@@ -398,16 +398,16 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, 
                         .and_then(|s| serde_json::from_str::<LayoutReply>(&s).map_err(|e| e.to_string()));
                     if epoch.load(Ordering::Acquire) != generation { continue; }
                     if matches!(&target,Target::PairedBle(_)){
-                        let valid=layout.as_ref().ok().filter(|r|r.connected).and_then(|r|r.direct_serial.as_deref()).filter(|x|valid_owner_serial(x)).map(str::to_owned);
+                        let valid=layout.as_ref().ok().filter(|r|r.connected).and_then(|r|Some((r.direct_serial.as_deref().filter(|x|valid_owner_serial(x))?.to_owned(),r.device.as_ref().filter(|p|!p.is_empty())?.clone())));
                         if valid.is_none(){
                             let msg=match &layout {Err(e)=>e.clone(),Ok(r)=>r.error.clone().unwrap_or("Paired Bluetooth returned no valid identity".into())};
                             let _=events.send(Event::InvalidStatus(generation,msg));continue;
                         }
-                        paired_serial=valid;
+                        paired_identity=valid;
                     }
                     let _ = events.send(Event::Layout(generation, layout));
                 }
-                if let Some(serial)=paired_serial.as_deref(){shared.extend(["--expected-serial",serial]);}
+                if let Some((serial,product))=paired_identity.as_ref(){shared.extend(["--expected-serial",serial.as_str(),"--expected-product",product.as_str()]);}
                 let result = Command::new(&backend).args(shared).arg("--watch")
                     .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
                 match result {
@@ -1021,7 +1021,7 @@ impl Desktop {
                 Event::Status(g,status) if g==self.generation && self.socket.is_some()=>self.apply_shared_status(status),
                 Event::Status(g, status) if g == self.generation => {
                     self.busy = false;
-                    if self.ephemeral_ble && (!status.connected||self.ephemeral_serial.is_none()||status.direct_serial!=self.ephemeral_serial){
+                    if self.ephemeral_ble && (!status.connected||self.ephemeral_serial.is_none()||status.direct_serial!=self.ephemeral_serial||self.layout.as_ref().and_then(|r|r.device.as_ref())!=status.device.as_ref()){
                         self.stop_mismatch(status.error.unwrap_or("Paired Bluetooth session ended or identity changed; select again".into()));
                     } else if status.connected && !self.accept_direct_identity(status.device.as_deref(), status.transport.as_deref()) {
                         self.reset_session();
@@ -1507,12 +1507,13 @@ impl eframe::App for Desktop {
                 }else if self.owner_state.as_ref().is_some_and(|s|s.service_available){
                     if ui.add_enabled(!self.busy,egui::Button::new("Scan devices")).clicked(){self.discover();}
                     ui.add_space(8.);ui.label("1 / Select paired Bluetooth");
-                    ui.label(RichText::new("Pair and connect in your system Bluetooth settings first. Select your keyboard below.").small().color(MUTED));
+                    ui.label(RichText::new("Pair and connect in system Bluetooth settings. Found compatible Rynk keyboards are listed below.").small().color(MUTED));
                     for (i,d) in self.devices.iter().enumerate().filter(|(_,d)|d.eligible_ble()){
-                        let text=format!("{} · {}",d.name,d.ble_id.as_deref().unwrap_or(""));
+                        let text=format!("{}\n{}",d.name,d.ble_id.as_deref().unwrap_or(""));
                         if ui.selectable_label(self.enrollment_ble==Some(i),text).clicked(){self.enrollment_ble=Some(i);self.enrollment_confirmed=false;}
                     }
                     if self.can_use_paired_ble(){
+                        if self.devices.iter().filter(|d|d.eligible_ble()).count()>1{ui.label(RichText::new("More than one paired keyboard found. Choose its exact Bluetooth entry above.").small().color(MUTED));}
                         let eligible:Vec<_>=self.devices.iter().filter(|d|d.eligible_ble()).collect();
                         let chosen=self.enrollment_ble.and_then(|i|self.devices.get(i)).filter(|d|d.eligible_ble()).or_else(||if eligible.len()==1{eligible.first().copied()}else{None}).cloned();
                         if ui.add_enabled(!self.busy&&chosen.is_some(),egui::Button::new("Use Bluetooth now").fill(Color32::from_rgb(64,78,36)).min_size(Vec2::new(196.,36.))).clicked(){if let Some(d)=chosen.clone(){self.connect_paired_ble(d);}}
@@ -2336,6 +2337,19 @@ mod tests {
         assert!(matches!(requests.try_recv().unwrap(),Request::Owner(_,_,OwnerAction::Enroll{product,serial,ble_id}) if product=="shortblock"&&serial=="rynk:fixture"&&ble_id=="os-id"));
         d.apply_owner_state(Ok(OwnerState{service_available:true,error:Some("fixture refusal".into()),..Default::default()}));
         assert!(d.socket.is_none());assert!(d.pending_enrollment.is_none());
+    }
+
+    #[test]
+    fn same_advertisement_distinct_os_ids_require_explicit_choice(){
+        let (mut d,requests)=test_viewer();d.socket=None;d.monitoring=false;d.helper=Some("/tmp/tmk-rmk-owner".into());
+        d.registry=Some(OwnerRegistry{service_available:true,..Default::default()});
+        d.owner_state=Some(OwnerState{service_available:true,..Default::default()});
+        let b=Device{name:"shortblock_2".into(),transport:"ble".into(),paired:Some(true),ble_id:Some("id-one".into()),..Default::default()};
+        let other=Device{ble_id:Some("id-two".into()),..b.clone()};
+        d.devices=vec![b,other.clone()];
+        assert!(requests.try_recv().is_err());assert!(d.enrollment_ble.is_none());
+        d.connect_paired_ble(other);
+        assert!(matches!(requests.try_recv().unwrap(),Request::Connect(_,Target::PairedBle(x)) if x.ble_id.as_deref()==Some("id-two")));
     }
 
 }
