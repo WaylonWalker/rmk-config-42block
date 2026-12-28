@@ -45,9 +45,9 @@ Arch: `sudo pacman -S rust pkgconf dbus bluez` (or your normal rustup setup).
 Ubuntu/Debian: `sudo apt install libdbus-1-dev pkg-config`.
 
 ```sh
-cargo build --manifest-path tools/rmk-status/Cargo.toml \
-  --release --target x86_64-unknown-linux-gnu
-install -m 755 tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status ~/.local/bin/rmk-status
+cd tools/rmk-status
+cargo build --release --target x86_64-unknown-linux-gnu
+install -m 755 target/x86_64-unknown-linux-gnu/release/rmk-status ~/.local/bin/rmk-status
 ```
 
 ## Use

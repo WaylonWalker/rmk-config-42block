@@ -1,0 +1,7 @@
+[build]
+target = "x86_64-unknown-linux-gnu"
+
+[env]
+# Override the root firmware-specific environment; host types resolve their
+# protocol ceilings from an empty configuration, not embedded radio features.
+KEYBOARD_TOML_PATH = { value = "host-config.toml", relative = true, force = true }

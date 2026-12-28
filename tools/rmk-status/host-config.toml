@@ -1,0 +1,2 @@
+# Intentionally empty host protocol configuration. Firmware geometry/layer labels
+# are read separately from the shared keyboard.toml at compile time.
