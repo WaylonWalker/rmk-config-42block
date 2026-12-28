@@ -25,6 +25,7 @@ jobs:
           bash -n tools/rmk-install/install.sh
           bash -n tools/rmk-install/tmk-rmk
           bash -n tools/rmk-install/package-release.sh
+          bash -n tools/rmk-install/verify-installed-viewer.sh
           bash tools/rmk-install/test-install.sh
           python3 tools/rmk-install/test-owner.py
   package:
@@ -93,16 +94,8 @@ jobs:
           test ! -e "$XDG_CONFIG_HOME/systemd/user/default.target.wants/tmk-rmk-owner.service"
           desktop-file-validate "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
           mkdir -p release-proof
-          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
-            "$1" >release-proof/installed-viewer.log 2>&1 &
-            app=$!
-            trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
-            win=""
-            for i in $(seq 1 50); do win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}"); test -z "$win" || break; sleep .2; done
-            kill -0 "$app"; test -n "$win"; sleep 1
-            import -window "$win" release-proof/installed-viewer.png
-            test "$(identify -format "%k" release-proof/installed-viewer.png)" -gt 100
-          ' _ "$HOME/.local/bin/tmk-rmk"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" \
+            bash tools/rmk-install/verify-installed-viewer.sh "$HOME/.local/bin/tmk-rmk"
           bash tools/rmk-install/install.sh --uninstall
           test ! -L "$HOME/.local/bin/rmk-status"
       - uses: actions/upload-artifact@v4

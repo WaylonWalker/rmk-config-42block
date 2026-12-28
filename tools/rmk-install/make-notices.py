@@ -75,12 +75,12 @@ def source_texts(package):
     return texts
 
 
-def upstream_texts(package):
+def upstream_texts(package, kind="license"):
     here = Path(__file__).resolve().parent
     entries = json.loads((here / "upstream-notices.json").read_text())
     texts = []
     for entry in entries:
-        if package["version"] != entry["version"] or package["name"] not in entry["packages"]:
+        if package["version"] != entry["version"] or package["name"] not in entry["packages"] or entry.get("kind", "license") != kind:
             continue
         path = (here / entry["path"]).resolve()
         if not path.is_relative_to(here / "licenses"):
@@ -135,6 +135,7 @@ def main():
             if package["id"] in selected and package.get("source"):
                 packages[package["id"]] = package
     texts = {}
+    declaration_texts = {}
     lines = ["TMK native tools — resolved third-party dependency notices",
              "Target: " + TARGET,
              "Source: locked Cargo metadata and license/notice files shipped with",
@@ -154,6 +155,15 @@ def main():
         if vcs:
             lines.append("  " + vcs)
         found = source_texts(package) + upstream_texts(package)
+        for name, digest, body in upstream_texts(package, "declaration"):
+            declaration_texts[digest] = body
+            lines.append(f"  DECLARATION ONLY (not a standalone license text): {name} sha256:{digest}")
+            if "Apache-2.0" in license_id:
+                lines.append("  Canonical terms reference: https://www.apache.org/licenses/LICENSE-2.0")
+            if "MIT" in license_id:
+                lines.append("  Canonical terms reference: https://spdx.org/licenses/MIT.html (template, not upstream copyright)")
+            if "CC0-1.0" in license_id:
+                lines.append("  Canonical terms reference: https://creativecommons.org/publicdomain/zero/1.0/legalcode")
         if not found:
             item = f'{package["name"]} {package["version"]} ({scope}): {license_id}; {package.get("repository") or "repository not declared"}; {vcs}'
             missing.append(item)
@@ -170,6 +180,8 @@ def main():
     lines.append("")
     for digest, body in sorted(texts.items()):
         lines.extend([f"----- LICENSE/NOTICE TEXT sha256:{digest} -----", body, ""])
+    for digest, body in sorted(declaration_texts.items()):
+        lines.extend([f"----- UPSTREAM PACKAGE MANIFEST DECLARATION ONLY sha256:{digest} -----", body, ""])
     Path(sys.argv[1]).write_text("\n".join(lines), encoding="utf-8")
     print(f"Third-party inventory: {len(packages)} packages, {len(texts)} license/notice texts, {len(missing)} not located ({len(normal_missing)} normal dependency closure)")
     for item in missing:

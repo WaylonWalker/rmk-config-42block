@@ -88,7 +88,14 @@ Close competing configurator tabs rather than detaching HID drivers.
 
 The native release CI builds both locked Rust crates from an exact source
 revision on Linux x86-64, stages a regular-file tarball, inner/outer checksums,
-metadata manifest, third-party dependency license inventory/shipped notices, and installer. Review packages lacking located license text before publishing. Release tags are separate from firmware:
+metadata manifest, third-party dependency license inventory/shipped notices,
+and installer. For v0.1.0, the inventory includes byte-verified pinned upstream
+license texts, including fonts and build-only dependencies. Three packages
+(`custom_debug`, `custom_debug_derive`, and `hexf-parse`) have upstream Cargo
+manifest license declarations but no standalone license text located at the
+pinned commits; these are separately identified with source and canonical terms
+references. This is attribution evidence, not a license-compliance guarantee.
+Review any newly unresolved dependency before publishing. Release tags are separate from firmware:
 `tmk-tools-vMAJOR.MINOR.PATCH`. Only tagging a reviewed main commit publishes
 a versioned public release. Do not update the live website installer until
 the exact pinned public asset and checksum can be downloaded without login.
