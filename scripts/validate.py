@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""Offline structural checks; does not substitute for compiling or testing firmware."""
+import json, re, struct, tomllib
+from pathlib import Path
+from uf2 import encode, START, END, FAMILY
+root=Path(__file__).resolve().parents[1]
+d=tomllib.loads((root/'keyboard.toml').read_text())
+migration=json.loads((root/'migration.json').read_text())
+m=d['matrix']; l=d['layout']; k=d['keymap']; r=d['rmk']
+assert len(m['row_pins'])==l['rows']==4
+assert len(m['col_pins'])==l['cols']==12
+assert len(set(m['row_pins']+m['col_pins']))==16
+assert m['row2col'] is False
+positions=[tuple(map(int,x)) for x in re.findall(r'\((\d+),(\d+)(?:,[LR])?\)',l['map'])]
+assert len(positions)==len(set(positions))==42
+assert all(0<=a<4 and 0<=b<12 for a,b in positions)
+assert [list(x) for x in positions]==migration['matrix']['positions']
+assert m['row_pins']==migration['matrix']['rows'] and m['col_pins']==migration['matrix']['cols']
+assert k['layers']==len(k['layer'])==12
+for layer in k['layer']:
+    assert len(layer['keys'].split())==42,layer['name']
+assert r['num_ble_profiles']==d['ble']['max_connections']==10
+assert d['host']['rynk_enabled'] and not d['host']['vial_enabled'] and d['host']['write_requires_unlock']
+combos=d['behavior']['combo']['combos']
+assert len(combos)<=r['max_combos']
+for c in combos:
+    assert len(c['actions'])<=r['max_combo_keys']
+    assert len(set(c['actions']))==len(c['actions'])
+assert not any(c['output']=='Bootloader' for c in combos)
+assert len(d['behavior']['macro']['macros'])==3
+assert len(d['behavior']['morse']['morses'])==2
+assert d['storage']['start_addr']==END
+assert len(migration['layers'])==504
+# Check actual UF2 framing, address, sequence and family (synthetic test, not firmware).
+blocks=list(encode(bytes(range(256))+b'hello'))
+assert len(blocks)==2 and all(len(b)==512 for b in blocks)
+assert struct.unpack_from('<8I',blocks[0])==(0x0A324655,0x9E5D5157,0x2000,START,256,0,2,FAMILY)
+assert blocks[1][32:37]==b'hello'
+assert struct.unpack_from('<I',blocks[-1],508)[0]==0x0AB16F30
+try:
+    list(encode(b'x'*(END-START+1)))
+except ValueError:
+    pass
+else:
+    raise AssertionError('oversized UF2 accepted')
+print(f"PASS: 42 positions, 12 x 42 bindings, {len(combos)} combo entries, 3 macros, 2 dances, 10 requested BLE links; UF2 framing checked")

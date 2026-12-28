@@ -1,0 +1,5842 @@
+{
+  "source": "WaylonWalker/zmk-config-42block",
+  "matrix": {
+    "rows": [
+      "P0_10",
+      "P0_09",
+      "P1_04",
+      "P1_06"
+    ],
+    "cols": [
+      "P1_11",
+      "P1_13",
+      "P1_15",
+      "P0_02",
+      "P0_29",
+      "P0_31",
+      "P0_17",
+      "P0_20",
+      "P0_22",
+      "P0_24",
+      "P1_00",
+      "P0_11"
+    ],
+    "positions": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        2
+      ],
+      [
+        0,
+        3
+      ],
+      [
+        0,
+        4
+      ],
+      [
+        0,
+        5
+      ],
+      [
+        0,
+        6
+      ],
+      [
+        0,
+        7
+      ],
+      [
+        0,
+        8
+      ],
+      [
+        0,
+        9
+      ],
+      [
+        0,
+        10
+      ],
+      [
+        0,
+        11
+      ],
+      [
+        1,
+        0
+      ],
+      [
+        1,
+        1
+      ],
+      [
+        1,
+        2
+      ],
+      [
+        1,
+        3
+      ],
+      [
+        1,
+        4
+      ],
+      [
+        1,
+        5
+      ],
+      [
+        1,
+        6
+      ],
+      [
+        1,
+        7
+      ],
+      [
+        1,
+        8
+      ],
+      [
+        1,
+        9
+      ],
+      [
+        1,
+        10
+      ],
+      [
+        1,
+        11
+      ],
+      [
+        2,
+        0
+      ],
+      [
+        2,
+        1
+      ],
+      [
+        2,
+        2
+      ],
+      [
+        2,
+        3
+      ],
+      [
+        2,
+        4
+      ],
+      [
+        2,
+        5
+      ],
+      [
+        2,
+        6
+      ],
+      [
+        2,
+        7
+      ],
+      [
+        2,
+        8
+      ],
+      [
+        2,
+        9
+      ],
+      [
+        2,
+        10
+      ],
+      [
+        2,
+        11
+      ],
+      [
+        3,
+        3
+      ],
+      [
+        3,
+        4
+      ],
+      [
+        3,
+        5
+      ],
+      [
+        3,
+        6
+      ],
+      [
+        3,
+        7
+      ],
+      [
+        3,
+        8
+      ]
+    ]
+  },
+  "layers": [
+    {
+      "layer": "default_layer",
+      "index": 0,
+      "position": [
+        0,
+        0
+      ],
+      "source": "kp TAB",
+      "rmk": "Tab"
+    },
+    {
+      "layer": "default_layer",
+      "index": 1,
+      "position": [
+        0,
+        1
+      ],
+      "source": "gaming_active",
+      "rmk": "TD(0)"
+    },
+    {
+      "layer": "default_layer",
+      "index": 2,
+      "position": [
+        0,
+        2
+      ],
+      "source": "kp W",
+      "rmk": "W"
+    },
+    {
+      "layer": "default_layer",
+      "index": 3,
+      "position": [
+        0,
+        3
+      ],
+      "source": "kp E",
+      "rmk": "E"
+    },
+    {
+      "layer": "default_layer",
+      "index": 4,
+      "position": [
+        0,
+        4
+      ],
+      "source": "kp R",
+      "rmk": "R"
+    },
+    {
+      "layer": "default_layer",
+      "index": 5,
+      "position": [
+        0,
+        5
+      ],
+      "source": "hl 8 T",
+      "rmk": "LT(8,T,HRM)"
+    },
+    {
+      "layer": "default_layer",
+      "index": 6,
+      "position": [
+        0,
+        6
+      ],
+      "source": "hl 8 Y",
+      "rmk": "LT(8,Y,HRM)"
+    },
+    {
+      "layer": "default_layer",
+      "index": 7,
+      "position": [
+        0,
+        7
+      ],
+      "source": "kp U",
+      "rmk": "U"
+    },
+    {
+      "layer": "default_layer",
+      "index": 8,
+      "position": [
+        0,
+        8
+      ],
+      "source": "kp I",
+      "rmk": "I"
+    },
+    {
+      "layer": "default_layer",
+      "index": 9,
+      "position": [
+        0,
+        9
+      ],
+      "source": "kp O",
+      "rmk": "O"
+    },
+    {
+      "layer": "default_layer",
+      "index": 10,
+      "position": [
+        0,
+        10
+      ],
+      "source": "kp P",
+      "rmk": "P"
+    },
+    {
+      "layer": "default_layer",
+      "index": 11,
+      "position": [
+        0,
+        11
+      ],
+      "source": "kp BACKSPACE",
+      "rmk": "Backspace"
+    },
+    {
+      "layer": "default_layer",
+      "index": 12,
+      "position": [
+        1,
+        0
+      ],
+      "source": "kp ESC",
+      "rmk": "Escape"
+    },
+    {
+      "layer": "default_layer",
+      "index": 13,
+      "position": [
+        1,
+        1
+      ],
+      "source": "hl 4 A",
+      "rmk": "LT(4,A,HRM)"
+    },
+    {
+      "layer": "default_layer",
+      "index": 14,
+      "position": [
+        1,
+        2
+      ],
+      "source": "hl 2 S",
+      "rmk": "LT(2,S,HRM)"
+    },
+    {
+      "layer": "default_layer",
+      "index": 15,
+      "position": [
+        1,
+        3
+      ],
+      "source": "hm LEFT_SHIFT D",
+      "rmk": "MT(D,LShift,HRM)"
+    },
+    {
+      "layer": "default_layer",
+      "index": 16,
+      "position": [
+        1,
+        4
+      ],
+      "source": "hm LCTRL F",
+      "rmk": "MT(F,LCtrl,HRM)"
+    },
+    {
+      "layer": "default_layer",
+      "index": 17,
+      "position": [
+        1,
+        5
+      ],
+      "source": "kp G",
+      "rmk": "G"
+    },
+    {
+      "layer": "default_layer",
+      "index": 18,
+      "position": [
+        1,
+        6
+      ],
+      "source": "kp H",
+      "rmk": "H"
+    },
+    {
+      "layer": "default_layer",
+      "index": 19,
+      "position": [
+        1,
+        7
+      ],
+      "source": "hm RCTRL J",
+      "rmk": "MT(J,RCtrl,HRM)"
+    },
+    {
+      "layer": "default_layer",
+      "index": 20,
+      "position": [
+        1,
+        8
+      ],
+      "source": "hm RIGHT_SHIFT K",
+      "rmk": "MT(K,RShift,HRM)"
+    },
+    {
+      "layer": "default_layer",
+      "index": 21,
+      "position": [
+        1,
+        9
+      ],
+      "source": "hl 2 L",
+      "rmk": "LT(2,L,HRM)"
+    },
+    {
+      "layer": "default_layer",
+      "index": 22,
+      "position": [
+        1,
+        10
+      ],
+      "source": "hl 4 SEMICOLON",
+      "rmk": "LT(4,Semicolon,HRM)"
+    },
+    {
+      "layer": "default_layer",
+      "index": 23,
+      "position": [
+        1,
+        11
+      ],
+      "source": "kp SQT",
+      "rmk": "Quote"
+    },
+    {
+      "layer": "default_layer",
+      "index": 24,
+      "position": [
+        2,
+        0
+      ],
+      "source": "kp LSHFT",
+      "rmk": "LShift"
+    },
+    {
+      "layer": "default_layer",
+      "index": 25,
+      "position": [
+        2,
+        1
+      ],
+      "source": "kp Z",
+      "rmk": "Z"
+    },
+    {
+      "layer": "default_layer",
+      "index": 26,
+      "position": [
+        2,
+        2
+      ],
+      "source": "hm LALT X",
+      "rmk": "MT(X,LAlt,HRM)"
+    },
+    {
+      "layer": "default_layer",
+      "index": 27,
+      "position": [
+        2,
+        3
+      ],
+      "source": "hl 5 C",
+      "rmk": "LT(5,C,HRM)"
+    },
+    {
+      "layer": "default_layer",
+      "index": 28,
+      "position": [
+        2,
+        4
+      ],
+      "source": "hl 6 V",
+      "rmk": "LT(6,V,HRM)"
+    },
+    {
+      "layer": "default_layer",
+      "index": 29,
+      "position": [
+        2,
+        5
+      ],
+      "source": "hl 7 B",
+      "rmk": "LT(7,B,HRM)"
+    },
+    {
+      "layer": "default_layer",
+      "index": 30,
+      "position": [
+        2,
+        6
+      ],
+      "source": "kp N",
+      "rmk": "N"
+    },
+    {
+      "layer": "default_layer",
+      "index": 31,
+      "position": [
+        2,
+        7
+      ],
+      "source": "kp M",
+      "rmk": "M"
+    },
+    {
+      "layer": "default_layer",
+      "index": 32,
+      "position": [
+        2,
+        8
+      ],
+      "source": "kp COMMA",
+      "rmk": "Comma"
+    },
+    {
+      "layer": "default_layer",
+      "index": 33,
+      "position": [
+        2,
+        9
+      ],
+      "source": "hm RIGHT_ALT PERIOD",
+      "rmk": "MT(Dot,RAlt,HRM)"
+    },
+    {
+      "layer": "default_layer",
+      "index": 34,
+      "position": [
+        2,
+        10
+      ],
+      "source": "kp SLASH",
+      "rmk": "Slash"
+    },
+    {
+      "layer": "default_layer",
+      "index": 35,
+      "position": [
+        2,
+        11
+      ],
+      "source": "kp LS(LG(LA(LCTRL)))",
+      "rmk": "MOD(LCtrl|LShift|LGui|LAlt)"
+    },
+    {
+      "layer": "default_layer",
+      "index": 36,
+      "position": [
+        3,
+        3
+      ],
+      "source": "kp LGUI",
+      "rmk": "LGui"
+    },
+    {
+      "layer": "default_layer",
+      "index": 37,
+      "position": [
+        3,
+        4
+      ],
+      "source": "kp LALT",
+      "rmk": "LAlt"
+    },
+    {
+      "layer": "default_layer",
+      "index": 38,
+      "position": [
+        3,
+        5
+      ],
+      "source": "kp LCTRL",
+      "rmk": "LCtrl"
+    },
+    {
+      "layer": "default_layer",
+      "index": 39,
+      "position": [
+        3,
+        6
+      ],
+      "source": "kp RET",
+      "rmk": "Enter"
+    },
+    {
+      "layer": "default_layer",
+      "index": 40,
+      "position": [
+        3,
+        7
+      ],
+      "source": "lt 1 SPACE",
+      "rmk": "LT(1,Space,Direct)"
+    },
+    {
+      "layer": "default_layer",
+      "index": 41,
+      "position": [
+        3,
+        8
+      ],
+      "source": "kp RSHFT",
+      "rmk": "RShift"
+    },
+    {
+      "layer": "symbols",
+      "index": 0,
+      "position": [
+        0,
+        0
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "symbols",
+      "index": 1,
+      "position": [
+        0,
+        1
+      ],
+      "source": "kp LS(EXCL)",
+      "rmk": "WM(Kc1,LShift)"
+    },
+    {
+      "layer": "symbols",
+      "index": 2,
+      "position": [
+        0,
+        2
+      ],
+      "source": "kp LS(AT)",
+      "rmk": "WM(Kc2,LShift)"
+    },
+    {
+      "layer": "symbols",
+      "index": 3,
+      "position": [
+        0,
+        3
+      ],
+      "source": "kp LS(POUND)",
+      "rmk": "WM(Kc3,LShift)"
+    },
+    {
+      "layer": "symbols",
+      "index": 4,
+      "position": [
+        0,
+        4
+      ],
+      "source": "kp LS(DLLR)",
+      "rmk": "WM(Kc4,LShift)"
+    },
+    {
+      "layer": "symbols",
+      "index": 5,
+      "position": [
+        0,
+        5
+      ],
+      "source": "kp LS(PRCNT)",
+      "rmk": "WM(Kc5,LShift)"
+    },
+    {
+      "layer": "symbols",
+      "index": 6,
+      "position": [
+        0,
+        6
+      ],
+      "source": "kp LS(CARET)",
+      "rmk": "WM(Kc6,LShift)"
+    },
+    {
+      "layer": "symbols",
+      "index": 7,
+      "position": [
+        0,
+        7
+      ],
+      "source": "kp LS(AMPS)",
+      "rmk": "WM(Kc7,LShift)"
+    },
+    {
+      "layer": "symbols",
+      "index": 8,
+      "position": [
+        0,
+        8
+      ],
+      "source": "kp LS(STAR)",
+      "rmk": "WM(Kc8,LShift)"
+    },
+    {
+      "layer": "symbols",
+      "index": 9,
+      "position": [
+        0,
+        9
+      ],
+      "source": "kp LS(LPAR)",
+      "rmk": "WM(Kc9,LShift)"
+    },
+    {
+      "layer": "symbols",
+      "index": 10,
+      "position": [
+        0,
+        10
+      ],
+      "source": "kp LS(RPAR)",
+      "rmk": "WM(Kc0,LShift)"
+    },
+    {
+      "layer": "symbols",
+      "index": 11,
+      "position": [
+        0,
+        11
+      ],
+      "source": "kp DEL",
+      "rmk": "Delete"
+    },
+    {
+      "layer": "symbols",
+      "index": 12,
+      "position": [
+        1,
+        0
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "symbols",
+      "index": 13,
+      "position": [
+        1,
+        1
+      ],
+      "source": "kp DOUBLE_QUOTES",
+      "rmk": "WM(Quote,LShift)"
+    },
+    {
+      "layer": "symbols",
+      "index": 14,
+      "position": [
+        1,
+        2
+      ],
+      "source": "kp SQT",
+      "rmk": "Quote"
+    },
+    {
+      "layer": "symbols",
+      "index": 15,
+      "position": [
+        1,
+        3
+      ],
+      "source": "hm LEFT_SHIFT TILDE",
+      "rmk": "MT(WM(Grave,LShift),LShift,HRM)"
+    },
+    {
+      "layer": "symbols",
+      "index": 16,
+      "position": [
+        1,
+        4
+      ],
+      "source": "hm LEFT_CONTROL GRAVE",
+      "rmk": "MT(Grave,LCtrl,HRM)"
+    },
+    {
+      "layer": "symbols",
+      "index": 17,
+      "position": [
+        1,
+        5
+      ],
+      "source": "kp ESCAPE",
+      "rmk": "Escape"
+    },
+    {
+      "layer": "symbols",
+      "index": 18,
+      "position": [
+        1,
+        6
+      ],
+      "source": "kp TAB",
+      "rmk": "Tab"
+    },
+    {
+      "layer": "symbols",
+      "index": 19,
+      "position": [
+        1,
+        7
+      ],
+      "source": "hm RIGHT_CONTROL BACKSPACE",
+      "rmk": "MT(Backspace,RCtrl,HRM)"
+    },
+    {
+      "layer": "symbols",
+      "index": 20,
+      "position": [
+        1,
+        8
+      ],
+      "source": "hm RIGHT_SHIFT DEL",
+      "rmk": "MT(Delete,RShift,HRM)"
+    },
+    {
+      "layer": "symbols",
+      "index": 21,
+      "position": [
+        1,
+        9
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "symbols",
+      "index": 22,
+      "position": [
+        1,
+        10
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "symbols",
+      "index": 23,
+      "position": [
+        1,
+        11
+      ],
+      "source": "kp GRAVE",
+      "rmk": "Grave"
+    },
+    {
+      "layer": "symbols",
+      "index": 24,
+      "position": [
+        2,
+        0
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "symbols",
+      "index": 25,
+      "position": [
+        2,
+        1
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "symbols",
+      "index": 26,
+      "position": [
+        2,
+        2
+      ],
+      "source": "kp BACKSLASH",
+      "rmk": "Backslash"
+    },
+    {
+      "layer": "symbols",
+      "index": 27,
+      "position": [
+        2,
+        3
+      ],
+      "source": "kp SLASH",
+      "rmk": "Slash"
+    },
+    {
+      "layer": "symbols",
+      "index": 28,
+      "position": [
+        2,
+        4
+      ],
+      "source": "kp PIPE",
+      "rmk": "WM(Backslash,LShift)"
+    },
+    {
+      "layer": "symbols",
+      "index": 29,
+      "position": [
+        2,
+        5
+      ],
+      "source": "kp UNDER",
+      "rmk": "WM(Minus,LShift)"
+    },
+    {
+      "layer": "symbols",
+      "index": 30,
+      "position": [
+        2,
+        6
+      ],
+      "source": "kp MINUS",
+      "rmk": "Minus"
+    },
+    {
+      "layer": "symbols",
+      "index": 31,
+      "position": [
+        2,
+        7
+      ],
+      "source": "kp EQUAL",
+      "rmk": "Equal"
+    },
+    {
+      "layer": "symbols",
+      "index": 32,
+      "position": [
+        2,
+        8
+      ],
+      "source": "kp LS(LBRC)",
+      "rmk": "WM(LeftBracket,LShift)"
+    },
+    {
+      "layer": "symbols",
+      "index": 33,
+      "position": [
+        2,
+        9
+      ],
+      "source": "kp LS(RBRC)",
+      "rmk": "WM(RightBracket,LShift)"
+    },
+    {
+      "layer": "symbols",
+      "index": 34,
+      "position": [
+        2,
+        10
+      ],
+      "source": "kp LS(PIPE)",
+      "rmk": "WM(Backslash,LShift)"
+    },
+    {
+      "layer": "symbols",
+      "index": 35,
+      "position": [
+        2,
+        11
+      ],
+      "source": "kp LS(TILDE)",
+      "rmk": "WM(Grave,LShift)"
+    },
+    {
+      "layer": "symbols",
+      "index": 36,
+      "position": [
+        3,
+        3
+      ],
+      "source": "kp BACKSPACE",
+      "rmk": "Backspace"
+    },
+    {
+      "layer": "symbols",
+      "index": 37,
+      "position": [
+        3,
+        4
+      ],
+      "source": "kp TAB",
+      "rmk": "Tab"
+    },
+    {
+      "layer": "symbols",
+      "index": 38,
+      "position": [
+        3,
+        5
+      ],
+      "source": "kp DEL",
+      "rmk": "Delete"
+    },
+    {
+      "layer": "symbols",
+      "index": 39,
+      "position": [
+        3,
+        6
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "symbols",
+      "index": 40,
+      "position": [
+        3,
+        7
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "symbols",
+      "index": 41,
+      "position": [
+        3,
+        8
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "numpad",
+      "index": 0,
+      "position": [
+        0,
+        0
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "numpad",
+      "index": 1,
+      "position": [
+        0,
+        1
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "numpad",
+      "index": 2,
+      "position": [
+        0,
+        2
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "numpad",
+      "index": 3,
+      "position": [
+        0,
+        3
+      ],
+      "source": "kp LBKT",
+      "rmk": "LeftBracket"
+    },
+    {
+      "layer": "numpad",
+      "index": 4,
+      "position": [
+        0,
+        4
+      ],
+      "source": "kp RBKT",
+      "rmk": "RightBracket"
+    },
+    {
+      "layer": "numpad",
+      "index": 5,
+      "position": [
+        0,
+        5
+      ],
+      "source": "hl 8 PERCENT",
+      "rmk": "LT(8,WM(Kc5,LShift),HRM)"
+    },
+    {
+      "layer": "numpad",
+      "index": 6,
+      "position": [
+        0,
+        6
+      ],
+      "source": "hl 8 PLUS",
+      "rmk": "LT(8,WM(Equal,LShift),HRM)"
+    },
+    {
+      "layer": "numpad",
+      "index": 7,
+      "position": [
+        0,
+        7
+      ],
+      "source": "kp N7",
+      "rmk": "Kc7"
+    },
+    {
+      "layer": "numpad",
+      "index": 8,
+      "position": [
+        0,
+        8
+      ],
+      "source": "kp N8",
+      "rmk": "Kc8"
+    },
+    {
+      "layer": "numpad",
+      "index": 9,
+      "position": [
+        0,
+        9
+      ],
+      "source": "kp N9",
+      "rmk": "Kc9"
+    },
+    {
+      "layer": "numpad",
+      "index": 10,
+      "position": [
+        0,
+        10
+      ],
+      "source": "kp STAR",
+      "rmk": "WM(Kc8,LShift)"
+    },
+    {
+      "layer": "numpad",
+      "index": 11,
+      "position": [
+        0,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "numpad",
+      "index": 12,
+      "position": [
+        1,
+        0
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "numpad",
+      "index": 13,
+      "position": [
+        1,
+        1
+      ],
+      "source": "kp SQT",
+      "rmk": "Quote"
+    },
+    {
+      "layer": "numpad",
+      "index": 14,
+      "position": [
+        1,
+        2
+      ],
+      "source": "kp UNDER",
+      "rmk": "WM(Minus,LShift)"
+    },
+    {
+      "layer": "numpad",
+      "index": 15,
+      "position": [
+        1,
+        3
+      ],
+      "source": "hm LEFT_SHIFT LEFT_PARENTHESIS",
+      "rmk": "MT(WM(Kc9,LShift),LShift,HRM)"
+    },
+    {
+      "layer": "numpad",
+      "index": 16,
+      "position": [
+        1,
+        4
+      ],
+      "source": "hm LEFT_CONTROL RIGHT_PARENTHESIS",
+      "rmk": "MT(WM(Kc0,LShift),LCtrl,HRM)"
+    },
+    {
+      "layer": "numpad",
+      "index": 17,
+      "position": [
+        1,
+        5
+      ],
+      "source": "kp LS(DLLR)",
+      "rmk": "WM(Kc4,LShift)"
+    },
+    {
+      "layer": "numpad",
+      "index": 18,
+      "position": [
+        1,
+        6
+      ],
+      "source": "kp MINUS",
+      "rmk": "Minus"
+    },
+    {
+      "layer": "numpad",
+      "index": 19,
+      "position": [
+        1,
+        7
+      ],
+      "source": "kp N4",
+      "rmk": "Kc4"
+    },
+    {
+      "layer": "numpad",
+      "index": 20,
+      "position": [
+        1,
+        8
+      ],
+      "source": "kp N5",
+      "rmk": "Kc5"
+    },
+    {
+      "layer": "numpad",
+      "index": 21,
+      "position": [
+        1,
+        9
+      ],
+      "source": "kp N6",
+      "rmk": "Kc6"
+    },
+    {
+      "layer": "numpad",
+      "index": 22,
+      "position": [
+        1,
+        10
+      ],
+      "source": "kp LS(UNDER)",
+      "rmk": "WM(Minus,LShift)"
+    },
+    {
+      "layer": "numpad",
+      "index": 23,
+      "position": [
+        1,
+        11
+      ],
+      "source": "kp GRAVE",
+      "rmk": "Grave"
+    },
+    {
+      "layer": "numpad",
+      "index": 24,
+      "position": [
+        2,
+        0
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "numpad",
+      "index": 25,
+      "position": [
+        2,
+        1
+      ],
+      "source": "kp UNDER",
+      "rmk": "WM(Minus,LShift)"
+    },
+    {
+      "layer": "numpad",
+      "index": 26,
+      "position": [
+        2,
+        2
+      ],
+      "source": "kp DOT",
+      "rmk": "Dot"
+    },
+    {
+      "layer": "numpad",
+      "index": 27,
+      "position": [
+        2,
+        3
+      ],
+      "source": "kp LS(LEFT_BRACE)",
+      "rmk": "WM(LeftBracket,LShift)"
+    },
+    {
+      "layer": "numpad",
+      "index": 28,
+      "position": [
+        2,
+        4
+      ],
+      "source": "kp LS(RIGHT_BRACE)",
+      "rmk": "WM(RightBracket,LShift)"
+    },
+    {
+      "layer": "numpad",
+      "index": 29,
+      "position": [
+        2,
+        5
+      ],
+      "source": "kp N0",
+      "rmk": "Kc0"
+    },
+    {
+      "layer": "numpad",
+      "index": 30,
+      "position": [
+        2,
+        6
+      ],
+      "source": "kp N0",
+      "rmk": "Kc0"
+    },
+    {
+      "layer": "numpad",
+      "index": 31,
+      "position": [
+        2,
+        7
+      ],
+      "source": "kp N1",
+      "rmk": "Kc1"
+    },
+    {
+      "layer": "numpad",
+      "index": 32,
+      "position": [
+        2,
+        8
+      ],
+      "source": "kp N2",
+      "rmk": "Kc2"
+    },
+    {
+      "layer": "numpad",
+      "index": 33,
+      "position": [
+        2,
+        9
+      ],
+      "source": "kp N3",
+      "rmk": "Kc3"
+    },
+    {
+      "layer": "numpad",
+      "index": 34,
+      "position": [
+        2,
+        10
+      ],
+      "source": "kp DOT",
+      "rmk": "Dot"
+    },
+    {
+      "layer": "numpad",
+      "index": 35,
+      "position": [
+        2,
+        11
+      ],
+      "source": "kp FSLH",
+      "rmk": "Slash"
+    },
+    {
+      "layer": "numpad",
+      "index": 36,
+      "position": [
+        3,
+        3
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "numpad",
+      "index": 37,
+      "position": [
+        3,
+        4
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "numpad",
+      "index": 38,
+      "position": [
+        3,
+        5
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "numpad",
+      "index": 39,
+      "position": [
+        3,
+        6
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "numpad",
+      "index": 40,
+      "position": [
+        3,
+        7
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "numpad",
+      "index": 41,
+      "position": [
+        3,
+        8
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "gaming",
+      "index": 0,
+      "position": [
+        0,
+        0
+      ],
+      "source": "kp TAB",
+      "rmk": "Tab"
+    },
+    {
+      "layer": "gaming",
+      "index": 1,
+      "position": [
+        0,
+        1
+      ],
+      "source": "kp Q",
+      "rmk": "Q"
+    },
+    {
+      "layer": "gaming",
+      "index": 2,
+      "position": [
+        0,
+        2
+      ],
+      "source": "kp W",
+      "rmk": "W"
+    },
+    {
+      "layer": "gaming",
+      "index": 3,
+      "position": [
+        0,
+        3
+      ],
+      "source": "kp E",
+      "rmk": "E"
+    },
+    {
+      "layer": "gaming",
+      "index": 4,
+      "position": [
+        0,
+        4
+      ],
+      "source": "kp R",
+      "rmk": "R"
+    },
+    {
+      "layer": "gaming",
+      "index": 5,
+      "position": [
+        0,
+        5
+      ],
+      "source": "kp T",
+      "rmk": "T"
+    },
+    {
+      "layer": "gaming",
+      "index": 6,
+      "position": [
+        0,
+        6
+      ],
+      "source": "kp Y",
+      "rmk": "Y"
+    },
+    {
+      "layer": "gaming",
+      "index": 7,
+      "position": [
+        0,
+        7
+      ],
+      "source": "kp U",
+      "rmk": "U"
+    },
+    {
+      "layer": "gaming",
+      "index": 8,
+      "position": [
+        0,
+        8
+      ],
+      "source": "kp I",
+      "rmk": "I"
+    },
+    {
+      "layer": "gaming",
+      "index": 9,
+      "position": [
+        0,
+        9
+      ],
+      "source": "kp O",
+      "rmk": "O"
+    },
+    {
+      "layer": "gaming",
+      "index": 10,
+      "position": [
+        0,
+        10
+      ],
+      "source": "kp P",
+      "rmk": "P"
+    },
+    {
+      "layer": "gaming",
+      "index": 11,
+      "position": [
+        0,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "gaming",
+      "index": 12,
+      "position": [
+        1,
+        0
+      ],
+      "source": "kp LSHFT",
+      "rmk": "LShift"
+    },
+    {
+      "layer": "gaming",
+      "index": 13,
+      "position": [
+        1,
+        1
+      ],
+      "source": "kp A",
+      "rmk": "A"
+    },
+    {
+      "layer": "gaming",
+      "index": 14,
+      "position": [
+        1,
+        2
+      ],
+      "source": "kp S",
+      "rmk": "S"
+    },
+    {
+      "layer": "gaming",
+      "index": 15,
+      "position": [
+        1,
+        3
+      ],
+      "source": "kp D",
+      "rmk": "D"
+    },
+    {
+      "layer": "gaming",
+      "index": 16,
+      "position": [
+        1,
+        4
+      ],
+      "source": "kp F",
+      "rmk": "F"
+    },
+    {
+      "layer": "gaming",
+      "index": 17,
+      "position": [
+        1,
+        5
+      ],
+      "source": "kp G",
+      "rmk": "G"
+    },
+    {
+      "layer": "gaming",
+      "index": 18,
+      "position": [
+        1,
+        6
+      ],
+      "source": "kp H",
+      "rmk": "H"
+    },
+    {
+      "layer": "gaming",
+      "index": 19,
+      "position": [
+        1,
+        7
+      ],
+      "source": "kp J",
+      "rmk": "J"
+    },
+    {
+      "layer": "gaming",
+      "index": 20,
+      "position": [
+        1,
+        8
+      ],
+      "source": "kp K",
+      "rmk": "K"
+    },
+    {
+      "layer": "gaming",
+      "index": 21,
+      "position": [
+        1,
+        9
+      ],
+      "source": "kp L",
+      "rmk": "L"
+    },
+    {
+      "layer": "gaming",
+      "index": 22,
+      "position": [
+        1,
+        10
+      ],
+      "source": "kp L",
+      "rmk": "L"
+    },
+    {
+      "layer": "gaming",
+      "index": 23,
+      "position": [
+        1,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "gaming",
+      "index": 24,
+      "position": [
+        2,
+        0
+      ],
+      "source": "mt LEFT_CONTROL ESCAPE",
+      "rmk": "MT(Escape,LCtrl,Direct)"
+    },
+    {
+      "layer": "gaming",
+      "index": 25,
+      "position": [
+        2,
+        1
+      ],
+      "source": "kp Z",
+      "rmk": "Z"
+    },
+    {
+      "layer": "gaming",
+      "index": 26,
+      "position": [
+        2,
+        2
+      ],
+      "source": "kp X",
+      "rmk": "X"
+    },
+    {
+      "layer": "gaming",
+      "index": 27,
+      "position": [
+        2,
+        3
+      ],
+      "source": "kp C",
+      "rmk": "C"
+    },
+    {
+      "layer": "gaming",
+      "index": 28,
+      "position": [
+        2,
+        4
+      ],
+      "source": "kp V",
+      "rmk": "V"
+    },
+    {
+      "layer": "gaming",
+      "index": 29,
+      "position": [
+        2,
+        5
+      ],
+      "source": "kp B",
+      "rmk": "B"
+    },
+    {
+      "layer": "gaming",
+      "index": 30,
+      "position": [
+        2,
+        6
+      ],
+      "source": "kp N",
+      "rmk": "N"
+    },
+    {
+      "layer": "gaming",
+      "index": 31,
+      "position": [
+        2,
+        7
+      ],
+      "source": "kp M",
+      "rmk": "M"
+    },
+    {
+      "layer": "gaming",
+      "index": 32,
+      "position": [
+        2,
+        8
+      ],
+      "source": "kp COMMA",
+      "rmk": "Comma"
+    },
+    {
+      "layer": "gaming",
+      "index": 33,
+      "position": [
+        2,
+        9
+      ],
+      "source": "kp DOT",
+      "rmk": "Dot"
+    },
+    {
+      "layer": "gaming",
+      "index": 34,
+      "position": [
+        2,
+        10
+      ],
+      "source": "kp FSLH",
+      "rmk": "Slash"
+    },
+    {
+      "layer": "gaming",
+      "index": 35,
+      "position": [
+        2,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "gaming",
+      "index": 36,
+      "position": [
+        3,
+        3
+      ],
+      "source": "kp LSHFT",
+      "rmk": "LShift"
+    },
+    {
+      "layer": "gaming",
+      "index": 37,
+      "position": [
+        3,
+        4
+      ],
+      "source": "kp SPACE",
+      "rmk": "Space"
+    },
+    {
+      "layer": "gaming",
+      "index": 38,
+      "position": [
+        3,
+        5
+      ],
+      "source": "kp LCTRL",
+      "rmk": "LCtrl"
+    },
+    {
+      "layer": "gaming",
+      "index": 39,
+      "position": [
+        3,
+        6
+      ],
+      "source": "kp ENTER",
+      "rmk": "Enter"
+    },
+    {
+      "layer": "gaming",
+      "index": 40,
+      "position": [
+        3,
+        7
+      ],
+      "source": "kp SPACE",
+      "rmk": "Space"
+    },
+    {
+      "layer": "gaming",
+      "index": 41,
+      "position": [
+        3,
+        8
+      ],
+      "source": "to 10",
+      "rmk": "TO(10)"
+    },
+    {
+      "layer": "vimmy",
+      "index": 0,
+      "position": [
+        0,
+        0
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "vimmy",
+      "index": 1,
+      "position": [
+        0,
+        1
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "vimmy",
+      "index": 2,
+      "position": [
+        0,
+        2
+      ],
+      "source": "kp LC(RIGHT)",
+      "rmk": "WM(Right,LCtrl)"
+    },
+    {
+      "layer": "vimmy",
+      "index": 3,
+      "position": [
+        0,
+        3
+      ],
+      "source": "kp LC(RIGHT)",
+      "rmk": "WM(Right,LCtrl)"
+    },
+    {
+      "layer": "vimmy",
+      "index": 4,
+      "position": [
+        0,
+        4
+      ],
+      "source": "kp LEFT",
+      "rmk": "Left"
+    },
+    {
+      "layer": "vimmy",
+      "index": 5,
+      "position": [
+        0,
+        5
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "vimmy",
+      "index": 6,
+      "position": [
+        0,
+        6
+      ],
+      "source": "kp LC(C)",
+      "rmk": "WM(C,LCtrl)"
+    },
+    {
+      "layer": "vimmy",
+      "index": 7,
+      "position": [
+        0,
+        7
+      ],
+      "source": "kp PG_UP",
+      "rmk": "PageUp"
+    },
+    {
+      "layer": "vimmy",
+      "index": 8,
+      "position": [
+        0,
+        8
+      ],
+      "source": "kp HOME",
+      "rmk": "Home"
+    },
+    {
+      "layer": "vimmy",
+      "index": 9,
+      "position": [
+        0,
+        9
+      ],
+      "source": "vim___0",
+      "rmk": "Macro(0)"
+    },
+    {
+      "layer": "vimmy",
+      "index": 10,
+      "position": [
+        0,
+        10
+      ],
+      "source": "kp LC(V)",
+      "rmk": "WM(V,LCtrl)"
+    },
+    {
+      "layer": "vimmy",
+      "index": 11,
+      "position": [
+        0,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "vimmy",
+      "index": 12,
+      "position": [
+        1,
+        0
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "vimmy",
+      "index": 13,
+      "position": [
+        1,
+        1
+      ],
+      "source": "kp END",
+      "rmk": "End"
+    },
+    {
+      "layer": "vimmy",
+      "index": 14,
+      "position": [
+        1,
+        2
+      ],
+      "source": "kp HOME",
+      "rmk": "Home"
+    },
+    {
+      "layer": "vimmy",
+      "index": 15,
+      "position": [
+        1,
+        3
+      ],
+      "source": "kp PG_DN",
+      "rmk": "PageDown"
+    },
+    {
+      "layer": "vimmy",
+      "index": 16,
+      "position": [
+        1,
+        4
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "vimmy",
+      "index": 17,
+      "position": [
+        1,
+        5
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "vimmy",
+      "index": 18,
+      "position": [
+        1,
+        6
+      ],
+      "source": "kp LEFT",
+      "rmk": "Left"
+    },
+    {
+      "layer": "vimmy",
+      "index": 19,
+      "position": [
+        1,
+        7
+      ],
+      "source": "kp DOWN",
+      "rmk": "Down"
+    },
+    {
+      "layer": "vimmy",
+      "index": 20,
+      "position": [
+        1,
+        8
+      ],
+      "source": "kp UP",
+      "rmk": "Up"
+    },
+    {
+      "layer": "vimmy",
+      "index": 21,
+      "position": [
+        1,
+        9
+      ],
+      "source": "kp RIGHT",
+      "rmk": "Right"
+    },
+    {
+      "layer": "vimmy",
+      "index": 22,
+      "position": [
+        1,
+        10
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "vimmy",
+      "index": 23,
+      "position": [
+        1,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "vimmy",
+      "index": 24,
+      "position": [
+        2,
+        0
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "vimmy",
+      "index": 25,
+      "position": [
+        2,
+        1
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "vimmy",
+      "index": 26,
+      "position": [
+        2,
+        2
+      ],
+      "source": "kp DEL",
+      "rmk": "Delete"
+    },
+    {
+      "layer": "vimmy",
+      "index": 27,
+      "position": [
+        2,
+        3
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "vimmy",
+      "index": 28,
+      "position": [
+        2,
+        4
+      ],
+      "source": "kp GRAVE",
+      "rmk": "Grave"
+    },
+    {
+      "layer": "vimmy",
+      "index": 29,
+      "position": [
+        2,
+        5
+      ],
+      "source": "kp LC(LEFT)",
+      "rmk": "WM(Left,LCtrl)"
+    },
+    {
+      "layer": "vimmy",
+      "index": 30,
+      "position": [
+        2,
+        6
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "vimmy",
+      "index": 31,
+      "position": [
+        2,
+        7
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "vimmy",
+      "index": 32,
+      "position": [
+        2,
+        8
+      ],
+      "source": "kp LBKT",
+      "rmk": "LeftBracket"
+    },
+    {
+      "layer": "vimmy",
+      "index": 33,
+      "position": [
+        2,
+        9
+      ],
+      "source": "kp RBKT",
+      "rmk": "RightBracket"
+    },
+    {
+      "layer": "vimmy",
+      "index": 34,
+      "position": [
+        2,
+        10
+      ],
+      "source": "kp BSLH",
+      "rmk": "Backslash"
+    },
+    {
+      "layer": "vimmy",
+      "index": 35,
+      "position": [
+        2,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "vimmy",
+      "index": 36,
+      "position": [
+        3,
+        3
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "vimmy",
+      "index": 37,
+      "position": [
+        3,
+        4
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "vimmy",
+      "index": 38,
+      "position": [
+        3,
+        5
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "vimmy",
+      "index": 39,
+      "position": [
+        3,
+        6
+      ],
+      "source": "kp RET",
+      "rmk": "Enter"
+    },
+    {
+      "layer": "vimmy",
+      "index": 40,
+      "position": [
+        3,
+        7
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "vimmy",
+      "index": 41,
+      "position": [
+        3,
+        8
+      ],
+      "source": "kp RSHFT",
+      "rmk": "RShift"
+    },
+    {
+      "layer": "switchwin",
+      "index": 0,
+      "position": [
+        0,
+        0
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 1,
+      "position": [
+        0,
+        1
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 2,
+      "position": [
+        0,
+        2
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 3,
+      "position": [
+        0,
+        3
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 4,
+      "position": [
+        0,
+        4
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 5,
+      "position": [
+        0,
+        5
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 6,
+      "position": [
+        0,
+        6
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 7,
+      "position": [
+        0,
+        7
+      ],
+      "source": "kp LG(N7)",
+      "rmk": "WM(Kc7,LGui)"
+    },
+    {
+      "layer": "switchwin",
+      "index": 8,
+      "position": [
+        0,
+        8
+      ],
+      "source": "kp LG(N8)",
+      "rmk": "WM(Kc8,LGui)"
+    },
+    {
+      "layer": "switchwin",
+      "index": 9,
+      "position": [
+        0,
+        9
+      ],
+      "source": "kp LG(N9)",
+      "rmk": "WM(Kc9,LGui)"
+    },
+    {
+      "layer": "switchwin",
+      "index": 10,
+      "position": [
+        0,
+        10
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 11,
+      "position": [
+        0,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 12,
+      "position": [
+        1,
+        0
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 13,
+      "position": [
+        1,
+        1
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 14,
+      "position": [
+        1,
+        2
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 15,
+      "position": [
+        1,
+        3
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 16,
+      "position": [
+        1,
+        4
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 17,
+      "position": [
+        1,
+        5
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 18,
+      "position": [
+        1,
+        6
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 19,
+      "position": [
+        1,
+        7
+      ],
+      "source": "kp LG(N4)",
+      "rmk": "WM(Kc4,LGui)"
+    },
+    {
+      "layer": "switchwin",
+      "index": 20,
+      "position": [
+        1,
+        8
+      ],
+      "source": "kp LG(N5)",
+      "rmk": "WM(Kc5,LGui)"
+    },
+    {
+      "layer": "switchwin",
+      "index": 21,
+      "position": [
+        1,
+        9
+      ],
+      "source": "kp LG(N6)",
+      "rmk": "WM(Kc6,LGui)"
+    },
+    {
+      "layer": "switchwin",
+      "index": 22,
+      "position": [
+        1,
+        10
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 23,
+      "position": [
+        1,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 24,
+      "position": [
+        2,
+        0
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 25,
+      "position": [
+        2,
+        1
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 26,
+      "position": [
+        2,
+        2
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 27,
+      "position": [
+        2,
+        3
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 28,
+      "position": [
+        2,
+        4
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 29,
+      "position": [
+        2,
+        5
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 30,
+      "position": [
+        2,
+        6
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 31,
+      "position": [
+        2,
+        7
+      ],
+      "source": "kp LG(N1)",
+      "rmk": "WM(Kc1,LGui)"
+    },
+    {
+      "layer": "switchwin",
+      "index": 32,
+      "position": [
+        2,
+        8
+      ],
+      "source": "kp LG(N2)",
+      "rmk": "WM(Kc2,LGui)"
+    },
+    {
+      "layer": "switchwin",
+      "index": 33,
+      "position": [
+        2,
+        9
+      ],
+      "source": "kp LG(N3)",
+      "rmk": "WM(Kc3,LGui)"
+    },
+    {
+      "layer": "switchwin",
+      "index": 34,
+      "position": [
+        2,
+        10
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 35,
+      "position": [
+        2,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 36,
+      "position": [
+        3,
+        3
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 37,
+      "position": [
+        3,
+        4
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 38,
+      "position": [
+        3,
+        5
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 39,
+      "position": [
+        3,
+        6
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 40,
+      "position": [
+        3,
+        7
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "switchwin",
+      "index": 41,
+      "position": [
+        3,
+        8
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 0,
+      "position": [
+        0,
+        0
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 1,
+      "position": [
+        0,
+        1
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 2,
+      "position": [
+        0,
+        2
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 3,
+      "position": [
+        0,
+        3
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 4,
+      "position": [
+        0,
+        4
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 5,
+      "position": [
+        0,
+        5
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 6,
+      "position": [
+        0,
+        6
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 7,
+      "position": [
+        0,
+        7
+      ],
+      "source": "kp LG(LC(N7))",
+      "rmk": "WM(Kc7,LGui|LCtrl)"
+    },
+    {
+      "layer": "joinwin",
+      "index": 8,
+      "position": [
+        0,
+        8
+      ],
+      "source": "kp LG(LC(N8))",
+      "rmk": "WM(Kc8,LGui|LCtrl)"
+    },
+    {
+      "layer": "joinwin",
+      "index": 9,
+      "position": [
+        0,
+        9
+      ],
+      "source": "kp LG(LC(N9))",
+      "rmk": "WM(Kc9,LGui|LCtrl)"
+    },
+    {
+      "layer": "joinwin",
+      "index": 10,
+      "position": [
+        0,
+        10
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 11,
+      "position": [
+        0,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 12,
+      "position": [
+        1,
+        0
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 13,
+      "position": [
+        1,
+        1
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 14,
+      "position": [
+        1,
+        2
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 15,
+      "position": [
+        1,
+        3
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 16,
+      "position": [
+        1,
+        4
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 17,
+      "position": [
+        1,
+        5
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 18,
+      "position": [
+        1,
+        6
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 19,
+      "position": [
+        1,
+        7
+      ],
+      "source": "kp LG(LC(N4))",
+      "rmk": "WM(Kc4,LGui|LCtrl)"
+    },
+    {
+      "layer": "joinwin",
+      "index": 20,
+      "position": [
+        1,
+        8
+      ],
+      "source": "kp LG(LC(N5))",
+      "rmk": "WM(Kc5,LGui|LCtrl)"
+    },
+    {
+      "layer": "joinwin",
+      "index": 21,
+      "position": [
+        1,
+        9
+      ],
+      "source": "kp LG(LC(N6))",
+      "rmk": "WM(Kc6,LGui|LCtrl)"
+    },
+    {
+      "layer": "joinwin",
+      "index": 22,
+      "position": [
+        1,
+        10
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 23,
+      "position": [
+        1,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 24,
+      "position": [
+        2,
+        0
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 25,
+      "position": [
+        2,
+        1
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 26,
+      "position": [
+        2,
+        2
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 27,
+      "position": [
+        2,
+        3
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 28,
+      "position": [
+        2,
+        4
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 29,
+      "position": [
+        2,
+        5
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 30,
+      "position": [
+        2,
+        6
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 31,
+      "position": [
+        2,
+        7
+      ],
+      "source": "kp LG(LC(N1))",
+      "rmk": "WM(Kc1,LGui|LCtrl)"
+    },
+    {
+      "layer": "joinwin",
+      "index": 32,
+      "position": [
+        2,
+        8
+      ],
+      "source": "kp LG(LC(N2))",
+      "rmk": "WM(Kc2,LGui|LCtrl)"
+    },
+    {
+      "layer": "joinwin",
+      "index": 33,
+      "position": [
+        2,
+        9
+      ],
+      "source": "kp LG(LC(N3))",
+      "rmk": "WM(Kc3,LGui|LCtrl)"
+    },
+    {
+      "layer": "joinwin",
+      "index": 34,
+      "position": [
+        2,
+        10
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 35,
+      "position": [
+        2,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 36,
+      "position": [
+        3,
+        3
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 37,
+      "position": [
+        3,
+        4
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 38,
+      "position": [
+        3,
+        5
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 39,
+      "position": [
+        3,
+        6
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 40,
+      "position": [
+        3,
+        7
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "joinwin",
+      "index": 41,
+      "position": [
+        3,
+        8
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 0,
+      "position": [
+        0,
+        0
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 1,
+      "position": [
+        0,
+        1
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 2,
+      "position": [
+        0,
+        2
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 3,
+      "position": [
+        0,
+        3
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 4,
+      "position": [
+        0,
+        4
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 5,
+      "position": [
+        0,
+        5
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 6,
+      "position": [
+        0,
+        6
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 7,
+      "position": [
+        0,
+        7
+      ],
+      "source": "kp LG(LS(N7))",
+      "rmk": "WM(Kc7,LGui|LShift)"
+    },
+    {
+      "layer": "sendwin",
+      "index": 8,
+      "position": [
+        0,
+        8
+      ],
+      "source": "kp LG(LS(N8))",
+      "rmk": "WM(Kc8,LGui|LShift)"
+    },
+    {
+      "layer": "sendwin",
+      "index": 9,
+      "position": [
+        0,
+        9
+      ],
+      "source": "kp LG(LS(N9))",
+      "rmk": "WM(Kc9,LGui|LShift)"
+    },
+    {
+      "layer": "sendwin",
+      "index": 10,
+      "position": [
+        0,
+        10
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 11,
+      "position": [
+        0,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 12,
+      "position": [
+        1,
+        0
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 13,
+      "position": [
+        1,
+        1
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 14,
+      "position": [
+        1,
+        2
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 15,
+      "position": [
+        1,
+        3
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 16,
+      "position": [
+        1,
+        4
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 17,
+      "position": [
+        1,
+        5
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 18,
+      "position": [
+        1,
+        6
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 19,
+      "position": [
+        1,
+        7
+      ],
+      "source": "kp LG(LS(N4))",
+      "rmk": "WM(Kc4,LGui|LShift)"
+    },
+    {
+      "layer": "sendwin",
+      "index": 20,
+      "position": [
+        1,
+        8
+      ],
+      "source": "kp LG(LS(N5))",
+      "rmk": "WM(Kc5,LGui|LShift)"
+    },
+    {
+      "layer": "sendwin",
+      "index": 21,
+      "position": [
+        1,
+        9
+      ],
+      "source": "kp LG(LS(N6))",
+      "rmk": "WM(Kc6,LGui|LShift)"
+    },
+    {
+      "layer": "sendwin",
+      "index": 22,
+      "position": [
+        1,
+        10
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 23,
+      "position": [
+        1,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 24,
+      "position": [
+        2,
+        0
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 25,
+      "position": [
+        2,
+        1
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 26,
+      "position": [
+        2,
+        2
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 27,
+      "position": [
+        2,
+        3
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 28,
+      "position": [
+        2,
+        4
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 29,
+      "position": [
+        2,
+        5
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 30,
+      "position": [
+        2,
+        6
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 31,
+      "position": [
+        2,
+        7
+      ],
+      "source": "kp LG(LS(N1))",
+      "rmk": "WM(Kc1,LGui|LShift)"
+    },
+    {
+      "layer": "sendwin",
+      "index": 32,
+      "position": [
+        2,
+        8
+      ],
+      "source": "kp LG(LS(N2))",
+      "rmk": "WM(Kc2,LGui|LShift)"
+    },
+    {
+      "layer": "sendwin",
+      "index": 33,
+      "position": [
+        2,
+        9
+      ],
+      "source": "kp LG(LS(N3))",
+      "rmk": "WM(Kc3,LGui|LShift)"
+    },
+    {
+      "layer": "sendwin",
+      "index": 34,
+      "position": [
+        2,
+        10
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 35,
+      "position": [
+        2,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 36,
+      "position": [
+        3,
+        3
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 37,
+      "position": [
+        3,
+        4
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 38,
+      "position": [
+        3,
+        5
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 39,
+      "position": [
+        3,
+        6
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 40,
+      "position": [
+        3,
+        7
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "sendwin",
+      "index": 41,
+      "position": [
+        3,
+        8
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "fkeys",
+      "index": 0,
+      "position": [
+        0,
+        0
+      ],
+      "source": "bootloader",
+      "rmk": "Bootloader"
+    },
+    {
+      "layer": "fkeys",
+      "index": 1,
+      "position": [
+        0,
+        1
+      ],
+      "source": "bootloader",
+      "rmk": "Bootloader"
+    },
+    {
+      "layer": "fkeys",
+      "index": 2,
+      "position": [
+        0,
+        2
+      ],
+      "source": "bt BT_SEL 7",
+      "rmk": "User7"
+    },
+    {
+      "layer": "fkeys",
+      "index": 3,
+      "position": [
+        0,
+        3
+      ],
+      "source": "bt BT_SEL 8",
+      "rmk": "User8"
+    },
+    {
+      "layer": "fkeys",
+      "index": 4,
+      "position": [
+        0,
+        4
+      ],
+      "source": "bt BT_SEL 9",
+      "rmk": "User9"
+    },
+    {
+      "layer": "fkeys",
+      "index": 5,
+      "position": [
+        0,
+        5
+      ],
+      "source": "out OUT_USB",
+      "rmk": "User13"
+    },
+    {
+      "layer": "fkeys",
+      "index": 6,
+      "position": [
+        0,
+        6
+      ],
+      "source": "kp F12",
+      "rmk": "F12"
+    },
+    {
+      "layer": "fkeys",
+      "index": 7,
+      "position": [
+        0,
+        7
+      ],
+      "source": "kp F7",
+      "rmk": "F7"
+    },
+    {
+      "layer": "fkeys",
+      "index": 8,
+      "position": [
+        0,
+        8
+      ],
+      "source": "kp F8",
+      "rmk": "F8"
+    },
+    {
+      "layer": "fkeys",
+      "index": 9,
+      "position": [
+        0,
+        9
+      ],
+      "source": "kp F9",
+      "rmk": "F9"
+    },
+    {
+      "layer": "fkeys",
+      "index": 10,
+      "position": [
+        0,
+        10
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "fkeys",
+      "index": 11,
+      "position": [
+        0,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "fkeys",
+      "index": 12,
+      "position": [
+        1,
+        0
+      ],
+      "source": "bt BT_CLR",
+      "rmk": "User12"
+    },
+    {
+      "layer": "fkeys",
+      "index": 13,
+      "position": [
+        1,
+        1
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "fkeys",
+      "index": 14,
+      "position": [
+        1,
+        2
+      ],
+      "source": "bt BT_SEL 4",
+      "rmk": "User4"
+    },
+    {
+      "layer": "fkeys",
+      "index": 15,
+      "position": [
+        1,
+        3
+      ],
+      "source": "bt BT_SEL 5",
+      "rmk": "User5"
+    },
+    {
+      "layer": "fkeys",
+      "index": 16,
+      "position": [
+        1,
+        4
+      ],
+      "source": "bt BT_SEL 6",
+      "rmk": "User6"
+    },
+    {
+      "layer": "fkeys",
+      "index": 17,
+      "position": [
+        1,
+        5
+      ],
+      "source": "out OUT_BLE",
+      "rmk": "No"
+    },
+    {
+      "layer": "fkeys",
+      "index": 18,
+      "position": [
+        1,
+        6
+      ],
+      "source": "kp F11",
+      "rmk": "F11"
+    },
+    {
+      "layer": "fkeys",
+      "index": 19,
+      "position": [
+        1,
+        7
+      ],
+      "source": "kp F4",
+      "rmk": "F4"
+    },
+    {
+      "layer": "fkeys",
+      "index": 20,
+      "position": [
+        1,
+        8
+      ],
+      "source": "kp F5",
+      "rmk": "F5"
+    },
+    {
+      "layer": "fkeys",
+      "index": 21,
+      "position": [
+        1,
+        9
+      ],
+      "source": "kp F6",
+      "rmk": "F6"
+    },
+    {
+      "layer": "fkeys",
+      "index": 22,
+      "position": [
+        1,
+        10
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "fkeys",
+      "index": 23,
+      "position": [
+        1,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "fkeys",
+      "index": 24,
+      "position": [
+        2,
+        0
+      ],
+      "source": "bt BT_CLR_ALL",
+      "rmk": "No"
+    },
+    {
+      "layer": "fkeys",
+      "index": 25,
+      "position": [
+        2,
+        1
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "fkeys",
+      "index": 26,
+      "position": [
+        2,
+        2
+      ],
+      "source": "bt BT_SEL 1",
+      "rmk": "User1"
+    },
+    {
+      "layer": "fkeys",
+      "index": 27,
+      "position": [
+        2,
+        3
+      ],
+      "source": "bt BT_SEL 2",
+      "rmk": "User2"
+    },
+    {
+      "layer": "fkeys",
+      "index": 28,
+      "position": [
+        2,
+        4
+      ],
+      "source": "bt BT_SEL 3",
+      "rmk": "User3"
+    },
+    {
+      "layer": "fkeys",
+      "index": 29,
+      "position": [
+        2,
+        5
+      ],
+      "source": "bt BT_SEL 0",
+      "rmk": "User0"
+    },
+    {
+      "layer": "fkeys",
+      "index": 30,
+      "position": [
+        2,
+        6
+      ],
+      "source": "kp F10",
+      "rmk": "F10"
+    },
+    {
+      "layer": "fkeys",
+      "index": 31,
+      "position": [
+        2,
+        7
+      ],
+      "source": "kp F1",
+      "rmk": "F1"
+    },
+    {
+      "layer": "fkeys",
+      "index": 32,
+      "position": [
+        2,
+        8
+      ],
+      "source": "kp F2",
+      "rmk": "F2"
+    },
+    {
+      "layer": "fkeys",
+      "index": 33,
+      "position": [
+        2,
+        9
+      ],
+      "source": "kp F3",
+      "rmk": "F3"
+    },
+    {
+      "layer": "fkeys",
+      "index": 34,
+      "position": [
+        2,
+        10
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "fkeys",
+      "index": 35,
+      "position": [
+        2,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "fkeys",
+      "index": 36,
+      "position": [
+        3,
+        3
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "fkeys",
+      "index": 37,
+      "position": [
+        3,
+        4
+      ],
+      "source": "mo 11",
+      "rmk": "MO(11)"
+    },
+    {
+      "layer": "fkeys",
+      "index": 38,
+      "position": [
+        3,
+        5
+      ],
+      "source": "mo 9",
+      "rmk": "MO(9)"
+    },
+    {
+      "layer": "fkeys",
+      "index": 39,
+      "position": [
+        3,
+        6
+      ],
+      "source": "mo 9",
+      "rmk": "MO(9)"
+    },
+    {
+      "layer": "fkeys",
+      "index": 40,
+      "position": [
+        3,
+        7
+      ],
+      "source": "mo 11",
+      "rmk": "MO(11)"
+    },
+    {
+      "layer": "fkeys",
+      "index": 41,
+      "position": [
+        3,
+        8
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 0,
+      "position": [
+        0,
+        0
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 1,
+      "position": [
+        0,
+        1
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 2,
+      "position": [
+        0,
+        2
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 3,
+      "position": [
+        0,
+        3
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 4,
+      "position": [
+        0,
+        4
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 5,
+      "position": [
+        0,
+        5
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 6,
+      "position": [
+        0,
+        6
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 7,
+      "position": [
+        0,
+        7
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 8,
+      "position": [
+        0,
+        8
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 9,
+      "position": [
+        0,
+        9
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 10,
+      "position": [
+        0,
+        10
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 11,
+      "position": [
+        0,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 12,
+      "position": [
+        1,
+        0
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 13,
+      "position": [
+        1,
+        1
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 14,
+      "position": [
+        1,
+        2
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 15,
+      "position": [
+        1,
+        3
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 16,
+      "position": [
+        1,
+        4
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 17,
+      "position": [
+        1,
+        5
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 18,
+      "position": [
+        1,
+        6
+      ],
+      "source": "kp C_RW",
+      "rmk": "MediaRewind"
+    },
+    {
+      "layer": "media",
+      "index": 19,
+      "position": [
+        1,
+        7
+      ],
+      "source": "kp C_VOLUME_UP",
+      "rmk": "AudioVolUp"
+    },
+    {
+      "layer": "media",
+      "index": 20,
+      "position": [
+        1,
+        8
+      ],
+      "source": "kp C_VOLUME_DOWN",
+      "rmk": "AudioVolDown"
+    },
+    {
+      "layer": "media",
+      "index": 21,
+      "position": [
+        1,
+        9
+      ],
+      "source": "kp C_FAST_FORWARD",
+      "rmk": "MediaFastForward"
+    },
+    {
+      "layer": "media",
+      "index": 22,
+      "position": [
+        1,
+        10
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 23,
+      "position": [
+        1,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 24,
+      "position": [
+        2,
+        0
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 25,
+      "position": [
+        2,
+        1
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 26,
+      "position": [
+        2,
+        2
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 27,
+      "position": [
+        2,
+        3
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 28,
+      "position": [
+        2,
+        4
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 29,
+      "position": [
+        2,
+        5
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 30,
+      "position": [
+        2,
+        6
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 31,
+      "position": [
+        2,
+        7
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 32,
+      "position": [
+        2,
+        8
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 33,
+      "position": [
+        2,
+        9
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 34,
+      "position": [
+        2,
+        10
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 35,
+      "position": [
+        2,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 36,
+      "position": [
+        3,
+        3
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 37,
+      "position": [
+        3,
+        4
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 38,
+      "position": [
+        3,
+        5
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "media",
+      "index": 39,
+      "position": [
+        3,
+        6
+      ],
+      "source": "kp C_NEXT",
+      "rmk": "MediaNextTrack"
+    },
+    {
+      "layer": "media",
+      "index": 40,
+      "position": [
+        3,
+        7
+      ],
+      "source": "kp K_PLAY_PAUSE",
+      "rmk": "MediaPlayPause"
+    },
+    {
+      "layer": "media",
+      "index": 41,
+      "position": [
+        3,
+        8
+      ],
+      "source": "kp C_PREVIOUS",
+      "rmk": "MediaPrevTrack"
+    },
+    {
+      "layer": "gaming2",
+      "index": 0,
+      "position": [
+        0,
+        0
+      ],
+      "source": "kp TAB",
+      "rmk": "Tab"
+    },
+    {
+      "layer": "gaming2",
+      "index": 1,
+      "position": [
+        0,
+        1
+      ],
+      "source": "kp Q",
+      "rmk": "Q"
+    },
+    {
+      "layer": "gaming2",
+      "index": 2,
+      "position": [
+        0,
+        2
+      ],
+      "source": "kp W",
+      "rmk": "W"
+    },
+    {
+      "layer": "gaming2",
+      "index": 3,
+      "position": [
+        0,
+        3
+      ],
+      "source": "kp E",
+      "rmk": "E"
+    },
+    {
+      "layer": "gaming2",
+      "index": 4,
+      "position": [
+        0,
+        4
+      ],
+      "source": "kp R",
+      "rmk": "R"
+    },
+    {
+      "layer": "gaming2",
+      "index": 5,
+      "position": [
+        0,
+        5
+      ],
+      "source": "kp T",
+      "rmk": "T"
+    },
+    {
+      "layer": "gaming2",
+      "index": 6,
+      "position": [
+        0,
+        6
+      ],
+      "source": "kp Y",
+      "rmk": "Y"
+    },
+    {
+      "layer": "gaming2",
+      "index": 7,
+      "position": [
+        0,
+        7
+      ],
+      "source": "kp U",
+      "rmk": "U"
+    },
+    {
+      "layer": "gaming2",
+      "index": 8,
+      "position": [
+        0,
+        8
+      ],
+      "source": "kp I",
+      "rmk": "I"
+    },
+    {
+      "layer": "gaming2",
+      "index": 9,
+      "position": [
+        0,
+        9
+      ],
+      "source": "kp O",
+      "rmk": "O"
+    },
+    {
+      "layer": "gaming2",
+      "index": 10,
+      "position": [
+        0,
+        10
+      ],
+      "source": "kp P",
+      "rmk": "P"
+    },
+    {
+      "layer": "gaming2",
+      "index": 11,
+      "position": [
+        0,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "gaming2",
+      "index": 12,
+      "position": [
+        1,
+        0
+      ],
+      "source": "kp LSHFT",
+      "rmk": "LShift"
+    },
+    {
+      "layer": "gaming2",
+      "index": 13,
+      "position": [
+        1,
+        1
+      ],
+      "source": "kp LSHFT",
+      "rmk": "LShift"
+    },
+    {
+      "layer": "gaming2",
+      "index": 14,
+      "position": [
+        1,
+        2
+      ],
+      "source": "kp A",
+      "rmk": "A"
+    },
+    {
+      "layer": "gaming2",
+      "index": 15,
+      "position": [
+        1,
+        3
+      ],
+      "source": "kp W",
+      "rmk": "W"
+    },
+    {
+      "layer": "gaming2",
+      "index": 16,
+      "position": [
+        1,
+        4
+      ],
+      "source": "kp D",
+      "rmk": "D"
+    },
+    {
+      "layer": "gaming2",
+      "index": 17,
+      "position": [
+        1,
+        5
+      ],
+      "source": "kp F",
+      "rmk": "F"
+    },
+    {
+      "layer": "gaming2",
+      "index": 18,
+      "position": [
+        1,
+        6
+      ],
+      "source": "kp H",
+      "rmk": "H"
+    },
+    {
+      "layer": "gaming2",
+      "index": 19,
+      "position": [
+        1,
+        7
+      ],
+      "source": "kp J",
+      "rmk": "J"
+    },
+    {
+      "layer": "gaming2",
+      "index": 20,
+      "position": [
+        1,
+        8
+      ],
+      "source": "kp K",
+      "rmk": "K"
+    },
+    {
+      "layer": "gaming2",
+      "index": 21,
+      "position": [
+        1,
+        9
+      ],
+      "source": "kp L",
+      "rmk": "L"
+    },
+    {
+      "layer": "gaming2",
+      "index": 22,
+      "position": [
+        1,
+        10
+      ],
+      "source": "kp L",
+      "rmk": "L"
+    },
+    {
+      "layer": "gaming2",
+      "index": 23,
+      "position": [
+        1,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "gaming2",
+      "index": 24,
+      "position": [
+        2,
+        0
+      ],
+      "source": "mt LEFT_CONTROL ESCAPE",
+      "rmk": "MT(Escape,LCtrl,Direct)"
+    },
+    {
+      "layer": "gaming2",
+      "index": 25,
+      "position": [
+        2,
+        1
+      ],
+      "source": "kp ESC",
+      "rmk": "Escape"
+    },
+    {
+      "layer": "gaming2",
+      "index": 26,
+      "position": [
+        2,
+        2
+      ],
+      "source": "kp X",
+      "rmk": "X"
+    },
+    {
+      "layer": "gaming2",
+      "index": 27,
+      "position": [
+        2,
+        3
+      ],
+      "source": "kp S",
+      "rmk": "S"
+    },
+    {
+      "layer": "gaming2",
+      "index": 28,
+      "position": [
+        2,
+        4
+      ],
+      "source": "kp V",
+      "rmk": "V"
+    },
+    {
+      "layer": "gaming2",
+      "index": 29,
+      "position": [
+        2,
+        5
+      ],
+      "source": "kp B",
+      "rmk": "B"
+    },
+    {
+      "layer": "gaming2",
+      "index": 30,
+      "position": [
+        2,
+        6
+      ],
+      "source": "kp N",
+      "rmk": "N"
+    },
+    {
+      "layer": "gaming2",
+      "index": 31,
+      "position": [
+        2,
+        7
+      ],
+      "source": "kp M",
+      "rmk": "M"
+    },
+    {
+      "layer": "gaming2",
+      "index": 32,
+      "position": [
+        2,
+        8
+      ],
+      "source": "kp COMMA",
+      "rmk": "Comma"
+    },
+    {
+      "layer": "gaming2",
+      "index": 33,
+      "position": [
+        2,
+        9
+      ],
+      "source": "kp DOT",
+      "rmk": "Dot"
+    },
+    {
+      "layer": "gaming2",
+      "index": 34,
+      "position": [
+        2,
+        10
+      ],
+      "source": "kp FSLH",
+      "rmk": "Slash"
+    },
+    {
+      "layer": "gaming2",
+      "index": 35,
+      "position": [
+        2,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "gaming2",
+      "index": 36,
+      "position": [
+        3,
+        3
+      ],
+      "source": "kp LSHFT",
+      "rmk": "LShift"
+    },
+    {
+      "layer": "gaming2",
+      "index": 37,
+      "position": [
+        3,
+        4
+      ],
+      "source": "kp SPACE",
+      "rmk": "Space"
+    },
+    {
+      "layer": "gaming2",
+      "index": 38,
+      "position": [
+        3,
+        5
+      ],
+      "source": "kp LCTRL",
+      "rmk": "LCtrl"
+    },
+    {
+      "layer": "gaming2",
+      "index": 39,
+      "position": [
+        3,
+        6
+      ],
+      "source": "kp ENTER",
+      "rmk": "Enter"
+    },
+    {
+      "layer": "gaming2",
+      "index": 40,
+      "position": [
+        3,
+        7
+      ],
+      "source": "kp SPACE",
+      "rmk": "Space"
+    },
+    {
+      "layer": "gaming2",
+      "index": 41,
+      "position": [
+        3,
+        8
+      ],
+      "source": "gaming_deactive",
+      "rmk": "TD(1)"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 0,
+      "position": [
+        0,
+        0
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 1,
+      "position": [
+        0,
+        1
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 2,
+      "position": [
+        0,
+        2
+      ],
+      "source": "kp K_WWW",
+      "rmk": "No"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 3,
+      "position": [
+        0,
+        3
+      ],
+      "source": "kp C_AL_FILE_BROWSER",
+      "rmk": "MyComputer"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 4,
+      "position": [
+        0,
+        4
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 5,
+      "position": [
+        0,
+        5
+      ],
+      "source": "kp C_AL_TEXT_EDITOR",
+      "rmk": "No"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 6,
+      "position": [
+        0,
+        6
+      ],
+      "source": "kp F22",
+      "rmk": "F22"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 7,
+      "position": [
+        0,
+        7
+      ],
+      "source": "kp F17",
+      "rmk": "F17"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 8,
+      "position": [
+        0,
+        8
+      ],
+      "source": "kp F18",
+      "rmk": "F18"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 9,
+      "position": [
+        0,
+        9
+      ],
+      "source": "kp F19",
+      "rmk": "F19"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 10,
+      "position": [
+        0,
+        10
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 11,
+      "position": [
+        0,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 12,
+      "position": [
+        1,
+        0
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 13,
+      "position": [
+        1,
+        1
+      ],
+      "source": "kp C_AL_AUDIO",
+      "rmk": "No"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 14,
+      "position": [
+        1,
+        2
+      ],
+      "source": "kp C_AL_DATABASE",
+      "rmk": "No"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 15,
+      "position": [
+        1,
+        3
+      ],
+      "source": "kp C_AL_CALCULATOR",
+      "rmk": "Calculator"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 16,
+      "position": [
+        1,
+        4
+      ],
+      "source": "kp C_AL_CONTROL_PANEL",
+      "rmk": "ControlPanel"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 17,
+      "position": [
+        1,
+        5
+      ],
+      "source": "kp C_AL_GRAPHICS_EDITOR",
+      "rmk": "No"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 18,
+      "position": [
+        1,
+        6
+      ],
+      "source": "kp F21",
+      "rmk": "F21"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 19,
+      "position": [
+        1,
+        7
+      ],
+      "source": "kp F14",
+      "rmk": "F14"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 20,
+      "position": [
+        1,
+        8
+      ],
+      "source": "kp F15",
+      "rmk": "F15"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 21,
+      "position": [
+        1,
+        9
+      ],
+      "source": "kp F16",
+      "rmk": "F16"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 22,
+      "position": [
+        1,
+        10
+      ],
+      "source": "kp F24",
+      "rmk": "F24"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 23,
+      "position": [
+        1,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 24,
+      "position": [
+        2,
+        0
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 25,
+      "position": [
+        2,
+        1
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 26,
+      "position": [
+        2,
+        2
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 27,
+      "position": [
+        2,
+        3
+      ],
+      "source": "kp C_AL_NETWORK_CHAT",
+      "rmk": "No"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 28,
+      "position": [
+        2,
+        4
+      ],
+      "source": "kp C_AL_AV_CAPTURE_PLAYBACK",
+      "rmk": "No"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 29,
+      "position": [
+        2,
+        5
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 30,
+      "position": [
+        2,
+        6
+      ],
+      "source": "kp F20",
+      "rmk": "F20"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 31,
+      "position": [
+        2,
+        7
+      ],
+      "source": "kp F11",
+      "rmk": "F11"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 32,
+      "position": [
+        2,
+        8
+      ],
+      "source": "kp F12",
+      "rmk": "F12"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 33,
+      "position": [
+        2,
+        9
+      ],
+      "source": "kp F13",
+      "rmk": "F13"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 34,
+      "position": [
+        2,
+        10
+      ],
+      "source": "kp F23",
+      "rmk": "F23"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 35,
+      "position": [
+        2,
+        11
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 36,
+      "position": [
+        3,
+        3
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 37,
+      "position": [
+        3,
+        4
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 38,
+      "position": [
+        3,
+        5
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 39,
+      "position": [
+        3,
+        6
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 40,
+      "position": [
+        3,
+        7
+      ],
+      "source": "trans",
+      "rmk": "_"
+    },
+    {
+      "layer": "Fkeys2",
+      "index": 41,
+      "position": [
+        3,
+        8
+      ],
+      "source": "trans",
+      "rmk": "_"
+    }
+  ],
+  "combos": [
+    {
+      "name": "jk-esc",
+      "positions": [
+        19,
+        20
+      ],
+      "original": "kp ESCAPE",
+      "source_prior_idle_ms": 125,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "skipped": {}
+    },
+    {
+      "name": "ui-backspace",
+      "positions": [
+        7,
+        8
+      ],
+      "original": "kp BACKSPACE",
+      "source_prior_idle_ms": 125,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0
+      ],
+      "skipped": {}
+    },
+    {
+      "name": "uio-select-all-delete",
+      "positions": [
+        7,
+        8,
+        9
+      ],
+      "original": "select_all_delete",
+      "source_prior_idle_ms": 125,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0
+      ],
+      "skipped": {}
+    },
+    {
+      "name": "m,-del",
+      "positions": [
+        31,
+        32
+      ],
+      "original": "kp DELETE",
+      "source_prior_idle_ms": null,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0
+      ],
+      "skipped": {}
+    },
+    {
+      "name": "df-tab",
+      "positions": [
+        16,
+        15
+      ],
+      "original": "kp TAB",
+      "source_prior_idle_ms": 125,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0
+      ],
+      "skipped": {}
+    },
+    {
+      "name": "gaming-active",
+      "positions": [
+        38,
+        39
+      ],
+      "original": "to 3",
+      "source_prior_idle_ms": null,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        9,
+        10,
+        11
+      ],
+      "skipped": {
+        "1": "Ambiguous repeated action",
+        "8": "Ambiguous repeated action"
+      }
+    },
+    {
+      "name": "gaming-deactive",
+      "positions": [
+        37,
+        40
+      ],
+      "original": "to 0",
+      "source_prior_idle_ms": 125,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0,
+        2,
+        4,
+        5,
+        6,
+        7,
+        9,
+        11
+      ],
+      "skipped": {
+        "1": "Ambiguous repeated action",
+        "3": "Ambiguous repeated action",
+        "8": "Ambiguous repeated action",
+        "10": "Ambiguous repeated action"
+      }
+    },
+    {
+      "name": "caret",
+      "positions": [
+        6,
+        40
+      ],
+      "original": "kp CARET",
+      "source_prior_idle_ms": 125,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0
+      ],
+      "skipped": {}
+    },
+    {
+      "name": "ampersand",
+      "positions": [
+        7,
+        40
+      ],
+      "original": "kp AMPERSAND",
+      "source_prior_idle_ms": 125,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0
+      ],
+      "skipped": {}
+    },
+    {
+      "name": "asterisk",
+      "positions": [
+        8,
+        40
+      ],
+      "original": "kp ASTERISK",
+      "source_prior_idle_ms": 125,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0
+      ],
+      "skipped": {}
+    },
+    {
+      "name": "percent",
+      "positions": [
+        5,
+        40
+      ],
+      "original": "kp PERCENT",
+      "source_prior_idle_ms": 125,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0
+      ],
+      "skipped": {}
+    },
+    {
+      "name": "dollar",
+      "positions": [
+        4,
+        40
+      ],
+      "original": "kp DOLLAR",
+      "source_prior_idle_ms": null,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0,
+        1,
+        2,
+        5,
+        6,
+        7,
+        9,
+        11
+      ],
+      "skipped": {
+        "3": "Ambiguous repeated action",
+        "4": "Ambiguous repeated action",
+        "8": "No/transparent, bootloader, or host-profile key",
+        "10": "Ambiguous repeated action"
+      }
+    },
+    {
+      "name": "hash",
+      "positions": [
+        3,
+        40
+      ],
+      "original": "kp HASH",
+      "source_prior_idle_ms": 125,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0
+      ],
+      "skipped": {}
+    },
+    {
+      "name": "at",
+      "positions": [
+        2,
+        40
+      ],
+      "original": "kp AT_SIGN",
+      "source_prior_idle_ms": 125,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0
+      ],
+      "skipped": {}
+    },
+    {
+      "name": "bang",
+      "positions": [
+        1,
+        40
+      ],
+      "original": "kp EXCLAMATION",
+      "source_prior_idle_ms": 125,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0
+      ],
+      "skipped": {}
+    },
+    {
+      "name": "esc",
+      "positions": [
+        3,
+        4
+      ],
+      "original": "kp ESCAPE",
+      "source_prior_idle_ms": 125,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0,
+        1,
+        2,
+        3,
+        5,
+        6,
+        7,
+        9,
+        10,
+        11
+      ],
+      "skipped": {
+        "4": "Ambiguous repeated action",
+        "8": "No/transparent, bootloader, or host-profile key"
+      }
+    },
+    {
+      "name": "grave",
+      "positions": [
+        16,
+        17
+      ],
+      "original": "kp GRAVE",
+      "source_prior_idle_ms": null,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        9,
+        10
+      ],
+      "skipped": {
+        "1": "Ambiguous repeated action",
+        "8": "No/transparent, bootloader, or host-profile key",
+        "11": "No/transparent, bootloader, or host-profile key"
+      }
+    },
+    {
+      "name": "under",
+      "positions": [
+        28,
+        29
+      ],
+      "original": "kp UNDERSCORE",
+      "source_prior_idle_ms": 125,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0
+      ],
+      "skipped": {}
+    },
+    {
+      "name": "pipe",
+      "positions": [
+        27,
+        28
+      ],
+      "original": "kp PIPE",
+      "source_prior_idle_ms": 125,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0
+      ],
+      "skipped": {}
+    },
+    {
+      "name": "left-baracket",
+      "positions": [
+        4,
+        7
+      ],
+      "original": "kp LEFT_BRACKET",
+      "source_prior_idle_ms": 125,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0
+      ],
+      "skipped": {}
+    },
+    {
+      "name": "right-bracket",
+      "positions": [
+        3,
+        8
+      ],
+      "original": "kp RIGHT_BRACKET",
+      "source_prior_idle_ms": 125,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0
+      ],
+      "skipped": {}
+    },
+    {
+      "name": "left-brace",
+      "positions": [
+        28,
+        31
+      ],
+      "original": "kp LEFT_BRACE",
+      "source_prior_idle_ms": 125,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0
+      ],
+      "skipped": {}
+    },
+    {
+      "name": "right-brace",
+      "positions": [
+        27,
+        32
+      ],
+      "original": "kp RIGHT_BRACE",
+      "source_prior_idle_ms": 125,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0
+      ],
+      "skipped": {}
+    },
+    {
+      "name": "fj-paren",
+      "positions": [
+        16,
+        19
+      ],
+      "original": "kp LPAR",
+      "source_prior_idle_ms": 125,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0
+      ],
+      "skipped": {}
+    },
+    {
+      "name": "dk-paren",
+      "positions": [
+        15,
+        20
+      ],
+      "original": "kp RPAR",
+      "source_prior_idle_ms": 125,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0
+      ],
+      "skipped": {}
+    },
+    {
+      "name": "bootloader",
+      "positions": [
+        5,
+        38,
+        39,
+        6
+      ],
+      "original": "bootloader",
+      "source_prior_idle_ms": 1000,
+      "source_timeout_ms": 125,
+      "enabled_layers": [],
+      "skipped": {},
+      "reason": "Omitted: per-combo 1000ms safety delay cannot be preserved. Use fkeys bootloader or hardware reset."
+    },
+    {
+      "name": "tn-f10",
+      "positions": [
+        5,
+        30
+      ],
+      "original": "kp F10",
+      "source_prior_idle_ms": 500,
+      "source_timeout_ms": 125,
+      "enabled_layers": [
+        0,
+        1,
+        3,
+        4,
+        5,
+        6,
+        7,
+        9,
+        10
+      ],
+      "skipped": {
+        "2": "Ambiguous repeated action",
+        "8": "No/transparent, bootloader, or host-profile key",
+        "11": "No/transparent, bootloader, or host-profile key"
+      }
+    },
+    {
+      "name": "hj-playpause",
+      "positions": [
+        18,
+        19
+      ],
+      "original": "kp K_PLAY_PAUSE",
+      "source_prior_idle_ms": 500,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0,
+        2,
+        3,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "skipped": {
+        "1": "Ambiguous repeated action",
+        "4": "Ambiguous repeated action"
+      }
+    },
+    {
+      "name": "nm-steam-marker",
+      "positions": [
+        30,
+        31
+      ],
+      "original": "kp LC(F12)",
+      "source_prior_idle_ms": 500,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0,
+        1,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "skipped": {
+        "2": "Ambiguous repeated action"
+      }
+    },
+    {
+      "name": "yu-c-next",
+      "positions": [
+        6,
+        7
+      ],
+      "original": "kp C_NEXT",
+      "source_prior_idle_ms": 500,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "skipped": {}
+    },
+    {
+      "name": "two-hand-sleep",
+      "positions": [
+        0,
+        24,
+        11,
+        35
+      ],
+      "original": "none",
+      "source_prior_idle_ms": null,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        9,
+        10,
+        11
+      ],
+      "skipped": {
+        "1": "Ambiguous repeated action",
+        "8": "No/transparent, bootloader, or host-profile key"
+      }
+    },
+    {
+      "name": "capslock",
+      "positions": [
+        41,
+        20
+      ],
+      "original": "kp CAPSLOCK",
+      "source_prior_idle_ms": null,
+      "source_timeout_ms": null,
+      "enabled_layers": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "skipped": {}
+    }
+  ],
+  "emitted_combo_count": 140,
+  "unsupported_keys": [
+    "C_AL_AUDIO",
+    "C_AL_AV_CAPTURE_PLAYBACK",
+    "C_AL_DATABASE",
+    "C_AL_GRAPHICS_EDITOR",
+    "C_AL_NETWORK_CHAT",
+    "C_AL_TEXT_EDITOR",
+    "K_WWW"
+  ]
+}

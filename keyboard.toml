@@ -1,0 +1,499 @@
+# Experimental 42block migration. Edit this file for new keymaps.
+# Generated from source/42block.* by scripts/port_zmk.py.
+[keyboard]
+name = "42block-RMK"
+product_name = "42block-RMK"
+manufacturer = "TickleMyKeys"
+# Experimental, non-production USB identity copied from the upstream RMK example.
+vendor_id = 0x4c4b
+product_id = 0x4643
+chip = "nrf52840"
+usb_enable = true
+
+[matrix]
+row_pins = ["P0_10", "P0_09", "P1_04", "P1_06"]
+col_pins = ["P1_11", "P1_13", "P1_15", "P0_02", "P0_29", "P0_31", "P0_17", "P0_20", "P0_22", "P0_24", "P1_00", "P0_11"]
+row2col = false
+
+[layout]
+rows = 4
+cols = 12
+map = """
+(0,0,L)  (0,1,L)  (0,2,L)  (0,3,L)  (0,4,L)  (0,5,L)  (0,6,R)  (0,7,R)  (0,8,R)  (0,9,R)  (0,10,R)  (0,11,R)
+(1,0,L)  (1,1,L)  (1,2,L)  (1,3,L)  (1,4,L)  (1,5,L)  (1,6,R)  (1,7,R)  (1,8,R)  (1,9,R)  (1,10,R)  (1,11,R)
+(2,0,L)  (2,1,L)  (2,2,L)  (2,3,L)  (2,4,L)  (2,5,L)  (2,6,R)  (2,7,R)  (2,8,R)  (2,9,R)  (2,10,R)  (2,11,R)
+      (3,3,L)  (3,4,L)  (3,5,L)  (3,6,R)  (3,7,R)  (3,8,R)
+"""
+
+[host]
+vial_enabled = false
+rynk_enabled = true
+unlock_keys = [[0, 0], [0, 11]]
+write_requires_unlock = true
+
+[ble]
+enabled = true
+default_tx_power = 4
+max_connections = 10
+profile_name_suffix = true
+
+[storage]
+enabled = true
+start_addr = 0xA0000
+num_sectors = 32
+clear_storage = false
+
+[rmk]
+num_ble_profiles = 10
+max_combos = 152
+max_combo_keys = 4
+max_morses = 8
+max_morse_profiles = 8
+max_patterns_per_key = 8
+max_macros = 16
+macro_space_size = 512
+debounce_time = 20
+split_central_sleep_timeout_seconds = 3600
+
+[keymap]
+layers = 12
+
+[[keymap.layer]]
+name = "default_layer"
+keys = """
+Tab  TD(0)  W  E  R  LT(8,T,HRM)  LT(8,Y,HRM)  U  I  O  P  Backspace
+Escape  LT(4,A,HRM)  LT(2,S,HRM)  MT(D,LShift,HRM)  MT(F,LCtrl,HRM)  G  H  MT(J,RCtrl,HRM)  MT(K,RShift,HRM)  LT(2,L,HRM)  LT(4,Semicolon,HRM)  Quote
+LShift  Z  MT(X,LAlt,HRM)  LT(5,C,HRM)  LT(6,V,HRM)  LT(7,B,HRM)  N  M  Comma  MT(Dot,RAlt,HRM)  Slash  MOD(LCtrl|LShift|LGui|LAlt)
+      LGui  LAlt  LCtrl  Enter  LT(1,Space,Direct)  RShift
+"""
+
+[[keymap.layer]]
+name = "symbols"
+keys = """
+_  WM(Kc1,LShift)  WM(Kc2,LShift)  WM(Kc3,LShift)  WM(Kc4,LShift)  WM(Kc5,LShift)  WM(Kc6,LShift)  WM(Kc7,LShift)  WM(Kc8,LShift)  WM(Kc9,LShift)  WM(Kc0,LShift)  Delete
+_  WM(Quote,LShift)  Quote  MT(WM(Grave,LShift),LShift,HRM)  MT(Grave,LCtrl,HRM)  Escape  Tab  MT(Backspace,RCtrl,HRM)  MT(Delete,RShift,HRM)  _  _  Grave
+_  _  Backslash  Slash  WM(Backslash,LShift)  WM(Minus,LShift)  Minus  Equal  WM(LeftBracket,LShift)  WM(RightBracket,LShift)  WM(Backslash,LShift)  WM(Grave,LShift)
+      Backspace  Tab  Delete  _  _  _
+"""
+
+[[keymap.layer]]
+name = "numpad"
+keys = """
+_  _  _  LeftBracket  RightBracket  LT(8,WM(Kc5,LShift),HRM)  LT(8,WM(Equal,LShift),HRM)  Kc7  Kc8  Kc9  WM(Kc8,LShift)  _
+_  Quote  WM(Minus,LShift)  MT(WM(Kc9,LShift),LShift,HRM)  MT(WM(Kc0,LShift),LCtrl,HRM)  WM(Kc4,LShift)  Minus  Kc4  Kc5  Kc6  WM(Minus,LShift)  Grave
+_  WM(Minus,LShift)  Dot  WM(LeftBracket,LShift)  WM(RightBracket,LShift)  Kc0  Kc0  Kc1  Kc2  Kc3  Dot  Slash
+      _  _  _  _  _  _
+"""
+
+[[keymap.layer]]
+name = "gaming"
+keys = """
+Tab  Q  W  E  R  T  Y  U  I  O  P  _
+LShift  A  S  D  F  G  H  J  K  L  L  _
+MT(Escape,LCtrl,Direct)  Z  X  C  V  B  N  M  Comma  Dot  Slash  _
+      LShift  Space  LCtrl  Enter  Space  TO(10)
+"""
+
+[[keymap.layer]]
+name = "vimmy"
+keys = """
+_  _  WM(Right,LCtrl)  WM(Right,LCtrl)  Left  _  WM(C,LCtrl)  PageUp  Home  Macro(0)  WM(V,LCtrl)  _
+_  End  Home  PageDown  _  _  Left  Down  Up  Right  _  _
+_  _  Delete  _  Grave  WM(Left,LCtrl)  _  _  LeftBracket  RightBracket  Backslash  _
+      _  _  _  Enter  _  RShift
+"""
+
+[[keymap.layer]]
+name = "switchwin"
+keys = """
+_  _  _  _  _  _  _  WM(Kc7,LGui)  WM(Kc8,LGui)  WM(Kc9,LGui)  _  _
+_  _  _  _  _  _  _  WM(Kc4,LGui)  WM(Kc5,LGui)  WM(Kc6,LGui)  _  _
+_  _  _  _  _  _  _  WM(Kc1,LGui)  WM(Kc2,LGui)  WM(Kc3,LGui)  _  _
+      _  _  _  _  _  _
+"""
+
+[[keymap.layer]]
+name = "joinwin"
+keys = """
+_  _  _  _  _  _  _  WM(Kc7,LGui|LCtrl)  WM(Kc8,LGui|LCtrl)  WM(Kc9,LGui|LCtrl)  _  _
+_  _  _  _  _  _  _  WM(Kc4,LGui|LCtrl)  WM(Kc5,LGui|LCtrl)  WM(Kc6,LGui|LCtrl)  _  _
+_  _  _  _  _  _  _  WM(Kc1,LGui|LCtrl)  WM(Kc2,LGui|LCtrl)  WM(Kc3,LGui|LCtrl)  _  _
+      _  _  _  _  _  _
+"""
+
+[[keymap.layer]]
+name = "sendwin"
+keys = """
+_  _  _  _  _  _  _  WM(Kc7,LGui|LShift)  WM(Kc8,LGui|LShift)  WM(Kc9,LGui|LShift)  _  _
+_  _  _  _  _  _  _  WM(Kc4,LGui|LShift)  WM(Kc5,LGui|LShift)  WM(Kc6,LGui|LShift)  _  _
+_  _  _  _  _  _  _  WM(Kc1,LGui|LShift)  WM(Kc2,LGui|LShift)  WM(Kc3,LGui|LShift)  _  _
+      _  _  _  _  _  _
+"""
+
+[[keymap.layer]]
+name = "fkeys"
+keys = """
+Bootloader  Bootloader  User7  User8  User9  User13  F12  F7  F8  F9  _  _
+User12  _  User4  User5  User6  No  F11  F4  F5  F6  _  _
+No  _  User1  User2  User3  User0  F10  F1  F2  F3  _  _
+      _  MO(11)  MO(9)  MO(9)  MO(11)  _
+"""
+
+[[keymap.layer]]
+name = "media"
+keys = """
+_  _  _  _  _  _  _  _  _  _  _  _
+_  _  _  _  _  _  MediaRewind  AudioVolUp  AudioVolDown  MediaFastForward  _  _
+_  _  _  _  _  _  _  _  _  _  _  _
+      _  _  _  MediaNextTrack  MediaPlayPause  MediaPrevTrack
+"""
+
+[[keymap.layer]]
+name = "gaming2"
+keys = """
+Tab  Q  W  E  R  T  Y  U  I  O  P  _
+LShift  LShift  A  W  D  F  H  J  K  L  L  _
+MT(Escape,LCtrl,Direct)  Escape  X  S  V  B  N  M  Comma  Dot  Slash  _
+      LShift  Space  LCtrl  Enter  Space  TD(1)
+"""
+
+[[keymap.layer]]
+name = "Fkeys2"
+keys = """
+_  _  No  MyComputer  _  No  F22  F17  F18  F19  _  _
+_  No  No  Calculator  ControlPanel  No  F21  F14  F15  F16  F24  _
+_  _  _  No  No  _  F20  F11  F12  F13  F23  _
+      _  _  _  _  _  _
+"""
+
+[behavior.morse]
+enable_flow_tap = false
+prior_idle_time = "75ms"
+normal_mode = true
+hold_timeout = "200ms"
+gap_timeout = "200ms"
+morses = [
+  { tap_actions = ["Q", "Q", "TO(3)"], hold_actions = ["Q", "Q", "TO(3)"], profile = "Dance" },
+  { tap_actions = ["RShift", "TO(0)"], hold_actions = ["RShift", "TO(0)"], profile = "Dance" },
+]
+
+[behavior.morse.profiles]
+HRM = { enable_flow_tap = true, normal_mode = true, hold_timeout = "200ms", quick_tap_timeout = "200ms" }
+Direct = { hold_on_other_press = true, enable_flow_tap = false, hold_timeout = "200ms" }
+Dance = { normal_mode = true, enable_flow_tap = false, gap_timeout = "200ms", hold_timeout = "200ms" }
+
+[behavior.combo]
+# ZMK has per-chord timing; RMK has one global window.
+timeout = "50ms"
+prior_idle_time = "125ms"
+combos = [
+
+  { actions = ["MT(J,RCtrl,HRM)", "MT(K,RShift,HRM)"], output = "Escape", layer = 0 }, # jk-esc
+
+  { actions = ["MT(Backspace,RCtrl,HRM)", "MT(Delete,RShift,HRM)"], output = "Escape", layer = 1 }, # jk-esc
+
+  { actions = ["Kc4", "Kc5"], output = "Escape", layer = 2 }, # jk-esc
+
+  { actions = ["J", "K"], output = "Escape", layer = 3 }, # jk-esc
+
+  { actions = ["Down", "Up"], output = "Escape", layer = 4 }, # jk-esc
+
+  { actions = ["WM(Kc4,LGui)", "WM(Kc5,LGui)"], output = "Escape", layer = 5 }, # jk-esc
+
+  { actions = ["WM(Kc4,LGui|LCtrl)", "WM(Kc5,LGui|LCtrl)"], output = "Escape", layer = 6 }, # jk-esc
+
+  { actions = ["WM(Kc4,LGui|LShift)", "WM(Kc5,LGui|LShift)"], output = "Escape", layer = 7 }, # jk-esc
+
+  { actions = ["F4", "F5"], output = "Escape", layer = 8 }, # jk-esc
+
+  { actions = ["AudioVolUp", "AudioVolDown"], output = "Escape", layer = 9 }, # jk-esc
+
+  { actions = ["J", "K"], output = "Escape", layer = 10 }, # jk-esc
+
+  { actions = ["F14", "F15"], output = "Escape", layer = 11 }, # jk-esc
+
+  { actions = ["U", "I"], output = "Backspace", layer = 0 }, # ui-backspace
+
+  { actions = ["U", "I", "O"], output = "Macro(2)", layer = 0 }, # uio-select-all-delete
+
+  { actions = ["M", "Comma"], output = "Delete", layer = 0 }, # m,-del
+
+  { actions = ["MT(F,LCtrl,HRM)", "MT(D,LShift,HRM)"], output = "Tab", layer = 0 }, # df-tab
+
+  { actions = ["LCtrl", "Enter"], output = "TO(3)", layer = 0 }, # gaming-active
+
+  { actions = ["LCtrl", "Enter"], output = "TO(3)", layer = 2 }, # gaming-active
+
+  { actions = ["LCtrl", "Enter"], output = "TO(3)", layer = 3 }, # gaming-active
+
+  { actions = ["LCtrl", "Enter"], output = "TO(3)", layer = 4 }, # gaming-active
+
+  { actions = ["LCtrl", "Enter"], output = "TO(3)", layer = 5 }, # gaming-active
+
+  { actions = ["LCtrl", "Enter"], output = "TO(3)", layer = 6 }, # gaming-active
+
+  { actions = ["LCtrl", "Enter"], output = "TO(3)", layer = 7 }, # gaming-active
+
+  { actions = ["LCtrl", "MediaNextTrack"], output = "TO(3)", layer = 9 }, # gaming-active
+
+  { actions = ["LCtrl", "Enter"], output = "TO(3)", layer = 10 }, # gaming-active
+
+  { actions = ["LCtrl", "Enter"], output = "TO(3)", layer = 11 }, # gaming-active
+
+  { actions = ["LAlt", "LT(1,Space,Direct)"], output = "TO(0)", layer = 0 }, # gaming-deactive
+
+  { actions = ["LAlt", "LT(1,Space,Direct)"], output = "TO(0)", layer = 2 }, # gaming-deactive
+
+  { actions = ["LAlt", "LT(1,Space,Direct)"], output = "TO(0)", layer = 4 }, # gaming-deactive
+
+  { actions = ["LAlt", "LT(1,Space,Direct)"], output = "TO(0)", layer = 5 }, # gaming-deactive
+
+  { actions = ["LAlt", "LT(1,Space,Direct)"], output = "TO(0)", layer = 6 }, # gaming-deactive
+
+  { actions = ["LAlt", "LT(1,Space,Direct)"], output = "TO(0)", layer = 7 }, # gaming-deactive
+
+  { actions = ["LAlt", "MediaPlayPause"], output = "TO(0)", layer = 9 }, # gaming-deactive
+
+  { actions = ["LAlt", "LT(1,Space,Direct)"], output = "TO(0)", layer = 11 }, # gaming-deactive
+
+  { actions = ["LT(8,Y,HRM)", "LT(1,Space,Direct)"], output = "WM(Kc6,LShift)", layer = 0 }, # caret
+
+  { actions = ["U", "LT(1,Space,Direct)"], output = "WM(Kc7,LShift)", layer = 0 }, # ampersand
+
+  { actions = ["I", "LT(1,Space,Direct)"], output = "WM(Kc8,LShift)", layer = 0 }, # asterisk
+
+  { actions = ["LT(8,T,HRM)", "LT(1,Space,Direct)"], output = "WM(Kc5,LShift)", layer = 0 }, # percent
+
+  { actions = ["R", "LT(1,Space,Direct)"], output = "WM(Kc4,LShift)", layer = 0 }, # dollar
+
+  { actions = ["WM(Kc4,LShift)", "LT(1,Space,Direct)"], output = "WM(Kc4,LShift)", layer = 1 }, # dollar
+
+  { actions = ["RightBracket", "LT(1,Space,Direct)"], output = "WM(Kc4,LShift)", layer = 2 }, # dollar
+
+  { actions = ["R", "LT(1,Space,Direct)"], output = "WM(Kc4,LShift)", layer = 5 }, # dollar
+
+  { actions = ["R", "LT(1,Space,Direct)"], output = "WM(Kc4,LShift)", layer = 6 }, # dollar
+
+  { actions = ["R", "LT(1,Space,Direct)"], output = "WM(Kc4,LShift)", layer = 7 }, # dollar
+
+  { actions = ["R", "MediaPlayPause"], output = "WM(Kc4,LShift)", layer = 9 }, # dollar
+
+  { actions = ["R", "LT(1,Space,Direct)"], output = "WM(Kc4,LShift)", layer = 11 }, # dollar
+
+  { actions = ["E", "LT(1,Space,Direct)"], output = "WM(Kc3,LShift)", layer = 0 }, # hash
+
+  { actions = ["W", "LT(1,Space,Direct)"], output = "WM(Kc2,LShift)", layer = 0 }, # at
+
+  { actions = ["TD(0)", "LT(1,Space,Direct)"], output = "WM(Kc1,LShift)", layer = 0 }, # bang
+
+  { actions = ["E", "R"], output = "Escape", layer = 0 }, # esc
+
+  { actions = ["WM(Kc3,LShift)", "WM(Kc4,LShift)"], output = "Escape", layer = 1 }, # esc
+
+  { actions = ["LeftBracket", "RightBracket"], output = "Escape", layer = 2 }, # esc
+
+  { actions = ["E", "R"], output = "Escape", layer = 3 }, # esc
+
+  { actions = ["E", "R"], output = "Escape", layer = 5 }, # esc
+
+  { actions = ["E", "R"], output = "Escape", layer = 6 }, # esc
+
+  { actions = ["E", "R"], output = "Escape", layer = 7 }, # esc
+
+  { actions = ["E", "R"], output = "Escape", layer = 9 }, # esc
+
+  { actions = ["E", "R"], output = "Escape", layer = 10 }, # esc
+
+  { actions = ["MyComputer", "R"], output = "Escape", layer = 11 }, # esc
+
+  { actions = ["MT(F,LCtrl,HRM)", "G"], output = "Grave", layer = 0 }, # grave
+
+  { actions = ["MT(WM(Kc0,LShift),LCtrl,HRM)", "WM(Kc4,LShift)"], output = "Grave", layer = 2 }, # grave
+
+  { actions = ["F", "G"], output = "Grave", layer = 3 }, # grave
+
+  { actions = ["MT(F,LCtrl,HRM)", "G"], output = "Grave", layer = 4 }, # grave
+
+  { actions = ["MT(F,LCtrl,HRM)", "G"], output = "Grave", layer = 5 }, # grave
+
+  { actions = ["MT(F,LCtrl,HRM)", "G"], output = "Grave", layer = 6 }, # grave
+
+  { actions = ["MT(F,LCtrl,HRM)", "G"], output = "Grave", layer = 7 }, # grave
+
+  { actions = ["MT(F,LCtrl,HRM)", "G"], output = "Grave", layer = 9 }, # grave
+
+  { actions = ["D", "F"], output = "Grave", layer = 10 }, # grave
+
+  { actions = ["LT(6,V,HRM)", "LT(7,B,HRM)"], output = "WM(Minus,LShift)", layer = 0 }, # under
+
+  { actions = ["LT(5,C,HRM)", "LT(6,V,HRM)"], output = "WM(Backslash,LShift)", layer = 0 }, # pipe
+
+  { actions = ["R", "U"], output = "LeftBracket", layer = 0 }, # left-baracket
+
+  { actions = ["E", "I"], output = "RightBracket", layer = 0 }, # right-bracket
+
+  { actions = ["LT(6,V,HRM)", "M"], output = "WM(LeftBracket,LShift)", layer = 0 }, # left-brace
+
+  { actions = ["LT(5,C,HRM)", "Comma"], output = "WM(RightBracket,LShift)", layer = 0 }, # right-brace
+
+  { actions = ["MT(F,LCtrl,HRM)", "MT(J,RCtrl,HRM)"], output = "WM(Kc9,LShift)", layer = 0 }, # fj-paren
+
+  { actions = ["MT(D,LShift,HRM)", "MT(K,RShift,HRM)"], output = "WM(Kc0,LShift)", layer = 0 }, # dk-paren
+
+  { actions = ["LT(8,T,HRM)", "N"], output = "F10", layer = 0 }, # tn-f10
+
+  { actions = ["WM(Kc5,LShift)", "Minus"], output = "F10", layer = 1 }, # tn-f10
+
+  { actions = ["T", "N"], output = "F10", layer = 3 }, # tn-f10
+
+  { actions = ["LT(8,T,HRM)", "N"], output = "F10", layer = 4 }, # tn-f10
+
+  { actions = ["LT(8,T,HRM)", "N"], output = "F10", layer = 5 }, # tn-f10
+
+  { actions = ["LT(8,T,HRM)", "N"], output = "F10", layer = 6 }, # tn-f10
+
+  { actions = ["LT(8,T,HRM)", "N"], output = "F10", layer = 7 }, # tn-f10
+
+  { actions = ["LT(8,T,HRM)", "N"], output = "F10", layer = 9 }, # tn-f10
+
+  { actions = ["T", "N"], output = "F10", layer = 10 }, # tn-f10
+
+  { actions = ["H", "MT(J,RCtrl,HRM)"], output = "MediaPlayPause", layer = 0 }, # hj-playpause
+
+  { actions = ["Minus", "Kc4"], output = "MediaPlayPause", layer = 2 }, # hj-playpause
+
+  { actions = ["H", "J"], output = "MediaPlayPause", layer = 3 }, # hj-playpause
+
+  { actions = ["H", "WM(Kc4,LGui)"], output = "MediaPlayPause", layer = 5 }, # hj-playpause
+
+  { actions = ["H", "WM(Kc4,LGui|LCtrl)"], output = "MediaPlayPause", layer = 6 }, # hj-playpause
+
+  { actions = ["H", "WM(Kc4,LGui|LShift)"], output = "MediaPlayPause", layer = 7 }, # hj-playpause
+
+  { actions = ["F11", "F4"], output = "MediaPlayPause", layer = 8 }, # hj-playpause
+
+  { actions = ["MediaRewind", "AudioVolUp"], output = "MediaPlayPause", layer = 9 }, # hj-playpause
+
+  { actions = ["H", "J"], output = "MediaPlayPause", layer = 10 }, # hj-playpause
+
+  { actions = ["F21", "F14"], output = "MediaPlayPause", layer = 11 }, # hj-playpause
+
+  { actions = ["N", "M"], output = "WM(F12,LCtrl)", layer = 0 }, # nm-steam-marker
+
+  { actions = ["Minus", "Equal"], output = "WM(F12,LCtrl)", layer = 1 }, # nm-steam-marker
+
+  { actions = ["N", "M"], output = "WM(F12,LCtrl)", layer = 3 }, # nm-steam-marker
+
+  { actions = ["N", "M"], output = "WM(F12,LCtrl)", layer = 4 }, # nm-steam-marker
+
+  { actions = ["N", "WM(Kc1,LGui)"], output = "WM(F12,LCtrl)", layer = 5 }, # nm-steam-marker
+
+  { actions = ["N", "WM(Kc1,LGui|LCtrl)"], output = "WM(F12,LCtrl)", layer = 6 }, # nm-steam-marker
+
+  { actions = ["N", "WM(Kc1,LGui|LShift)"], output = "WM(F12,LCtrl)", layer = 7 }, # nm-steam-marker
+
+  { actions = ["F10", "F1"], output = "WM(F12,LCtrl)", layer = 8 }, # nm-steam-marker
+
+  { actions = ["N", "M"], output = "WM(F12,LCtrl)", layer = 9 }, # nm-steam-marker
+
+  { actions = ["N", "M"], output = "WM(F12,LCtrl)", layer = 10 }, # nm-steam-marker
+
+  { actions = ["F20", "F11"], output = "WM(F12,LCtrl)", layer = 11 }, # nm-steam-marker
+
+  { actions = ["LT(8,Y,HRM)", "U"], output = "MediaNextTrack", layer = 0 }, # yu-c-next
+
+  { actions = ["WM(Kc6,LShift)", "WM(Kc7,LShift)"], output = "MediaNextTrack", layer = 1 }, # yu-c-next
+
+  { actions = ["LT(8,WM(Equal,LShift),HRM)", "Kc7"], output = "MediaNextTrack", layer = 2 }, # yu-c-next
+
+  { actions = ["Y", "U"], output = "MediaNextTrack", layer = 3 }, # yu-c-next
+
+  { actions = ["WM(C,LCtrl)", "PageUp"], output = "MediaNextTrack", layer = 4 }, # yu-c-next
+
+  { actions = ["LT(8,Y,HRM)", "WM(Kc7,LGui)"], output = "MediaNextTrack", layer = 5 }, # yu-c-next
+
+  { actions = ["LT(8,Y,HRM)", "WM(Kc7,LGui|LCtrl)"], output = "MediaNextTrack", layer = 6 }, # yu-c-next
+
+  { actions = ["LT(8,Y,HRM)", "WM(Kc7,LGui|LShift)"], output = "MediaNextTrack", layer = 7 }, # yu-c-next
+
+  { actions = ["F12", "F7"], output = "MediaNextTrack", layer = 8 }, # yu-c-next
+
+  { actions = ["LT(8,Y,HRM)", "U"], output = "MediaNextTrack", layer = 9 }, # yu-c-next
+
+  { actions = ["Y", "U"], output = "MediaNextTrack", layer = 10 }, # yu-c-next
+
+  { actions = ["F22", "F17"], output = "MediaNextTrack", layer = 11 }, # yu-c-next
+
+  { actions = ["Tab", "LShift", "Backspace", "MOD(LCtrl|LShift|LGui|LAlt)"], output = "No", layer = 0 }, # two-hand-sleep
+
+  { actions = ["Tab", "LShift", "Backspace", "Slash"], output = "No", layer = 2 }, # two-hand-sleep
+
+  { actions = ["Tab", "MT(Escape,LCtrl,Direct)", "Backspace", "MOD(LCtrl|LShift|LGui|LAlt)"], output = "No", layer = 3 }, # two-hand-sleep
+
+  { actions = ["Tab", "LShift", "Backspace", "MOD(LCtrl|LShift|LGui|LAlt)"], output = "No", layer = 4 }, # two-hand-sleep
+
+  { actions = ["Tab", "LShift", "Backspace", "MOD(LCtrl|LShift|LGui|LAlt)"], output = "No", layer = 5 }, # two-hand-sleep
+
+  { actions = ["Tab", "LShift", "Backspace", "MOD(LCtrl|LShift|LGui|LAlt)"], output = "No", layer = 6 }, # two-hand-sleep
+
+  { actions = ["Tab", "LShift", "Backspace", "MOD(LCtrl|LShift|LGui|LAlt)"], output = "No", layer = 7 }, # two-hand-sleep
+
+  { actions = ["Tab", "LShift", "Backspace", "MOD(LCtrl|LShift|LGui|LAlt)"], output = "No", layer = 9 }, # two-hand-sleep
+
+  { actions = ["Tab", "MT(Escape,LCtrl,Direct)", "Backspace", "MOD(LCtrl|LShift|LGui|LAlt)"], output = "No", layer = 10 }, # two-hand-sleep
+
+  { actions = ["Tab", "LShift", "Backspace", "MOD(LCtrl|LShift|LGui|LAlt)"], output = "No", layer = 11 }, # two-hand-sleep
+
+  { actions = ["RShift", "MT(K,RShift,HRM)"], output = "CapsLock", layer = 0 }, # capslock
+
+  { actions = ["RShift", "MT(Delete,RShift,HRM)"], output = "CapsLock", layer = 1 }, # capslock
+
+  { actions = ["RShift", "Kc5"], output = "CapsLock", layer = 2 }, # capslock
+
+  { actions = ["TO(10)", "K"], output = "CapsLock", layer = 3 }, # capslock
+
+  { actions = ["RShift", "Up"], output = "CapsLock", layer = 4 }, # capslock
+
+  { actions = ["RShift", "WM(Kc5,LGui)"], output = "CapsLock", layer = 5 }, # capslock
+
+  { actions = ["RShift", "WM(Kc5,LGui|LCtrl)"], output = "CapsLock", layer = 6 }, # capslock
+
+  { actions = ["RShift", "WM(Kc5,LGui|LShift)"], output = "CapsLock", layer = 7 }, # capslock
+
+  { actions = ["RShift", "F5"], output = "CapsLock", layer = 8 }, # capslock
+
+  { actions = ["MediaPrevTrack", "AudioVolDown"], output = "CapsLock", layer = 9 }, # capslock
+
+  { actions = ["TD(1)", "K"], output = "CapsLock", layer = 10 }, # capslock
+
+  { actions = ["RShift", "F15"], output = "CapsLock", layer = 11 }, # capslock
+
+]
+
+
+[[behavior.macro.macros]]
+operations = [
+
+  { operation = "tap", keycode = "End" },
+
+  { operation = "tap", keycode = "Enter" },
+
+]
+
+
+[[behavior.macro.macros]]
+operations = [
+
+  { operation = "tap", keycode = "WM(Right,LCtrl)" },
+
+]
+
+
+[[behavior.macro.macros]]
+operations = [
+
+  { operation = "tap", keycode = "WM(A,LCtrl)" },
+
+  { operation = "tap", keycode = "Delete" },
+
+]

@@ -1,3 +1,88 @@
-# 42block RMK
+# 42block RMK — experimental spare-board firmware
 
-Experimental port of [WaylonWalker/zmk-config-42block](https://github.com/WaylonWalker/zmk-config-42block). Source migration in progress; no tested firmware yet.
+An experimental Rust/RMK port of [WaylonWalker/zmk-config-42block](https://github.com/WaylonWalker/zmk-config-42block), not a replacement for the known-good ZMK daily driver.
+
+**Status: source migration and offline structural checks completed. Firmware compilation and hardware testing pending. Do not flash an unverified artifact.** The build workflow will attempt compilation and produce a UF2 only after a successful build.
+
+## Hardware
+
+- nRF52840, single 42-key keyboard, 4 × 12 electrical matrix (six unpopulated positions).
+- Original row/column pins and col-to-row diodes, including P0.09/P0.10 as GPIO via Embassy's `nfc-pins-as-gpio`.
+- Adafruit-compatible UF2 bootloader assumed, app origin 0x1000. Flash region stops before RMK storage at 0xA0000.
+- No battery ADC pin guessed, no DC/DC regulator override or custom charging hardware guessed. The generic nRF52840 RMK preset disables DC/DC; confirm the actual controller circuit before enabling it.
+- Experimental identity `42block-RMK` with profile name suffixes; lab-only USB VID/PID copied from the upstream example, not a production allocation.
+
+## What transferred
+
+| Item | Result |
+|---|---|
+| Matrix | Exact physical pin order and 42-position transform |
+| Layers | 12 layers × 42 keys, including gaming, gaming2, symbols, numpad, vimmy, window actions, fkeys, media and Fkeys2 |
+| Hold/tap | Named home-row profile: 200 ms hold, 200 ms quick tap, 75 ms prior idle; closest RMK normal-mode/flow-tap approximation |
+| Gaming tap dance | Triple Q enters gaming; double right-shift on gaming2 returns to base. Check holds and tap timing on hardware. |
+| Macros | All three original definitions, including unused vim___w |
+| Combos | 31/32 source combos represented with 140 layer-scoped entries; the guarded bootloader chord is intentionally not emitted |
+| BLE | 10 bond slots and 10 requested concurrent host connections using RMK extended advertising |
+| Live config | Rynk enabled, Vial disabled, storage enabled, writes require physical unlock |
+| Radio / sleep | +4 dBm, 1-hour central sleep setting; not an exact replica of Zephyr connection parameters or 30s idle behavior |
+
+See `migration.json` for every source binding and mapped action, original combo positions and timings, and layer-specific exclusions. It is an audit snapshot, not a runtime source of truth. The original source snapshots are in `source/`. `keyboard.toml` is the editable firmware configuration.
+
+## Intentional differences and risks
+
+* RMK combo triggers match **actions**, not physical positions. All-layer ZMK chords are expanded into explicit layers only where the intended actions are unique and not bootloader/profile actions. On nested active layers the underlying transparent actions can differ. Test positioning and overlays; no claim of exact parity.
+* Combo timing is global: 50ms window and 125ms prior-idle. Original chords with no guard or 500ms/1000ms guards are changed; the bootloader chord is removed rather than weakening it. Media/marker chords may be easier to trigger than before. Test overlapping UI/UIO and gaming chords.
+* Fkeys: direct profiles 0–9 use User0–User9; current-bond clear uses User12. The former USB-select key toggles USB/BLE with User13. Former BLE-select and clear-all keys are no-op; use Rynk to manage bonds rather than using a destructive storage reset.
+* Several application-launch usages in Fkeys2 have no matching RMK keycode and are explicit no-ops: browser launch, text editor, audio, database, graphics editor, network chat, AV capture. Calculator, file browser and control panel are mapped. Linux can alternatively bind shortcut keys to launch those applications.
+* ZMK's asymmetric press/release debounce is approximated with RMK's 20ms setting. Native stack interval/idle settings are not identical. This build has not proven ten simultaneously connected hosts, battery life, or instant switching.
+* SoftDevice-backed RMK and ZMK differ in flash use and pairing format. Keep the original ZMK UF2, verify your spare controller's recovery method and bootloader version, and be prepared to re-pair or reinstall the ZMK bootloader via SWD if required. Do not erase or replace the bootloader casually. Neither Bluetooth bonds nor Rynk edits are migrated from a live board.
+* RMK and Embassy revisions are pinned to upstream source commits, but no Cargo.lock is yet generated; first successful compilation should commit the lockfile.
+* This is a lab experiment, not validated production firmware.
+
+## Build locally (Arch Linux or a Linux server)
+
+Install Rust via your usual rustup setup and Python 3.11+; then:
+
+```sh
+rustup target add thumbv7em-none-eabihf
+rustup component add llvm-tools
+cargo install flip-link --locked
+bash scripts/build.sh
+```
+
+The first build downloads and compiles the embedded dependencies. Later builds reuse Cargo's cache. On GitHub, use the **Build experimental RMK firmware** workflow, and download the `42block-rmk-experimental` artifact after a green run. It contains the UF2 and checksum. The Python checks alone are **not** a compiler result.
+
+RMK revision: [357ec559](https://github.com/rmk-rs/rmk/commit/357ec559547a709292ce95663c8834aefffebd3c). ZMK baseline: [c2981d6](https://github.com/WaylonWalker/zmk-config-42block/commit/c2981d66a193c91d52fea0bcc216458244953723).
+
+## Rynk live config over BLE
+
+Pair the test keyboard with the OS first. Build RMK's matching reference web client once:
+
+```sh
+git clone https://github.com/rmk-rs/rmk.git
+cd rmk
+git checkout 357ec559547a709292ce95663c8834aefffebd3c
+rustup target add wasm32-unknown-unknown
+cargo install wasm-pack --locked
+cd rynk/rynk-wasm
+wasm-pack build --target web
+python3 -m http.server 8000
+```
+
+Open <http://localhost:8000> in Chromium or Chrome and choose the bonded keyboard's Rynk HID device. For protected operations (including writes) hold the two outermost top-row keys, positions (0,0) and (0,11), when prompted. This is WebHID over the existing Bluetooth OS link, not direct Web Bluetooth. The current browser demo does not support USB Rynk; native Rynk USB tooling does.
+
+## Spare keyboard validation checklist
+
+- [ ] Confirm correct bootloader and exact board variant; keep original ZMK firmware and recovery access.
+- [ ] Build success and verify UF2 checksum. Bootloader drive appears on double reset.
+- [ ] USB typing; verify all 42 physical keys and test layer navigation.
+- [ ] Check home-row typing/rolling, space hold, symbol macros, UI vs UIO, gaming entry/exit.
+- [ ] Pair 2 hosts; switch directly between them, test first character after switching.
+- [ ] Pair remaining 8 incrementally; check all ten stay connected and measure median and worst switch delay versus ZMK.
+- [ ] BLE configuration with Rynk, edit a harmless key, test unlock and restart persistence.
+- [ ] Check battery drain and wake behavior over a normal day and long idle period.
+- [ ] Verify rollback to ZMK and then re-pair if needed.
+
+See [RMK Rynk documentation](https://rmk.rs/main/docs/features/rynk), [wireless documentation](https://rmk.rs/main/docs/features/wireless), and [flash instructions](https://rmk.rs/main/docs/user_guide/flash_firmware/).
+
+The Rust entrypoint and template-derived build files are adapted from the linked RMK project (MIT OR Apache-2.0); upstream licensing applies to those portions.
