@@ -2,12 +2,14 @@
 //! The real broker must supply trusted OS/device evidence and retain its existing
 //! edit.rs physical guards, typed allowlist, one setter, readback and relock.
 use serde::{Deserialize, Serialize};
+use rynk::rmk_types::action::KeyAction;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, io::Read};
 
 const VID:u16=0x4c4b;
 const PID:u16=0x4643;
 const TTL_MS:u64=60_000;
+pub const MAX_REQUEST_BYTES:usize=4096;
 
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct SocketBinding {pub path:String,pub uid:u32,pub dev:u64,pub ino:u64}
@@ -50,6 +52,49 @@ pub struct ApplyRequest {
     pub session:Session,pub capture_id:u64,pub request_id:u64,pub preview_request_id:u64,
     pub position:Position,pub expected_old:Value,pub expected_new:Value,pub token:String,
 }
+/// Versioned wire representation; the real AF_UNIX reader must enforce the
+/// bound before allocating/decoding. No peer UID or socket inode is on wire.
+#[derive(Debug,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireRequest {pub version:u8,pub request:Request}
+#[derive(Debug,Deserialize)]
+#[serde(tag="op",content="data",rename_all="snake_case",deny_unknown_fields)]
+pub enum Request {Preview(PreviewRequest),Apply(ApplyRequest)}
+pub fn decode_wire_request(frame:&[u8])->Result<WireRequest,String> {
+    if frame.is_empty()||frame.len()>MAX_REQUEST_BYTES||frame.contains(&b'\n')||frame.contains(&b'\r') {
+        return Err("Invalid bounded JSON frame".into())
+    }
+    let req:WireRequest=serde_json::from_slice(frame).map_err(|_|"Invalid guarded edit request JSON")?;
+    if req.version!=1 {return Err("Unsupported guarded edit request version".into())}
+    Ok(req)
+}
+#[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoundReply {
+    pub session:Session,pub capture_id:u64,pub request_id:u64,pub result:Value,
+}
+#[derive(Debug,Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BareReject {ok:bool,error:String,write_attempted:bool}
+#[derive(Debug,Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PositivePreview {
+    ok:bool,stage:String,position:Position,old_action:Value,new_action:Value,
+    write_attempted:bool,token:String,expires_in_seconds:u64,challenge:Vec<(u8,u8)>,
+    instruction:Option<String>,
+}
+#[derive(Debug,Deserialize,PartialEq,Eq)]
+#[serde(rename_all="snake_case")]
+enum Persistence {NotAttempted,Indeterminate,AcknowledgedAndReadBack}
+#[derive(Debug,Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApplyReceipt {
+    ok:bool,stage:String,position:Position,old_action:Value,new_action:Value,
+    write_attempted:bool,readback_action:Value,persistence:Persistence,lock_verified:bool,error:Value,
+}
+#[derive(Debug,Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnknownReceipt {ok:bool,error:String,write_attempted:Value,persistence:Persistence,lock_verified:Value}
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Ticket {
     session:Session,capture_id:u64,request_id:u64,position:Position,old:Value,new:Value,started_at:u64,
@@ -136,25 +181,32 @@ impl OwnerGate {
     /// The real edit::make_preview result must still agree with captured old
     /// action and allowed new action (guard was re-read on the actual driver).
     /// The server stores that function's opaque token; no second implementation.
-    pub fn finish_preview(&mut self,ticket:&Ticket,reply:&Value,now_ms:u64)->Result<Value,String> {
+    pub fn finish_preview(&mut self,ticket:&Ticket,reply:&Value,now_ms:u64)->Result<BoundReply,String> {
         if !matches!(&self.phase,Phase::Previewing(t) if t==ticket)||
             self.session.as_ref()!=Some(&ticket.session) {return Err("Preview interrupted".into())}
         // Failure must leave no confirmable state.
         self.phase=Phase::NeedsCapture;
-        if reply.get("ok")==Some(&json!(false))&&reply.get("write_attempted")==Some(&json!(false)) {
-            return Ok(envelope(ticket,reply.clone()))
-        }
-        if reply.get("ok")!=Some(&json!(true))||reply.get("stage")!=Some(&json!("preview"))||
-            reply.get("write_attempted")!=Some(&json!(false))||!matches_receipt(ticket,reply) {
+        if bare_reject(reply) {return Ok(envelope(ticket,reply.clone()))}
+        let p:PositivePreview=serde_json::from_value(reply.clone()).map_err(|_|"Malformed backend preview")?;
+        if !p.ok||p.stage!="preview"||p.write_attempted||p.position!=ticket.position||
+            p.old_action!=ticket.old||p.new_action!=ticket.new||
+            p.instruction.as_ref().is_some_and(|s|s.len()>4096) {
             return Err("Malformed or changed backend preview".into())
         }
-        let token=reply.get("token").and_then(Value::as_str).filter(|s|!s.is_empty()&&s.len()<=64&&
-            s.bytes().all(|b|b.is_ascii_hexdigit()||b==b'-')).ok_or("Invalid backend token")?;
-        let ttl=reply.get("expires_in_seconds").and_then(Value::as_u64).and_then(|v|v.checked_mul(1000))
-            .filter(|&v|v>0&&v<=TTL_MS).ok_or("Invalid preview expiry")?;
+        if p.token.is_empty()||p.token.len()>64||!p.token.bytes().all(|b|b.is_ascii_hexdigit()||b==b'-') {
+            return Err("Invalid backend token".into())
+        }
+        let c=self.capture.as_ref().filter(|c|c.id==ticket.capture_id).ok_or("Stale preview capture")?;
+        let mut unique=p.challenge.clone();unique.sort_unstable();unique.dedup();
+        if unique.is_empty()||unique.len()>16||unique.len()!=p.challenge.len()||
+            unique.iter().any(|&(r,col)| (r,col)==(ticket.position.row,ticket.position.col)||
+                !c.keys.keys().any(|pos|pos.row==r&&pos.col==col)) {
+            return Err("Malformed or nonphysical backend challenge".into())
+        }
+        let ttl=p.expires_in_seconds.checked_mul(1000).filter(|&v|v>0&&v<=TTL_MS).ok_or("Invalid preview expiry")?;
         let expires_at=ticket.started_at.checked_add(ttl).ok_or("Preview clock overflow")?;
         if now_ms<ticket.started_at||now_ms>=expires_at {return Err("Backend preview arrived stale".into())}
-        self.phase=Phase::Pending(Pending{ticket:ticket.clone(),token:token.into(),expires_at});
+        self.phase=Phase::Pending(Pending{ticket:ticket.clone(),token:p.token,expires_at});
         Ok(envelope(ticket,reply.clone()))
     }
     /// Consume the exact matching pending transaction once, BEFORE the real
@@ -165,7 +217,7 @@ impl OwnerGate {
         let Phase::Pending(p)=&self.phase else{return Err("No confirmable preview".into())};
         let t=&p.ticket;
         if now_ms<t.started_at||now_ms>=p.expires_at {self.phase=Phase::NeedsCapture;return Err("Preview expired".into())}
-        if req.request_id==0||req.request_id==t.request_id||req.preview_request_id!=t.request_id||
+        if req.request_id<=t.request_id||req.preview_request_id!=t.request_id||
             req.capture_id!=t.capture_id||req.position!=t.position||req.expected_old!=t.old||req.expected_new!=t.new||
             req.token!=p.token||req.session!=t.session {return Err("Apply does not match exact owner preview".into())}
         let mut ticket=t.clone();ticket.request_id=req.request_id;
@@ -173,26 +225,47 @@ impl OwnerGate {
     }
     /// Only the actual backend response can complete a transaction. A nominal
     /// success missing exact readback/relock becomes indeterminate. No retry.
-    pub fn finish_apply(&mut self,ticket:&Ticket,actual:&Value)->Result<Value,String> {
+    pub fn finish_apply(&mut self,ticket:&Ticket,actual:&Value)->Result<BoundReply,String> {
         if !matches!(&self.phase,Phase::Applying(t) if t==ticket)||
             self.session.as_ref()!=Some(&ticket.session) {return Err("Apply interrupted; outcome unknown".into())}
         self.phase=Phase::NeedsCapture;
-        let complete=actual.get("ok")==Some(&json!(true))&&actual.get("stage")==Some(&json!("apply"))&&
-            matches_receipt(ticket,actual)&&actual.get("write_attempted")==Some(&json!(true))&&
-            actual.get("readback_action")==Some(&ticket.new)&&actual.get("lock_verified")==Some(&json!(true))&&
-            actual.get("persistence")==Some(&json!("acknowledged_and_read_back"))&&actual.get("error")==Some(&Value::Null);
-        let rejected=actual.get("ok")==Some(&json!(false))&&actual.get("error").and_then(Value::as_str).is_some();
-        let result=if complete||rejected {actual.clone()} else {
+        let result=if bare_reject(actual)||unknown_receipt(actual)||consistent_apply(ticket,actual) {actual.clone()} else {
             json!({"ok":false,"error":"Malformed or indeterminate apply result; reconnect and verify",
                 "write_attempted":null,"persistence":"indeterminate","lock_verified":null})
         };
         Ok(envelope(ticket,result))
     }
 }
-fn matches_receipt(t:&Ticket,reply:&Value)->bool {
-    reply.get("position").and_then(|v|serde_json::from_value::<Position>(v.clone()).ok())==Some(t.position)&&
-        reply.get("old_action")==Some(&t.old)&&reply.get("new_action")==Some(&t.new)
+fn error_text(s:&str)->bool {!s.trim().is_empty()&&s.len()<=4096}
+fn bare_reject(value:&Value)->bool {
+    serde_json::from_value::<BareReject>(value.clone()).is_ok_and(|r|!r.ok&&!r.write_attempted&&error_text(&r.error))
 }
-fn envelope(t:&Ticket,result:Value)->Value {
-    json!({"session":&t.session,"capture_id":t.capture_id,"request_id":t.request_id,"result":result})
+fn unknown_receipt(value:&Value)->bool {
+    serde_json::from_value::<UnknownReceipt>(value.clone()).is_ok_and(|r|!r.ok&&error_text(&r.error)&&
+        r.write_attempted.is_null()&&r.lock_verified.is_null()&&r.persistence==Persistence::Indeterminate)
+}
+fn exact_action(value:&Value)->bool {
+    serde_json::from_value::<KeyAction>(value.clone()).ok()
+        .and_then(|a|serde_json::to_value(a).ok()).as_ref()==Some(value)
+}
+fn consistent_apply(t:&Ticket,value:&Value)->bool {
+    let Ok(r)=serde_json::from_value::<ApplyReceipt>(value.clone()) else{return false};
+    if r.stage!="apply"||r.position!=t.position||r.old_action!=t.old||r.new_action!=t.new {return false}
+    if r.ok {
+        return r.write_attempted&&r.lock_verified&&r.persistence==Persistence::AcknowledgedAndReadBack&&
+            r.readback_action==t.new&&r.error.is_null()
+    }
+    if !r.error.as_str().is_some_and(error_text) {return false}
+    if !r.write_attempted {
+        return r.persistence==Persistence::NotAttempted&&r.readback_action.is_null()
+    }
+    match r.persistence {
+        Persistence::Indeterminate=>r.readback_action.is_null()||exact_action(&r.readback_action),
+        // Real backend acknowledged exact write/readback, but relock failed.
+        Persistence::AcknowledgedAndReadBack=>!r.lock_verified&&r.readback_action==t.new,
+        Persistence::NotAttempted=>false,
+    }
+}
+fn envelope(t:&Ticket,result:Value)->BoundReply {
+    BoundReply{session:t.session.clone(),capture_id:t.capture_id,request_id:t.request_id,result}
 }
