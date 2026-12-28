@@ -1486,7 +1486,7 @@ mod tests {
             Event::Layout(g,r)=>format!("Layout({g}, {:?})",r.as_ref().map(|l|l.connected)),
             Event::SharedLayout(g,id,r)=>format!("SharedLayout({g}, {id}, {:?})",r.as_ref().map(|l|l.connected)),
             Event::Devices(g,_)=>format!("Devices({g})"),
-            Event::Owner(g,_)=>format!("Owner({g})"),
+            Event::Owner(g,_)=>format!("Owner({g})"),Event::Registry(g,_)=>format!("Registry({g})"),
         }
     }
     fn test_viewer()->(Desktop,Receiver<Request>){
