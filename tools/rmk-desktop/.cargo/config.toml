@@ -1,0 +1,3 @@
+[build]
+# Override repository's embedded nRF firmware target for the independent host UI.
+target = "x86_64-unknown-linux-gnu"
