@@ -3,7 +3,7 @@ Native Rust / egui desktop client for RMK + Rynk. Linux Wayland or X11. No webvi
 
 ## Run
 Use Rust stable and the native host build of the adjacent rmk-status tool (2026-12-28 main, exact-device and layout support at commit b410220 or later). From this folder:
-    cargo +stable build --release
+    cargo +stable build --locked --release
     ./target/x86_64-unknown-linux-gnu/release/rmk-desktop --backend /absolute/path/to/rmk-status
 
 Or put rmk-status on PATH; RMK_STATUS_BIN is also accepted. Linux build dependencies: pkg-config, libxkbcommon-dev, libgl1-mesa-dev, libwayland-dev, libx11-dev. Enable a real Wayland or X11 desktop to run.

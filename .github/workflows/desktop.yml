@@ -32,12 +32,12 @@ jobs:
       - name: Native prerequisites
         run: |
           sudo apt-get -o Acquire::Retries=2 update
-          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth imagemagick
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils imagemagick
       - name: Test and build native desktop
         working-directory: tools/rmk-desktop
         run: |
-          cargo +stable test --release --target x86_64-unknown-linux-gnu
-          cargo +stable build --release --target x86_64-unknown-linux-gnu
+          cargo +stable test --locked --release --target x86_64-unknown-linux-gnu
+          cargo +stable build --locked --release --target x86_64-unknown-linux-gnu
       - name: Build exact host status tool
         working-directory: tools/rmk-status
         run: cargo +stable build --locked --release --target x86_64-unknown-linux-gnu
@@ -48,14 +48,19 @@ jobs:
           bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
           backend="$PWD/tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status"
           "$backend" --transport usb --device __ci_nonexistent__ | python3 -c 'import json,sys; assert not json.load(sys.stdin)["connected"]'
-          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -c '
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
             "$1" --backend "$2" >desktop-dist/smoke.log 2>&1 &
             app=$!
             trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
             sleep 6
             kill -0 "$app"
-            import -window root desktop-dist/no-device-native.png
+            win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}")
+            test -n "$win"
+            import -window "$win" desktop-dist/no-device-native.png
             test -s desktop-dist/no-device-native.png
+            colors=$(identify -format "%k" desktop-dist/no-device-native.png)
+            test "$colors" -gt 100
+            kill -0 "$app"
           ' _ "$bin" "$backend"
           cp "$bin" "$backend" desktop-dist/
           cp tools/rmk-desktop/{Cargo.lock,README.md} desktop-dist/
