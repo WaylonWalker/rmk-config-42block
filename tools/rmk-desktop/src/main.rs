@@ -109,6 +109,7 @@ enum OwnerAction{
     List,
     ProfileStatus(String),
     ProfileStart(String),
+    Restart{profile:String,product:String,serial:String,socket:String},
     Pin(String),
     Enroll{product:String,serial:String,ble_id:String},
     EnrollNew{product:String,serial:String,ble_id:String,alias:String},
@@ -121,6 +122,7 @@ impl OwnerAction{
             Self::List=>vec!["list"],
             Self::ProfileStatus(id)=>vec!["status","--profile",id],
             Self::ProfileStart(id)=>vec!["start","--profile",id],
+            Self::Restart{profile,product,serial,socket}=>vec!["restart","--profile",profile,"--expected-device",product,"--expected-serial",serial,"--expected-socket",socket],
             Self::Pin(id)=>vec!["pin","--profile",id],
             Self::EnrollNew{product,serial,ble_id,alias}=>vec!["enroll","--new","--alias",alias,"--device",product,"--follow-serial",serial,"--ble-id",ble_id,"--start"],
             Self::Enroll{product,serial,ble_id}=>vec!["enroll","--device",product,"--follow-serial",serial,"--ble-id",ble_id,"--start"],
@@ -539,6 +541,17 @@ impl Desktop {
     fn start_owner(&mut self){
         let action=self.selected_profile.clone().map(OwnerAction::ProfileStart).unwrap_or(OwnerAction::Start);
         self.owner_action(action);
+    }
+    fn restart_owner(&mut self){
+        if self.busy||!self.owner_state.as_ref().is_some_and(|s|s.active){return}
+        let Some(expected)=self.expected_profile.clone() else{return};
+        let Some(socket)=expected.socket.to_str().map(str::to_owned) else{return};
+        // Explicit selected-board recovery after installing a new package.
+        // Detach only our viewer first; helper independently verifies the
+        // exact enrollment and managed socket before restarting the service.
+        self.reset_session();
+        let _=self.tx.send(Request::Stop);
+        self.owner_action(OwnerAction::Restart{profile:expected.id,product:expected.product,serial:expected.serial,socket});
     }
     fn invalidate_profile(&mut self,error:String,clear_registry:bool){
         self.stop_mismatch(error);
@@ -1297,6 +1310,11 @@ impl eframe::App for Desktop {
                     ui.label(RichText::new("Reconnect to your configured local owner. The viewer never starts a direct device connection.").small().color(MUTED));
                     
                 }
+                if self.helper.is_some()&&self.expected_profile.is_some(){
+                    if ui.add_enabled(!self.busy&&self.owner_state.as_ref().is_some_and(|s|s.active),
+                        egui::Button::new("Restart selected owner")).clicked(){self.restart_owner();}
+                    ui.label(RichText::new("After upgrading, restart this read-only owner to load the new backend. Other owners and login enablement stay unchanged.").small().color(MUTED));
+                }
                 if let Some(d) = &self.selected {
                     ui.add_space(12.);
                     ui.label(RichText::new(format!("{} · {}", d.name, d.transport.to_uppercase())).strong().color(INK));
@@ -1834,6 +1852,28 @@ mod tests {
         assert_eq!(d.expected_profile.as_ref().unwrap().serial,"rynk:two");
         assert!(matches!(requests.try_recv().unwrap(),Request::Connect(_,Target::Shared(_))));
         assert!(matches!(requests.try_recv().unwrap(),Request::Owner(_,_,OwnerAction::List)));
+    }
+    #[test]
+    fn explicit_owner_restart_is_scoped_to_exact_selected_tuple(){
+        let (mut d,requests)=test_viewer();
+        d.helper=Some("/tmp/tmk-rmk-owner".into());
+        let p=registry_profile("board-0123456789ab","rynk:two","/tmp/tmk-rmk/board-0123456789ab.sock");
+        d.owner_state=Some(p.clone());d.expected_profile=Some(ProfileIdentity::from_state(&p).unwrap());
+        d.selected_profile=p.profile_id.clone();d.socket=p.socket.clone();
+        d.apply_shared_status(enrolled_status("rynk:two",1,"usb"));
+        let _=requests.try_recv();
+        d.apply_shared_layout(1,Ok(enrolled_layout("rynk:two",1,"usb")));
+        assert!(d.layout.is_some());
+        d.restart_owner();
+        assert!(d.layout.is_none()&&d.status.is_none()&&!d.monitoring);
+        assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
+        match requests.try_recv().unwrap(){
+            Request::Owner(_,_,action@OwnerAction::Restart{..})=>assert_eq!(action.args(),vec!["restart","--profile","board-0123456789ab",
+                "--expected-device","shortblock","--expected-serial","rynk:two","--expected-socket","/tmp/tmk-rmk/board-0123456789ab.sock"]),
+            _=>panic!("expected explicit selected owner restart")
+        }
+        d.apply_owner_state(Ok(p));
+        assert!(matches!(requests.try_recv().unwrap(),Request::Connect(_,Target::Shared(path)) if path==PathBuf::from("/tmp/tmk-rmk/board-0123456789ab.sock")));
     }
     #[test]
     fn status_zero_is_valid_and_missing_is_unknown() {

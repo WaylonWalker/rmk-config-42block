@@ -1,5 +1,7 @@
 # Tickle My Keys · native RMK tools
 
+**v0.2.0 experimental candidate:** independent enrolled boards and pinned Waybar. Native builds, isolated installer/upgrade tests and simulated transport/identity tests are not physical hardware validation. Release/tag/site publication requires a separate reviewed release action. Do not treat the source branch or a CI artifact as a public release.
+
 Linux x86-64, glibc, Wayland or X11. A native keyboard workbench and Waybar-ready
 status tool for the experimental RMK firmware. No browser or firmware reflash
 required for the desktop software.
@@ -89,7 +91,7 @@ Close competing configurator tabs rather than detaching HID drivers.
 The native release CI builds both locked Rust crates from an exact source
 revision on Linux x86-64, stages a regular-file tarball, inner/outer checksums,
 metadata manifest, third-party dependency license inventory/shipped notices,
-and installer. For v0.1.0, the inventory includes byte-verified pinned upstream
+and installer. For the pinned native dependencies, the inventory includes byte-verified pinned upstream
 license texts, including fonts and build-only dependencies. Three packages
 (`custom_debug`, `custom_debug_derive`, and `hexf-parse`) have upstream Cargo
 manifest license declarations but no standalone license text located at the
@@ -109,10 +111,12 @@ keyboards; CI uses mock and deliberately nonexistent selectors, never hardware
 writes.
 
 
-### Multiple enrolled boards (unreleased candidate)
+### Multiple enrolled boards (v0.2.0 experimental)
 
 The existing `owner.json`, `status.sock`, and `tmk-rmk-owner.service` remain the **default** profile unchanged. Add another board in the desktop's Your Boards panel. Select its exact USB serial and already-paired BLE OS identity, confirm both are the same physical board, give it a label, and explicitly enroll/start/enable at login. New profiles use private `profiles/board-<id>.json`, independent `board-<id>.sock` and `tmk-rmk-owner@board-<id>.service` instances. Serial and canonical BLE identity are unique across all profiles. A same-name board is not automatically trusted. Starting a new profile installs the byte-identical packaged service template only if its destination is empty, never overwrites a user template. Selecting a board only detaches the viewer; all other owners remain running. Read-only is unchanged.
 
 Pin a board in the native registry for Waybar. `tmk-rmk-owner waybar` follows the explicit pinned profile (legacy default if not changed), and `tmk-rmk-owner open-pinned` opens the same profile through the verified local helper, not a direct transport. No automatic typing/activity inference is enabled in this candidate.
 
 For local agent/CLI use: `tmk-rmk-owner list`, `tmk-rmk-owner status --profile ID`, `start --profile ID`, `stop --profile ID` (temporary), `disable --profile ID` (stops and disables login), `pin --profile ID`. New enrollment requires `enroll --new --alias LABEL --device EXACT_PRODUCT --follow-serial SERIAL --ble-id JSON_ID --start`. Keep local identities private. The default commands without `--profile` are unchanged. Uninstall refuses to remove launchers if managed profile instances cannot be safely disabled or a foreign unit/template is in the way; private enrollment files are retained.
+
+**Upgrading a running owner:** the installer deliberately leaves already-running read-only owners alone and does not change login enablement. A v0.1 owner may therefore continue using its old socket protocol until you explicitly restart that selected owner. In the v0.2 desktop, select the saved board and click **Restart selected owner** to load the new backend. The helper verifies the exact saved profile, product, serial, socket and managed systemd PID; it refuses a mismatched or foreign socket and does not restart other owners. A stopped owner still requires the separate **Start & enable at login** action. The pinned Waybar viewer needs the v0.2 owner protocol. No automatic firmware or keyboard writes.

@@ -90,6 +90,10 @@ class Fixture(unittest.TestCase):
         if cmd == "enable":
             self.assertEqual(args[3:], ["--now", owner.UNIT])
             self.active = self.enabled = True
+        elif cmd == "restart":
+            self.assertEqual(args[3:], [owner.UNIT])
+            self.assertTrue(self.active)
+            # systemctl restart preserves the prior enablement.
         elif cmd == "stop":
             self.assertEqual(args[3:], [owner.UNIT])
             self.active = False
@@ -302,6 +306,29 @@ class Fixture(unittest.TestCase):
         self.assertEqual(len(rows),1)
         self.assertEqual(rows[0]["text"],"Desk &lt;2&gt; · active")
         self.assertFalse(any("stop" in c for c in self.calls))
+
+    def test_explicit_upgrade_restart_checks_exact_tuple_preserves_login_and_other_owner(self):
+        serial2="rynk:fixture-upgrade2";ble2='{"id":"upgrade-other"}'
+        self.devices.extend([{"transport":"usb","name":DEVICE,"usb_serial":serial2},
+            {"transport":"ble","name":DEVICE+"_1","ble_id":ble2,"paired":True}])
+        first=self.cli("enroll","--device",DEVICE,"--follow-serial",SERIAL,"--ble-id",BLE,"--start")
+        second=self.cli("enroll","--new","--alias","Other board","--device",DEVICE,"--follow-serial",serial2,"--ble-id",ble2,"--start")
+        pid=second["profile_id"]
+        owner.select_profile("default");self.enabled=False  # already running, not enabled at login
+        original=owner.CONFIG.read_bytes();self.calls.clear()
+        command=["restart","--profile","default","--expected-device",DEVICE,"--expected-serial",SERIAL,"--expected-socket",first["socket"]]
+        bad=command.copy();bad[bad.index(SERIAL)]="rynk:changed"
+        self.assertIn("Selected enrollment changed",self.cli(*bad)["error"])
+        self.assertFalse(any("restart" in c for c in self.calls))
+        with patch.object(owner,"socket_identity",return_value=False):
+            self.assertIn("no restart sent",self.cli(*command)["error"])
+        self.assertFalse(any("restart" in c for c in self.calls))
+        result=self.cli(*command)
+        self.assertIsNone(result["error"]);self.assertTrue(result["active"]);self.assertFalse(result["enabled"])
+        self.assertEqual(owner.CONFIG.read_bytes(),original)
+        self.assertIn(f"tmk-rmk-owner@{pid}.service",self.active_units)
+        self.assertEqual([c for c in self.calls if "restart" in c],[["systemctl","--user","restart",owner.DEFAULT_UNIT]])
+        self.assertFalse(any("enable" in c or "disable" in c or "stop" in c for c in self.calls))
 
     def test_same_name_wrong_unit_is_never_started_or_stopped(self):
         self.cli("enroll", "--device", DEVICE, "--follow-serial", SERIAL, "--ble-id", BLE)

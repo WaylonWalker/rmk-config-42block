@@ -85,6 +85,8 @@ jobs:
           bash -n tools/rmk-install/tmk-rmk
           bash -n tools/rmk-install/package-release.sh
           bash -n tools/rmk-install/verify-installed-viewer.sh
+          bash -n tools/rmk-install/verify-profile-fixtures.sh
+          bash -n tools/rmk-install/verify-legacy-upgrade.sh
           bash tools/rmk-install/test-install.sh
           python3 tools/rmk-install/test-owner.py
   package:
@@ -155,8 +157,14 @@ jobs:
           mkdir -p release-proof
           env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" \
             bash tools/rmk-install/verify-installed-viewer.sh "$HOME/.local/bin/tmk-rmk"
+          # Real installed viewer with explicitly synthetic profile/discovery
+          # fixtures: capture actual native framebuffer, not generated images.
+          bash tools/rmk-install/verify-profile-fixtures.sh "$HOME/.local/bin/rmk-desktop" "$temp"
           bash tools/rmk-install/install.sh --uninstall
           test ! -L "$HOME/.local/bin/rmk-status"
+          # Immutable v0.1 public artifact, separate disposable HOME: verify
+          # that the candidate upgrades without rewriting legacy enrollment.
+          bash tools/rmk-install/verify-legacy-upgrade.sh "$PWD/release-dist" "$version" "$temp"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
