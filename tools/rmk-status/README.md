@@ -177,8 +177,8 @@ same physical interface. Choose one owner per keyboard. No device commands are s
 Use it instead of killing the owner to remove its socket cleanly. If a crash
 leaves a stale socket, check no owner process is running and manually remove
 that socket before restarting. The owner deliberately refuses to unlink any
-pre-existing path. No TCP listener, configuration writes, unlock attempts or
-raw key/matrix requests.
+pre-existing path. No TCP listener or raw key/matrix requests. Configuration writes and unlock attempts
+are disabled by default (see separate guarded-edit opt-in below).
 
 The socket is a named Unix stream under `$XDG_RUNTIME_DIR/tmk-rmk/`. Its directory
 must be owned by the current user and not accessible by others; the socket

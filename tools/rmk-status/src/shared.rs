@@ -51,7 +51,9 @@ fn parse_socket_edit(command:&str,reply:oneshot::Sender<Value>)->Result<OwnerReq
 }
 struct ActiveEdit<'a>(&'a AtomicBool);
 impl<'a> ActiveEdit<'a> {
-    fn new(flag:&'a AtomicBool)->Self {flag.store(true,Ordering::Release);Self(flag)}
+    fn acquire(flag:&'a AtomicBool)->Option<Self> {
+        flag.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).ok().map(|_|Self(flag))
+    }
 }
 impl Drop for ActiveEdit<'_> {fn drop(&mut self){self.0.store(false,Ordering::Release);}}
 
@@ -181,8 +183,14 @@ async fn serve_peer(mut stream:UnixStream, mut state:watch::Receiver<Status>,
             write_json(&mut stream,answer).await
         }
         "stop" => {
-            if editing.load(Ordering::Acquire) {return write_json(&mut stream,json!({"stopped":false,"error":"Guarded edit in progress; wait for readback/relock"})).await}
-            write_json(&mut stream,json!({"stopped":true})).await?;
+            if editing.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_err() {
+                return write_json(&mut stream,json!({"stopped":false,"error":"Guarded edit in progress or owner already stopping; wait for readback/relock"})).await
+            }
+            // Reserve the same activity gate before awaiting the response; a
+            // pending apply cannot begin while stop is being acknowledged.
+            if let Err(e)=write_json(&mut stream,json!({"stopped":true})).await {
+                editing.store(false,Ordering::Release);return Err(e)
+            }
             let _=stop.try_send(());
             Ok(())
         }
@@ -288,7 +296,9 @@ async fn broker_session<D:RynkDevice>(device:D,transport:&'static str,labels:&[S
                             let p=match edit::take_preview(&mut pending,&token){
                                 Ok(p)=>p,Err(e)=>{let _=reply.send(edit::rejected(e));continue}
                             };
-                            let _active=ActiveEdit::new(editing);
+                            let Some(_active)=ActiveEdit::acquire(editing) else {
+                                let _=reply.send(edit::rejected("Owner is stopping or an edit is already active"));continue
+                            };
                             let result=during_topics(&client,labels,state,&mut status,edit::apply_preview(&client,p,||reply.is_closed())).await;
                             let reconnect=result.reconnect;
                             let mut value=result.reply;value["device"]=json!(status.device);value["transport"]=json!(transport);
@@ -474,6 +484,41 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[tokio::test]
+    async fn status_subscriber_keeps_receiving_during_pending_edit_request() {
+        let (state,rx)=watch::channel(Status{connected:true,device:Some("fixture".into()),layer:Some(0),..Status::default()});
+        let (tx,mut requests)=mpsc::channel(4);
+        let (stop_tx,_)=mpsc::channel(1);let flag=Arc::new(AtomicBool::new(false));
+        let (mut a,b)=UnixStream::pair().unwrap();
+        let watcher=tokio::spawn(serve_peer(b,rx.clone(),tx.clone(),stop_tx.clone(),true,flag.clone()));
+        a.write_all(b"watch\n").await.unwrap();
+        let mut reader=BufReader::new(a);let mut line=String::new();
+        reader.read_line(&mut line).await.unwrap();assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["layer"],0);
+        let (mut a,b)=UnixStream::pair().unwrap();
+        let edit_peer=tokio::spawn(serve_peer(b,rx,tx,stop_tx,true,flag.clone()));
+        a.write_all(b"edit-apply a-b\n").await.unwrap();
+        let OwnerRequest::Apply(_,reply)=requests.recv().await.unwrap() else{panic!("expected typed apply")};
+        let active=ActiveEdit::acquire(&flag).unwrap();
+        publish(&state,Status{connected:true,device:Some("fixture".into()),layer:Some(3),..Status::default()});
+        line.clear();reader.read_line(&mut line).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["layer"],3);
+        // Fake read-only result: no actual keyboard or write is involved.
+        reply.send(edit::rejected("fake edit result")).unwrap();drop(active);
+        line.clear();BufReader::new(a).read_line(&mut line).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["write_attempted"],false);
+        edit_peer.await.unwrap().unwrap();
+        drop(reader);watcher.await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn activity_gate_prevents_apply_start_during_stop_reservation() {
+        let flag=AtomicBool::new(false);
+        let guard=ActiveEdit::acquire(&flag).unwrap();
+        assert!(ActiveEdit::acquire(&flag).is_none());
+        drop(guard);
+        assert!(flag.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_ok());
+        assert!(ActiveEdit::acquire(&flag).is_none());
+    }
     #[tokio::test]
     async fn socket_edits_are_opt_in_and_cancelled_clients_drop_reply() {
         let (_state,rx)=watch::channel(Status{connected:true,device:Some("fixture".into()),..Status::default()});
