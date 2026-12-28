@@ -64,3 +64,8 @@ no keyboard action, active layer change or configuration write is sent.
 
 ## Verification
 Unit tests cover schema, zero profile and WPM, matrix/layer indexing, exact device/transport identity, geometry rotation, a test-only 42-key fixture derived from the authored source layout, capture cancellation and serial layout/monitor lifecycle with an explicitly fake test backend. Tests also verify shared viewer only invokes socket layout/watch commands, never direct claims or owner stop. CI builds native binaries and captures Xvfb screenshots with real no-device backends. A separate explicitly labeled CI fixture exercises search against source-derived 42-key geometry and synthetic bindings, never live hardware.
+
+
+### Enrolled transport follow
+
+Connect the desktop to the existing enrolled owner's socket. The viewer watches first, accepts transport changes only for the same nonempty owner identity with advancing session generation, and discards the prior layout, keymap, search index and selection on disconnect or generation change. It requests a fresh layout through that same socket, never directly claims USB/BLE, and rejects an identity mismatch or regressing generation. Legacy owners without enrollment identity retain strict product/transport matching. All operations remain read-only.
