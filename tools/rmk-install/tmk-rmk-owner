@@ -366,6 +366,8 @@ def pinned_waybar(profile):
                     chunk = stream.recv(65536)
                 except socket.timeout:
                     continue
+                if profile is None and pinned_profile(all_configs()) != current:
+                    break  # pin changed while recv was blocked; drop old frame
                 if not chunk:
                     raise ValueError("Pinned owner status stream ended")
                 pending += chunk
@@ -382,6 +384,9 @@ def pinned_waybar(profile):
                     value = envelope.get("waybar")
                     if not isinstance(value, dict) or not isinstance(value.get("text"), str):
                         raise ValueError("Pinned owner returned invalid Waybar status")
+                    if profile is None and pinned_profile(all_configs()) != current:
+                        pending = b""
+                        break  # recheck immediately before forwarding each frame
                     alias = config.get("alias")
                     if alias and alias != config["device"]:
                         value["text"] = html.escape(alias, quote=False) + " · " + value.get("text", "")

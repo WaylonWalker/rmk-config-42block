@@ -297,8 +297,10 @@ class Fixture(unittest.TestCase):
         self.assertEqual(first.sent, [b"watch-waybar-profile\n"])
         self.assertEqual(second.sent,[b"watch-waybar-profile\n"])
         rows=[json.loads(line) for line in output.getvalue().splitlines()]
-        self.assertEqual(rows[0]["text"],"active")
-        self.assertEqual(rows[1]["text"],"Desk &lt;2&gt; · active")
+        # Pin changed while the first recv was blocked; never forward that
+        # stale frame to a Waybar click now targeting the second profile.
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]["text"],"Desk &lt;2&gt; · active")
         self.assertFalse(any("stop" in c for c in self.calls))
 
     def test_same_name_wrong_unit_is_never_started_or_stopped(self):
