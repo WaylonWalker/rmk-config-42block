@@ -91,7 +91,7 @@ async fn is_paired_connected(d:&BleDevice)->Result<bool,String> {
         board.is_paired().await.map_err(|e|format!("BLE pairing status: {e}"))
     }).await.map_err(|_|"BLE paired-device check timed out".to_string())?
 }
-async fn ble(e:&Enrollment)->Result<Option<BleDevice>,String> {
+pub(super) async fn ble(e:&Enrollment)->Result<Option<BleDevice>,String> {
     // Pinned Rynk discovery lists already-connected service devices only.
     // Explicit paired check additionally rules out unpaired connections.
     let devices=tokio::time::timeout(DISCOVERY_TIMEOUT,BleDevice::discover()).await
