@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 src = ROOT / "source"
 s = (src / "42block.keymap").read_text()
 overlay = (src / "42block.overlay").read_text()
+physical = json.loads((src / "42block.json").read_text())["layouts"]["default_layout"]["layout"]
 q = json.dumps
 ALIASES = {
     "TAB":"Tab","ESC":"Escape","ESCAPE":"Escape","BACKSPACE":"Backspace","DELETE":"Delete","DEL":"Delete",
@@ -93,6 +94,33 @@ rows=pinlist("row")
 cols=pinlist("col")
 positions=[tuple(map(int,x)) for x in re.findall(r'RC\((\d+),(\d+)\)',overlay)]
 assert len(positions)==len(set(positions))==42
+assert [(k["row"], k["col"]) for k in physical]==positions
+# ZMK's JSON uses 1u key tops and world-space rotation pivots. RMK's render
+# walker starts each row at x=0 and advances 1u per key, then applies a shape
+# offset followed by rotation about the same pivot. Preserve the geometry
+# exactly, in the same key order; the electrical matrix and actions stay put.
+rendered_rows=[]
+shapes=[]
+for row in range(4):
+    tokens=[]
+    prev_rot=None
+    for i,key in enumerate(k for k in physical if k["row"]==row):
+        c=key["col"]
+        name=f"p{row}_{c}"
+        hand="L" if c<6 else "R"
+        rot=(key["r"],key["rx"],key["ry"])
+        if rot!=prev_rot:
+            tokens.append(f"[r={rot[0]}@({rot[1]},{rot[2]})]" if rot[0] else "[r=0]")
+            prev_rot=rot
+        tokens.append(f"({row},{c},{hand},@{name})")
+        # Decimal rounding avoids binary subtraction residue; original JSON
+        # dimensions are stated to <= 3 decimals.
+        x=round(key["x"]-i,6)
+        y=round(key["y"]-row,6)
+        shapes.append(f"{name} = {{ x = {x:.6f}, y = {y:.6f} }}")
+    rendered_rows.append("  ".join(tokens))
+physical_map="\n".join(rendered_rows)
+physical_shapes="\n".join(shapes)
 layers=[]
 for name,body in re.findall(r'(\w+)\s*\{\s*(?:label\s*=\s*"[^"]+";\s*)?bindings\s*=\s*<([^>]+)>;\s*\}',s.split('    keymap {',1)[1],re.S):
     orig=bindings(body)
@@ -163,8 +191,11 @@ row2col = false
 rows = 4
 cols = 12
 map = """
-'''+render([f"({r},{c},{'L' if c<6 else 'R'})" for r,c in positions])+'''
+'''+physical_map+'''
 """
+
+[layout.shapes]
+'''+physical_shapes+'''
 
 [host]
 vial_enabled = false

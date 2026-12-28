@@ -11,10 +11,39 @@ assert len(m['row_pins'])==l['rows']==4
 assert len(m['col_pins'])==l['cols']==12
 assert len(set(m['row_pins']+m['col_pins']))==16
 assert m['row2col'] is False
-positions=[tuple(map(int,x)) for x in re.findall(r'\((\d+),(\d+)(?:,[LR])?\)',l['map'])]
+positions=[tuple(map(int,x)) for x in re.findall(r'\((\d+),(\d+)(?:,[LR])?(?:,@[\w]+)?\)',l['map'])]
 assert len(positions)==len(set(positions))==42
 assert all(0<=a<4 and 0<=b<12 for a,b in positions)
 assert [list(x) for x in positions]==migration['matrix']['positions']
+# Visual geometry is independent of electrical coordinates. Verify every
+# source cap top-left, rotation and pivot against the actual RMK render map.
+physical=json.loads((root/'source'/'42block.json').read_text())['layouts']['default_layout']['layout']
+assert [(k['row'],k['col']) for k in physical]==positions
+rendered=[]
+for row,line in enumerate(l['map'].strip().splitlines()):
+    rotation=None
+    cursor=0
+    for token in line.split():
+        mrot=re.fullmatch(r'\[r=([-\d.]+)@\(([-\d.]+),([-\d.]+)\)\]',token)
+        if mrot:
+            rotation=tuple(map(float,mrot.groups()))
+            continue
+        p=re.fullmatch(r'\((\d+),(\d+),([LR]),@([\w]+)\)',token)
+        assert p and rotation is not None, token
+        rr,cc,hand,shape=p.groups()
+        rr,cc=int(rr),int(cc)
+        assert rr==row and hand==('L' if cc<6 else 'R')
+        s=l['shapes'][shape]
+        # RMK adds half a unit to form the center and then rotates about
+        # the supplied pivot; matching these inputs also matches the outline.
+        assert s.keys()=={'x','y'}
+        rendered.append((rr,cc,cursor+s['x'],row+s['y'],*rotation))
+        cursor+=1
+assert len(rendered)==42
+for actual,key in zip(rendered,physical):
+    expected=tuple(key[k] for k in ('row','col','x','y','r','rx','ry'))
+    assert all(abs(a-b)<1e-6 for a,b in zip(actual,expected)), (actual,expected)
+assert d['host']['unlock_keys']==[[0,0],[0,11]]
 assert m['row_pins']==migration['matrix']['rows'] and m['col_pins']==migration['matrix']['cols']
 assert k['layers']==len(k['layer'])==12
 for layer in k['layer']:

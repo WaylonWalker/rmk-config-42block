@@ -17,6 +17,7 @@ An experimental Rust/RMK port of [WaylonWalker/zmk-config-42block](https://githu
 | Item | Result |
 |---|---|
 | Matrix | Exact physical pin order and 42-position transform |
+| GUI geometry | Original 42block JSON layout: column stagger, ±6° halves, six individually positioned/rotated thumbs; key coordinates and actions unchanged |
 | Layers | 12 layers × 42 keys, including gaming, gaming2, symbols, numpad, vimmy, window actions, fkeys, media and Fkeys2 |
 | Hold/tap | Named home-row profile: 200 ms hold, 200 ms quick tap, 75 ms prior idle; closest RMK normal-mode/flow-tap approximation |
 | Space layer-tap | Tap-preferred normal mode, 200 ms, no quick/flow tap; gaming Ctrl/Escape remains hold-preferred. |
@@ -71,7 +72,20 @@ wasm-pack build --target web
 python3 -m http.server 8000
 ```
 
-Open <http://localhost:8000> in Chromium or Chrome and choose the bonded keyboard's Rynk HID device. For protected operations (including writes) hold the two outermost top-row keys, positions (0,0) and (0,11), when prompted. This is WebHID over the existing Bluetooth OS link, not direct Web Bluetooth. The pinned reference demo does not support USB Rynk; native Rynk USB tooling does. The newer hosted GUI offers a USB option.
+Open <http://localhost:8000> in Chromium or Chrome and choose the bonded keyboard's Rynk HID device. For protected operations (including writes) hold the two outermost top-row keys, positions (0,0) and (0,11), when prompted. This is WebHID over the existing Bluetooth OS link, not direct Web Bluetooth. The pinned reference demo does not support USB Rynk; native Rynk USB tooling does. The hosted GUI implements WebUSB for the same vendor interface. On Linux, see the USB access instructions below.
+
+### USB access on Linux (Arch/Omarchy)
+
+When the hosted GUI lists the keyboard but cannot open it, permit the active local seat to open this exact firmware USB VID/PID. Other USB devices are unaffected.
+
+```sh
+printf '%s\n' 'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="4c4b", ATTR{idProduct}=="4643", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-42block-rmk.rules >/dev/null
+sudo udevadm control --reload-rules
+```
+
+Unplug/replug and close other configurator tabs before reconnecting. Verify the device with `lsusb -d 4c4b:4643`. The USB vendor interface is not a hidraw device. Use Chromium's `chrome://device-log` for open/claim errors.
+
+When unlocking, press and hold the physical outermost top-row Tab and Backspace **on the RMK keyboard**, simultaneously, while the dialog is open. Keep both held for a few seconds. The firmware reads the physical matrix, not the OS key codes, so other keyboards cannot unlock it. If progress remains zero, first verify those keys type normally, then report which keys register. Do not disable the physical unlock gate.
 
 ## Spare keyboard validation checklist
 
