@@ -5,11 +5,15 @@ on:
     paths:
       - 'tools/rmk-status/**'
       - 'keyboard.toml'
+      - 'Cargo.toml'
+      - 'rust-toolchain.toml'
       - '.github/workflows/status.yml'
   pull_request:
     paths:
       - 'tools/rmk-status/**'
       - 'keyboard.toml'
+      - 'Cargo.toml'
+      - 'rust-toolchain.toml'
       - '.github/workflows/status.yml'
   workflow_dispatch:
 permissions:
@@ -34,7 +38,8 @@ jobs:
       - name: Compile and test native client
         working-directory: tools/rmk-status
         run: |
-          if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi
+          python3 -c 'import tomllib; fw=tomllib.load(open("../../Cargo.toml","rb"))["dependencies"]["rmk"]["rev"]; host=tomllib.load(open("Cargo.toml","rb"))["dependencies"]; assert all(host[k]["rev"]==fw for k in ("rynk","rynk-usb","rynk-ble")), "Host and firmware RMK pins differ"'
+          test -f Cargo.lock
           cargo test --locked --target x86_64-unknown-linux-gnu
           cargo build --locked --release --target x86_64-unknown-linux-gnu
       - name: Verify native no-device behavior

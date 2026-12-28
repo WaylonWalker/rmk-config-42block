@@ -46,7 +46,7 @@ Ubuntu/Debian: `sudo apt install libdbus-1-dev pkg-config`.
 
 ```sh
 cd tools/rmk-status
-cargo build --release --target x86_64-unknown-linux-gnu
+cargo build --locked --release --target x86_64-unknown-linux-gnu
 install -m 755 target/x86_64-unknown-linux-gnu/release/rmk-status ~/.local/bin/rmk-status
 ```
 

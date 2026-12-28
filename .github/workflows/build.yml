@@ -2,7 +2,13 @@ name: Build experimental RMK firmware
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'tools/rmk-status/**'
+      - '.github/workflows/status.yml'
   pull_request:
+    paths-ignore:
+      - 'tools/rmk-status/**'
+      - '.github/workflows/status.yml'
   workflow_dispatch:
 permissions:
   contents: read
