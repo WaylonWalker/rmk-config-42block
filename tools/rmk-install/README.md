@@ -1,6 +1,6 @@
 # Tickle My Keys · native RMK tools
 
-**v0.2.0 experimental candidate:** independent enrolled boards and pinned Waybar. Native builds, isolated installer/upgrade tests and simulated transport/identity tests are not physical hardware validation. Release/tag/site publication requires a separate reviewed release action. Do not treat the source branch or a CI artifact as a public release.
+**v0.3.0 experimental candidate:** guided first setup and a temporary read-only Bluetooth viewer, independent enrolled boards and pinned Waybar. Native builds, isolated installer/upgrade tests and simulated transport/identity tests are not physical hardware validation. Release/tag/site publication requires a separate reviewed release action. Do not treat the source branch or a CI artifact as a public release.
 
 Linux x86-64, glibc, Wayland or X11. A native keyboard workbench and Waybar-ready
 status tool for the experimental RMK firmware. No browser or firmware reflash
@@ -42,9 +42,7 @@ Open **Tickle My Keys · RMK Workbench** from your desktop application menu, or:
 ```
 
 The default launcher starts the native GUI, which checks the adjacent
-`tmk-rmk-owner status` helper before choosing any connection. With no saved
-enrollment choose one exact USB product/serial and the actually paired BLE
-identity in the GUI; confirm the physical board, then start and enable the shared owner for future user logins. The explicit enable/start action persists only this read-only service. Temporary stop keeps login enablement; disable stops it and disables future logins.
+`tmk-rmk-owner status` helper before choosing any connection. With no saved enrollment, first pair/connect the keyboard in the OS Bluetooth settings. Choose its exact connected Bluetooth entry and **Use Bluetooth now** to inspect its layout/status immediately, without USB or enrollment. This temporary read-only session creates no saved board or background service and stops on disconnect or identity mismatch. For automatic USB/Bluetooth switching and Waybar, leave Bluetooth connected, attach USB once, scan, select one exact USB product/serial and paired BLE identity, confirm they belong to the same physical board, and choose **Enroll, start & enable at login**. Only that explicit action creates a saved read-only owner. The explicit enable/start action persists only this read-only service. Temporary stop keeps login enablement; disable stops it and disables future logins.
 The installer installs a disabled systemd user unit but does not enable/start
 it or auto-enroll anything. Configured startup verifies the saved physical
 identity; unplug/reconnect follows that board only. No automatic direct-claim
@@ -56,7 +54,7 @@ rmk-status --list
 SOCKET="$XDG_RUNTIME_DIR/tmk-rmk/status.sock"
 rmk-status --serve --socket "$SOCKET" --transport usb --device shortblock --exact-device
 # In another terminal:
-tmk-rmk
+tmk-rmk --socket "$SOCKET"
 rmk-status --socket "$SOCKET" --watch --waybar
 # Optional clean local shutdown, no keyboard command:
 rmk-status --socket "$SOCKET" --stop
@@ -119,4 +117,4 @@ Pin a board in the native registry for Waybar. `tmk-rmk-owner waybar` follows th
 
 For local agent/CLI use: `tmk-rmk-owner list`, `tmk-rmk-owner status --profile ID`, `start --profile ID`, `stop --profile ID` (temporary), `disable --profile ID` (stops and disables login), `pin --profile ID`. New enrollment requires `enroll --new --alias LABEL --device EXACT_PRODUCT --follow-serial SERIAL --ble-id JSON_ID --start`. Keep local identities private. The default commands without `--profile` are unchanged. Uninstall refuses to remove launchers if managed profile instances cannot be safely disabled or a foreign unit/template is in the way; private enrollment files are retained.
 
-**Upgrading a running owner:** the installer deliberately leaves already-running read-only owners alone and does not change login enablement. A v0.1 owner may therefore continue using its old socket protocol until you explicitly restart that selected owner. In the v0.2 desktop, select the saved board and click **Restart selected owner** to load the new backend. The helper verifies the exact saved profile, product, serial, socket and managed systemd PID; it refuses a mismatched or foreign socket and does not restart other owners. A stopped owner still requires the separate **Start & enable at login** action. The pinned Waybar viewer needs the v0.2 owner protocol. No automatic firmware or keyboard writes.
+**Upgrading a running owner:** the installer deliberately leaves already-running read-only owners alone and does not change login enablement. A v0.1 owner may therefore continue using its old socket protocol until you explicitly restart that selected owner. In the current desktop, select the saved board and click **Restart selected owner** to load the new backend. The helper verifies the exact saved profile, product, serial, socket and managed systemd PID; it refuses a mismatched or foreign socket and does not restart other owners. A stopped owner still requires the separate **Start & enable at login** action. The pinned Waybar viewer needs the v0.2 owner protocol. No automatic firmware or keyboard writes.
