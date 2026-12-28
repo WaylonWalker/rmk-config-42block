@@ -7,6 +7,8 @@ Native runner tests do not prove a physical keyboard connects.
 - Windows x86-64: unzip the candidate and keep `rmk-desktop.exe` and
   `rmk-status.exe` together; launch the desktop executable. The existing
   Rynk firmware declares a WinUSB binding for the vendor USB interface.
+  The same UI uses the native Direct3D 12 renderer on Windows (including
+  WARP software rendering if the OS exposes it); Linux/macOS retain Glow.
   If Windows cannot expose that interface, inspect its device enumeration
   before changing drivers; never replace the normal keyboard HID interface.
 - macOS ARM64 or Intel: unzip the matching `TMK RMK Workbench.app` bundle.

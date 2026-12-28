@@ -1642,6 +1642,18 @@ fn main() -> eframe::Result<()> {
     #[cfg(not(target_os = "linux"))]
     let worker_result = smoke_result.clone();
     let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1120., 760.]).with_min_inner_size([760., 520.]), ..Default::default() };
+    #[cfg(windows)]
+    let options = {
+        // Windows hosted machines and modern desktops can use native
+        // D3D12, including WARP software rendering where available.
+        // Linux/macOS retain their existing Glow renderer.
+        let mut options=options;
+        let mut setup=eframe::egui_wgpu::WgpuSetupCreateNew::default();
+        setup.instance_descriptor.backends=eframe::wgpu::Backends::DX12;
+        options.renderer=eframe::Renderer::Wgpu;
+        options.wgpu_options.wgpu_setup=setup.into();
+        options
+    };
     eframe::run_native("TMK · Device Workbench", options, Box::new(move |cc| {
         let mut visuals = egui::Visuals::dark();
         visuals.override_text_color = Some(INK);
