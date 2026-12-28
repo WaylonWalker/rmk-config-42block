@@ -15,6 +15,65 @@ on:
 permissions:
   contents: read
 jobs:
+  release-request:
+    # Read-only preflight. A PR checks the exact one-shot request but can never
+    # emit a publication target. Future ordinary main pushes remain build-only.
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      tag: ${{ steps.request.outputs.tag }}
+      mode: ${{ steps.request.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Validate explicit tag or exact one-shot main release request
+        id: request
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re, subprocess
+          event = os.environ["GITHUB_EVENT_NAME"]
+          ref = os.environ["GITHUB_REF"]
+          revision = os.environ["GITHUB_SHA"]
+          marker = "tools/rmk-install/release-requests/tmk-tools-v0.1.0.json"
+          approved = "014f266f1e828c80dd40c4b308b3fdc8be651258"
+          expected = {"schema": 1, "tag": "tmk-tools-v0.1.0", "approved_source_revision": approved}
+          def git(*args):
+              return subprocess.check_output(["git", *args], text=True).strip()
+          def emit(tag, mode):
+              with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                  f.write(f"tag={tag}\nmode={mode}\n")
+          if event == "push" and ref.startswith("refs/tags/tmk-tools-v"):
+              tag = ref.removeprefix("refs/tags/")
+              assert re.fullmatch(r"tmk-tools-v[0-9]+\.[0-9]+\.[0-9]+", tag), "Invalid release tag"
+              emit(tag, "tag")
+              raise SystemExit(0)
+          payload = json.load(open(os.environ["GITHUB_EVENT_PATH"]))
+          if event == "push" and ref == "refs/heads/main":
+              before = payload["before"]
+              mode = "request"
+          elif event == "pull_request" and payload["pull_request"]["base"]["ref"] == "main":
+              before = payload["pull_request"]["base"]["sha"]
+              mode = "review"
+          else:
+              raise SystemExit(0)
+          # This marker is useful only at introduction, never merely while it
+          # exists. PRs may validate it; only the exact main push can publish.
+          if not pathlib.Path(marker).is_file():
+              raise SystemExit(0)
+          old = subprocess.run(["git", "cat-file", "-e", f"{before}:{marker}"], capture_output=True)
+          if old.returncode == 0:
+              raise SystemExit(0)
+          assert git("rev-parse", "HEAD") == revision, "Wrong checkout revision"
+          assert git("rev-parse", before) == approved, "Release request is not based on the exact approved main"
+          assert json.loads(pathlib.Path(marker).read_text()) == expected, "Unexpected release request"
+          changed = set(git("diff", "--name-only", before, revision).splitlines())
+          assert changed == {marker, ".github/workflows/native-release.yml"}, f"Unreviewed source changes: {changed}"
+          print("Verified one-shot release request against exact approved source", approved)
+          if mode == "request":
+              emit(expected["tag"], mode)
+          PY
   installer-fixtures:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -110,21 +169,35 @@ jobs:
           path: release-dist/
           if-no-files-found: error
   publish:
-    # The only publishing event is an explicit reviewed main release tag.
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/tmk-tools-v')
-    needs: package
+    # The gate emits a target only for explicit tags or the one reviewed
+    # release request; pull requests and ordinary main pushes cannot publish.
+    if: needs.release-request.outputs.tag != ''
+    needs: [release-request, package]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: native-release-${{ needs.release-request.outputs.tag }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Verify release tag belongs to main
+      - name: Verify release target belongs to main
+        env:
+          RELEASE_TAG: ${{ needs.release-request.outputs.tag }}
+          RELEASE_MODE: ${{ needs.release-request.outputs.mode }}
         run: |
           git fetch origin main
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
-          test "$GITHUB_REF_NAME" = "tmk-tools-$(sed -n 's/^version = "\(.*\)"$/v\1/p' tools/rmk-status/Cargo.toml | head -n1)"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$RELEASE_TAG" = "tmk-tools-$(sed -n 's/^version = "\(.*\)"$/v\1/p' tools/rmk-status/Cargo.toml | head -n1)"
+          case "$RELEASE_MODE" in
+            tag) test "$GITHUB_REF" = "refs/tags/$RELEASE_TAG" ;;
+            request) test "$GITHUB_REF" = refs/heads/main && test "$RELEASE_TAG" = tmk-tools-v0.1.0 ;;
+            *) exit 1 ;;
+          esac
       - uses: actions/download-artifact@v4
         with:
           name: native-release-candidate
@@ -132,9 +205,11 @@ jobs:
       - name: Verify and publish versioned release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.release-request.outputs.tag }}
+          RELEASE_MODE: ${{ needs.release-request.outputs.mode }}
         shell: bash
         run: |
-          version=${GITHUB_REF_NAME#tmk-tools-}
+          version=${RELEASE_TAG#tmk-tools-}
           archive=rmk-tools-$version-linux-x86_64.tar.gz
           manifest=manifest-$version-linux-x86_64.json
           (cd release-dist && sha256sum -c "$archive.sha256")
@@ -147,7 +222,48 @@ jobs:
           assert data["archive_sha256"]==hashlib.sha256((root/archive).read_bytes()).hexdigest()
           PY
           cmp tools/rmk-install/install.sh release-dist/install.sh
-          # Never overwrite an existing release or mutable asset.
-          gh release create "$GITHUB_REF_NAME" \
+          # Fail closed on anything other than a confirmed 404. Never update
+          # an existing tag/release or overwrite assets.
+          assert_absent() {
+            local response
+            if response=$(gh api --include "$1" 2>&1); then
+              echo "Refusing existing GitHub resource: $1" >&2
+              exit 1
+            fi
+            grep -Eq '(^HTTP/[0-9.]+ 404([[:space:]]|$)|^gh: .* \(HTTP 404\)$)' <<<"$response" || {
+              echo "Could not confirm absence of GitHub resource: $1" >&2
+              exit 1
+            }
+          }
+          api="repos/$GITHUB_REPOSITORY"
+          assert_absent "$api/releases/tags/$RELEASE_TAG"
+          # Include draft releases visible to this write-scoped token.
+          release_tags=$(gh api --paginate "$api/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq "$RELEASE_TAG" <<<"$release_tags"; then
+            echo "Refusing existing release (including draft): $RELEASE_TAG" >&2
+            exit 1
+          fi
+          if [[ "$RELEASE_MODE" == request ]]; then
+            assert_absent "$api/git/ref/tags/$RELEASE_TAG"
+            # If publishing fails, preserve the exact tag and any partial
+            # draft for investigation. Never delete or recreate automatically.
+            trap 'rc=$?; if ((rc)); then echo "Publication interrupted while creating or publishing $RELEASE_TAG for $GITHUB_SHA. Keep the tag, inspect any draft and the verified candidate from run $GITHUB_RUN_ID; complete manually with --verify-tag after review. Do not force or rerun the one-shot request." >&2; fi' EXIT
+            # GITHUB_TOKEN-created refs do not recursively trigger workflows.
+            # Creation and publishing happen in this same authorized job.
+            gh api --method POST "$api/git/refs" -f ref="refs/tags/$RELEASE_TAG" -f sha="$GITHUB_SHA" \
+              --jq '.object.sha' | grep -Fx "$GITHUB_SHA"
+            gh api "$api/git/ref/tags/$RELEASE_TAG" --jq '.object.sha' | grep -Fx "$GITHUB_SHA"
+          fi
+          gh release create "$RELEASE_TAG" \
             "release-dist/$archive" "release-dist/$archive.sha256" "release-dist/$manifest" release-dist/install.sh \
             --verify-tag --latest=false --title "TMK RMK Tools $version" --notes-file tools/rmk-install/README.md
+          gh api "$api/releases/tags/$RELEASE_TAG" | python3 -c '
+          import json,sys
+          d=json.load(sys.stdin)
+          assert d["tag_name"]==sys.argv[1] and not d["draft"]
+          assert {a["name"] for a in d["assets"] if a["size"]>0}==set(sys.argv[2:])
+          print("Published verified release:",d["html_url"])
+          ' "$RELEASE_TAG" "$archive" "$archive.sha256" "$manifest" install.sh
+          if [[ "$RELEASE_MODE" == request ]]; then
+            gh api "$api/git/ref/tags/$RELEASE_TAG" --jq '.object.sha' | grep -Fx "$GITHUB_SHA"
+          fi
