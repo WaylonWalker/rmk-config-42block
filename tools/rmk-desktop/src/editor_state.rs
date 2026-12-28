@@ -88,8 +88,8 @@ pub enum Phase {
     Complete, // acknowledgement + exact readback + lock confirmed, not reboot persistence
     Uncertain(String), // do not retry; refresh/reconnect/relock required
 }
-pub struct Editor {pub phase:Phase,next_request:u64,last_target:Option<Selection>}
-impl Default for Editor {fn default()->Self{Self{phase:Phase::Idle,next_request:1,last_target:None}}}
+pub struct Editor {phase:Phase,next_request:u64,last_target:Option<Selection>,min_capture_revision:u64}
+impl Default for Editor {fn default()->Self{Self{phase:Phase::Idle,next_request:1,last_target:None,min_capture_revision:0}}}
 fn exact_position(value:&Value,p:Position)->bool {
     serde_json::from_value::<Position>(value.clone()).ok()==Some(p)
 }
@@ -107,6 +107,7 @@ fn result_matches(value:&Value,target:&Selection,candidate:&Value)->bool {
     value.get("old_action")==Some(&target.old)&&value.get("new_action")==Some(candidate)
 }
 impl Editor {
+    pub fn phase(&self)->&Phase {&self.phase}
     fn id(&mut self)->Result<u64,&'static str> {
         let id=self.next_request;
         self.next_request=id.checked_add(1).ok_or("Request counter exhausted")?;
@@ -116,9 +117,13 @@ impl Editor {
     pub fn request_preview(&mut self,target:Selection,name:&str,now_ms:u64)->Result<PreviewIntent,&'static str>{
         if self.phase!=Phase::Idle{return Err("Start from a fresh read-only selection")}
         if !target.editable(){return Err("Selected board/key is not eligible for guarded editing")}
+        if target.layout_revision<self.min_capture_revision || self.last_target.as_ref().is_some_and(|old|target.layout_revision<=old.layout_revision){
+            return Err("A new globally monotonic layout capture is required")
+        }
         let candidate=hid(name).ok_or("Only an ordinary HID key can be selected")?;
         if candidate==target.old{return Err("No change to preview")}
         let intent=PreviewIntent{request_id:self.id()?,target,candidate,requested_at_ms:now_ms};
+        self.min_capture_revision=intent.target.layout_revision;
         self.last_target=Some(intent.target.clone());
         self.phase=Phase::Waiting(intent.clone());Ok(intent)
     }
@@ -192,13 +197,14 @@ impl Editor {
         if !matches!(self.phase,Phase::Complete|Phase::Rejected(_)|Phase::Stale(_)|Phase::Uncertain(_))||
            !fresh.editable(){return Err("Finish the current transaction and refresh first")}
         let previous=self.last_target.as_ref().ok_or("No prior transaction")?;
-        if previous.session==fresh.session&&fresh.layout_revision<=previous.layout_revision {
-            return Err("A new layout capture is required")
+        if fresh.layout_revision<=previous.layout_revision {
+            return Err("A new globally monotonic layout capture is required")
         }
         if matches!(self.phase,Phase::Uncertain(_)) &&
            (previous.session.product!=fresh.session.product || previous.session.serial!=fresh.session.serial) {
             return Err("Reconnect the same board and verify its lock before continuing")
         }
+        self.min_capture_revision=fresh.layout_revision;
         self.phase=Phase::Idle;
         Ok(())
     }

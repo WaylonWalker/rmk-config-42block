@@ -23,7 +23,7 @@ fn ready(s:&Selection)->Editor {
     let mut e=Editor::default();
     let i=e.request_preview(s.clone(),"B",1000).unwrap();
     e.accept_preview(i.request_id,&s.session,Some(s),&preview(),1001);
-    assert!(matches!(e.phase,Phase::Ready(_)));e
+    assert!(matches!(e.phase(),Phase::Ready(_)));e
 }
 #[test]
 fn default_read_only_and_only_exact_ordinary_hid() {
@@ -58,7 +58,7 @@ fn one_explicit_confirm_requires_exact_preview_and_full_success_receipt() {
     let a=e.confirm(Some(&s),1002).unwrap();
     assert!(e.confirm(Some(&s),1003).is_err());
     e.accept_apply(a.request_id,&s.session,&outcome());
-    assert_eq!(e.phase,Phase::Complete);
+    assert_eq!(e.phase(),&Phase::Complete);
     assert!(e.request_preview(s,"C",1004).is_err());
 }
 #[test]
@@ -70,7 +70,7 @@ fn stale_or_different_identity_preview_never_enables_confirm() {
                     {let mut t=s.session.clone();t.socket="/run/user/1000/tmk-rmk/other.sock".into();t}]{
         let mut e=Editor::default();let i=e.request_preview(s.clone(),"B",1000).unwrap();
         e.accept_preview(i.request_id,&server,Some(&s),&preview(),1001);
-        assert!(matches!(e.phase,Phase::Stale(_)));assert!(e.confirm(Some(&s),1002).is_err());
+        assert!(matches!(e.phase(),Phase::Stale(_)));assert!(e.confirm(Some(&s),1002).is_err());
     }
 }
 #[test]
@@ -83,16 +83,16 @@ fn mismatched_old_new_position_or_challenge_refuses_preview() {
                       ("expires_in_seconds",json!(61)),("write_attempted",json!(true))]{
         let mut e=Editor::default();let i=e.request_preview(s.clone(),"B",1000).unwrap();
         let mut p=preview();p[key]=val;e.accept_preview(i.request_id,&s.session,Some(&s),&p,1001);
-        assert!(matches!(e.phase,Phase::Stale(_)),"{key}");
+        assert!(matches!(e.phase(),Phase::Stale(_)),"{key}");
     }
 }
 #[test]
 fn stale_layout_and_expiration_fail_closed() {
     let s=selection();let mut e=ready(&s);
     assert!(e.confirm(Some(&s),61_000).is_err());
-    assert!(matches!(e.phase,Phase::Stale(_)));
+    assert!(matches!(e.phase(),Phase::Stale(_)));
     let mut e=ready(&s);let mut new=s.clone();new.layout_revision+=1;
-    e.observe(Some(&new));assert!(matches!(e.phase,Phase::Stale(_)));
+    e.observe(Some(&new));assert!(matches!(e.phase(),Phase::Stale(_)));
     let mut e=ready(&s);let mut new=s.clone();new.old=hid("D").unwrap();
     assert!(e.confirm(Some(&new),1002).is_err());
 }
@@ -101,26 +101,26 @@ fn obsolete_responses_cannot_reopen_discarded_editor() {
     let s=selection();let mut e=Editor::default();
     let i=e.request_preview(s.clone(),"B",1000).unwrap();
     e.accept_preview(i.request_id+1,&s.session,Some(&s),&preview(),1001);
-    assert!(matches!(e.phase,Phase::Waiting(_)));
+    assert!(matches!(e.phase(),Phase::Waiting(_)));
     e.abandon();e.accept_preview(i.request_id,&s.session,Some(&s),&preview(),1002);
-    assert!(matches!(e.phase,Phase::Stale(_)));
+    assert!(matches!(e.phase(),Phase::Stale(_)));
 }
 #[test]
 fn after_confirm_interruption_is_uncertain_and_never_retries() {
     let s=selection();let mut e=ready(&s);let a=e.confirm(Some(&s),1002).unwrap();
-    e.observe(None);assert!(matches!(e.phase,Phase::Uncertain(_)));
+    e.observe(None);assert!(matches!(e.phase(),Phase::Uncertain(_)));
     e.accept_apply(a.request_id,&s.session,&outcome());
-    assert!(matches!(e.phase,Phase::Uncertain(_)));
+    assert!(matches!(e.phase(),Phase::Uncertain(_)));
     assert!(e.confirm(Some(&s),1003).is_err());
     let mut e=ready(&s);let _=e.confirm(Some(&s),1002).unwrap();e.abandon();
-    assert!(matches!(e.phase,Phase::Uncertain(_)));
+    assert!(matches!(e.phase(),Phase::Uncertain(_)));
 }
 #[test]
 fn temporary_unlock_during_apply_does_not_restart_the_transaction() {
     let s=selection();let mut e=ready(&s);let a=e.confirm(Some(&s),1002).unwrap();
     let mut live=s.clone();live.locked=false;live.unlocking=true;
-    e.observe(Some(&live));assert!(matches!(e.phase,Phase::Applying(_)));
-    e.accept_apply(a.request_id,&s.session,&outcome());assert_eq!(e.phase,Phase::Complete);
+    e.observe(Some(&live));assert!(matches!(e.phase(),Phase::Applying(_)));
+    e.accept_apply(a.request_id,&s.session,&outcome());assert_eq!(e.phase(),&Phase::Complete);
 }
 #[test]
 fn malformed_relock_and_readback_results_remain_uncertain() {
@@ -130,18 +130,18 @@ fn malformed_relock_and_readback_results_remain_uncertain() {
                       ("position",json!({"layer":1,"row":1,"col":1})),("error",json!("failure"))]{
         let mut e=ready(&s);let a=e.confirm(Some(&s),1002).unwrap();
         let mut v=outcome();v[key]=val;e.accept_apply(a.request_id,&s.session,&v);
-        assert!(matches!(e.phase,Phase::Uncertain(_)),"{key}");
+        assert!(matches!(e.phase(),Phase::Uncertain(_)),"{key}");
     }
 }
 #[test]
 fn verified_explicit_rejection_can_report_no_write_but_requires_fresh_read() {
     let s=selection();let mut e=ready(&s);let a=e.confirm(Some(&s),1002).unwrap();
     let v=json!({"ok":false,"error":"Preview expired","write_attempted":false});
-    e.accept_apply(a.request_id,&s.session,&v);assert!(matches!(e.phase,Phase::Rejected(_)));
+    e.accept_apply(a.request_id,&s.session,&v);assert!(matches!(e.phase(),Phase::Rejected(_)));
     assert!(e.confirm(Some(&s),1003).is_err());
     let mut e=ready(&s);let a=e.confirm(Some(&s),1002).unwrap();
     let mut v=v;v["lock_verified"]=json!(false);e.accept_apply(a.request_id,&s.session,&v);
-    assert!(matches!(e.phase,Phase::Uncertain(_)));
+    assert!(matches!(e.phase(),Phase::Uncertain(_)));
 }
 
 #[test]
@@ -155,5 +155,18 @@ fn fresh_capture_reset_preserves_request_ids_and_uncertain_board_identity() {
     let i=e.request_preview(fresh,"C",2000).unwrap();
     assert!(i.request_id>a.request_id);
     e.accept_apply(a.request_id,&s.session,&outcome());
-    assert!(matches!(e.phase,Phase::Waiting(_)));
+    assert!(matches!(e.phase(),Phase::Waiting(_)));
+}
+
+#[test]
+fn same_serial_reconnect_needs_global_fresh_capture_not_old_revision() {
+    let s=selection();let mut e=ready(&s);let _=e.confirm(Some(&s),1002).unwrap();
+    e.abandon();
+    let mut reconnected=s.clone();reconnected.session.generation+=1;
+    assert!(e.reset_after_refresh(&reconnected).is_err());
+    reconnected.layout_revision+=4;e.reset_after_refresh(&reconnected).unwrap();
+    let mut obsolete=reconnected.clone();obsolete.layout_revision-=1;
+    assert!(e.request_preview(obsolete,"C",2000).is_err());
+    assert!(e.request_preview(s,"C",2000).is_err());
+    assert!(e.request_preview(reconnected,"C",2000).is_ok());
 }
