@@ -36,9 +36,9 @@ jobs:
           event = os.environ["GITHUB_EVENT_NAME"]
           ref = os.environ["GITHUB_REF"]
           revision = os.environ["GITHUB_SHA"]
-          marker = "tools/rmk-install/release-requests/tmk-tools-v0.1.0.json"
-          approved = "014f266f1e828c80dd40c4b308b3fdc8be651258"
-          expected = {"schema": 1, "tag": "tmk-tools-v0.1.0", "approved_source_revision": approved}
+          marker = "tools/rmk-install/release-requests/tmk-tools-v0.2.0.json"
+          approved = "cb3c43370ee28ffd699e116a70d5bf734bca1d31"
+          expected = {"schema": 1, "tag": "tmk-tools-v0.2.0", "approved_source_revision": approved}
           def git(*args):
               return subprocess.check_output(["git", *args], text=True).strip()
           def emit(tag, mode):
@@ -203,7 +203,7 @@ jobs:
           test "$RELEASE_TAG" = "tmk-tools-$(sed -n 's/^version = "\(.*\)"$/v\1/p' tools/rmk-status/Cargo.toml | head -n1)"
           case "$RELEASE_MODE" in
             tag) test "$GITHUB_REF" = "refs/tags/$RELEASE_TAG" ;;
-            request) test "$GITHUB_REF" = refs/heads/main && test "$RELEASE_TAG" = tmk-tools-v0.1.0 ;;
+            request) test "$GITHUB_REF" = refs/heads/main && test "$RELEASE_TAG" = tmk-tools-v0.2.0 ;;
             *) exit 1 ;;
           esac
       - uses: actions/download-artifact@v4
