@@ -90,6 +90,44 @@ jobs:
           printf '%s\n' 'Native GUI with synthetic fake owner only. No physical keyboard or firmware changes.' > editor-integration-dist/README.txt
           git rev-parse HEAD > editor-integration-dist/SOURCE_REVISION
           (cd editor-integration-dist && sha256sum *.png > SHA256SUMS)
+      - name: Native first-run Bluetooth without USB
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p editor-integration-dist
+          temp=$(mktemp -d)
+          trap 'rm -rf "$temp"' EXIT
+          install -m 755 tools/rmk-desktop/tests/fixtures/onboarding_backend.py "$temp/rmk-status"
+          ln -s rmk-status "$temp/tmk-rmk-owner"
+          bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+          locator="$PWD/tools/rmk-desktop/tests/fixtures/click_fixture_text.py"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+            "$1" --backend "$2/rmk-status" >editor-integration-dist/onboarding.log 2>&1 &
+            app=$!
+            trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+            for i in $(seq 1 50); do test -f "$2/onboarding-events.txt" && break; sleep .2; done
+            sleep 2
+            win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}")
+            test -n "$win"
+            grep -qx "scan:1" "$2/onboarding-events.txt"
+            xdotool windowfocus --sync "$win"
+            python3 "$3" "$win" editor-integration-dist/onboarding-no-usb.png "Use Bluetooth now"
+            sleep 2
+            grep -qx ble-layout "$2/onboarding-events.txt"
+            grep -qx ble-watch "$2/onboarding-events.txt"
+            import -window "$win" editor-integration-dist/onboarding-ble-live.png
+            python3 "$3" "$win" editor-integration-dist/onboarding-ble-disconnect.png "Disconnect"
+            touch "$2/usb-now"
+            sleep 1
+            python3 "$3" "$win" editor-integration-dist/onboarding-return.png "Scan devices"
+            sleep 2
+            grep -qx "scan:2" "$2/onboarding-events.txt"
+            import -window "$win" editor-integration-dist/onboarding-both.png
+            ! grep -q unexpected "$2/onboarding-events.txt"
+            cp "$2/onboarding-events.txt" editor-integration-dist/
+            kill -0 "$app"
+          ' _ "$bin" "$temp" "$locator"
+          (cd editor-integration-dist && sha256sum *.png > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -1515,7 +1515,8 @@ impl eframe::App for Desktop {
                     if self.can_use_paired_ble(){
                         let eligible:Vec<_>=self.devices.iter().filter(|d|d.eligible_ble()).collect();
                         let chosen=self.enrollment_ble.and_then(|i|self.devices.get(i)).filter(|d|d.eligible_ble()).or_else(||if eligible.len()==1{eligible.first().copied()}else{None}).cloned();
-                        if ui.add_enabled(!self.busy&&chosen.is_some(),egui::Button::new(chosen.as_ref().map(|d|format!("Use {} now (read-only)",d.name)).unwrap_or_else(||"Use Bluetooth now (read-only)".into())).fill(Color32::from_rgb(64,78,36)).min_size(Vec2::new(196.,36.))).clicked(){if let Some(d)=chosen{self.connect_paired_ble(d);}}
+                        if ui.add_enabled(!self.busy&&chosen.is_some(),egui::Button::new("Use Bluetooth now").fill(Color32::from_rgb(64,78,36)).min_size(Vec2::new(196.,36.))).clicked(){if let Some(d)=chosen.clone(){self.connect_paired_ble(d);}}
+                        if let Some(d)=chosen.as_ref(){ui.label(RichText::new(format!("{} · read-only",d.name)).small().color(INK));}
                         ui.label(RichText::new("No USB needed for this session. USB is required only for trusted automatic switching and login setup.").small().color(MUTED));
                     }
                     ui.separator();
@@ -2318,6 +2319,23 @@ mod tests {
         assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::Layout(1,Ok(r)) if r.direct_serial.as_deref()==Some("rynk:fixture")));
         assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::Status(1,s) if s.direct_serial.as_deref()==Some("rynk:fixture")));
         epoch.store(2,Ordering::Release);tx.send(Request::Shutdown).unwrap();child.join().unwrap();
+    }
+
+    #[test]
+    fn onboarding_link_requires_two_selected_and_explicit_consent(){
+        let (mut d,requests)=test_viewer();d.socket=None;d.monitoring=false;d.helper=Some("/tmp/tmk-rmk-owner".into());
+        d.registry=Some(OwnerRegistry{service_available:true,..Default::default()});
+        d.owner_state=Some(OwnerState{service_available:true,..Default::default()});
+        let b=Device{name:"shortblock_2".into(),transport:"ble".into(),paired:Some(true),ble_id:Some("os-id".into()),..Default::default()};
+        let u=Device{name:"shortblock".into(),transport:"usb".into(),usb_serial:Some("rynk:fixture".into()),..Default::default()};
+        d.devices=vec![b.clone()];d.enrollment_ble=Some(0);d.enrollment_confirmed=true;
+        d.enroll_selected();assert!(requests.try_recv().is_err());
+        d.devices.push(u);d.enrollment_usb=Some(1);d.enrollment_confirmed=false;
+        d.enroll_selected();assert!(requests.try_recv().is_err());
+        d.enrollment_confirmed=true;d.enroll_selected();
+        assert!(matches!(requests.try_recv().unwrap(),Request::Owner(_,_,OwnerAction::Enroll{product,serial,ble_id}) if product=="shortblock"&&serial=="rynk:fixture"&&ble_id=="os-id"));
+        d.apply_owner_state(Ok(OwnerState{service_available:true,error:Some("fixture refusal".into()),..Default::default()}));
+        assert!(d.socket.is_none());assert!(d.pending_enrollment.is_none());
     }
 
 }
