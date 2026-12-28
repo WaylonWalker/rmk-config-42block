@@ -207,6 +207,7 @@ enum Event {
     SharedLayout(u64, u64, Result<LayoutReply, String>),
     Owner(u64,Result<OwnerState,String>),
     Status(u64, Status),
+    InvalidStatus(u64,String),
     Error(u64, String),
     Ended(u64),
 }
@@ -316,7 +317,7 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, 
                                 match line {
                                     Ok(line) => match serde_json::from_str::<Status>(&line) {
                                         Ok(s) => { if tx.send(Event::Status(generation, s)).is_err() { break; } }
-                                        Err(e) => { let _ = tx.send(Event::Error(generation, format!("Invalid status JSON: {e}"))); }
+                                        Err(e) => { let _ = tx.send(Event::InvalidStatus(generation, format!("Invalid status JSON: {e}"))); }
                                     },
                                     Err(e) => { let _ = tx.send(Event::Error(generation, e.to_string())); break; }
                                 }
@@ -644,6 +645,10 @@ impl Desktop {
                         if !status.connected && self.layout.is_some() { self.layout_stale = true; }
                         self.status = Some(status);
                     }
+                }
+                Event::InvalidStatus(g,e) if g==self.generation=>{
+                    if self.socket.is_some(){self.stop_mismatch(e);}
+                    else{self.busy=false;self.errors.push(e);}
                 }
                 Event::Error(g, e) if g == self.generation => {
                     self.busy = false;
