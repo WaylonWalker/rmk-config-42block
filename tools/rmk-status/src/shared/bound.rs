@@ -1,0 +1,423 @@
+//! Manual identity-bound edit owner. No default/follow enrollment is edited.
+//! Shares the existing socket controls, client status, and edit.rs transaction.
+use super::*;
+use crate::edit_identity as gate;
+use std::{collections::{BTreeMap,BTreeSet},time::Instant};
+
+#[derive(Debug)]
+pub(crate) struct BoundSelection {expected:gate::Identity}
+impl BoundSelection {
+    pub(crate) fn new(product:String,serial:String,transport:Transport)->Result<Self,String>{
+        let expected=gate::Identity{product:product.clone(),serial:serial.clone(),vendor_id:0x4c4b,product_id:0x4643};
+        if !expected.valid(){return Err("Expected independently USB-verified product and non-default Rynk serial".into())}
+        if transport!=Transport::Usb{return Err("Bound editing is USB-only until paired BLE identity is physically qualified".into())}
+        Ok(Self{expected})
+    }
+    pub(crate) fn expected_serial(&self)->&str{&self.expected.serial}
+    async fn discover(&self)->Result<Option<(Device,gate::Identity)>,String>{
+        // Independently match all four USB descriptor fields to the actual
+        // discovered device handle, not a name or a persisted bus/address.
+        let devices=tokio::time::timeout(DISCOVERY_TIMEOUT,UsbDevice::discover()).await
+            .map_err(|_|"Bound USB discovery timed out")?.map_err(|e|e.to_string())?;
+        let descriptors=tokio::time::timeout(DISCOVERY_TIMEOUT,nusb::list_devices()).await
+            .map_err(|_|"Bound USB descriptor discovery timed out")?.map_err(|e|e.to_string())?;
+        let matching:Vec<_>=descriptors.filter_map(|d|{
+            let identity=gate::Identity{product:d.product_string()?.into(),serial:d.serial_number()?.into(),
+                vendor_id:d.vendor_id(),product_id:d.product_id()};
+            (identity==self.expected).then(||(d.id(),identity))
+        }).collect();
+        if matching.len()>1{return Err("Ambiguous exact USB physical identity; refusing edit owner".into())}
+        let Some((id,identity))=matching.into_iter().next() else{return Ok(None)};
+        let mut matched=devices.into_iter().filter(|d|d.id()==id);
+        let Some(device)=matched.next() else{return Ok(None)};
+        if matched.next().is_some()||device.label()!=identity.product{return Err("USB descriptor/handle mismatch".into())}
+        Ok(Some((Device::Usb(device),identity)))
+    }
+}
+
+fn live_socket(path:&Path,uid:u32)->Result<gate::SocketBinding,String>{
+    if safe_path(path,false)?!=uid{return Err("Socket runtime owner changed".into())}
+    let meta=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
+    if !meta.file_type().is_socket()||meta.uid()!=uid||meta.mode()&0o777!=0o600 {
+        return Err("Bound owner socket changed or is not private".into())
+    }
+    Ok(gate::SocketBinding{path:path.to_str().ok_or("Socket path must be UTF-8")?.into(),
+        uid,dev:meta.dev(),ino:meta.ino()})
+}
+fn info_identity(value:&Value)->Result<gate::Identity,String>{
+    let text=|key:&str|value.get(key).and_then(Value::as_str).map(str::to_owned).ok_or("Missing protocol identity");
+    let number=|key:&str|value.get(key).and_then(Value::as_u64).and_then(|v|u16::try_from(v).ok()).ok_or("Missing protocol VID/PID");
+    Ok(gate::Identity{product:text("product_name")?,serial:text("serial_number")?,
+        vendor_id:number("vendor_id")?,product_id:number("product_id")?})
+}
+// Default physical variant only, exact serialized raw key actions. Verify
+// the full capture's identity again on the same connected driver.
+fn capture_keys(value:&Value,expected:&gate::Identity)->Result<(BTreeMap<gate::Position,Value>,bool,bool),String>{
+    if info_identity(value.get("device_info").ok_or("Missing device info")?)?!=*expected {
+        return Err("Layout identity changed".into())
+    }
+    let map=value.get("keymap").ok_or("Missing keymap")?;
+    let dim=|key:&str|map.get(key).and_then(Value::as_u64).and_then(|v|u8::try_from(v).ok())
+        .filter(|&v|v>0).ok_or("Invalid keymap dimensions");
+    let (rows,cols,layers)=(dim("rows")?,dim("cols")?,dim("layers")?);
+    let actions=map.get("actions").and_then(Value::as_array).ok_or("Missing raw actions")?;
+    if actions.len()!=usize::from(rows)*usize::from(cols)*usize::from(layers){return Err("Incomplete raw keymap".into())}
+    let layout=value.get("layout").ok_or("Missing physical layout")?;
+    let variant=layout.get("default_variant").and_then(Value::as_u64).and_then(|i|usize::try_from(i).ok())
+        .and_then(|i|layout.get("variants")?.as_array()?.get(i)).ok_or("Missing default physical variant")?;
+    let mut physical=BTreeSet::new();
+    for key in variant.get("keys").and_then(Value::as_array).ok_or("Missing physical keys")? {
+        let coord=|name:&str|key.get(name).and_then(Value::as_u64).and_then(|v|u8::try_from(v).ok()).ok_or("Invalid physical coordinate");
+        let (row,col)=(coord("row")?,coord("col")?);
+        if row>=rows||col>=cols||!physical.insert((row,col)){return Err("Invalid/duplicate physical coordinate".into())}
+    }
+    let mut keys=BTreeMap::new();
+    for layer in 0..layers {for &(row,col) in &physical {
+        let index=(usize::from(layer)*usize::from(rows)+usize::from(row))*usize::from(cols)+usize::from(col);
+        keys.insert(gate::Position{layer,row,col},actions[index].clone());
+    }}
+    let lock=value.get("lock").ok_or("Missing lock status")?;
+    Ok((keys,lock.get("locked").and_then(Value::as_bool).ok_or("Missing locked")?,
+        lock.get("unlocking").and_then(Value::as_bool).ok_or("Missing unlocking")?))
+}
+
+pub(crate) struct BoundState {gate:gate::OwnerGate,pending:Option<edit::Preview>,session:Option<gate::Session>}
+impl BoundState {
+    pub(crate) fn new(socket:gate::SocketBinding,nonce:[u8;16])->Result<Self,String>{
+        Ok(Self{gate:gate::OwnerGate::new(socket,nonce,true,false)?,pending:None,session:None})
+    }
+    pub(crate) fn start(&mut self,independent:&gate::Identity,reported:&gate::Identity)->Result<gate::Session,String>{
+        self.clear();
+        let s=self.gate.start_session(independent,reported)?;self.session=Some(s.clone());Ok(s)
+    }
+    fn clear(&mut self){self.pending=None;self.session=None;self.gate.revoke();}
+    fn invalidate(&mut self){self.pending=None;self.gate.invalidate_capture();}
+    pub(crate) fn capture(&mut self,value:&Value,expected:&gate::Identity)->Result<u64,String>{
+        self.invalidate();
+        let (keys,locked,unlocking)=capture_keys(value,expected)?;
+        self.gate.capture(keys,locked,unlocking)
+    }
+    /// Uses the exact existing validated edit transaction, including physical
+    /// challenge, one setter, readback and relock. No duplicate write routine.
+    pub(crate) async fn process<L:edit::EditLink>(&mut self,link:&L,req:gate::Request,uid:u32,socket:&gate::SocketBinding,
+        editing:&AtomicBool,clock:&Instant,cancelled:impl Fn()->bool)->(Value,bool) {
+        let now=||u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if cancelled(){self.invalidate();return (edit::rejected("Client disconnected before edit"),false)}
+        match req {
+            gate::Request::Preview(req)=>{
+                let Some(new)=edit::replacement(&req.candidate_name) else {
+                    self.invalidate();return (edit::rejected("Replacement is not allowed"),false)
+                };
+                let allowed=serde_json::to_value(new).ok();
+                let ticket=match self.gate.begin_preview(uid,socket,&req,allowed,now()) {
+                    Ok(t)=>t,Err(e)=>{self.invalidate();return (edit::rejected(e),false)}
+                };
+                let p=ticket.position();
+                let actual=edit::preview(link,edit::Position{layer:p.layer,row:p.row,col:p.col},new).await;
+                let (pending,reply)=match actual {Ok((p,v))=>(Some(p),v),Err(e)=>(None,edit::rejected(e))};
+                if cancelled(){self.invalidate();return (edit::rejected("Preview client disconnected"),false)}
+                match self.gate.finish_preview(&ticket,&reply,now()) {
+                    Ok(bound)=>{
+                        if bound.result.get("ok")==Some(&json!(true)){self.pending=pending;}
+                        else {self.invalidate();}
+                        (serde_json::to_value(bound).expect("bound receipt serializes"),false)
+                    },
+                    Err(e)=>{self.invalidate();(edit::rejected(e),false)}
+                }
+            },
+            gate::Request::Apply(req)=>{
+                let Some(_active)=ActiveEdit::acquire(editing) else {
+                    self.invalidate();return (edit::rejected("Owner stopping or edit active"),false)
+                };
+                let ticket=match self.gate.begin_apply(uid,socket,&req,now()) {
+                    Ok(t)=>t,Err(e)=>{self.invalidate();return (edit::rejected(e),false)}
+                };
+                let p=match edit::take_preview(&mut self.pending,&req.token){
+                    Ok(p)=>p,
+                    Err(e)=>{
+                        let reply=self.gate.finish_apply(&ticket,&edit::rejected(e))
+                            .ok().and_then(|v|serde_json::to_value(v).ok()).unwrap_or_else(interrupted_edit);
+                        self.invalidate();return (reply,false)
+                    }
+                };
+                let result=edit::apply(link,p,cancelled).await;
+                let reconnect=result.reconnect;
+                let reply=self.gate.finish_apply(&ticket,&result.reply)
+                    .ok().and_then(|v|serde_json::to_value(v).ok()).unwrap_or_else(interrupted_edit);
+                self.invalidate();
+                // In any unknown/failed attempted write, force a fresh physical
+                // session; the caller still must manually re-read and verify.
+                let data=reply.get("result").unwrap_or(&reply);
+                let uncertain=data.get("write_attempted").is_none_or(Value::is_null)||
+                    (data.get("write_attempted")==Some(&json!(true))&&data.get("ok")!=Some(&json!(true)));
+                (reply,reconnect||uncertain)
+            }
+        }
+    }
+}
+async fn read_bound_frame(stream:&mut UnixStream)->Result<String,String>{
+    tokio::time::timeout(IO_TIMEOUT,async {
+        let mut line=Vec::with_capacity(128);
+        for _ in 0..gate::MAX_REQUEST_BYTES {
+            let b=stream.read_u8().await.map_err(|e|e.to_string())?;
+            if b==b'\n'{return String::from_utf8(line).map_err(|_|"Invalid UTF-8 request".into())}
+            line.push(b);
+        }
+        Err("Bound request exceeds 4096-byte frame".into())
+    }).await.map_err(|_|"Bound request timed out".to_owned())?
+}
+async fn bound_peer(mut stream:UnixStream,uid:u32,state:watch::Receiver<Status>,layouts:mpsc::Sender<OwnerRequest>,
+    stop:mpsc::Sender<()>,editing:Arc<AtomicBool>)->Result<(),String>{
+    let command=match read_bound_frame(&mut stream).await {
+        Ok(v)=>v,Err(e)=>return write_json(&mut stream,edit::rejected(e)).await
+    };
+    if command.starts_with("edit-preview")||command.starts_with("edit-apply"){
+        return write_json(&mut stream,edit::rejected("Legacy unbound edit commands refused on bound owner")).await
+    }
+    if !command.starts_with('{'){
+        return serve_peer_command(stream,state,layouts,stop,false,editing,command).await
+    }
+    let req=match gate::decode_wire_request(command.as_bytes()) {
+        Ok(r)=>r,Err(e)=>return write_json(&mut stream,edit::rejected(e)).await
+    };
+    let connected=state.borrow().connected;
+    if !connected{return write_json(&mut stream,edit::rejected("Bound keyboard disconnected")).await}
+    let apply=matches!(&req.request,gate::Request::Apply(_));
+    let (tx,rx)=oneshot::channel();
+    if layouts.try_send(OwnerRequest::Bound(req,uid,tx)).is_err(){
+        return write_json(&mut stream,edit::rejected("Bound owner request queue busy")).await
+    }
+    let mut byte=[0u8;1];
+    let answer=tokio::select! {
+        r=tokio::time::timeout(EDIT_REPLY_TIMEOUT,rx)=>match r {Ok(Ok(v))=>v,_ if apply=>interrupted_edit(),_=>edit::rejected("Preview interrupted")},
+        _=stream.read(&mut byte)=>return Ok(())
+    };
+    write_json(&mut stream,answer).await
+}
+async fn bound_accept(listener:UnixListener,uid:u32,state:watch::Receiver<Status>,layouts:mpsc::Sender<OwnerRequest>,
+    stop:mpsc::Sender<()>,editing:Arc<AtomicBool>)->Result<(),String>{
+    let permits=Arc::new(Semaphore::new(MAX_PEERS));
+    loop {
+        let (stream,_)=listener.accept().await.map_err(|e|e.to_string())?;
+        let Ok(cred)=stream.peer_cred() else{continue};
+        if cred.uid()!=uid{continue}
+        let Ok(permit)=permits.clone().try_acquire_owned()else{continue};
+        let peer_uid=cred.uid();
+        let (state,layouts,stop,editing)=(state.clone(),layouts.clone(),stop.clone(),editing.clone());
+        tokio::spawn(async move {let _permit=permit;let _=bound_peer(stream,peer_uid,state,layouts,stop,editing).await;});
+    }
+}
+fn bind_layout_identity(answer:&mut Value,session:&gate::Session,capture:Option<u64>){
+    let connected=answer.get("connected")==Some(&json!(true));
+    let capture=if connected{capture}else{None};
+    if connected{
+        // Existing shared viewer checks these top-level fields against status.
+        // Preserve the exact verified identity even when lock/capture is absent.
+        answer["owner_identity"]=json!(&session.serial);
+        answer["session_generation"]=json!(session.generation);
+        answer["edit_session"]=json!(session);
+        if let Some(id)=capture{answer["capture_id"]=json!(id);}
+    }
+    answer["guarded_single_hid_enabled"]=json!(capture.is_some());
+}
+async fn bound_session<D:RynkDevice>(device:D,transport:&'static str,independent:&gate::Identity,labels:&[String],
+    state:&watch::Sender<Status>,layouts:&mut mpsc::Receiver<OwnerRequest>,editing:&AtomicBool,
+    bound:&mut BoundState,path:&Path,uid:u32,clock:&Instant)->Result<(),String>{
+    let (client,mut driver)=tokio::time::timeout(HANDSHAKE_TIMEOUT,device.connect()).await
+        .map_err(|_|"Bound Rynk handshake timed out")?.map_err(|e|e.to_string())?;
+    let work=async {
+        let info=required(client.get_device_info()).await?;
+        let reported=info_identity(&serde_json::to_value(info).map_err(|e|e.to_string())?)?;
+        let session=bound.start(independent,&reported)?;
+        let mut status=Status{connected:true,device:Some(reported.product.clone()),transport:Some(transport),
+            owner_identity:Some(reported.serial.clone()),session_generation:Some(session.generation),
+            edit_session:Some(session.clone()),guarded_single_hid_enabled:Some(true),..Status::default()};
+        refresh(&client,&mut status,labels).await?;publish(state,status.clone());
+        let mut tick=tokio::time::interval(RESYNC);tick.tick().await;
+        loop {tokio::select! {
+            topic=client.next_topic()=>{status.topic(topic,labels);publish(state,status.clone());},
+            _=tick.tick()=>{refresh(&client,&mut status,labels).await?;publish(state,status.clone());},
+            req=layouts.recv()=>match req {
+                Some(OwnerRequest::Layout(reply))=>{
+                    bound.invalidate();
+                    if reply.is_closed(){continue}
+                    let mut answer=during_topics(&client,labels,state,&mut status,inspect_layout(&client,transport,labels,None)).await
+                        .unwrap_or_else(|e|layout_error(status.device.clone(),e));
+                    if answer.get("connected")==Some(&json!(true))&&
+                        answer.get("device_info").and_then(|v|info_identity(v).ok()).as_ref()!=Some(&reported){
+                        let _=reply.send(layout_error(status.device.clone(),"Bound layout identity mismatch".into()));
+                        return Err("Bound layout identity changed".into())
+                    }
+                    let capture=bound.capture(&answer,&reported).ok();
+                    bind_layout_identity(&mut answer,&session,capture);
+                    if reply.send(answer).is_err(){bound.invalidate();}
+                },
+                Some(OwnerRequest::Bound(req,peer_uid,reply))=>{
+                    let socket=match live_socket(path,uid){Ok(s)=>s,Err(e)=>{
+                        bound.invalidate();let _=reply.send(edit::rejected(e));return Err("Bound socket changed".into())
+                    }};
+                    // Immediately verify the same live driver's exact identity for each request.
+                    let live=during_topics(&client,labels,state,&mut status,required(client.get_device_info())).await
+                        .and_then(|info|serde_json::to_value(info).map_err(|e|e.to_string()))
+                        .and_then(|info|info_identity(&info));
+                    if live.as_ref().ok()!=Some(&reported) {
+                        bound.invalidate();
+                        let _=reply.send(edit::rejected("Fresh bound protocol identity unavailable or changed"));
+                        return Err("Fresh bound protocol identity mismatch; restarting session".into())
+                    }
+                    let (answer,reconnect)=during_topics(&client,labels,state,&mut status,
+                        bound.process(&client,req.request,peer_uid,&socket,editing,clock,||reply.is_closed())).await;
+                    if reply.send(answer).is_err(){bound.invalidate();}
+                    if reconnect{return Err("Bound apply uncertain or lock unverified; reconnecting read-only state".into())}
+                },
+                Some(OwnerRequest::Preview(_,_,reply)|OwnerRequest::Apply(_,reply))=>{
+                    bound.invalidate();let _=reply.send(edit::rejected("Legacy unbound edit refused"));
+                },
+                None=>return Ok(())
+            }
+        }}
+    };
+    tokio::select! {e=driver.run(&client)=>Err(e.to_string()),result=work=>result}
+}
+async fn bound_owner_loop(opt:&Options,state:watch::Sender<Status>,mut layouts:mpsc::Receiver<OwnerRequest>,editing:Arc<AtomicBool>,
+    mut bound:BoundState,path:&Path,uid:u32){
+    let labels=layer_names();let clock=Instant::now();
+    let selection=opt.bound_edit.as_ref().expect("bound mode");
+    loop {
+        bound.clear();
+        let result=match selection.discover().await {
+            Ok(Some((Device::Usb(d),i)))=>bound_session(d,"usb",&i,&labels,&state,&mut layouts,&editing,&mut bound,path,uid,&clock).await,
+            Ok(Some((Device::Ble(_),_)))=>Err("Bound BLE editing is not enabled".into()),
+            Ok(None)=>Ok(()),Err(e)=>Err(e)
+        };
+        bound.clear();
+        let error=result.err();publish(&state,Status::disconnected(opt,error.clone()));
+        while let Ok(req)=layouts.try_recv(){req.disconnected(opt.device.clone(),error.clone().unwrap_or_else(||"Bound keyboard disconnected".into()));}
+        let delay=tokio::time::sleep(RETRY);tokio::pin!(delay);
+        loop {tokio::select! {_=&mut delay=>break,req=layouts.recv()=>match req {
+            Some(req)=>req.disconnected(opt.device.clone(),error.clone().unwrap_or_else(||"Bound keyboard disconnected".into())),
+            None=>return
+        }}}
+    }
+}
+pub(super) async fn serve(opt:&Options)->Result<(),String>{
+    let path=opt.socket.as_ref().ok_or("Missing socket path")?;
+    let uid=safe_path(path,true)?;
+    let (listener,_guard)=bind(path)?;
+    let selection=opt.bound_edit.as_ref().ok_or("Missing explicit bound selection")?;
+    let dir=path.parent().ok_or("Missing socket directory")?;
+    // Same per-serial lease name as read-only auto-follow; no simultaneous owner.
+    let serial_name=format!("enrolled-{}.sock",selection.expected.serial.bytes().map(|b|format!("{b:02x}")).collect::<String>());
+    let _serial_guard=bind(&dir.join(serial_name))?;
+    let bound=BoundState::new(live_socket(path,uid)?,gate::owner_instance_nonce()?)?;
+    let (state,rx)=watch::channel(Status::disconnected(opt,None));let (tx,requests)=mpsc::channel(4);
+    let (stop_tx,mut stop_rx)=mpsc::channel(1);let editing=Arc::new(AtomicBool::new(false));
+    eprintln!("Manual identity-bound RMK edit owner listening on {}",path.display());
+    tokio::select! {
+        r=bound_accept(listener,uid,rx,tx,stop_tx,editing.clone())=>r,
+        _=bound_owner_loop(opt,state,requests,editing,bound,path,uid)=>Ok(()),
+        _=stop_rx.recv()=>Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(crate) async fn rejected_noise_never_enqueues() {
+    let (_state,rx)=watch::channel(Status{connected:true,..Status::default()});
+    let (tx,mut requests)=mpsc::channel(4);let (stop,_)=mpsc::channel(1);
+    for command in ["edit-preview 1 2 3 B\n","edit-apply abc-1\n","{bad json}\n","{\"version\":2}\n"] {
+        let (mut a,b)=UnixStream::pair().unwrap();
+        let peer=tokio::spawn(bound_peer(b,1000,rx.clone(),tx.clone(),stop.clone(),Arc::new(AtomicBool::new(false))));
+        a.write_all(command.as_bytes()).await.unwrap();
+        let mut line=String::new();BufReader::new(a).read_line(&mut line).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["write_attempted"],false);
+        assert!(requests.try_recv().is_err());peer.await.unwrap().unwrap();
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn bound_peer_rejects_legacy_malformed_and_offline_requests() {
+        let (_state,rx)=watch::channel(Status::default());
+        let (tx,mut requests)=mpsc::channel(4);let (stop,_)=mpsc::channel(1);
+        for command in ["edit-preview 1 2 3 B\n","{bad json}\n","{\"version\":2}\n"] {
+            let (mut a,b)=UnixStream::pair().unwrap();
+            let peer=tokio::spawn(bound_peer(b,1000,rx.clone(),tx.clone(),stop.clone(),Arc::new(AtomicBool::new(false))));
+            a.write_all(command.as_bytes()).await.unwrap();
+            let mut line=String::new();BufReader::new(a).read_line(&mut line).await.unwrap();
+            let reply:Value=serde_json::from_str(&line).unwrap();
+            assert_eq!(reply["write_attempted"],false);assert!(requests.try_recv().is_err());
+            peer.await.unwrap().unwrap();
+        }
+    }
+    #[tokio::test]
+    async fn bound_peer_routes_only_typed_request_with_actual_peer_uid() {
+        let (_state,rx)=watch::channel(Status{connected:true,..Status::default()});
+        let (tx,mut requests)=mpsc::channel(4);let (stop,_)=mpsc::channel(1);
+        let (mut a,b)=UnixStream::pair().unwrap();
+        let uid=b.peer_cred().unwrap().uid();
+        let peer=tokio::spawn(bound_peer(b,uid,rx,tx,stop,Arc::new(AtomicBool::new(false))));
+        let message=json!({"version":1,"request":{"op":"preview","data":{
+            "session":{"socket":"/tmp/fake","product":"shortblock","serial":"rynk:fixture","vendor_id":0x4c4b,
+                "product_id":0x4643,"instance":"07".repeat(16),"generation":1},"capture_id":1,"request_id":1,
+            "position":{"layer":1,"row":2,"col":3},"expected_old":{"Single":{"Key":{"Hid":"A"}}},"candidate_name":"B"}}});
+        a.write_all(format!("{message}\n").as_bytes()).await.unwrap();
+        let OwnerRequest::Bound(req,actual,reply)=requests.recv().await.unwrap()else{panic!("expected bound request")};
+        assert_eq!(actual,uid);assert!(matches!(req.request,gate::Request::Preview(_)));
+        reply.send(edit::rejected("fixture only")).unwrap();
+        let mut line=String::new();BufReader::new(a).read_line(&mut line).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["write_attempted"],false);
+        peer.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn bound_status_and_layout_share_verified_identity_even_when_capture_unavailable() {
+        let opt=parse(["--serve","--socket","/tmp/test.sock","--transport","usb","--device","shortblock","--exact-device",
+            "--allow-key-edits","--bound-edit-serial","rynk:fixture"].map(str::to_owned)).unwrap().unwrap();
+        let mut gate=BoundState::new(gate::SocketBinding{path:"/tmp/test.sock".into(),uid:1000,dev:1,ino:2},[7;16]).unwrap();
+        let id=gate::Identity{product:"shortblock".into(),serial:"rynk:fixture".into(),vendor_id:0x4c4b,product_id:0x4643};
+        let first=gate.start(&id,&id).unwrap();
+        let status_for=|s:&gate::Session|Status{connected:true,device:Some(s.product.clone()),transport:Some("usb"),
+            owner_identity:Some(s.serial.clone()),session_generation:Some(s.generation),
+            edit_session:Some(s.clone()),guarded_single_hid_enabled:Some(true),..Status::default()};
+        let (state,rx)=watch::channel(status_for(&first));
+        let (tx,mut requests)=mpsc::channel(4);let (stop,_)=mpsc::channel(1);
+        let flag=Arc::new(AtomicBool::new(false));
+        async fn command(value:&str,rx:watch::Receiver<Status>,tx:mpsc::Sender<OwnerRequest>,
+            stop:mpsc::Sender<()>,flag:Arc<AtomicBool>)->(UnixStream,tokio::task::JoinHandle<Result<(),String>>){
+            let (mut a,b)=UnixStream::pair().unwrap();
+            let peer=tokio::spawn(bound_peer(b,1000,rx,tx,stop,flag));
+            a.write_all(format!("{value}\n").as_bytes()).await.unwrap();(a,peer)
+        }
+        let (stream,peer)=command("status",rx.clone(),tx.clone(),stop.clone(),flag.clone()).await;
+        let mut line=String::new();BufReader::new(stream).read_line(&mut line).await.unwrap();peer.await.unwrap().unwrap();
+        let observed:Value=serde_json::from_str(&line).unwrap();
+        for capture in [Some(4),None] {
+            let (stream,peer)=command("layout",rx.clone(),tx.clone(),stop.clone(),flag.clone()).await;
+            let OwnerRequest::Layout(reply)=requests.recv().await.unwrap() else{panic!("expected layout")};
+            let mut layout=json!({"connected":true,"layout":{"fixture":true}});
+            bind_layout_identity(&mut layout,&first,capture);reply.send(layout).unwrap();
+            line.clear();BufReader::new(stream).read_line(&mut line).await.unwrap();peer.await.unwrap().unwrap();
+            let l:Value=serde_json::from_str(&line).unwrap();
+            assert_eq!(l["owner_identity"],observed["owner_identity"]);
+            assert_eq!(l["session_generation"],observed["session_generation"]);
+            assert_eq!(l["edit_session"],observed["edit_session"]);
+            assert_eq!(l["guarded_single_hid_enabled"],capture.is_some());
+            assert_eq!(l.get("capture_id").is_some(),capture.is_some());
+        }
+        gate.clear();publish(&state,Status::disconnected(&opt,Some("fixture offline".into())));
+        let (stream,peer)=command("status",rx.clone(),tx.clone(),stop.clone(),flag.clone()).await;
+        line.clear();BufReader::new(stream).read_line(&mut line).await.unwrap();peer.await.unwrap().unwrap();
+        let offline:Value=serde_json::from_str(&line).unwrap();
+        assert_eq!(offline["connected"],false);assert_eq!(offline["owner_identity"],observed["owner_identity"]);
+        assert!(offline["session_generation"].is_null());assert!(offline.get("edit_session").is_none());
+        assert_eq!(offline["guarded_single_hid_enabled"],false);
+        let second=gate.start(&id,&id).unwrap();assert!(second.generation>first.generation);
+        publish(&state,status_for(&second));
+        let (stream,peer)=command("status",rx,tx,stop,flag).await;
+        line.clear();BufReader::new(stream).read_line(&mut line).await.unwrap();peer.await.unwrap().unwrap();
+        let again:Value=serde_json::from_str(&line).unwrap();
+        assert_eq!(again["owner_identity"],observed["owner_identity"]);
+        assert_ne!(again["session_generation"],observed["session_generation"]);
+    }
+}
