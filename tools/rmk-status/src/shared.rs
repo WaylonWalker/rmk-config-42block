@@ -248,30 +248,49 @@ async fn during_topics<F:Future>(client:&Client,labels:&[String],state:&watch::S
     }
 }
 async fn broker_session<D:RynkDevice>(device:D,transport:&'static str,labels:&[String],
-    state:&watch::Sender<Status>, layouts:&mut mpsc::Receiver<OwnerRequest>,allow_edits:bool,editing:&AtomicBool)->Result<(),String> {
+    state:&watch::Sender<Status>, layouts:&mut mpsc::Receiver<OwnerRequest>,allow_edits:bool,editing:&AtomicBool,
+    enrollment:Option<&follow::Enrollment>,generation:u64,usb_retry_at:tokio::time::Instant)->Result<(),String> {
     let label=device.label();
     let (client,mut driver)=tokio::time::timeout(HANDSHAKE_TIMEOUT,device.connect()).await
         .map_err(|_|format!("{label}: Rynk handshake timed out"))?
         .map_err(|e|format!("{label}: {e}"))?;
     let work=async {
         let info=required(client.get_device_info()).await?;
+        if let Some(e)=enrollment {e.verify(info.product_name.as_str(),info.serial_number.as_str())?;}
+        // Do not publish before exact protocol identity verification.
         let mut status=Status{connected:true,device:Some(info.product_name.to_string()),
-            transport:Some(transport),..Status::default()};
+            transport:Some(transport),owner_identity:enrollment.map(|e|e.serial.clone()),
+            session_generation:enrollment.map(|_|generation),..Status::default()};
         refresh(&client,&mut status,labels).await?;
         publish(state,status.clone());
         let mut tick=tokio::time::interval(RESYNC);
         tick.tick().await;
         let mut pending=None;
+        let mut prefer=tokio::time::interval(RETRY);
+        prefer.tick().await;
         loop {
             tokio::select! {
                 topic=client.next_topic()=>{status.topic(topic,labels);publish(state,status.clone());},
                 _=tick.tick()=>{refresh(&client,&mut status,labels).await?;publish(state,status.clone());},
+                _=prefer.tick(), if transport=="ble" && enrollment.is_some() && tokio::time::Instant::now()>=usb_retry_at=>{
+                    // Only inert descriptor discovery while BLE is owned; drop
+                    // the BLE session before opening the preferred USB link.
+                    match follow::usb(enrollment.expect("guarded enrollment")).await {
+                        Ok(Some(_))=>return Ok(()),
+                        Ok(None)=>{status.error=None;publish(state,status.clone());},
+                        Err(e)=>{status.error=Some(format!("Staying on verified BLE: {e}"));publish(state,status.clone());}
+                    }
+                },
                 req=layouts.recv()=>{
                     match req {
                         Some(OwnerRequest::Layout(reply))=>if !reply.is_closed() {
                             let name=status.device.clone();
-                            let answer=during_topics(&client,labels,state,&mut status,inspect_layout(&client,transport,labels)).await
+                            let mut answer=during_topics(&client,labels,state,&mut status,inspect_layout(&client,transport,labels,enrollment)).await
                                 .unwrap_or_else(|e|layout_error(name,e));
+                            if let Some(e)=enrollment {
+                                answer["owner_identity"]=json!(e.serial);
+                                answer["session_generation"]=json!(generation);
+                            }
                             let _=reply.send(answer);
                         },
                         Some(OwnerRequest::Preview(p,new,reply))=>{
@@ -319,10 +338,23 @@ async fn broker_session<D:RynkDevice>(device:D,transport:&'static str,labels:&[S
 
 async fn owner_loop(opt:&Options,state:watch::Sender<Status>,mut layouts:mpsc::Receiver<OwnerRequest>,editing:Arc<AtomicBool>) {
     let labels=layer_names();
+    let mut generation=0u64;
+    let mut usb_retry_at=tokio::time::Instant::now();
     loop {
-        let result=match discover_one(opt).await {
-            Ok(Some(Device::Usb(d)))=>broker_session(d,"usb",&labels,&state,&mut layouts,opt.allow_key_edits,&editing).await,
-            Ok(Some(Device::Ble(d)))=>broker_session(d,"ble",&labels,&state,&mut layouts,opt.allow_key_edits,&editing).await,
+        let chosen=if let Some(e)=&opt.follow {
+            follow::discover(e,tokio::time::Instant::now()>=usb_retry_at).await
+        } else {discover_one(opt).await};
+        generation=generation.wrapping_add(1);
+        let result=match chosen {
+            Ok(Some(Device::Usb(d)))=>{
+                let result=broker_session(d,"usb",&labels,&state,&mut layouts,opt.allow_key_edits,&editing,opt.follow.as_ref(),generation,usb_retry_at).await;
+                // A blocked or unplugged USB link must not cause repeated
+                // BLE→USB interruptions. Give the verified BLE link a short
+                // preference cooldown before trying USB again.
+                if opt.follow.is_some() && result.is_err() {usb_retry_at=tokio::time::Instant::now()+Duration::from_secs(10);}
+                result
+            },
+            Ok(Some(Device::Ble(d)))=>broker_session(d,"ble",&labels,&state,&mut layouts,opt.allow_key_edits,&editing,opt.follow.as_ref(),generation,usb_retry_at).await,
             Ok(None)=>Ok(()),
             Err(e)=>Err(e)
         };
@@ -351,6 +383,14 @@ pub(super) async fn serve(opt:&Options)->Result<(),String> {
     let path=opt.socket.as_ref().ok_or("Missing socket path")?;
     let uid=safe_path(path,true)?;
     let (listener,_guard)=bind(path)?;
+    // Prevent a second enrolled owner for the same serial under a different
+    // socket name. This is not a global lock against legacy direct clients.
+    let _identity_guards=if let Some(e)=&opt.follow {
+        let dir=path.parent().ok_or("Missing runtime socket directory")?;
+        let serial_guard=bind(&dir.join(e.guard_name()))?;
+        let ble_guard=bind(&dir.join(e.ble_guard_name()))?;
+        Some((serial_guard,ble_guard))
+    } else {None};
     let (state,state_rx)=watch::channel(Status::disconnected(opt,None));
     let (layout_tx,layout_rx)=mpsc::channel(4);
     let (stop_tx,mut stop_rx)=mpsc::channel(1);
