@@ -111,6 +111,18 @@ fn bind(path: &Path) -> Result<(UnixListener,SocketGuard),String> {
     Ok((listener,guard))
 }
 
+pub(super) struct EphemeralLease(#[allow(dead_code)] UnixListener, #[allow(dead_code)] SocketGuard);
+pub(super) fn ephemeral_lease(name:&str)->Result<EphemeralLease,String>{
+    let runtime=std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?;
+    ephemeral_lease_at(Path::new(&runtime),name)
+}
+fn ephemeral_lease_at(runtime:&Path,name:&str)->Result<EphemeralLease,String>{
+    if !name.starts_with("enrolled-")||name.contains('/')||!name.ends_with(".sock"){return Err("Invalid owner lease".into())}
+    let path=runtime.join("tmk-rmk").join(name);
+    safe_path_in(runtime,&path,true)?;
+    let (listener,guard)=bind(&path).map_err(|_|"This keyboard is already in use or its owner lease needs attention. Disconnect its owner or refresh boards.".to_owned())?;
+    Ok(EphemeralLease(listener,guard))
+}
 fn layout_error(device:Option<String>,reason:String)->Value {
     json!({"connected":false,"device":device,"transport":null,"error":reason,
         "layout":null,"keymap":null,"lock":null,"device_info":null,"capabilities":null})
@@ -554,6 +566,26 @@ mod tests {
         assert!(bind(&path).is_err());
         assert!(fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
         assert_eq!(fs::read(&target).unwrap(),b"unrelated");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn ephemeral_lease_uses_same_identity_names_and_refuses_conflicts(){
+        let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root=std::env::temp_dir().join(format!("rmk-ephemeral-test-{}-{nonce}",std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let enrolled=follow::Enrollment{product:"fixture".into(),serial:"rynk:fixture".into(),ble_id:"fixture-os-id".into()};
+        let names=[enrolled.ble_guard_name(),enrolled.guard_name()];
+        for name in names{
+            let path=root.join("tmk-rmk").join(&name);
+            safe_path_in(&root,&path,true).unwrap();
+            let (owner,guard)=bind(&path).unwrap();
+            assert!(ephemeral_lease_at(&root,&name).is_err());
+            drop(owner);drop(guard);
+            let ephemeral=ephemeral_lease_at(&root,&name).unwrap();
+            assert!(bind(&path).is_err());
+            drop(ephemeral);assert!(!path.exists());
+        }
         fs::remove_dir_all(root).unwrap();
     }
 

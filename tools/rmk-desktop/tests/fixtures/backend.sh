@@ -13,12 +13,18 @@ case "${0##*/}" in
       --watch) printf '%s\n' '{"connected":true,"device":"fixture","transport":"usb","profile":0}'; exec sleep 30;;
       *) exit 13;;
     esac;;
+  stale.sh)
+    if [ "$*" = "list" ]; then printf '%s\n' '{"profiles":[{"configured":true,"service_available":true,"active":true,"enabled":true}],"service_available":true}'; exit 0; fi
+    if [ "$*" = "status" ]; then printf '%s\n' '{"configured":true,"service_available":true,"active":true,"enabled":true}'; exit 0; fi
+    exit 12;;
   paired.sh)
+    if [ "$*" = "list" ]; then printf '%s\n' '{"profiles":[],"service_available":true}'; exit 0; fi
+    if [ "$*" = "status" ]; then printf '%s\n' '{"configured":false,"service_available":true,"active":false,"enabled":false}'; exit 0; fi
     [ "$1" = "--transport" ] && [ "$2" = "ble" ] && [ "$3" = "--device" ] && [ "$4" = "fixture_2" ] && [ "$5" = "--exact-device" ] && [ "$6" = "--paired-ble-id" ] && [ "$7" = "os-id" ] || exit 12
     if [ "$#" = 8 ] && [ "$8" = "--layout" ]; then
       printf '%s\n' '{"connected":true,"device":"fixture","transport":"ble","direct_serial":"rynk:fixture"}'
     elif [ "$#" = 12 ] && [ "$8" = "--expected-serial" ] && [ "$9" = "rynk:fixture" ] && [ "${10}" = "--expected-product" ] && [ "${11}" = "fixture" ] && [ "${12}" = "--watch" ]; then
-      printf '%s\n' '{"connected":true,"device":"fixture","transport":"ble","direct_serial":"rynk:fixture"}'; exec sleep 30
+      printf '%s\n' '{"connected":true,"device":"fixture","transport":"ble","direct_serial":"rynk:fixture"}'; cat >/dev/null
     else exit 13; fi;;
   shared.sh|invalid.sh|eof.sh)
     [ "$#" = 3 ] && [ "$1" = "--socket" ] && [ "$2" = "/tmp/test-owner.sock" ] || exit 12

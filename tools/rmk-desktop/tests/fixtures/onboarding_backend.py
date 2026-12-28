@@ -22,6 +22,6 @@ elif args==["--transport","ble","--device","shortblock_2","--exact-device","--pa
 elif args==["--transport","ble","--device","shortblock_2","--exact-device","--paired-ble-id","ci-os-id","--expected-serial","rynk:fixture","--expected-product","shortblock","--watch"]:
     event("ble-watch")
     emit(dict(connected=True,device="shortblock",transport="ble",direct_serial="rynk:fixture"))
-    time.sleep(60)
+    sys.stdin.read()
 else:
     event("unexpected-backend:"+repr(args));sys.exit(9)

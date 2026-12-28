@@ -523,17 +523,29 @@ async fn session<D:RynkDevice>(
     device:D, transport:&'static str, opt:&Options, labels:&[String], last:&mut Option<Status>
 ) -> Result<(),String> {
     let label = device.label();
+    // Lock the same runtime BLE identity as enrolled owners before opening
+    // its GATT transport. No other enrolled/bound owner is displaced.
+    let _ble_lease=opt.paired_ble_id.as_deref().map(|id|shared::ephemeral_lease(&follow::ble_guard_name(id))).transpose()?;
     let (client, mut driver) = tokio::time::timeout(HANDSHAKE_TIMEOUT, device.connect()).await
         .map_err(|_| format!("{label}: Rynk handshake timed out"))?
         .map_err(|e| format!("{label}: {e}"))?;
     let work = async {
+        let mut serial_lease=None;
+        let mut lease_identity=None;
+        if opt.paired_ble_id.is_some(){
+            let info=required(client.get_device_info()).await?;
+            verify_ephemeral_identity(opt,info.product_name.as_str(),info.serial_number.as_str())?;
+            serial_lease=Some(shared::ephemeral_lease(&follow::serial_guard_name(info.serial_number.as_str()))?);
+            lease_identity=Some((info.product_name.to_string(),info.serial_number.to_string()));
+        }
+        let _serial_lease=serial_lease;
         if opt.layout {
-            if opt.paired_ble_id.is_some(){let info=required(client.get_device_info()).await?;verify_ephemeral_identity(opt,info.product_name.as_str(),info.serial_number.as_str())?;}
             let mut layout=inspect_layout(&client,transport,labels,None).await?;
             if opt.paired_ble_id.is_some(){
                 let product=layout["device_info"]["product_name"].as_str().ok_or("Missing Rynk product")?;
                 let serial=layout["device_info"]["serial_number"].as_str().ok_or("Missing Rynk serial")?;
                 verify_ephemeral_identity(opt,product,serial)?;
+                if lease_identity.as_ref().is_none_or(|(p,s)|p!=product||s!=serial){return Err("Rynk identity changed after acquiring lease".into())}
                 let serial=serial.to_owned();layout["direct_serial"]=json!(serial);
             }
             println!("{}",layout);
@@ -580,11 +592,22 @@ async fn main() {
     }
     if opt.list { println!("{}", discover_all(&opt).await); return }
     let labels = layer_names();
+    if opt.paired_ble_id.is_some(){
+        // GUI holds an anonymous stdin pipe open; EOF cancels the work and
+        // drops the runtime leases even during discovery/handshake/read.
+        let (closed,rx)=tokio::sync::oneshot::channel();
+        std::thread::spawn(move||{let _=std::io::copy(&mut std::io::stdin(),&mut std::io::sink());let _=closed.send(());});
+        tokio::select!{_=rx=>{},_=run_direct(&opt,&labels)=>{}}
+        return
+    }
+    run_direct(&opt,&labels).await;
+}
+async fn run_direct(opt:&Options,labels:&[String]){
     let mut last = None;
     loop {
-        let outcome = match discover_one(&opt).await {
-            Ok(Some(Device::Usb(d))) => session(d,"usb",&opt,&labels,&mut last).await,
-            Ok(Some(Device::Ble(d))) => session(d,"ble",&opt,&labels,&mut last).await,
+        let outcome = match discover_one(opt).await {
+            Ok(Some(Device::Usb(d))) => session(d,"usb",opt,labels,&mut last).await,
+            Ok(Some(Device::Ble(d))) => session(d,"ble",opt,labels,&mut last).await,
             Ok(None) => {
                 if opt.layout { println!("{}", layout_offline(&opt,None)); }
                 else { emit(&Status::disconnected(&opt,None),&opt,&mut last); }

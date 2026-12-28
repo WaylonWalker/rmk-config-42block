@@ -252,15 +252,15 @@ impl Keymap {
 enum Target {
     Direct(Device),
     Shared(PathBuf),
-    PairedBle(Device),
+    PairedBle(Device,PathBuf),
 }
 impl Target {
     fn backend_args(&self) -> Result<Vec<&str>, String> {
         match self {
             Self::Direct(d) if d.supported() => Ok(vec!["--transport", d.transport.as_str(), "--device", d.name.as_str(), "--exact-device"]),
             Self::Direct(_) => Err("Unsupported device transport".into()),
-            Self::PairedBle(d) if d.eligible_ble() => Ok(vec!["--transport","ble","--device",d.name.as_str(),"--exact-device","--paired-ble-id",d.ble_id.as_deref().unwrap_or("")]),
-            Self::PairedBle(_) => Err("Select a paired Bluetooth identity".into()),
+            Self::PairedBle(d,_) if d.eligible_ble() => Ok(vec!["--transport","ble","--device",d.name.as_str(),"--exact-device","--paired-ble-id",d.ble_id.as_deref().unwrap_or("")]),
+            Self::PairedBle(_,_) => Err("Select a paired Bluetooth identity".into()),
             Self::Shared(path) => Ok(vec!["--socket", path.to_str().ok_or("Shared socket path must be UTF-8")?]),
         }
     }
@@ -297,8 +297,9 @@ fn capture(backend: &PathBuf, args: &[&str], timeout: Duration, epoch: &AtomicU6
 fn capture_guarded(backend:&PathBuf,args:&[&str],timeout:Duration,epoch:&AtomicU64,generation:u64,refresh:Option<(&AtomicU64,u64)>)->Result<String,String>{
     let current=||epoch.load(Ordering::Acquire)==generation && refresh.is_none_or(|(latest,id)|latest.load(Ordering::Acquire)==id);
     if !current(){return Err("Request cancelled".into())}
+    let ephemeral=args.contains(&"--paired-ble-id");
     let mut child = Command::new(backend).args(args)
-        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .stdin(if ephemeral{Stdio::piped()}else{Stdio::null()}).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().map_err(|e| format!("Cannot start rmk-status: {e}"))?;
     let stdout = child.stdout.take().ok_or("Missing backend stdout")?;
     let stderr = child.stderr.take().ok_or("Missing backend stderr")?;
@@ -314,8 +315,8 @@ fn capture_guarded(backend:&PathBuf,args:&[&str],timeout:Duration,epoch:&AtomicU
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) if started.elapsed() < timeout && current() => thread::sleep(Duration::from_millis(30)),
-            Ok(None) => { let _ = child.kill(); let _ = child.wait(); break None; }
-            Err(e) => { let _ = child.kill(); let _ = child.wait(); return Err(e.to_string()); }
+            Ok(None) => { finish_child(&mut child); break None; }
+            Err(e) => { finish_child(&mut child); return Err(e.to_string()); }
         }
     };
     let bytes = out.join().map_err(|_| "Backend reader failed")?.map_err(|e| e.to_string())?;
@@ -326,11 +327,25 @@ fn capture_guarded(backend:&PathBuf,args:&[&str],timeout:Duration,epoch:&AtomicU
     }
     String::from_utf8(bytes).map_err(|e| format!("Backend output is not UTF-8: {e}"))
 }
+fn finish_child(c:&mut Child){
+    if c.stdin.take().is_some(){
+        // Ephemeral backend owns socket leases and watches its private stdin.
+        // EOF lets it drop leases before process termination.
+        let deadline=Instant::now()+Duration::from_secs(2);
+        while Instant::now()<deadline {if matches!(c.try_wait(),Ok(Some(_))){return} thread::sleep(Duration::from_millis(20));}
+    }
+    let _=c.kill();let _=c.wait();
+}
 fn stop(child: &mut Option<(u64, Child)>) {
     if let Some((_, mut c)) = child.take() {
-        let _ = c.kill();
-        let _ = c.wait();
+        finish_child(&mut c);
     }
+}
+fn verify_empty_owner(helper:&PathBuf,epoch:&AtomicU64,generation:u64)->Result<(),String>{
+    let registry:OwnerRegistry=serde_json::from_str(&capture(helper,&["list"],Duration::from_secs(15),epoch,generation)?).map_err(|e|e.to_string())?;
+    let owner:OwnerState=serde_json::from_str(&capture(helper,&["status"],Duration::from_secs(15),epoch,generation)?).map_err(|e|e.to_string())?;
+    if !registry.profiles.is_empty()||registry.error.is_some()||owner.configured||owner.active||owner.error.is_some(){return Err("A keyboard owner is already configured or in use. Refresh boards and select its owner.".into())}
+    Ok(())
 }
 fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, epoch: Arc<AtomicU64>,latest_refresh:Arc<AtomicU64>) {
     let mut child = None;
@@ -383,6 +398,9 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, 
             Ok(Request::Connect(generation, target)) => {
                 if epoch.load(Ordering::Acquire) != generation { continue; }
                 stop(&mut child);
+                if let Target::PairedBle(_,helper)=&target {
+                    if let Err(e)=verify_empty_owner(helper,&epoch,generation){let _=events.send(Event::InvalidStatus(generation,e));continue}
+                }
                 let mut shared = match target.backend_args() {
                     Ok(args) => args,
                     Err(e) => { let _ = events.send(Event::Error(generation, e)); continue; }
@@ -391,13 +409,13 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, 
                 // Shared watch starts first; the GUI requests a layout only
                 // after the owner has verified a live session identity.
                 let mut paired_identity=None;
-                if matches!(&target,Target::Direct(_)|Target::PairedBle(_)) {
+                if matches!(&target,Target::Direct(_)|Target::PairedBle(_,_)) {
                     let mut args = shared.to_vec();
                     args.push("--layout");
                     let layout = capture(&backend, &args, Duration::from_secs(45), &epoch, generation)
                         .and_then(|s| serde_json::from_str::<LayoutReply>(&s).map_err(|e| e.to_string()));
                     if epoch.load(Ordering::Acquire) != generation { continue; }
-                    if matches!(&target,Target::PairedBle(_)){
+                    if matches!(&target,Target::PairedBle(_,_)){
                         let valid=layout.as_ref().ok().filter(|r|r.connected).and_then(|r|Some((r.direct_serial.as_deref().filter(|x|valid_owner_serial(x))?.to_owned(),r.device.as_ref().filter(|p|!p.is_empty())?.clone())));
                         if valid.is_none(){
                             let msg=match &layout {Err(e)=>e.clone(),Ok(r)=>r.error.clone().unwrap_or("Paired Bluetooth returned no valid identity".into())};
@@ -407,9 +425,12 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, 
                     }
                     let _ = events.send(Event::Layout(generation, layout));
                 }
-                if let Some((serial,product))=paired_identity.as_ref(){shared.extend(["--expected-serial",serial.as_str(),"--expected-product",product.as_str()]);}
+                if let Some((serial,product))=paired_identity.as_ref(){
+                    if let Target::PairedBle(_,helper)=&target{if let Err(e)=verify_empty_owner(helper,&epoch,generation){let _=events.send(Event::InvalidStatus(generation,e));continue}}
+                    shared.extend(["--expected-serial",serial.as_str(),"--expected-product",product.as_str()]);
+                }
                 let result = Command::new(&backend).args(shared).arg("--watch")
-                    .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+                    .stdin(if matches!(&target,Target::PairedBle(_, _)){Stdio::piped()}else{Stdio::null()}).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
                 match result {
                     Ok(mut c) => {
                         let stdout = c.stdout.take().expect("piped stdout");
@@ -781,7 +802,62 @@ impl Desktop {
             self.devices.iter().filter(|other|other.ble_id==d.ble_id).count()!=1 {return}
         self.reset_session();self.selected=Some(d.clone());self.ephemeral_ble=true;
         self.busy=true;self.monitoring=true;
-        let _=self.tx.send(Request::Connect(self.generation,Target::PairedBle(d)));
+        let _=self.tx.send(Request::Connect(self.generation,Target::PairedBle(d,self.helper.as_ref().unwrap().clone())));
+    }
+    fn needs_onboarding(&self)->bool{
+        self.helper.is_some()&&self.socket.is_none()&&!self.ephemeral_ble&&
+        !(self.registry.as_ref().is_some_and(|r|!r.profiles.is_empty())&&self.owner_state.is_none()&&!self.adding_board)
+    }
+    fn show_onboarding(&mut self,ui:&mut egui::Ui){
+                ui.heading(RichText::new("Connect your keyboard").size(32.).strong().color(INK));
+                ui.add_space(12.);
+                ui.label("Use Bluetooth right away, or link USB once for automatic switching.");
+                if self.owner_state.as_ref().is_some_and(|s|s.configured){
+                    ui.label(RichText::new("A configured owner needs attention. No direct device connection will be attempted.").small().color(ERR));
+                    if ui.add_enabled(!self.busy,egui::Button::new("Check owner")).clicked(){self.check_owner();}
+                }else if self.owner_state.as_ref().is_some_and(|s|s.service_available){
+                    if ui.add_enabled(!self.busy,egui::Button::new("Scan devices")).clicked(){self.discover();}
+                    ui.add_space(8.);ui.label(RichText::new("1 / Choose Bluetooth").size(20.).strong());
+                    ui.label(RichText::new("Pair and connect in system Bluetooth settings. Compatible Rynk keyboards appear here.").color(MUTED));
+                    for (i,d) in self.devices.iter().enumerate().filter(|(_,d)|d.eligible_ble()){
+                        let text=format!("{}\n{}",d.name,d.ble_id.as_deref().unwrap_or(""));
+                        if ui.selectable_label(self.enrollment_ble==Some(i),text).clicked(){self.enrollment_ble=Some(i);self.enrollment_confirmed=false;}
+                    }
+                    if self.can_use_paired_ble(){
+                        if self.devices.iter().filter(|d|d.eligible_ble()).count()>1{ui.label(RichText::new("More than one paired keyboard found. Choose its exact Bluetooth entry above.").small().color(MUTED));}
+                        let eligible:Vec<_>=self.devices.iter().filter(|d|d.eligible_ble()).collect();
+                        let chosen=self.enrollment_ble.and_then(|i|self.devices.get(i)).filter(|d|d.eligible_ble()).or_else(||if eligible.len()==1{eligible.first().copied()}else{None}).cloned();
+                        if ui.add_enabled(!self.busy&&chosen.is_some(),egui::Button::new(RichText::new("Use Bluetooth now").color(BG).strong().size(17.)).fill(ACCENT).min_size(Vec2::new(260.,44.))).clicked(){if let Some(d)=chosen.clone(){self.connect_paired_ble(d);}}
+                        if let Some(d)=chosen.as_ref(){ui.label(RichText::new(format!("{} · read-only, this session",d.name)).color(INK));}
+                        ui.label(RichText::new("No USB or setup needed to read layout and status.").color(MUTED));
+                    }
+                    ui.separator();
+                    ui.label(RichText::new("OPTIONAL / AUTO SWITCHING").small().strong().color(MUTED));
+                    if self.adding_board{ui.label(RichText::new("Existing boards keep running. Link a new board once using USB; temporary Bluetooth reading is for first setup only.").small().color(MUTED));}
+                    ui.add_space(8.);ui.label(RichText::new("2 / Connect USB once").size(20.).strong());
+                    ui.label(RichText::new("Leave Bluetooth connected, plug in a USB data cable, then scan again.").color(MUTED));
+                    for (i,d) in self.devices.iter().enumerate().filter(|(_,d)|d.eligible_usb()){
+                        let text=format!("{} · {}",d.name,d.usb_serial.as_deref().unwrap_or(""));
+                        if ui.selectable_label(self.enrollment_usb==Some(i),text).clicked(){self.enrollment_usb=Some(i);self.enrollment_confirmed=false;}
+                    }
+                    if !self.devices.iter().any(Device::eligible_usb){
+                        ui.label(RichText::new("USB not found yet. Connect a data cable and scan again.").color(MUTED));
+                    }else if !self.devices.iter().any(Device::eligible_ble){ui.label(RichText::new("Bluetooth not found yet. Pair/connect in system settings, then scan.").color(MUTED));}
+                    ui.add_space(8.);
+                    if self.adding_board{
+                        ui.label("Board label");ui.text_edit_singleline(&mut self.enrollment_alias);
+                    }
+                    ui.label(RichText::new("3 / Review and link").size(20.).strong());
+                    if let (Some(u),Some(b))=(self.enrollment_usb.and_then(|i|self.devices.get(i)),self.enrollment_ble.and_then(|i|self.devices.get(i))){ui.label(RichText::new(format!("{} ↔ {}",u.name,b.name)).small().color(INK));}
+                    ui.checkbox(&mut self.enrollment_confirmed,"Both entries are the same physical keyboard.");
+                    if ui.add_enabled(!self.busy&&self.enrollment_usb.is_some()&&self.enrollment_ble.is_some()&&self.enrollment_confirmed&&(!self.adding_board||!self.enrollment_alias.trim().is_empty()),
+                        egui::Button::new("Enroll, start & enable at login")).clicked(){self.enroll_selected();}
+                    ui.label(RichText::new("Starts the read-only owner now and at sign-in. After it is live, unplug USB.").color(MUTED));
+                } else{
+                    ui.label(RichText::new(if self.busy{"Checking owner service…"}else{"Automatic owner service unavailable. Check setup."}).color(MUTED));
+                    if ui.add_enabled(!self.busy,egui::Button::new("Retry owner check")).clicked(){self.check_owner();}
+                }
+
     }
     fn connect_shared(&mut self) {
         let Some(path) = self.socket.clone() else { return; };
@@ -1498,54 +1574,8 @@ impl eframe::App for Desktop {
             } else if self.helper.is_some()&&self.registry.as_ref().is_some_and(|r|!r.profiles.is_empty())&&self.owner_state.is_none()&&!self.adding_board{
                 ui.label("Select an enrolled board above. All other owners remain running.");
             } else if self.helper.is_some(){
-                ui.label(RichText::new("01 / ENROLL KEYBOARD").small().strong().color(MUTED));
-                ui.add_space(12.);
-                ui.label(RichText::new("Link your keyboard once. You can use it over Bluetooth now or set up automatic USB/Bluetooth switching.").small());
-                if self.owner_state.as_ref().is_some_and(|s|s.configured){
-                    ui.label(RichText::new("A configured owner needs attention. No direct device connection will be attempted.").small().color(ERR));
-                    if ui.add_enabled(!self.busy,egui::Button::new("Check owner")).clicked(){self.check_owner();}
-                }else if self.owner_state.as_ref().is_some_and(|s|s.service_available){
-                    if ui.add_enabled(!self.busy,egui::Button::new("Scan devices")).clicked(){self.discover();}
-                    ui.add_space(8.);ui.label("1 / Select paired Bluetooth");
-                    ui.label(RichText::new("Pair and connect in system Bluetooth settings. Found compatible Rynk keyboards are listed below.").small().color(MUTED));
-                    for (i,d) in self.devices.iter().enumerate().filter(|(_,d)|d.eligible_ble()){
-                        let text=format!("{}\n{}",d.name,d.ble_id.as_deref().unwrap_or(""));
-                        if ui.selectable_label(self.enrollment_ble==Some(i),text).clicked(){self.enrollment_ble=Some(i);self.enrollment_confirmed=false;}
-                    }
-                    if self.can_use_paired_ble(){
-                        if self.devices.iter().filter(|d|d.eligible_ble()).count()>1{ui.label(RichText::new("More than one paired keyboard found. Choose its exact Bluetooth entry above.").small().color(MUTED));}
-                        let eligible:Vec<_>=self.devices.iter().filter(|d|d.eligible_ble()).collect();
-                        let chosen=self.enrollment_ble.and_then(|i|self.devices.get(i)).filter(|d|d.eligible_ble()).or_else(||if eligible.len()==1{eligible.first().copied()}else{None}).cloned();
-                        if ui.add_enabled(!self.busy&&chosen.is_some(),egui::Button::new("Use Bluetooth now").fill(Color32::from_rgb(64,78,36)).min_size(Vec2::new(196.,36.))).clicked(){if let Some(d)=chosen.clone(){self.connect_paired_ble(d);}}
-                        if let Some(d)=chosen.as_ref(){ui.label(RichText::new(format!("{} · read-only",d.name)).small().color(INK));}
-                        ui.label(RichText::new("No USB needed for this session. USB is required only for trusted automatic switching and login setup.").small().color(MUTED));
-                    }
-                    ui.separator();
-                    ui.label(RichText::new("OPTIONAL / AUTO SWITCHING").small().strong().color(MUTED));
-                    if self.adding_board{ui.label(RichText::new("Existing boards keep running. Link a new board once using USB; temporary Bluetooth reading is for first setup only.").small().color(MUTED));}
-                    ui.add_space(8.);ui.label("2 / Connect USB once");
-                    ui.label(RichText::new("Leave Bluetooth connected and plug in a data cable. Scan again. Select the same physical board; names alone cannot establish identity.").small().color(MUTED));
-                    for (i,d) in self.devices.iter().enumerate().filter(|(_,d)|d.eligible_usb()){
-                        let text=format!("{} · {}",d.name,d.usb_serial.as_deref().unwrap_or(""));
-                        if ui.selectable_label(self.enrollment_usb==Some(i),text).clicked(){self.enrollment_usb=Some(i);self.enrollment_confirmed=false;}
-                    }
-                    if !self.devices.iter().any(Device::eligible_usb)||!self.devices.iter().any(Device::eligible_ble){
-                        ui.label(RichText::new("The missing device must appear in the list above before it can be linked. Bluetooth-only reading remains available if paired.").small().color(MUTED));
-                    }
-                    ui.add_space(8.);
-                    if self.adding_board{
-                        ui.label("Board label");ui.text_edit_singleline(&mut self.enrollment_alias);
-                    }
-                    ui.label("3 / Review and link");
-                    if let (Some(u),Some(b))=(self.enrollment_usb.and_then(|i|self.devices.get(i)),self.enrollment_ble.and_then(|i|self.devices.get(i))){ui.label(RichText::new(format!("{} ↔ {}",u.name,b.name)).small().color(INK));}
-                    ui.checkbox(&mut self.enrollment_confirmed,"Both entries are the same physical keyboard.");
-                    if ui.add_enabled(!self.busy&&self.enrollment_usb.is_some()&&self.enrollment_ble.is_some()&&self.enrollment_confirmed&&(!self.adding_board||!self.enrollment_alias.trim().is_empty()),
-                        egui::Button::new("Enroll, start & enable at login")).clicked(){self.enroll_selected();}
-                    ui.label(RichText::new("Starts the read-only owner now and at future sign-ins. Disconnecting the viewer leaves the owner running. No pairing or keymap writes.").small().color(MUTED));
-                } else{
-                    ui.label(RichText::new(if self.busy{"Checking owner service…"}else{"Automatic owner service unavailable. Check setup."}).color(MUTED));
-                    if ui.add_enabled(!self.busy,egui::Button::new("Retry owner check")).clicked(){self.check_owner();}
-                }
+                ui.label(RichText::new("First setup").strong().color(INK));
+                ui.label(RichText::new("Choose a keyboard in the main panel.").small().color(MUTED));
             } else if self.launch_profile.is_some(){
                 ui.label(RichText::new("The installed owner helper is required for this profile. No direct connection attempted.").color(ERR));
             } else {
@@ -1577,6 +1607,10 @@ impl eframe::App for Desktop {
             });
         });
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(24))).show(ctx, |ui| {
+            if self.needs_onboarding(){
+                egui::ScrollArea::vertical().show(ui,|ui|{ui.set_max_width(560.);self.show_onboarding(ui);for e in &self.errors{ui.label(RichText::new(e).color(ERR));}});
+                return;
+            }
             let mut jump=false;
             if self.status.as_ref().is_some_and(|s|s.connected) {
                 if let Some(reply)=&self.layout {
@@ -2302,7 +2336,7 @@ mod tests {
         let b=Device{name:"shortblock_2".into(),transport:"ble".into(),paired:Some(true),ble_id:Some("os-id".into()),..Default::default()};
         d.devices=vec![b.clone()];assert!(d.can_use_paired_ble());assert!(requests.try_recv().is_err());
         d.connect_paired_ble(b.clone());assert!(d.ephemeral_ble);assert!(d.pending_enrollment.is_none());
-        assert!(matches!(requests.try_recv().unwrap(),Request::Connect(_,Target::PairedBle(_))));
+        assert!(matches!(requests.try_recv().unwrap(),Request::Connect(_,Target::PairedBle(_,_))));
         d.disconnect();let _=requests.try_recv();assert!(!d.ephemeral_ble);
         d.devices.push(b.clone());d.connect_paired_ble(b.clone());assert!(requests.try_recv().is_err());
         d.devices.pop();d.owner_state.as_mut().unwrap().configured=true;d.connect_paired_ble(b);assert!(requests.try_recv().is_err());
@@ -2317,7 +2351,7 @@ mod tests {
         let path=fixture.path.clone();
         let child=thread::spawn(move||worker(path,requests,events,other,Arc::new(AtomicU64::new(0))));
         let d=Device{name:"fixture_2".into(),transport:"ble".into(),paired:Some(true),ble_id:Some("os-id".into()),..Default::default()};
-        tx.send(Request::Connect(1,Target::PairedBle(d))).unwrap();
+        tx.send(Request::Connect(1,Target::PairedBle(d,fixture.path.clone()))).unwrap();
         assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::Layout(1,Ok(r)) if r.direct_serial.as_deref()==Some("rynk:fixture")));
         assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::Status(1,s) if s.direct_serial.as_deref()==Some("rynk:fixture")));
         epoch.store(2,Ordering::Release);tx.send(Request::Shutdown).unwrap();child.join().unwrap();
@@ -2350,7 +2384,21 @@ mod tests {
         d.devices=vec![b,other.clone()];
         assert!(requests.try_recv().is_err());assert!(d.enrollment_ble.is_none());
         d.connect_paired_ble(other);
-        assert!(matches!(requests.try_recv().unwrap(),Request::Connect(_,Target::PairedBle(x)) if x.ble_id.as_deref()==Some("id-two")));
+        assert!(matches!(requests.try_recv().unwrap(),Request::Connect(_,Target::PairedBle(x,_)) if x.ble_id.as_deref()==Some("id-two")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_empty_registry_refuses_paired_ble_before_backend_open(){
+        let backend=TestBackend::new("paired.sh");let helper=TestBackend::new("stale.sh");
+        let (tx,requests)=mpsc::channel();let (events,rx)=mpsc::channel();
+        let epoch=Arc::new(AtomicU64::new(1));let other=Arc::clone(&epoch);
+        let path=backend.path.clone();
+        let child=thread::spawn(move||worker(path,requests,events,other,Arc::new(AtomicU64::new(0))));
+        let d=Device{name:"fixture_2".into(),transport:"ble".into(),paired:Some(true),ble_id:Some("os-id".into()),..Default::default()};
+        tx.send(Request::Connect(1,Target::PairedBle(d,helper.path.clone()))).unwrap();
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::InvalidStatus(1,e) if e.contains("already configured or in use")));
+        tx.send(Request::Shutdown).unwrap();child.join().unwrap();
     }
 
 }
