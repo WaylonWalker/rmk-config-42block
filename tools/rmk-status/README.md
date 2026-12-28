@@ -243,3 +243,57 @@ through one owner. This is not a global lock against other physical
 transport sessions. No bulk key writes, bond management, bootloader, reset,
 storage clearing, raw matrix or key capture. This CLI is a backend experiment,
 not a desktop edit UI.
+
+
+## Enrolled USB ↔ BLE owner (read-only)
+
+For the same physical keyboard, use explicit local enrollment rather than
+trusting any device with the same name or VID/PID. Run `rmk-status --list`
+with your intended board plugged in and its existing paired BLE profile
+connected when available. USB entries include `usb_serial`; BLE entries
+include an opaque JSON-encoded `ble_id` and `paired` (true only when verified).
+This discovery does not open a Rynk session, scan, pair, or connect Bluetooth.
+Select the exact USB product/serial and the already-paired BLE ID that you
+have confirmed belong to your board. Never select by name alone. If the
+device lacks a non-default serial, use the existing explicit exact owner
+instead. An installer/GUI may present these fields for explicit enrollment;
+it must not silently accept a device or start an enrolled owner without them.
+
+```sh
+# Values below are placeholders; copy the exact discovered values.
+SOCKET="$XDG_RUNTIME_DIR/tmk-rmk/shortblock.sock"
+rmk-status --serve --socket "$SOCKET" --device shortblock \
+  --follow-serial 'rynk:YOUR_ACTUAL_SERIAL' --ble-id "$ENROLLED_BLE_ID_JSON"
+rmk-status --socket "$SOCKET" --watch --waybar
+```
+
+The owner prefilters USB by the exact serial descriptor and checks the
+protocol product and serial after each handshake. BLE must match the exact
+OS identifier AND be paired/connected, then report the same protocol serial
+and product. It prefers verified USB, falls back to the enrolled BLE device
+when USB is gone or temporarily blocked, and returns to USB after inert
+descriptor discovery and dropping BLE first. Ambiguous USB identities are
+refused; an existing verified BLE session remains on that board rather than
+switching to an ambiguous USB device. A USB failure gives a 10-second retry
+cooldown to avoid thrashing a live BLE status session. There is no raw key
+capture, automatic pairing, profile switch or firmware modification.
+
+The nRF default Rynk serial is a 24-bit hash of its hardware identity, not
+a cryptographic proof or worldwide unique hardware serial. Duplicates
+visible on USB fail closed; an undetected collision or spoof is not made
+impossible. Prefer explicitly provisioned unique serials for production.
+Enrollment is local identity selection, **not write permission**:
+`--allow-key-edits` is forbidden in auto-follow mode. Existing exact owner
+guarded edit flow stays separate. Retain the same socket across transport
+switches; status includes `owner_identity` and `session_generation` so
+viewers can invalidate stale layout snapshots and re-read after a switch.
+
+For multiple keyboards, give each confirmed physical board its own
+enrollment, serial and socket (for example shortblock.sock and portajohn.sock).
+An additional private runtime socket guard prevents two enrolled owners with
+the same serial even under different socket names. It does not stop legacy
+direct clients or owners on another user/session. Waybar can subscribe to
+each socket independently; choosing an active device based on WPM/status,
+a GUI enrollment/registry and persistent user-service lifecycle are separate
+host UI work. Do not infer actual typing events or authorize writes from WPM.
+No enrollment data or serials should be sent to a public log or Git.

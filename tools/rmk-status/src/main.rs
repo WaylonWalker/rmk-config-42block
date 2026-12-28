@@ -5,6 +5,7 @@
 use std::{future::Future, path::PathBuf, time::Duration};
 mod shared;
 mod edit;
+mod follow;
 
 use rynk::{Client, RynkDevice, RynkHostError};
 use rynk::rmk_types::{
@@ -43,17 +44,19 @@ struct Options {
     stop: bool,
     allow_key_edits: bool,
     key_edit: Option<EditCli>,
+    follow: Option<follow::Enrollment>,
 }
 #[derive(Debug)]
 enum EditCli { Preview(edit::Position,String), Apply(String) }
 
 const HELP: &str = "\
-rmk-status [--transport auto|usb|ble] [--device NAME] [--watch] [--waybar] [--list] [--layout] [--exact-device] [--socket PATH] [--serve|--stop] [--allow-key-edits]\n\
+rmk-status [--transport auto|usb|ble] [--device NAME] [--watch] [--waybar] [--list] [--layout] [--exact-device] [--socket PATH] [--serve|--stop] [--allow-key-edits] [--follow-serial SERIAL --ble-id JSON]\n\
 Read-only by default. Auto prefers USB; BLE uses already-connected devices.\n\
 --device NAME   Select a product or BLE profile name (e.g. shortblock or shortblock_1)\n\
 --exact-device  Match exact advertised name; requires --device and explicit usb/ble transport\n\
 --socket PATH   Use the opt-in local shared session; never falls back to direct USB/BLE\n\
 --serve         Own one exact keyboard session and share read-only status/layout on PATH\n\
+--follow-serial SERIAL --ble-id JSON   Read-only auto-follow one explicitly enrolled board (requires --device exact product and --serve)\n\
 --stop          Stop that local owner process; no keyboard command is sent\n\
 --allow-key-edits   Explicit owner opt-in for guarded ordinary-HID edits\n\
 --edit-preview L R C HID   Socket-only read/preview (e.g. 1 2 3 F11)\n\
@@ -66,7 +69,9 @@ Default is one JSON snapshot. No device is a valid disconnected status.\n";
 
 fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String> {
     let mut args = args.into_iter();
-    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, exact_device: false, socket: None, serve: false, stop: false, allow_key_edits: false, key_edit: None };
+    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, exact_device: false, socket: None, serve: false, stop: false, allow_key_edits: false, key_edit: None, follow: None };
+    let mut follow_serial=None;
+    let mut ble_id=None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => return Ok(None),
@@ -89,6 +94,14 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
                 if path.is_empty() || path.starts_with("--") { return Err("--socket needs PATH".into()); }
                 opt.socket=Some(PathBuf::from(path));
             }
+            "--follow-serial" => {
+                if follow_serial.is_some(){return Err("Specify one serial".into())}
+                follow_serial=Some(args.next().ok_or("--follow-serial needs SERIAL")?);
+            },
+            "--ble-id" => {
+                if ble_id.is_some(){return Err("Specify one BLE ID".into())}
+                ble_id=Some(args.next().ok_or("--ble-id needs JSON ID from --list")?);
+            },
             "--serve" => opt.serve = true,
             "--stop" => opt.stop = true,
             "--allow-key-edits" => opt.allow_key_edits = true,
@@ -114,9 +127,16 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
     if opt.exact_device && (opt.device.is_none() || opt.transport == Transport::Auto) {
         return Err("--exact-device requires --device NAME and --transport usb|ble".into());
     }
+    if follow_serial.is_some() || ble_id.is_some() {
+        if !opt.serve || opt.socket.is_none() || opt.exact_device || opt.transport!=Transport::Auto || opt.allow_key_edits {
+            return Err("Auto-follow is a read-only shared owner: use --serve --socket PATH --device PRODUCT --follow-serial SERIAL --ble-id JSON, without --exact-device, explicit transport or edits".into());
+        }
+        let product=opt.device.clone().ok_or("Auto-follow requires exact USB product via --device")?;
+        opt.follow=Some(follow::Enrollment::new(product,follow_serial.ok_or("Auto-follow needs --follow-serial")?,ble_id.ok_or("Auto-follow needs --ble-id")?)?);
+    }
     if opt.serve {
-        if opt.socket.is_none() || !opt.exact_device || opt.watch || opt.layout || opt.list || opt.waybar || opt.stop || opt.key_edit.is_some() {
-            return Err("--serve requires --socket PATH, --exact-device, --device NAME and explicit transport; no other mode".into());
+        if opt.socket.is_none() || (!opt.exact_device && opt.follow.is_none()) || opt.watch || opt.layout || opt.list || opt.waybar || opt.stop || opt.key_edit.is_some() {
+            return Err("--serve requires --socket PATH and either explicit exact device/transport or enrolled read-only auto-follow; no other mode".into());
         }
     } else if opt.socket.is_some() {
         if opt.allow_key_edits || (opt.key_edit.is_some() && (opt.watch || opt.layout || opt.waybar || opt.stop || opt.list)) {
@@ -207,10 +227,11 @@ async fn discover_all(opt: &Options) -> Value {
     if opt.transport != Transport::Usb {
         match ble_devices().await { Ok(d) => devices.extend(d), Err(e) => errors.push(e) }
     }
-    let devices: Vec<_> = devices.into_iter()
-        .filter(|d| name_matches(&d.label(), opt.device.as_deref(),opt.exact_device))
-        .map(|d| json!({"name":d.label(),"transport":d.transport()})).collect();
-    json!({"devices":devices, "errors":errors})
+    let mut described=Vec::new();
+    for d in devices.into_iter().filter(|d|name_matches(&d.label(),opt.device.as_deref(),opt.exact_device)) {
+        described.push(follow::describe(&d).await);
+    }
+    json!({"devices":described, "errors":errors})
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -228,6 +249,9 @@ struct Status {
     connected: bool,
     device: Option<String>,
     transport: Option<&'static str>,
+    // Stable only for explicit local enrollment; not an authorization token.
+    owner_identity: Option<String>,
+    session_generation: Option<u64>,
     layer: Option<u8>,
     layer_name: Option<String>,
     battery_percent: Option<u8>,
@@ -264,7 +288,7 @@ fn known_product(name: &str) -> bool {
 
 impl Status {
     fn disconnected(opt: &Options, error: Option<String>) -> Self {
-        Self { device: opt.device.clone(), error, ..Self::default() }
+        Self { device: opt.device.clone(), owner_identity:opt.follow.as_ref().map(|e|e.serial.clone()), error, ..Self::default() }
     }
     fn layer(&mut self, v: u8, labels: &[String]) {
         self.layer = Some(v);
@@ -507,6 +531,21 @@ async fn main() {
 mod tests {
     use super::*;
     use rynk::rmk_types::{ble::BleState, connection::UsbState};
+    #[test]
+    fn follow_cli_never_implies_edit_permission_or_unenrolled_auto_owner() {
+        let args=|extra:&[&str]| {
+            let mut a=vec!["--serve","--socket","/tmp/test.sock","--device","shortblock"];
+            a.extend_from_slice(extra);
+            parse(a.into_iter().map(str::to_owned))
+        };
+        assert!(args(&[]).is_err());
+        assert!(args(&["--follow-serial","rynk:abc123"]).is_err());
+        assert!(args(&["--follow-serial","rynk:abc123","--ble-id","invalid"]).is_err());
+        assert!(args(&["--follow-serial","rynk:RMK","--ble-id","invalid"]).is_err());
+        assert!(args(&["--follow-serial","rynk:abc123","--ble-id","invalid","--allow-key-edits"]).is_err());
+        assert!(args(&["--follow-serial","rynk:abc123","--ble-id","invalid","--transport","usb"]).is_err());
+        assert!(parse(["--list","--follow-serial","rynk:abc123","--ble-id","invalid"].into_iter().map(str::to_owned)).is_err());
+    }
     #[test]
     fn labels_follow_shared_config_and_unknown_product_falls_back() {
         let labels=layer_names();
