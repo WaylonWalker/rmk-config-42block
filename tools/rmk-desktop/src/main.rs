@@ -16,12 +16,22 @@ const MUTED: Color32 = Color32::from_rgb(149, 159, 163);
 const ACCENT: Color32 = Color32::from_rgb(213, 242, 90);
 const ERR: Color32 = Color32::from_rgb(255, 151, 126);
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 struct Device {
     name: String,
     transport: String,
+    usb_serial:Option<String>,
+    ble_id:Option<String>,
+    paired:Option<bool>,
 }
 impl Device {
+    fn eligible_usb(&self)->bool{
+        self.transport=="usb" && self.usb_serial.as_deref().and_then(|s|s.strip_prefix("rynk:"))
+            .is_some_and(|s|!s.is_empty()&&!s.eq_ignore_ascii_case("RMK"))
+    }
+    fn eligible_ble(&self)->bool{
+        self.transport=="ble"&&self.paired==Some(true)&&self.ble_id.as_ref().is_some_and(|s|!s.is_empty())
+    }
     fn supported(&self) -> bool {
         !self.name.is_empty() && matches!(self.transport.as_str(), "usb" | "ble")
     }
@@ -42,6 +52,38 @@ struct Discovery {
     devices: Vec<Device>,
     #[serde(default)]
     errors: Vec<String>,
+}
+#[derive(Clone,Default,Debug,Deserialize)]
+struct OwnerState{
+    configured:bool,
+    device:Option<String>,
+    owner_identity:Option<String>,
+    service_available:bool,
+    active:bool,
+    enabled:bool,
+    socket:Option<PathBuf>,
+    error:Option<String>,
+}
+enum OwnerAction{
+    Status,
+    Start,
+    Enroll{product:String,serial:String,ble_id:String},
+}
+impl OwnerAction{
+    fn args(&self)->Vec<&str>{
+        match self{
+            Self::Status=>vec!["status"],
+            Self::Start=>vec!["start"],
+            Self::Enroll{product,serial,ble_id}=>vec!["enroll","--device",product,"--follow-serial",serial,"--ble-id",ble_id,"--start"],
+        }
+    }
+}
+fn find_owner_helper(backend:&PathBuf)->Option<PathBuf>{
+    // Packaged helper ships beside the backend; local developer launch may
+    // use PATH. No shell or service startup is implicit here.
+    let sibling=backend.parent().filter(|p|!p.as_os_str().is_empty()).map(|p|p.join("tmk-rmk-owner"));
+    sibling.into_iter().chain(std::env::var_os("PATH").into_iter().flat_map(|p|std::env::split_paths(&p).collect::<Vec<_>>()).map(|p|p.join("tmk-rmk-owner")))
+        .find(|p|p.is_absolute()&&p.is_file())
 }
 #[derive(Default, Debug, Deserialize)]
 struct Status {
@@ -155,6 +197,7 @@ enum Request {
     Discover(u64),
     Connect(u64, Target),
     RefreshShared(u64, u64, PathBuf),
+    Owner(u64,PathBuf,OwnerAction),
     Stop,
     Shutdown,
 }
@@ -162,6 +205,7 @@ enum Event {
     Devices(u64, Result<Discovery, String>),
     Layout(u64, Result<LayoutReply, String>),
     SharedLayout(u64, u64, Result<LayoutReply, String>),
+    Owner(u64,Result<OwnerState,String>),
     Status(u64, Status),
     Error(u64, String),
     Ended(u64),
@@ -221,6 +265,14 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, 
                 let r = capture(&backend, &["--list"], Duration::from_secs(20), &epoch, generation)
                     .and_then(|s| serde_json::from_str::<Discovery>(&s).map_err(|e| e.to_string()));
                 let _ = events.send(Event::Devices(generation, r));
+            }
+            Ok(Request::Owner(generation,helper,action))=>{
+                if epoch.load(Ordering::Acquire)!=generation{continue}
+                // Explicit GUI selection invokes the local helper as argv;
+                // no shell and no direct Rynk transport claim.
+                let result=capture(&helper,&action.args(),Duration::from_secs(60),&epoch,generation)
+                    .and_then(|s|serde_json::from_str::<OwnerState>(&s).map_err(|e|format!("Invalid owner helper response: {e}")));
+                let _=events.send(Event::Owner(generation,result));
             }
             Ok(Request::RefreshShared(generation, request_id, path)) => {
                 if epoch.load(Ordering::Acquire) != generation { continue; }
@@ -340,6 +392,11 @@ struct Desktop {
     selected: Option<Device>,
     socket: Option<PathBuf>,
     shared_identity: Option<SharedIdentity>,
+    helper:Option<PathBuf>,
+    owner_state:Option<OwnerState>,
+    enrollment_usb:Option<usize>,
+    enrollment_ble:Option<usize>,
+    enrollment_confirmed:bool,
     refresh_seq:u64,
     pending_refresh:Option<u64>,
     status: Option<Status>,
@@ -355,16 +412,20 @@ struct Desktop {
 }
 impl Desktop {
     fn new(backend: PathBuf, socket: Option<PathBuf>) -> Self {
+        let helper=if socket.is_none(){find_owner_helper(&backend)}else{None};
         let (tx, requests) = mpsc::channel();
         let (events, rx) = mpsc::channel();
         let epoch = Arc::new(AtomicU64::new(0));
         let worker_epoch = Arc::clone(&epoch);
         let worker = Some(thread::spawn(move || worker(backend, requests, events, worker_epoch)));
         let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), errors: Vec::new(),
-            selected: None, socket, shared_identity:None, refresh_seq:0, pending_refresh:None,
+            selected: None, socket, shared_identity:None, helper,owner_state:None,
+            enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,refresh_seq:0,pending_refresh:None,
             status: None, layout: None, layout_error: None, layout_stale: false, busy: false,
             monitoring: false, variant: 0, preview_layer: None, search: SearchState::default(), selected_key: None };
-        if this.socket.is_some() { this.connect_shared(); } else { this.discover(); }
+        if this.socket.is_some(){this.connect_shared();}
+        else if this.helper.is_some(){this.owner_action(OwnerAction::Status);}
+        else{this.discover();}
         this
     }
     fn reset_session(&mut self) {
@@ -383,16 +444,55 @@ impl Desktop {
         self.busy = false;
         self.monitoring = false;
     }
+    fn owner_action(&mut self,action:OwnerAction){
+        let Some(helper)=self.helper.clone() else{return};
+        self.busy=true;
+        let _=self.tx.send(Request::Owner(self.generation,helper,action));
+    }
+    fn apply_owner_state(&mut self,result:Result<OwnerState,String>){
+        self.busy=false;
+        let state=match result{Ok(s)=>s,Err(e)=>{self.errors.push(e);return}};
+        let failed=state.error.is_some();
+        if let Some(e)=state.error.clone(){self.errors.push(e);}
+        self.owner_state=Some(state.clone());
+        if state.configured{
+            // Installed configured owner never falls back to manual/direct
+            // device claims; fail closed if helper identity/path is missing.
+            if state.owner_identity.as_ref().is_none_or(|s|s.is_empty()) || state.device.as_ref().is_none_or(|s|s.is_empty()){
+                self.errors.push("Configured owner returned incomplete identity; refresh owner setup".into());return
+            }
+            let Some(path)=state.socket.filter(|p|p.is_absolute()&&p.to_str().is_some()) else{
+                self.errors.push("Configured owner did not return an absolute socket".into());return
+            };
+            self.socket=Some(path);
+            if state.active && !failed {self.connect_shared();}
+        } else if self.socket.is_none() && state.service_available && !failed {
+            self.discover();
+        }
+    }
+    fn enroll_selected(&mut self){
+        if !self.enrollment_confirmed || self.owner_state.as_ref().is_none_or(|s|s.configured||!s.service_available){return}
+        let (Some(u),Some(b))=(self.enrollment_usb.and_then(|i|self.devices.get(i)),self.enrollment_ble.and_then(|i|self.devices.get(i))) else{return};
+        if !u.eligible_usb()||!b.eligible_ble(){return}
+        let (Some(serial),Some(id))=(u.usb_serial.clone(),b.ble_id.clone()) else{return};
+        if self.devices.iter().filter(|d|d.usb_serial.as_ref()==Some(&serial)).count()!=1 ||
+            self.devices.iter().filter(|d|d.ble_id.as_ref()==Some(&id)).count()!=1{
+            self.errors.push("Ambiguous enrollment choices; remove duplicates and scan again".into());return
+        }
+        let product=u.name.clone();
+        self.owner_action(OwnerAction::Enroll{product,serial,ble_id:id});
+    }
     fn discover(&mut self) {
         if self.socket.is_some() { return; }
         self.reset_session();
         self.selected = None;
+        self.enrollment_usb=None;self.enrollment_ble=None;self.enrollment_confirmed=false;
         self.busy = true;
         self.devices.clear();
         let _ = self.tx.send(Request::Discover(self.generation));
     }
     fn connect(&mut self, d: Device) {
-        if self.socket.is_some() { return; }
+        if self.socket.is_some()||self.helper.is_some(){return;}
         self.reset_session();
         self.selected = Some(d.clone());
         self.busy = true;
@@ -438,6 +538,11 @@ impl Desktop {
         let _=self.tx.send(Request::RefreshShared(self.generation,id,path));
     }
     fn apply_shared_status(&mut self,status:Status){
+        if let Some(expected)=self.owner_state.as_ref().filter(|s|s.configured){
+            if expected.owner_identity!=status.owner_identity || expected.device!=status.device {
+                self.stop_mismatch("Shared status does not match the configured local enrollment; viewer stopped".into());return
+            }
+        }
         if !status.connected {
             // Offline events for an enrolled owner must preserve its identity.
             // Generation may be absent offline; never render the old keymap.
@@ -458,7 +563,7 @@ impl Desktop {
         };
         let recovering=!self.status.as_ref().is_some_and(|s|s.connected);
         if changed || recovering {self.clear_layout();}
-        self.selected=Some(Device{name:next.product.clone(),transport:next.transport.clone()});
+        self.selected=Some(Device{name:next.product.clone(),transport:next.transport.clone(),..Device::default()});
         self.shared_identity=Some(next);
         self.status=Some(status);
         if changed || recovering {self.refresh_shared();}
@@ -474,6 +579,9 @@ impl Desktop {
                 let Some(expected)=self.shared_identity.as_ref() else{return};
                 if expected.product!=got.product || expected.owner!=got.owner {
                     self.stop_mismatch("Layout returned a different shared owner identity; viewer stopped".into());return
+                }
+                if expected.generation==got.generation && expected.transport!=got.transport {
+                    self.stop_mismatch("Layout transport disagrees with the live session; viewer stopped".into());return
                 }
                 if expected!=&got {
                     // A late reply can belong to the preceding or next
@@ -523,6 +631,7 @@ impl Desktop {
                         Err(e) => self.layout_error = Some(e),
                     }
                 }
+                Event::Owner(g,result) if g==self.generation=>self.apply_owner_state(result),
                 Event::SharedLayout(g,id,result) if g==self.generation=>self.apply_shared_layout(id,result),
                 Event::Status(g,status) if g==self.generation && self.socket.is_some()=>self.apply_shared_status(status),
                 Event::Status(g, status) if g == self.generation => {
@@ -929,11 +1038,14 @@ impl eframe::App for Desktop {
                 ui.add_space(12.);
                 ui.label(RichText::new("USB or paired Bluetooth owner").small().strong().color(INK));
                 ui.label(RichText::new(path.display().to_string()).small().monospace().color(MUTED));
+                if let Some(owner)=self.owner_state.as_ref(){ui.label(RichText::new(if owner.enabled{"User service enabled"}else{"User service not enabled"}).small().color(MUTED));}
                 if self.monitoring {
                     if ui.button("Disconnect viewer").clicked() { self.disconnect(); }
                     if ui.add_enabled(!self.busy, egui::Button::new("Re-read layout")).clicked() { self.clear_layout(); self.refresh_shared(); }
                 } else {
-                    if ui.button("Reconnect to owner").clicked() { self.connect_shared(); }
+                    if self.owner_state.as_ref().is_some_and(|s|s.configured&&!s.active) {
+                        if ui.add_enabled(!self.busy,egui::Button::new("Start configured owner")).clicked(){self.owner_action(OwnerAction::Start);}
+                    } else if ui.button("Reconnect to owner").clicked() { self.connect_shared(); }
                     ui.label(RichText::new("Reconnect to your configured local owner. The viewer never starts a direct device connection.").small().color(MUTED));
                     
                 }
@@ -946,6 +1058,37 @@ impl eframe::App for Desktop {
                 ui.add_space(14.);
                 ui.separator();
                 ui.label(RichText::new("An enrolled owner follows the same physical keyboard across USB and paired Bluetooth. Search and layout refresh automatically on connection changes. Waybar can subscribe too.").small().color(MUTED));
+            } else if self.helper.is_some(){
+                ui.label(RichText::new("01 / ENROLL KEYBOARD").small().strong().color(MUTED));
+                ui.add_space(12.);
+                ui.label(RichText::new("Set up once. Pair and connect the keyboard in your desktop Bluetooth settings, then plug in USB.").small());
+                if self.owner_state.as_ref().is_some_and(|s|s.configured){
+                    ui.label(RichText::new("A configured owner needs attention. No direct device connection will be attempted.").small().color(ERR));
+                    if ui.add_enabled(!self.busy,egui::Button::new("Check owner")).clicked(){self.owner_action(OwnerAction::Status);}
+                }else if self.owner_state.as_ref().is_some_and(|s|s.service_available){
+                    if ui.add_enabled(!self.busy,egui::Button::new("Scan devices")).clicked(){self.discover();}
+                    ui.add_space(8.);ui.label("1 / USB keyboard");
+                    for (i,d) in self.devices.iter().enumerate().filter(|(_,d)|d.eligible_usb()){
+                        let text=format!("{} · {}",d.name,d.usb_serial.as_deref().unwrap_or(""));
+                        if ui.selectable_label(self.enrollment_usb==Some(i),text).clicked(){self.enrollment_usb=Some(i);self.enrollment_confirmed=false;}
+                    }
+                    ui.add_space(8.);ui.label("2 / Already paired Bluetooth");
+                    for (i,d) in self.devices.iter().enumerate().filter(|(_,d)|d.eligible_ble()){
+                        let text=format!("{} · {}",d.name,d.ble_id.as_deref().unwrap_or(""));
+                        if ui.selectable_label(self.enrollment_ble==Some(i),text).clicked(){self.enrollment_ble=Some(i);self.enrollment_confirmed=false;}
+                    }
+                    if !self.devices.iter().any(Device::eligible_usb)||!self.devices.iter().any(Device::eligible_ble){
+                        ui.label(RichText::new("Connect USB and the already paired Rynk Bluetooth profile, then scan again.").small().color(MUTED));
+                    }
+                    ui.add_space(8.);
+                    ui.checkbox(&mut self.enrollment_confirmed,"Both entries are the same physical keyboard.");
+                    if ui.add_enabled(!self.busy&&self.enrollment_usb.is_some()&&self.enrollment_ble.is_some()&&self.enrollment_confirmed,
+                        egui::Button::new("Enroll & start read-only owner")).clicked(){self.enroll_selected();}
+                    ui.label(RichText::new("Starts a local user service, including future sign-ins. No pairing or keymap writes.").small().color(MUTED));
+                } else{
+                    ui.label(RichText::new(if self.busy{"Checking owner service…"}else{"Automatic owner service unavailable. Check setup."}).color(MUTED));
+                    if ui.add_enabled(!self.busy,egui::Button::new("Retry owner check")).clicked(){self.owner_action(OwnerAction::Status);}
+                }
             } else {
             ui.label(RichText::new("01 / DEVICES").small().strong().color(MUTED));
             ui.add_space(12.);
@@ -959,7 +1102,7 @@ impl eframe::App for Desktop {
             for device in self.devices.clone() {
                 let active = self.selected.as_ref() == Some(&device);
                 let label = format!("{}\n{}", device.name, device.transport.to_uppercase());
-                let unique = self.devices.iter().filter(|x| *x == &device).count() == 1;
+                let unique = self.devices.iter().filter(|x|x.name==device.name&&x.transport==device.transport).count() == 1;
                 if ui.add_enabled(!self.busy && unique, egui::Button::new(label).selected(active).min_size(Vec2::new(195., 48.))).clicked() {
                     self.connect(device);
                 }
@@ -1110,7 +1253,8 @@ mod tests {
         let (tx,requests)=mpsc::channel();
         let (_events,rx)=mpsc::channel();
         let d=Desktop{tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],errors:vec![],
-            selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,refresh_seq:0,pending_refresh:None,
+            selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,helper:None,owner_state:None,
+            enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,refresh_seq:0,pending_refresh:None,
             status:None,layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
             preview_layer:None,search:SearchState::default(),selected_key:None};
         (d,requests)
@@ -1178,6 +1322,35 @@ mod tests {
         d.refresh_shared();let _=requests.try_recv();
         d.apply_shared_layout(2,Ok(enrolled_layout("rynk:other",7,"usb")));
         assert!(d.layout.is_none()&&d.status.is_none());
+        assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
+    }
+    #[test]
+    fn onboarding_requires_explicit_pair_confirmation_and_passes_argv_only(){
+        let (mut d,requests)=test_viewer();
+        d.socket=None;d.helper=Some("/tmp/test-owner-helper".into());
+        d.owner_state=Some(OwnerState{service_available:true,..OwnerState::default()});
+        d.devices=serde_json::from_value(serde_json::json!([
+            {"name":"shortblock","transport":"usb","usb_serial":"rynk:abc"},
+            {"name":"shortblock_2","transport":"ble","ble_id":"\"local-id\"","paired":true},
+            {"name":"other","transport":"ble","ble_id":"\"other\"","paired":false}
+        ])).unwrap();
+        d.enrollment_usb=Some(0);d.enrollment_ble=Some(1);
+        d.enroll_selected();
+        assert!(requests.try_recv().is_err());
+        d.enrollment_confirmed=true;d.enrollment_ble=Some(2);
+        d.enroll_selected();assert!(requests.try_recv().is_err());
+        d.enrollment_ble=Some(1);d.enroll_selected();
+        match requests.try_recv().unwrap(){
+            Request::Owner(1,_,action)=>assert_eq!(action.args(),vec!["enroll","--device","shortblock","--follow-serial","rynk:abc","--ble-id","\"local-id\"","--start"]),
+            _=>panic!("expected explicit enrollment command")
+        }
+    }
+    #[test]
+    fn configured_owner_rejects_first_status_with_wrong_enrollment(){
+        let (mut d,requests)=test_viewer();
+        d.owner_state=Some(OwnerState{configured:true,device:Some("shortblock".into()),owner_identity:Some("rynk:abc".into()),..OwnerState::default()});
+        d.apply_shared_status(enrolled_status("rynk:other",1,"usb"));
+        assert!(d.status.is_none()&&d.layout.is_none());
         assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
     }
     #[test]
@@ -1267,8 +1440,8 @@ mod tests {
         let d: Discovery = serde_json::from_str(r#"{"devices":[{"name":"same","transport":"usb"},{"name":"same","transport":"ble"}],"errors":[]}"#).unwrap();
         assert_ne!(d.devices[0], d.devices[1]);
         assert!(d.devices.iter().all(Device::supported));
-        assert!(Device {name:"shortblock_1".into(),transport:"ble".into()}.matches_product(Some("shortblock"),Some("ble")));
-        assert!(!Device {name:"shortblock_1".into(),transport:"ble".into()}.matches_product(Some("ironhorse"),Some("ble")));
+        assert!(Device {name:"shortblock_1".into(),transport:"ble".into(),..Device::default()}.matches_product(Some("shortblock"),Some("ble")));
+        assert!(!Device {name:"shortblock_1".into(),transport:"ble".into(),..Device::default()}.matches_product(Some("ironhorse"),Some("ble")));
     }
     #[cfg(unix)]
     #[test]
@@ -1304,7 +1477,7 @@ esac
         let epoch=Arc::new(AtomicU64::new(1)); let other=Arc::clone(&epoch);
         let executable=path.clone();
         let child=thread::spawn(move ||worker(executable,requests,events,other));
-        tx.send(Request::Connect(1,Target::Direct(Device{name:"fixture".into(),transport:"usb".into()}))).unwrap();
+        tx.send(Request::Connect(1,Target::Direct(Device{name:"fixture".into(),transport:"usb".into(),..Device::default()}))).unwrap();
         match rx.recv_timeout(Duration::from_secs(5)).unwrap(){Event::Layout(1,Ok(_))=>{},Event::Layout(_,Err(e))=>panic!("fixture layout: {e}"),_=>panic!("unexpected fixture event")};
         assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::Status(1,Status{profile:Some(0),..})));
         let start=Instant::now(); epoch.store(2,Ordering::Release); tx.send(Request::Shutdown).unwrap();
