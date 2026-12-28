@@ -34,6 +34,9 @@ jobs:
           - variant: ironhorse
             artifact: ironhorse-rmk
             firmware: ironhorse-rmk
+          - variant: wyatt-macro15
+            artifact: wyatt-macro15-rmk
+            firmware: wyatt-macro15-rmk
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
