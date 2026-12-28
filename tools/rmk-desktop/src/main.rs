@@ -32,6 +32,18 @@ impl Device {
     fn eligible_ble(&self)->bool{
         self.transport=="ble"&&self.paired==Some(true)&&self.ble_id.as_ref().is_some_and(|s|!s.is_empty())
     }
+    #[cfg(not(target_os = "linux"))]
+    fn direct_identity(&self) -> Option<(&'static str,&str)> {
+        match self.transport.as_str() {
+            "usb" => self.usb_serial.as_deref().filter(|serial| serial.len()<=32
+                && serial.bytes().all(|b|b.is_ascii_graphic())
+                && serial.strip_prefix("rynk:").is_some_and(|id|!id.is_empty()&&!id.eq_ignore_ascii_case("RMK")))
+                .map(|id|("--direct-usb-serial",id)),
+            "ble" => self.ble_id.as_deref().filter(|id|!id.is_empty()&&id.len()<=1024)
+                .map(|id|("--direct-ble-id",id)),
+            _=>None,
+        }
+    }
     fn supported(&self) -> bool {
         !self.name.is_empty() && matches!(self.transport.as_str(), "usb" | "ble")
     }
@@ -159,6 +171,7 @@ struct Status {
     transport: Option<String>,
     owner_identity: Option<String>,
     session_generation: Option<u64>,
+    direct_identity: Option<String>,
     layer: Option<usize>,
     layer_name: Option<String>,
     battery_percent: Option<u8>,
@@ -186,6 +199,7 @@ struct LayoutReply {
     transport: Option<String>,
     owner_identity: Option<String>,
     session_generation: Option<u64>,
+    direct_identity: Option<String>,
     error: Option<String>,
     layout: Option<Layout>,
     keymap: Option<Keymap>,
@@ -254,7 +268,17 @@ enum Target {
 impl Target {
     fn backend_args(&self) -> Result<Vec<&str>, String> {
         match self {
-            Self::Direct(d) if d.supported() => Ok(vec!["--transport", d.transport.as_str(), "--device", d.name.as_str(), "--exact-device"]),
+            Self::Direct(d) if d.supported() => {
+                let args=vec!["--transport", d.transport.as_str(), "--device", d.name.as_str(), "--exact-device"];
+                #[cfg(not(target_os = "linux"))]
+                let args={
+                    let mut args=args;
+                    let (flag,id)=d.direct_identity().ok_or("Selected device has no stable Rynk/OS identity; refresh discovery")?;
+                    args.extend([flag,id]);
+                    args
+                };
+                Ok(args)
+            },
             Self::Direct(_) => Err("Unsupported device transport".into()),
             Self::Shared(path) => Ok(vec!["--socket", path.to_str().ok_or("Shared socket path must be UTF-8")?]),
         }
@@ -724,6 +748,11 @@ impl Desktop {
     }
     fn connect(&mut self, d: Device) {
         if self.socket.is_some()||self.helper.is_some()||self.launch_profile.is_some(){return;}
+        #[cfg(not(target_os = "linux"))]
+        if d.direct_identity().is_none() {
+            self.errors.push("Selected device has no stable identity; refresh discovery or use a supported Rynk keyboard".into());
+            return;
+        }
         self.reset_session();
         self.selected = Some(d.clone());
         self.busy = true;
@@ -738,8 +767,14 @@ impl Desktop {
         self.monitoring = true;
         let _ = self.tx.send(Request::Connect(self.generation, Target::Shared(path)));
     }
-    fn accept_direct_identity(&self,name:Option<&str>,transport:Option<&str>)->bool{
-        self.selected.as_ref().is_some_and(|d|d.matches_product(name,transport))
+    fn accept_direct_identity(&self,name:Option<&str>,transport:Option<&str>,_identity:Option<&str>)->bool{
+        self.selected.as_ref().is_some_and(|d|{
+            if !d.matches_product(name,transport){return false}
+            #[cfg(not(target_os = "linux"))]
+            { return d.direct_identity().is_some_and(|(_,id)|Some(id)==_identity); }
+            #[cfg(target_os = "linux")]
+            { true }
+        })
     }
     fn clear_layout(&mut self){
         // Invalidate raw actions, search index and selected key together.
@@ -863,7 +898,7 @@ impl Desktop {
                 }
                 Event::Layout(g, result) if g == self.generation => {
                     match result {
-                        Ok(r) if r.connected && self.accept_direct_identity(r.device.as_deref(), r.transport.as_deref()) => {
+                        Ok(r) if r.connected && self.accept_direct_identity(r.device.as_deref(), r.transport.as_deref(), r.direct_identity.as_deref()) => {
                             self.variant = r.layout.as_ref().map_or(0, |l| l.default_variant);
                             self.layout = Some(r);
                             self.search.variant=None;
@@ -884,12 +919,17 @@ impl Desktop {
                 Event::Status(g,status) if g==self.generation && self.socket.is_some()=>self.apply_shared_status(status),
                 Event::Status(g, status) if g == self.generation => {
                     self.busy = false;
-                    if status.connected && !self.accept_direct_identity(status.device.as_deref(), status.transport.as_deref()) {
+                    if status.connected && !self.accept_direct_identity(status.device.as_deref(), status.transport.as_deref(), status.direct_identity.as_deref()) {
                         self.reset_session();
                         self.errors.push("Monitor returned a different device identity. Monitor stopped.".into());
                         let _ = self.tx.send(Request::Stop);
                     } else {
-                        if !status.connected && self.layout.is_some() { self.layout_stale = true; }
+                        if !status.connected && self.layout.is_some() {
+                            #[cfg(target_os = "linux")]
+                            { self.layout_stale = true; }
+                            #[cfg(not(target_os = "linux"))]
+                            { self.clear_layout(); }
+                        }
                         self.status = Some(status);
                     }
                 }
@@ -1508,19 +1548,19 @@ impl eframe::App for Desktop {
         });
     }
 }
-fn default_backend() -> PathBuf {
+fn default_backend() -> Result<PathBuf,String> {
     #[cfg(not(target_os = "linux"))]
     {
         let name = format!("rmk-status{}", std::env::consts::EXE_SUFFIX);
         // Portable Windows zip and macOS app keep both binaries together.
         if let Ok(exe) = std::env::current_exe() {
             let sibling = exe.with_file_name(&name);
-            if sibling.is_file() { return sibling; }
+            if sibling.is_file() { return Ok(sibling); }
         }
-        PathBuf::from(name)
+        Err(format!("Missing packaged sibling {name}; use an explicit --backend path"))
     }
     #[cfg(target_os = "linux")]
-    { PathBuf::from("rmk-status") }
+    { Ok(PathBuf::from("rmk-status")) }
 }
 
 fn parse_launch(args: Vec<std::ffi::OsString>) -> Result<(PathBuf, Option<PathBuf>,Option<String>), String> {
@@ -1547,7 +1587,11 @@ fn parse_launch(args: Vec<std::ffi::OsString>) -> Result<(PathBuf, Option<PathBu
     if socket.is_some() || profile.is_some() {
         return Err("Shared owner sockets and enrolled profiles are Linux-only; use the direct read-only device picker".into());
     }
-    Ok((backend.or_else(|| std::env::var_os("RMK_STATUS_BIN").map(PathBuf::from)).unwrap_or_else(default_backend), socket,profile))
+    let backend=match backend.or_else(|| std::env::var_os("RMK_STATUS_BIN").map(PathBuf::from)) {
+        Some(path)=>path,
+        None=>default_backend()?,
+    };
+    Ok((backend, socket,profile))
 }
 #[cfg(not(target_os = "linux"))]
 struct SmokeApp {
@@ -2093,7 +2137,7 @@ mod tests {
         let epoch=Arc::new(AtomicU64::new(1)); let other=Arc::clone(&epoch);
         let executable=path.clone();
         let child=thread::spawn(move ||worker(executable,requests,events,other,Arc::new(AtomicU64::new(7))));
-        tx.send(Request::Connect(1,Target::Direct(Device{name:"fixture".into(),transport:"usb".into(),..Device::default()}))).unwrap();
+        tx.send(Request::Connect(1,Target::Direct(Device{name:"fixture".into(),transport:"usb".into(),usb_serial:Some("rynk:fixture".into()),..Device::default()}))).unwrap();
         match rx.recv_timeout(Duration::from_secs(5)).unwrap(){Event::Layout(1,Ok(_))=>{},Event::Layout(_,Err(e))=>panic!("fixture layout: {e}"),_=>panic!("unexpected fixture event")};
         let observed=rx.recv_timeout(Duration::from_secs(5)).expect("fixture status within 5s");
         assert!(matches!(&observed,Event::Status(1,Status{profile:Some(0),..})),"unexpected fixture event: {}",event_description(&observed));
@@ -2144,7 +2188,22 @@ mod tests {
         assert!(parse_launch(["--profile","default"].map(Into::into).to_vec()).is_err());
         assert!(parse_launch(["--socket","/tmp/example.sock"].map(Into::into).to_vec()).is_err());
         assert!(find_owner_helper(&backend).is_none());
-        assert_eq!(default_backend().file_name().unwrap(),format!("rmk-status{}",std::env::consts::EXE_SUFFIX).as_str());
+        if let Ok(path)=default_backend() {
+            assert!(path.is_absolute()&&path.is_file());
+            assert_eq!(path.file_name().unwrap(),format!("rmk-status{}",std::env::consts::EXE_SUFFIX).as_str());
+        }
+        let missing=Device{name:"fixture".into(),transport:"usb".into(),..Device::default()};
+        assert!(Target::Direct(missing).backend_args().is_err());
+        let board=Device{name:"fixture".into(),transport:"usb".into(),usb_serial:Some("rynk:fixture".into()),..Device::default()};
+        let target=Target::Direct(board.clone());
+        assert_eq!(target.backend_args().unwrap(),vec!["--transport","usb","--device","fixture","--exact-device","--direct-usb-serial","rynk:fixture"]);
+        let (mut viewer,_)=test_viewer();
+        viewer.selected=Some(board);
+        assert!(viewer.accept_direct_identity(Some("fixture"),Some("usb"),Some("rynk:fixture")));
+        assert!(!viewer.accept_direct_identity(Some("fixture"),Some("usb"),Some("rynk:another")));
+        assert!(!viewer.accept_direct_identity(Some("fixture"),Some("usb"),None));
+        let ble=Target::Direct(Device{name:"fixture_2".into(),transport:"ble".into(),ble_id:Some("\"os-uuid\"".into()),..Device::default()});
+        assert_eq!(ble.backend_args().unwrap().last().copied(),Some("\"os-uuid\""));
     }
     #[test]
     fn authored_42_geometry_fixture_uses_final_centers_and_rotation_once() {

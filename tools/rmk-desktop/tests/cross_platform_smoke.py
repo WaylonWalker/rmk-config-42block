@@ -40,13 +40,20 @@ def sha(path):
 def verify_list_and_offline(status):
     # Actual native USB enumeration, never open an arbitrary device.
     listing = json_output([status, "--transport", "usb", "--list"])
-    assert isinstance(listing["devices"], list) and isinstance(listing["errors"], list)
-    print("Native USB discovery response:", len(listing["devices"]), "devices")
-    selector = [status, "--transport", "usb", "--device", "__ci_nonexistent_tmk__", "--exact-device"]
+    assert isinstance(listing["devices"], list) and listing["errors"] == [], listing
+    for device in listing["devices"]:
+        assert isinstance(device["name"], str) and device["transport"] == "usb"
+        assert device.get("usb_serial") is None or isinstance(device["usb_serial"], str)
+    print("Native USB discovery response:", len(listing["devices"]), "devices, no enumeration errors")
+    name_only = [status, "--transport", "usb", "--device", "__ci_nonexistent_tmk__", "--exact-device"]
+    # Name-only watch is intentionally not allowed to reattach later.
+    offline = json_output(name_only + ["--watch"])
+    assert offline["connected"] is False and offline["error"] is None
+    selector = name_only + ["--direct-usb-serial", "rynk:__ci_nonexistent_tmk__"]
     offline = json_output(selector)
-    assert offline["connected"] is False
+    assert offline["connected"] is False and offline["error"] is None
     layout = json_output(selector + ["--layout"])
-    assert layout["connected"] is False and layout["keymap"] is None and layout["layout"] is None
+    assert layout["connected"] is False and layout["error"] is None and layout["keymap"] is None and layout["layout"] is None
     # A bounded real watch stream; kill only the child this test started.
     child = subprocess.Popen([str(a) for a in selector + ["--watch"]], cwd=ROOT,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -58,7 +65,7 @@ def verify_list_and_offline(status):
         child.terminate()
         out, err = child.communicate(timeout=5)
     frames = [json.loads(line) for line in out.splitlines() if line]
-    assert frames and all(x["connected"] is False for x in frames)
+    assert frames and all(x["connected"] is False and x["error"] is None for x in frames), frames
     print("Native direct offline status, layout and watch PASS")
     refused = run([status, "--socket", "/tmp/not-supported.sock", "--watch"], check=False)
     assert refused.returncode and "Linux-only" in refused.stderr
