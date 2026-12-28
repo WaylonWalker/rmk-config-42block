@@ -111,7 +111,10 @@ jobs:
             test -n "$win"
             grep -qx "scan:1" "$2/onboarding-events.txt"
             xdotool windowfocus --sync "$win"
-            python3 "$3" "$win" editor-integration-dist/onboarding-no-usb.png "Use Bluetooth now"
+            import -window "$win" editor-integration-dist/onboarding-no-usb.png
+            # Actual observed 1120x760 native main-panel button geometry (260x44).
+            # OCR fails on solid lime buttons; backend event checks still prove activation.
+            xdotool mousemove --window "$win" 390 292 click 1
             sleep 2
             grep -qx ble-layout "$2/onboarding-events.txt"
             grep -qx ble-watch "$2/onboarding-events.txt"
@@ -119,7 +122,8 @@ jobs:
             python3 "$3" "$win" editor-integration-dist/onboarding-ble-disconnect.png "Disconnect"
             touch "$2/usb-now"
             sleep 1
-            python3 "$3" "$win" editor-integration-dist/onboarding-return.png "Scan devices"
+            import -window "$win" editor-integration-dist/onboarding-return.png
+            xdotool mousemove --window "$win" 300 174 click 1
             sleep 2
             grep -qx "scan:2" "$2/onboarding-events.txt"
             import -window "$win" editor-integration-dist/onboarding-both.png

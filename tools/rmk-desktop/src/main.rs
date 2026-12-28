@@ -328,7 +328,8 @@ fn capture_guarded(backend:&PathBuf,args:&[&str],timeout:Duration,epoch:&AtomicU
     String::from_utf8(bytes).map_err(|e| format!("Backend output is not UTF-8: {e}"))
 }
 fn finish_child(c:&mut Child){
-    if c.stdin.take().is_some(){
+    let pipe=c.stdin.take();let had_pipe=pipe.is_some();drop(pipe);
+    if had_pipe{
         // Ephemeral backend owns socket leases and watches its private stdin.
         // EOF lets it drop leases before process termination.
         let deadline=Instant::now()+Duration::from_secs(2);
@@ -344,7 +345,9 @@ fn stop(child: &mut Option<(u64, Child)>) {
 fn verify_empty_owner(helper:&PathBuf,epoch:&AtomicU64,generation:u64)->Result<(),String>{
     let registry:OwnerRegistry=serde_json::from_str(&capture(helper,&["list"],Duration::from_secs(15),epoch,generation)?).map_err(|e|e.to_string())?;
     let owner:OwnerState=serde_json::from_str(&capture(helper,&["status"],Duration::from_secs(15),epoch,generation)?).map_err(|e|e.to_string())?;
-    if !registry.profiles.is_empty()||registry.error.is_some()||owner.configured||owner.active||owner.error.is_some(){return Err("A keyboard owner is already configured or in use. Refresh boards and select its owner.".into())}
+    if let Some(e)=registry.error.as_ref().or(owner.error.as_ref()){return Err(format!("Cannot verify local owners: {e}. Refresh boards."))}
+    if !registry.service_available||!owner.service_available{return Err("Cannot verify the local owner service. Check setup and refresh boards.".into())}
+    if !registry.profiles.is_empty()||owner.configured||owner.active{return Err("A keyboard owner is already configured or in use. Refresh boards and select its owner.".into())}
     Ok(())
 }
 fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, epoch: Arc<AtomicU64>,latest_refresh:Arc<AtomicU64>) {
@@ -794,8 +797,8 @@ impl Desktop {
     }
     fn can_use_paired_ble(&self)->bool{
         self.socket.is_none()&&self.launch_profile.is_none()&&self.helper.is_some()&&
-        self.registry.as_ref().is_some_and(|r|r.profiles.is_empty()&&r.error.is_none())&&
-        self.owner_state.as_ref().is_some_and(|o|!o.configured&&o.error.is_none())
+        self.registry.as_ref().is_some_and(|r|r.service_available&&r.profiles.is_empty()&&r.error.is_none())&&
+        self.owner_state.as_ref().is_some_and(|o|o.service_available&&!o.configured&&!o.active&&o.error.is_none())
     }
     fn connect_paired_ble(&mut self,d:Device){
         if !self.can_use_paired_ble()||self.busy||!d.eligible_ble()||

@@ -525,6 +525,10 @@ async fn session<D:RynkDevice>(
     let label = device.label();
     // Lock the same runtime BLE identity as enrolled owners before opening
     // its GATT transport. No other enrolled/bound owner is displaced.
+    // A watch has already learned its exact serial from the explicitly paired
+    // layout session; reserve that serial before GATT opens, matching owner
+    // reservation order. First discovery can only reserve serial after GET.
+    let _known_serial_lease=opt.expected_serial.as_deref().map(|serial|shared::ephemeral_lease(&follow::serial_guard_name(serial))).transpose()?;
     let _ble_lease=opt.paired_ble_id.as_deref().map(|id|shared::ephemeral_lease(&follow::ble_guard_name(id))).transpose()?;
     let (client, mut driver) = tokio::time::timeout(HANDSHAKE_TIMEOUT, device.connect()).await
         .map_err(|_| format!("{label}: Rynk handshake timed out"))?
@@ -535,7 +539,7 @@ async fn session<D:RynkDevice>(
         if opt.paired_ble_id.is_some(){
             let info=required(client.get_device_info()).await?;
             verify_ephemeral_identity(opt,info.product_name.as_str(),info.serial_number.as_str())?;
-            serial_lease=Some(shared::ephemeral_lease(&follow::serial_guard_name(info.serial_number.as_str()))?);
+            if opt.expected_serial.is_none(){serial_lease=Some(shared::ephemeral_lease(&follow::serial_guard_name(info.serial_number.as_str()))?);}
             lease_identity=Some((info.product_name.to_string(),info.serial_number.to_string()));
         }
         let _serial_lease=serial_lease;
