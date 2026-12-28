@@ -87,6 +87,7 @@ jobs:
           bash -n tools/rmk-install/verify-installed-viewer.sh
           bash -n tools/rmk-install/verify-profile-fixtures.sh
           bash -n tools/rmk-install/verify-legacy-upgrade.sh
+          bash -n tools/rmk-install/verify-v02-upgrade.sh
           bash tools/rmk-install/test-install.sh
           python3 tools/rmk-install/test-owner.py
   package:
@@ -165,6 +166,8 @@ jobs:
           # Immutable v0.1 public artifact, separate disposable HOME: verify
           # that the candidate upgrades without rewriting legacy enrollment.
           bash tools/rmk-install/verify-legacy-upgrade.sh "$PWD/release-dist" "$version" "$temp"
+          # Actual v0.2 public release: retain all enrolled profiles, pin and service state.
+          bash tools/rmk-install/verify-v02-upgrade.sh "$PWD/release-dist" "$version" "$temp"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
