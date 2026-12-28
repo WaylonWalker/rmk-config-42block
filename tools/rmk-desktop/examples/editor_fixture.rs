@@ -29,11 +29,11 @@ fn reply(s:&Selection,id:u64,value:Value)->BoundReply{
 fn pos(s:&Selection)->Value{json!({"layer":s.position.layer,"row":s.position.row,"col":s.position.col})}
 fn label(name:&str)->String{
     match name{
-        "Enter"=>"Enter".into(),"Backspace"=>"⌫  Backspace".into(),"Escape"=>"Esc".into(),
+        "Enter"=>"Enter".into(),"Backspace"=>"Backspace".into(),"Escape"=>"Esc".into(),
         "Space"=>"Space".into(),"LeftBracket"=>"[".into(),"RightBracket"=>"]".into(),
         "Backslash"=>"\\".into(),"Semicolon"=>";".into(),"Quote"=>"'".into(),"Grave"=>"`".into(),
         "Comma"=>",".into(),"Dot"=>".".into(),"Slash"=>"/".into(),"Minus"=>"-".into(),"Equal"=>"=".into(),
-        "Left"=>"←".into(),"Right"=>"→".into(),"Up"=>"↑".into(),"Down"=>"↓".into(),
+        "Left"=>"Left".into(),"Right"=>"Right".into(),"Up"=>"Up".into(),"Down"=>"Down".into(),
         v if v.starts_with("Kc")=>v[2..].into(),v=>v.into(),
     }
 }
@@ -111,6 +111,7 @@ fn cap(ui:&mut egui::Ui,name:&str,chosen:bool){
     ui.painter().text(rect.center(),Align2::CENTER_CENTER,text,FontId::proportional(size),if chosen{ACCENT}else{INK});
 }
 fn mini_keyboard(ui:&mut egui::Ui,challenge:bool){
+    ui.vertical(|ui|{
     let names=[["Q","W","E","R","P"],["S","D","A","F","G"],["Z","X","C","V","B"]];
     for (r,row) in names.iter().enumerate(){
         ui.horizontal(|ui|{
@@ -124,6 +125,24 @@ fn mini_keyboard(ui:&mut egui::Ui,challenge:bool){
             }
         });
     }
+    });
+}
+fn change_arrow(ui:&mut egui::Ui){
+    let (r,_)=ui.allocate_exact_size(Vec2::new(42.,70.),egui::Sense::hover());
+    let c=r.center();let stroke=Stroke::new(2.,MUTED);
+    ui.painter().line_segment([c-Vec2::new(14.,0.),c+Vec2::new(13.,0.)],stroke);
+    ui.painter().line_segment([c+Vec2::new(5.,-7.),c+Vec2::new(13.,0.)],stroke);
+    ui.painter().line_segment([c+Vec2::new(5.,7.),c+Vec2::new(13.,0.)],stroke);
+}
+fn receipt_check(ui:&mut egui::Ui,text:&str){
+    ui.horizontal(|ui|{
+        let (r,_)=ui.allocate_exact_size(Vec2::new(24.,24.),egui::Sense::hover());
+        let c=r.center();let stroke=Stroke::new(2.,ACCENT);
+        ui.painter().circle_stroke(c,9.,Stroke::new(1.,ACCENT));
+        ui.painter().line_segment([c+Vec2::new(-4.,0.),c+Vec2::new(-1.,3.)],stroke);
+        ui.painter().line_segment([c+Vec2::new(-1.,3.),c+Vec2::new(5.,-4.)],stroke);
+        ui.label(RichText::new(text).color(ACCENT).strong().size(17.));
+    });
 }
 impl eframe::App for Fixture{
     fn update(&mut self,ctx:&egui::Context,_:&mut eframe::Frame){
@@ -172,7 +191,7 @@ impl eframe::App for Fixture{
                 ui.horizontal(|ui|{
                     ui.label(RichText::new("GUARDED EDIT  /  FIXTURE").size(12.).strong().color(ACCENT));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                        ui.label(RichText::new("SIMULATED · NO WRITE").small().strong().color(ERR));
+                        ui.label(RichText::new("SIMULATED · NO WRITE").size(12.).strong().color(ERR));
                     });
                 });
                 ui.add_space(8.);
@@ -188,7 +207,7 @@ impl eframe::App for Fixture{
                         ui.vertical(|ui|{
                             small(ui,"CURRENT ACTION");cap(ui,editor_state::exact_hid(&self.selection.old).unwrap_or("No"),false);
                         });
-                        ui.add_space(15.);ui.label(RichText::new("→").size(30.).color(MUTED));ui.add_space(15.);
+                        ui.add_space(12.);change_arrow(ui);ui.add_space(12.);
                         ui.vertical(|ui|{small(ui,"PROPOSED ACTION");cap(ui,&self.candidate,true);});
                         ui.add_space(16.);
                         ui.vertical(|ui|{
@@ -202,7 +221,7 @@ impl eframe::App for Fixture{
                 ui.add_space(16.);
                 match phase {
                     Phase::Idle=>{
-                        ui.label(RichText::new("CHOOSE THE REPLACEMENT").small().strong().color(MUTED));
+                        ui.label(RichText::new("CHOOSE THE REPLACEMENT").size(12.).strong().color(MUTED));
                         ui.add_space(6.);
                         ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search letters, digits or key names").desired_width(620.));
                         let q=self.search.trim().to_ascii_lowercase();
@@ -228,22 +247,20 @@ impl eframe::App for Fixture{
                     Phase::Waiting(_)=>{small(ui,"Checking the owner and current action; no write requested.");}
                     Phase::Ready(c)=>{
                         ui.horizontal(|ui|{
-                            ui.label(RichText::new("PHYSICAL CHALLENGE").small().strong().color(MUTED));
+                            ui.label(RichText::new("PHYSICAL CHALLENGE").size(12.).strong().color(MUTED));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                                 let remaining=c.expires_at_ms.saturating_sub(self.now()).div_ceil(1000);
                                 ui.label(RichText::new(format!("Expires in {remaining}s")).monospace().color(ACCENT));
                             });
                         });
                         ui.add_space(6.);
-                        ui.horizontal_top(|ui|{
-                            mini_keyboard(ui,true);
-                            ui.add_space(12.);
-                            ui.vertical(|ui|{
-                                ui.label(RichText::new("W + P").strong().size(26.).color(ACCENT));
-                                small(ui,"Row 0 / Col 1 and Row 0 / Col 4");
-                                small(ui,"Hold both keys after confirming.");
-                                small(ui,"The owner checks the physical challenge, writes once, reads back and relocks.");
-                            });
+                        ui.columns(2,|columns|{
+                            mini_keyboard(&mut columns[0],true);
+                            let ui=&mut columns[1];
+                            ui.label(RichText::new("W + P").strong().size(26.).color(ACCENT));
+                            small(ui,"Row 0 / Col 1 and Row 0 / Col 4");
+                            small(ui,"Hold both keys after confirming.");
+                            small(ui,"The owner checks the physical challenge, writes once, reads back and relocks.");
                         });
                         ui.add_space(16.);
                         ui.horizontal(|ui|{
@@ -264,9 +281,9 @@ impl eframe::App for Fixture{
                         if button(ui,"Simulate owner receipt",true,true){self.mock_receipt(self.simulate_uncertain);}
                     }
                     Phase::Complete=>{
-                        ui.label(RichText::new("✓  Change acknowledged").color(ACCENT).strong().size(18.));
-                        ui.label(RichText::new("✓  Exact action read back").color(ACCENT).strong().size(18.));
-                        ui.label(RichText::new("✓  Lock verified").color(ACCENT).strong().size(18.));
+                        receipt_check(ui,"Change acknowledged");
+                        receipt_check(ui,"Exact action read back");
+                        receipt_check(ui,"Lock verified");
                         ui.add_space(8.);small(ui,"This mock receipt does not establish persistence after reboot.");
                         ui.add_space(14.);
                         if button(ui,"Simulate fresh layout",true,true){self.reset();}
