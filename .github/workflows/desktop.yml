@@ -1,0 +1,65 @@
+name: Build native RMK desktop
+on:
+  push:
+    branches: [main, 'feat/rmk-native-desktop']
+    paths:
+      - 'tools/rmk-desktop/**'
+      - '.github/workflows/desktop.yml'
+      - 'tools/rmk-status/**'
+  pull_request:
+    paths:
+      - 'tools/rmk-desktop/**'
+      - '.github/workflows/desktop.yml'
+      - 'tools/rmk-status/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            tools/rmk-desktop -> target
+            tools/rmk-status -> target
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth imagemagick
+      - name: Test and build native desktop
+        working-directory: tools/rmk-desktop
+        run: |
+          cargo +stable test --release
+          cargo +stable build --release
+      - name: Build exact host status tool
+        working-directory: tools/rmk-status
+        run: cargo +stable build --locked --release --target x86_64-unknown-linux-gnu
+      - name: Native no-device smoke and screenshot
+        shell: bash
+        run: |
+          mkdir -p desktop-dist
+          bin="$PWD/tools/rmk-desktop/target/release/rmk-desktop"
+          backend="$PWD/tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status"
+          "$backend" --transport usb --device __ci_nonexistent__ | python3 -c 'import json,sys; assert not json.load(sys.stdin)["connected"]'
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -c '
+            "$1" --backend "$2" >desktop-dist/smoke.log 2>&1 &
+            app=$!
+            trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+            sleep 6
+            kill -0 "$app"
+            import -window root desktop-dist/no-device-native.png
+            test -s desktop-dist/no-device-native.png
+          ' _ "$bin" "$backend"
+          cp "$bin" "$backend" desktop-dist/
+          cp tools/rmk-desktop/{Cargo.lock,README.md} desktop-dist/
+          (cd desktop-dist && sha256sum rmk-desktop rmk-status > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rmk-desktop-linux-x86_64
+          path: desktop-dist/
+          if-no-files-found: warn
