@@ -8,7 +8,7 @@ fn selection()->Selection {
         instance:"0123456789abcdef0123456789abcdef".into(),generation:1},
         layout_revision:4,capture_id:3,position:Position{layer:2,row:1,col:1},
         old:hid("A").unwrap(),rows:3,cols:5,layers:4,
-        in_default_physical_layout:true,locked:true,unlocking:false,
+        in_default_physical_layout:true,physical_positions:vec![(0,1),(0,2),(0,4),(1,1),(1,2)],locked:true,unlocking:false,
         guarded_single_hid_enabled:true}
 }
 fn preview()->Value{json!({"ok":true,"stage":"preview","token":"abc-1",
@@ -222,5 +222,16 @@ fn contradictory_prewrite_rejection_is_not_definitive() {
     let s=selection();let mut e=ready(&s);let a=e.confirm(Some(&s),1002).unwrap();
     let mut v=outcome();v["ok"]=json!(false);v["write_attempted"]=json!(false);v["error"]=json!("abort");
     accept_apply(&mut e,a.request_id,&s.session,&v);
+    assert!(matches!(e.phase(),Phase::Uncertain(_)));
+}
+
+#[test]
+fn challenge_must_be_default_physical_member_and_positive_receipt_strict(){
+    let s=selection();let mut e=Editor::default();let i=e.request_preview(s.clone(),"B",1000).unwrap();
+    let mut v=preview();v["challenge"]=json!([[2,2]]);
+    accept_preview(&mut e,i.request_id,&s.session,Some(&s),&v,1001);
+    assert!(matches!(e.phase(),Phase::Stale(_)));
+    let mut e=ready(&s);let a=e.confirm(Some(&s),1002).unwrap();
+    let mut v=outcome();v["unexpected"]=json!(true);accept_apply(&mut e,a.request_id,&s.session,&v);
     assert!(matches!(e.phase(),Phase::Uncertain(_)));
 }

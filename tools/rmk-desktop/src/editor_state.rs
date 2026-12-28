@@ -38,7 +38,7 @@ pub struct Session {
     pub instance:String, pub generation:u64,
 }
 impl Session {
-    fn valid(&self)->bool {
+    pub(crate) fn valid(&self)->bool {
         self.socket.starts_with("/") && !self.socket.contains('\0') &&
         !self.product.trim().is_empty() && self.product.len()<=128 &&
         valid_serial(&self.serial) && self.vendor_id==VID && self.product_id==PID && self.instance.len()==32 &&
@@ -57,15 +57,18 @@ pub struct Selection {
     pub position:Position, pub old:Value,
     pub rows:u16,pub cols:u16,pub layers:u16,
     pub in_default_physical_layout:bool,
+    pub physical_positions:Vec<(u8,u8)>,
     pub locked:bool, pub unlocking:bool,
     // Must be explicitly advertised by the owner, never inferred from a device
     // supporting Rynk. Installed auto-follow service remains read-only.
     pub guarded_single_hid_enabled:bool,
 }
 impl Selection {
-    fn editable(&self)->bool {
+    pub(crate) fn editable(&self)->bool {
         self.session.valid() && self.layout_revision>0 && self.capture_id>0 &&
         self.guarded_single_hid_enabled && self.in_default_physical_layout &&
+        self.physical_positions.contains(&(self.position.row,self.position.col)) &&
+        self.physical_positions.iter().all(|&(r,c)|u16::from(r)<self.rows&&u16::from(c)<self.cols) &&
         self.locked&&!self.unlocking && exact_hid(&self.old).is_some() &&
         u16::from(self.position.row)<self.rows &&
         u16::from(self.position.col)<self.cols &&
@@ -92,6 +95,11 @@ pub struct ApplyIntent {pub request_id:u64,pub confirmation:Confirmation}
 #[serde(deny_unknown_fields)]
 pub struct BoundReply {
     session:Session, capture_id:u64, request_id:u64, result:Value,
+}
+impl BoundReply {
+    pub(crate) fn matches(&self,session:&Session,capture:u64,request:u64)->bool{
+        &self.session==session&&self.capture_id==capture&&self.request_id==request
+    }
 }
 #[derive(Debug,Clone,Serialize)]
 #[serde(deny_unknown_fields)]
@@ -150,6 +158,9 @@ fn bare_rejection(value:&Value)->bool {
         o.get("write_attempted")==Some(&Value::Bool(false))&&
         o.get("error").and_then(Value::as_str).is_some_and(|e|!e.trim().is_empty()))
 }
+fn allowed_fields(value:&Value,fields:&[&str])->bool {
+    value.as_object().is_some_and(|o|o.keys().all(|k|fields.contains(&k.as_str())))
+}
 fn result_matches(value:&Value,target:&Selection,candidate:&Value)->bool {
     value.get("position").is_some_and(|p|exact_position(p,target.position)) &&
     value.get("old_action")==Some(&target.old)&&value.get("new_action")==Some(candidate)
@@ -191,7 +202,8 @@ impl Editor {
             self.phase=Phase::Rejected(error_text(value));return
         }
         let valid=(||{
-            if value.get("ok")!=Some(&Value::Bool(true))||
+            if !allowed_fields(value,&["ok","stage","token","expires_in_seconds","position","old_action","new_action","challenge","write_attempted","instruction"])||
+               value.get("ok")!=Some(&Value::Bool(true))||
                value.get("stage").and_then(Value::as_str)!=Some("preview")||
                value.get("write_attempted")!=Some(&Value::Bool(false))||
                !result_matches(value,&intent.target,&intent.candidate){return None}
@@ -208,6 +220,7 @@ impl Editor {
             let mut unique=challenge.clone();unique.sort_unstable();unique.dedup();
             if unique.len()!=challenge.len()||challenge.iter().any(|&(r,c)|{
                 u16::from(r)>=intent.target.rows||u16::from(c)>=intent.target.cols||
+                !intent.target.physical_positions.contains(&(r,c))||
                 (r,c)==(intent.target.position.row,intent.target.position.col)
             }){return None}
             Some(Confirmation{intent:intent.clone(),token:token.into(),challenge,expires_at_ms:expires})
@@ -276,7 +289,8 @@ impl Editor {
             self.phase=Phase::Uncertain("Apply response session mismatch; reconnect and verify".into());return
         }
         let value=&reply.result;
-        let complete=value.get("ok")==Some(&Value::Bool(true))&&
+        let apply_fields=allowed_fields(value,&["ok","stage","position","old_action","new_action","write_attempted","readback_action","persistence","lock_verified","error"]);
+        let complete=apply_fields&&value.get("ok")==Some(&Value::Bool(true))&&
             value.get("stage").and_then(Value::as_str)==Some("apply")&&
             result_matches(value,&i.target,&i.candidate)&&
             value.get("write_attempted")==Some(&Value::Bool(true))&&
@@ -285,7 +299,7 @@ impl Editor {
             value.get("lock_verified")==Some(&Value::Bool(true))&&value.get("error")==Some(&Value::Null);
         // Pre-write rejection is definitive only when accompanied by a
         // verified same server envelope. A failed relock requires reconnect.
-        let rejected=bare_rejection(value)||(value.get("ok")==Some(&Value::Bool(false))&&
+        let rejected=bare_rejection(value)||(apply_fields&&value.get("ok")==Some(&Value::Bool(false))&&
             value.get("stage").and_then(Value::as_str)==Some("apply")&&
             result_matches(value,&i.target,&i.candidate)&&
             value.get("write_attempted")==Some(&Value::Bool(false))&&

@@ -1,0 +1,91 @@
+name: Actual native guarded editor fake-owner integration
+on:
+  pull_request:
+    paths:
+      - 'tools/rmk-desktop/**'
+      - '.github/workflows/editor-integration.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: editor-integration-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            tools/rmk-desktop -> target
+            tools/rmk-status -> target
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr
+      - name: Test actual desktop, private Unix transport and build native tools
+        run: |
+          cargo +stable test --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu
+          cargo +stable build --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu
+          cargo +stable build --manifest-path tools/rmk-status/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu
+      - name: Native GUI drives only a fake private owner
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p editor-integration-dist
+          runtime=$(mktemp -d)
+          chmod 700 "$runtime"
+          export XDG_RUNTIME_DIR="$runtime"
+          socket="$runtime/tmk-rmk/editor.sock"
+          bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+          backend="$PWD/tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status"
+          fixtures="$PWD/tools/rmk-desktop/tests/fixtures"
+          log="$PWD/editor-integration-dist/fake-owner-events.txt"
+          python3 "$fixtures/editor_fake_owner.py" "$socket" "$log" >editor-integration-dist/fake-owner.log 2>&1 &
+          owner=$!
+          trap 'kill $owner 2>/dev/null || true; wait $owner 2>/dev/null || true; rm -rf "$runtime"' EXIT
+          for _ in $(seq 1 50); do test -S "$socket" && break; sleep .1; done
+          test -S "$socket"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+            fixtures="$4"; log="$5"
+            "$1" --backend "$2" --socket "$3" >editor-integration-dist/native.log 2>&1 &
+            app=$!
+            trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+            sleep 5
+            kill -0 "$app"
+            win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}")
+            test -n "$win"
+            xdotool windowfocus --sync "$win"
+            xdotool key ctrl+f
+            xdotool type --clearmodifiers "key:a"
+            sleep 1
+            xdotool key Return
+            sleep 1
+            click() { python3 "$fixtures/click_fixture_text.py" "$win" "editor-integration-dist/$1.png" "$2"; sleep 1; }
+            click selected "Edit this key"
+            click choose "B"
+            click candidate "Check change"
+            grep -qx preview "$log"
+            ! grep -qx apply "$log"
+            click preview "Confirm & hold keys"
+            sleep 2
+            import -window "$win" editor-integration-dist/complete.png
+            test "$(grep -cx preview "$log")" = 1
+            test "$(grep -cx apply "$log")" = 1
+            grep -qx layout:B "$log"
+            kill -0 "$app"
+          ' _ "$bin" "$backend" "$socket" "$fixtures" "$log"
+          printf '%s\n' 'Native GUI with synthetic fake owner only. No physical keyboard or firmware changes.' > editor-integration-dist/README.txt
+          git rev-parse HEAD > editor-integration-dist/SOURCE_REVISION
+          (cd editor-integration-dist && sha256sum *.png > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: guarded-editor-native-integration
+          path: editor-integration-dist/
+          if-no-files-found: warn
