@@ -10,7 +10,7 @@ case "$variant" in
     target_dir=target
     config="$PWD/keyboard.toml"
     ;;
-  shortblock|portajohn)
+  shortblock|portajohn|ironhorse)
     firmware="$variant-rmk"
     # Separate build outputs prevent a previous device identity from being
     # reused through Cargo's proc-macro/dependency cache.

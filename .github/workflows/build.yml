@@ -21,6 +21,9 @@ jobs:
           - variant: portajohn
             artifact: portajohn-rmk
             firmware: portajohn-rmk
+          - variant: ironhorse
+            artifact: ironhorse-rmk
+            firmware: ironhorse-rmk
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

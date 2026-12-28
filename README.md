@@ -44,7 +44,7 @@ See `migration.json` for every source binding and mapped action, original combo 
 
 ## Named firmware targets
 
-Choose `shortblock-rmk` or `portajohn-rmk` in the Actions artifacts. They share all 42 electrical positions, exact PortaJohn-derived display layout, 12 layers, behavior, Bluetooth capacity and secure W+P unlock. Only the advertised USB and Bluetooth device identity differs: `shortblock` or `portajohn`. The existing `42block-rmk-experimental` build remains available with the `42block-RMK` identity. The Ironhorse central/View has a different transform and split-peripheral topology and is not interchangeable with these unibody builds.
+Choose `shortblock-rmk` or `portajohn-rmk` in the Actions artifacts. They share all 42 electrical positions, exact PortaJohn-derived display layout, 12 layers, behavior, Bluetooth capacity and secure W+P unlock. Only the advertised USB and Bluetooth device identity differs: `shortblock` or `portajohn`. The existing `42block-rmk-experimental` build remains available with the `42block-RMK` identity. The `ironhorse-rmk` standalone artifact is for the Ironhorse without the optional View peripheral. It uses the original central's exact reversed 42-position transform (`col → 11-col`), same GPIO pins, all 12 layers' first 42 bindings, secure physical W+P unlock (raw positions `(0,9)` and `(0,1)`), 10 Bluetooth profiles/links and no split/OLED/extra nine View actions. Its GUI layout is a **schematic**, not a dimensioned CAD recreation; no original Ironhorse geometry was available. Do not flash this standalone image if you need the View peripheral.
 
 ## Build locally (Arch Linux or a Linux server)
 
@@ -57,9 +57,10 @@ cargo install flip-link --locked
 bash scripts/build.sh              # experimental 42block
 bash scripts/build.sh shortblock   # dist/shortblock-rmk.uf2
 bash scripts/build.sh portajohn    # dist/portajohn-rmk.uf2
+bash scripts/build.sh ironhorse    # dist/ironhorse-rmk.uf2, standalone only
 ```
 
-The first build downloads and compiles the embedded dependencies. Later builds reuse Cargo's cache. On GitHub, use the **Build experimental RMK firmware** workflow, and download the artifact for your keyboard after a green run. Each ZIP contains its distinct UF2, checksum, and resolved Cargo.lock. The named variants are generated from the single shared `keyboard.toml`; no duplicated keymap. The Python checks alone are **not** a compiler result.
+The first build downloads and compiles the embedded dependencies. Later builds reuse Cargo's cache. On GitHub, use the **Build experimental RMK firmware** workflow, and download the artifact for your keyboard after a green run. Each ZIP contains its distinct UF2, checksum, and resolved Cargo.lock. The named variants are generated from the single shared `keyboard.toml`; no duplicated keymap. Ironhorse's original transform/keymap/conf/overlay snapshots under `source/` are checked at generation time to preserve exact physical positions and all 42 shared logical bindings. The Python checks alone are **not** a compiler result.
 
 RMK revision: [357ec559](https://github.com/rmk-rs/rmk/commit/357ec559547a709292ce95663c8834aefffebd3c). ZMK baseline: [c2981d6](https://github.com/WaylonWalker/zmk-config-42block/commit/c2981d66a193c91d52fea0bcc216458244953723).
 
