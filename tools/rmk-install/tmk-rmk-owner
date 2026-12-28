@@ -493,6 +493,32 @@ def stop(disable=False):
         check(systemctl("stop", UNIT, timeout=30), "Stop owner")
 
 
+def restart(expected_device, expected_serial, expected_socket):
+    # Explicit upgrade/recovery action only. Hold the registry lock so a
+    # concurrent helper replacement cannot change the selected physical board
+    # between validation and service restart. Preserve login enablement.
+    with registry_lock():
+        config = safe_config()
+        if not config or config["device"] != expected_device or config["owner_identity"] != expected_serial or SOCKET != expected_socket:
+            raise ValueError("Selected enrollment changed; refresh and explicitly reselect before restarting")
+        assert_unique(config, all_configs())
+        if not ensure_service():
+            raise ValueError("Selected owner is stopped; use Start & enable at login explicitly")
+        check(systemctl("daemon-reload"), "Reload user services")
+        effective_unit()
+        if not socket_identity(config):
+            raise ValueError("Cannot verify the selected managed owner socket; no restart sent")
+        # systemd executes its own scoped ExecStop (same-peer PID check) and
+        # then the newly installed backend. Unlike start(), no enable flag.
+        check(systemctl("restart", UNIT, timeout=30), "Restart selected owner")
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if socket_identity(config):
+                return
+            time.sleep(0.1)
+        raise ValueError("Selected owner restarted but matching socket is not ready; check local service")
+
+
 def run():
     config = safe_config()
     if not config or not SOCKET:
@@ -531,6 +557,11 @@ def main():
     for name, description in (("status","Inspect local enrollment"),("start","Start and enable at future user logins"),("stop","Temporarily stop; keep login enablement"),("disable","Stop and disable future logins"),("run","Internal user service process"),("service-stop","Internal scoped service shutdown")):
         p = sub.add_parser(name, help=description)
         p.add_argument("--profile", default="default")
+    restart_parser = sub.add_parser("restart", help="Explicitly restart the exact selected running read-only owner; preserve login enablement")
+    restart_parser.add_argument("--profile", required=True)
+    restart_parser.add_argument("--expected-device", required=True)
+    restart_parser.add_argument("--expected-serial", required=True)
+    restart_parser.add_argument("--expected-socket", required=True)
     sub.add_parser("list", help="List explicitly enrolled board profiles")
     pin = sub.add_parser("pin", help="Pin an explicitly enrolled board in Waybar")
     pin.add_argument("--profile", required=True)
@@ -617,6 +648,8 @@ def main():
                     start()
         elif args.command == "start":
             start()
+        elif args.command == "restart":
+            restart(args.expected_device, args.expected_serial, args.expected_socket)
         elif args.command in ("stop", "disable"):
             stop(args.command == "disable")
         print(json.dumps(status()))
@@ -628,7 +661,7 @@ def main():
         if args.command in ("list", "pin"):
             print(json.dumps({"profiles": [], "service_available": False, "default_profile": None, "pinned_profile": None, "error": str(e)}))
         elif args.command == "waybar":
-            print(json.dumps({"text":"○ RMK · offline","tooltip":"Pinned board unavailable; check the desktop owner","class":"disconnected"}), flush=True)
+            print(json.dumps({"text":"○ RMK · offline","tooltip":"Pinned board unavailable; check the desktop owner. After upgrading, explicitly restart the selected owner.","class":"disconnected"}), flush=True)
             return 1
         elif args.command == "open-pinned":
             print("Select an enrolled pinned board in the TMK desktop.", file=sys.stderr)

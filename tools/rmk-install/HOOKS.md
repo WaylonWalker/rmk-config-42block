@@ -119,3 +119,7 @@ transport session, follows only the enrolled paired BLE identity, and refuses
 ambiguous duplicate identities. A GUI must compare real owner_identity and
 device against saved enrollment and never fall back to direct mode for a
 configured owner. Do not publish the serial/BLE ID in logs or remote telemetry.
+
+### Explicit profile upgrade/recovery (v0.2.0 experimental)
+
+`tmk-rmk-owner list` enumerates local profiles; `status --profile ID` returns the exact verified tuple and service state. To restart a running selected owner after an upgrade, use the desktop's explicit Restart selected owner action, or the equivalent local command after selecting/confirming its exact values: `tmk-rmk-owner restart --profile ID --expected-device PRODUCT --expected-serial SERIAL --expected-socket SOCKET`. This is a scoped owner-service restart, not a keyboard write; it preserves login enablement, requires a matching managed socket, and refuses a replaced enrollment. Never start/restart based on a friendly name alone. No automatic restart is performed during install/upgrade.
