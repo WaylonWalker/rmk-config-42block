@@ -3,6 +3,7 @@
 //! An explicit shared owner opt-in permits one guarded ordinary-HID edit. Keymap reads
 //! require explicit --layout; ordinary status mode does not read them.
 use std::{future::Future, path::PathBuf, time::Duration};
+#[cfg(target_os = "linux")]
 mod shared;
 mod edit;
 mod follow;
@@ -49,6 +50,7 @@ struct Options {
 #[derive(Debug)]
 enum EditCli { Preview(edit::Position,String), Apply(String) }
 
+#[cfg(target_os = "linux")]
 const HELP: &str = "\
 rmk-status [--transport auto|usb|ble] [--device NAME] [--watch] [--waybar] [--list] [--layout] [--exact-device] [--socket PATH] [--serve|--stop] [--allow-key-edits] [--follow-serial SERIAL --ble-id JSON]\n\
 Read-only by default. Auto prefers USB; BLE uses already-connected devices.\n\
@@ -66,6 +68,18 @@ Read-only by default. Auto prefers USB; BLE uses already-connected devices.\n\
 --watch         Emit changed JSON lines; reconnect automatically\n\
 --waybar        Format output for a Waybar custom module (combine with --watch)\n\
 Default is one JSON snapshot. No device is a valid disconnected status.\n";
+
+#[cfg(not(target_os = "linux"))]
+const HELP: &str = "\
+rmk-status [--transport auto|usb|ble] [--device NAME] [--watch] [--list] [--layout] [--exact-device]\n\
+Read-only direct USB or already-connected Bluetooth on Windows/macOS.\n\
+--device NAME   Select a product or BLE profile name\n\
+--exact-device  Match exact advertised name; requires --device and explicit usb/ble transport\n\
+--list          Discover available devices without opening/configuring them\n\
+--layout        Read live physical geometry and complete keymap once (read-only)\n\
+--watch         Emit changed JSON lines; reconnect automatically\n\
+Default is one JSON snapshot. No device is a valid disconnected status.\n\
+Linux-only: shared sockets, owner service, auto-follow, Waybar and guarded edits.\n";
 
 fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String> {
     let mut args = args.into_iter();
@@ -146,6 +160,11 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
             return Err("Socket clients inherit owner identity; use only --socket with --watch, --waybar, --layout or --stop".into());
         }
     } else if opt.stop || opt.key_edit.is_some() || opt.allow_key_edits { return Err("Owner/edit commands require --socket PATH".into()); }
+    #[cfg(not(target_os = "linux"))]
+    if opt.socket.is_some() || opt.serve || opt.stop || opt.follow.is_some()
+        || opt.allow_key_edits || opt.key_edit.is_some() || opt.waybar {
+        return Err("Shared owner, Waybar, auto-follow and edits are Linux-only; use direct read-only status/layout/watch".into());
+    }
     Ok(Some(opt))
 }
 
@@ -500,6 +519,7 @@ async fn main() {
         Ok(None) => { print!("{HELP}"); return; }
         Err(err) => { eprintln!("{err}\n{HELP}"); std::process::exit(2); }
     };
+    #[cfg(target_os = "linux")]
     if opt.socket.is_some() {
         let result=if opt.serve { shared::serve(&opt).await } else { shared::client(&opt).await };
         if let Err(err)=result { eprintln!("{err}"); std::process::exit(1); }
@@ -664,6 +684,7 @@ mod tests {
         assert!(parse(["--layout","--watch"].map(str::to_string)).is_err());
         assert!(parse(["--layout","--list"].map(str::to_string)).is_err());
     }
+    #[cfg(target_os = "linux")]
     #[test]
     fn shared_modes_require_explicit_owner_and_no_client_fallback() {
         let owner=parse(["--serve","--socket","/tmp/example.sock","--transport","usb","--device","shortblock","--exact-device"].map(str::to_string)).unwrap().unwrap();
@@ -674,6 +695,7 @@ mod tests {
         assert!(parse(["--serve","--socket","/tmp/example.sock"].map(str::to_string)).is_err());
         assert!(parse(["--stop"].map(str::to_string)).is_err());
     }
+    #[cfg(target_os = "linux")]
     #[test]
     fn edits_require_explicit_owner_or_socket_client_mode() {
         assert!(parse(["--edit-preview","1","2","3","A"].map(str::to_string)).is_err());
@@ -682,6 +704,20 @@ mod tests {
         assert!(parse(["--socket","/tmp/test.sock","--allow-key-edits"].map(str::to_string)).is_err());
         let opt=parse(["--socket","/tmp/test.sock","--edit-preview","1","2","3","A"].map(str::to_string)).unwrap().unwrap();
         assert!(matches!(opt.key_edit,Some(EditCli::Preview(edit::Position{layer:1,row:2,col:3},_))));
+    }
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn non_linux_rejects_all_shared_owner_and_waybar_modes() {
+        for args in [
+            vec!["--socket","/tmp/test.sock","--watch"],
+            vec!["--serve","--socket","/tmp/test.sock","--transport","usb","--device","shortblock","--exact-device"],
+            vec!["--socket","/tmp/test.sock","--edit-preview","0","0","0","A"],
+            vec!["--socket","/tmp/test.sock","--stop"],
+            vec!["--watch","--waybar"],
+        ] { assert!(parse(args.into_iter().map(str::to_owned)).is_err()); }
+        for args in [vec!["--list"],vec!["--layout"],vec!["--watch","--transport","ble","--device","shortblock_2","--exact-device"]] {
+            assert!(parse(args.into_iter().map(str::to_owned)).unwrap().is_some());
+        }
     }
     #[test]
     fn offline_and_invalid_arguments() {

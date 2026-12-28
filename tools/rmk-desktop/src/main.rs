@@ -129,6 +129,7 @@ impl OwnerAction{
         }
     }
 }
+#[cfg(target_os = "linux")]
 fn find_owner_helper(backend:&PathBuf)->Option<PathBuf>{
     // Packaged helper ships beside the backend; local developer launch may
     // use PATH. No shell or service startup is implicit here.
@@ -136,6 +137,21 @@ fn find_owner_helper(backend:&PathBuf)->Option<PathBuf>{
     sibling.into_iter().chain(std::env::var_os("PATH").into_iter().flat_map(|p|std::env::split_paths(&p).collect::<Vec<_>>()).map(|p|p.join("tmk-rmk-owner")))
         .find(|p|p.is_absolute()&&p.is_file())
 }
+#[cfg(not(target_os = "linux"))]
+fn find_owner_helper(_: &PathBuf) -> Option<PathBuf> { None }
+
+fn backend_command(backend: &PathBuf) -> Command {
+    let mut command = Command::new(backend);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Child CLI is piped: do not pop a new console for every live read.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 #[derive(Default, Debug, Deserialize)]
 struct Status {
     connected: bool,
@@ -272,7 +288,7 @@ fn capture(backend: &PathBuf, args: &[&str], timeout: Duration, epoch: &AtomicU6
 fn capture_guarded(backend:&PathBuf,args:&[&str],timeout:Duration,epoch:&AtomicU64,generation:u64,refresh:Option<(&AtomicU64,u64)>)->Result<String,String>{
     let current=||epoch.load(Ordering::Acquire)==generation && refresh.is_none_or(|(latest,id)|latest.load(Ordering::Acquire)==id);
     if !current(){return Err("Request cancelled".into())}
-    let mut child = Command::new(backend).args(args)
+    let mut child = backend_command(backend).args(args)
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().map_err(|e| format!("Cannot start rmk-status: {e}"))?;
     let stdout = child.stdout.take().ok_or("Missing backend stdout")?;
@@ -366,7 +382,7 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, 
                     if epoch.load(Ordering::Acquire) != generation { continue; }
                     let _ = events.send(Event::Layout(generation, layout));
                 }
-                let result = Command::new(&backend).args(shared).arg("--watch")
+                let result = backend_command(&backend).args(shared).arg("--watch")
                     .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
                 match result {
                     Ok(mut c) => {
@@ -483,6 +499,7 @@ struct Desktop {
     layout_error: Option<String>,
     layout_stale: bool,
     busy: bool,
+    discovery_ok: bool,
     monitoring: bool,
     variant: usize,
     preview_layer: Option<usize>,
@@ -503,7 +520,7 @@ impl Desktop {
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,refresh_seq:0,pending_refresh:None,
-            status: None, layout: None, layout_error: None, layout_stale: false, busy: false,
+            status: None, layout: None, layout_error: None, layout_stale: false, busy: false, discovery_ok: false,
             monitoring: false, variant: 0, preview_layer: None, search: SearchState::default(), selected_key: None };
         if this.socket.is_some(){this.connect_shared();}
         else if this.helper.is_some(){this.owner_action(OwnerAction::List);}
@@ -696,6 +713,7 @@ impl Desktop {
         }
     }
     fn discover(&mut self) {
+        self.discovery_ok = false;
         if self.socket.is_some() || (self.helper.is_none()&&self.launch_profile.is_some()) { return; }
         self.reset_session();
         self.selected = None;
@@ -837,6 +855,7 @@ impl Desktop {
             match event {
                 Event::Devices(g, result) if g == self.generation => {
                     self.busy = false;
+                    self.discovery_ok = result.is_ok();
                     match result {
                         Ok(d) => { self.devices = d.devices.into_iter().filter(Device::supported).collect(); self.errors = d.errors; }
                         Err(e) => self.errors.push(e),
@@ -1489,6 +1508,21 @@ impl eframe::App for Desktop {
         });
     }
 }
+fn default_backend() -> PathBuf {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let name = format!("rmk-status{}", std::env::consts::EXE_SUFFIX);
+        // Portable Windows zip and macOS app keep both binaries together.
+        if let Ok(exe) = std::env::current_exe() {
+            let sibling = exe.with_file_name(&name);
+            if sibling.is_file() { return sibling; }
+        }
+        PathBuf::from(name)
+    }
+    #[cfg(target_os = "linux")]
+    { PathBuf::from("rmk-status") }
+}
+
 fn parse_launch(args: Vec<std::ffi::OsString>) -> Result<(PathBuf, Option<PathBuf>,Option<String>), String> {
     let mut backend = None;
     let mut socket = None;
@@ -1509,13 +1543,60 @@ fn parse_launch(args: Vec<std::ffi::OsString>) -> Result<(PathBuf, Option<PathBu
     }
     if socket.as_ref().is_some_and(|p| !p.is_absolute() || p.to_str().is_none()) { return Err("Shared socket must be an absolute UTF-8 path".into()); }
     if socket.is_some()&&profile.is_some(){return Err("Choose an enrolled profile OR an explicit socket".into())}
-    Ok((backend.or_else(|| std::env::var_os("RMK_STATUS_BIN").map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("rmk-status")), socket,profile))
+    #[cfg(not(target_os = "linux"))]
+    if socket.is_some() || profile.is_some() {
+        return Err("Shared owner sockets and enrolled profiles are Linux-only; use the direct read-only device picker".into());
+    }
+    Ok((backend.or_else(|| std::env::var_os("RMK_STATUS_BIN").map(PathBuf::from)).unwrap_or_else(default_backend), socket,profile))
 }
+#[cfg(not(target_os = "linux"))]
+struct SmokeApp {
+    inner: Desktop,
+    started: Instant,
+    success: Arc<std::sync::atomic::AtomicBool>,
+}
+#[cfg(not(target_os = "linux"))]
+impl eframe::App for SmokeApp {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        eframe::App::update(&mut self.inner, ctx, frame);
+        // Require a real native frame and parsed discovery response from
+        // the actual backend, never select/open any physical keyboard.
+        if self.inner.discovery_ok && self.started.elapsed() >= Duration::from_millis(500) {
+            self.success.store(true, Ordering::Release);
+            println!("Native direct viewer frame + backend discovery PASS");
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if self.started.elapsed() >= Duration::from_secs(25) {
+            eprintln!("Native viewer smoke timed out: {:?}", self.inner.errors);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+}
+
 fn main() -> eframe::Result<()> {
-    let (backend, socket,profile) = match parse_launch(std::env::args_os().skip(1).collect()) {
-        Ok(args) => args,
-        Err(e) => { eprintln!("{e}\nUsage: rmk-desktop [--backend PATH] [--socket PATH | --profile ID]"); std::process::exit(2); }
+    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    // Explicit bounded CI probe; not used by ordinary desktop launch.
+    #[cfg(not(target_os = "linux"))]
+    let smoke = {
+        let original = args.len();
+        args.retain(|arg| arg != "--smoke-test");
+        let count = original - args.len();
+        if count > 1 { eprintln!("Duplicate --smoke-test"); std::process::exit(2); }
+        count == 1
     };
+    let (backend, socket,profile) = match parse_launch(args) {
+        Ok(args) => args,
+        Err(e) => {
+            #[cfg(target_os = "linux")]
+            eprintln!("{e}\nUsage: rmk-desktop [--backend PATH] [--socket PATH | --profile ID]");
+            #[cfg(not(target_os = "linux"))]
+            eprintln!("{e}\nUsage: rmk-desktop [--backend PATH]");
+            std::process::exit(2);
+        }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let smoke_result = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    #[cfg(not(target_os = "linux"))]
+    let worker_result = smoke_result.clone();
     let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1120., 760.]).with_min_inner_size([760., 520.]), ..Default::default() };
     eframe::run_native("TMK · Device Workbench", options, Box::new(move |cc| {
         let mut visuals = egui::Visuals::dark();
@@ -1524,8 +1605,14 @@ fn main() -> eframe::Result<()> {
         visuals.widgets.inactive.bg_fill = Color32::from_rgb(41, 46, 49);
         visuals.selection.bg_fill = Color32::from_rgb(73, 83, 39);
         cc.egui_ctx.set_visuals(visuals);
-        Ok(Box::new(Desktop::new(backend, socket,profile)))
-    }))
+        let desktop = Desktop::new(backend, socket,profile);
+        #[cfg(not(target_os = "linux"))]
+        if smoke { return Ok(Box::new(SmokeApp{inner:desktop,started:Instant::now(),success:worker_result})); }
+        Ok(Box::new(desktop))
+    }))?;
+    #[cfg(not(target_os = "linux"))]
+    if smoke && !smoke_result.load(Ordering::Acquire) { std::process::exit(1); }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1571,7 +1658,7 @@ mod tests {
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,refresh_seq:0,pending_refresh:None,
-            status:None,layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
+            status:None,layout:None,layout_error:None,layout_stale:false,busy:false,discovery_ok:false,monitoring:true,variant:0,
             preview_layer:None,search:SearchState::default(),selected_key:None};
         (d,requests)
     }
@@ -1583,6 +1670,7 @@ mod tests {
         serde_json::from_value(serde_json::json!({"connected":true,"device":"shortblock","transport":transport,
             "owner_identity":serial,"session_generation":g,"keymap":{"rows":1,"cols":1,"layers":1,"labels":["A"],"actions":["No"]}})).unwrap()
     }
+    #[cfg(target_os = "linux")]
     #[test]
     fn enrolled_usb_ble_transition_discards_old_layout_and_preserves_socket(){
         let (mut d,requests)=test_viewer();
@@ -1607,6 +1695,7 @@ mod tests {
         d.apply_shared_layout(3,Ok(enrolled_layout("rynk:abc",9,"usb")));
         assert!(d.layout.is_some());
     }
+    #[cfg(target_os = "linux")]
     #[test]
     fn conflicting_or_regressing_owner_never_displays_or_claims(){
         for (serial,g,transport) in [("rynk:other",8,"ble"),("rynk:abc",7,"ble"),("rynk:abc",6,"usb")]{
@@ -1619,6 +1708,7 @@ mod tests {
             assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
         }
     }
+    #[cfg(target_os = "linux")]
     #[test]
     fn legacy_socket_retains_exact_transport_and_rejects_enrollment_upgrade(){
         let (mut d,requests)=test_viewer();
@@ -1628,6 +1718,7 @@ mod tests {
         assert!(d.status.is_none()&&d.layout.is_none());
         assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
     }
+    #[cfg(target_os = "linux")]
     #[test]
     fn layout_cannot_change_identity_or_session(){
         let (mut d,requests)=test_viewer();
@@ -1640,6 +1731,7 @@ mod tests {
         assert!(d.layout.is_none()&&d.status.is_none());
         assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
     }
+    #[cfg(target_os = "linux")]
     #[test]
     fn onboarding_requires_explicit_pair_confirmation_and_passes_argv_only(){
         let (mut d,requests)=test_viewer();
@@ -1661,6 +1753,7 @@ mod tests {
             _=>panic!("expected explicit enrollment command")
         }
     }
+    #[cfg(target_os = "linux")]
     #[test]
     fn configured_owner_rejects_first_status_with_wrong_enrollment(){
         let (mut d,requests)=test_viewer();
@@ -1669,6 +1762,7 @@ mod tests {
         assert!(d.status.is_none()&&d.layout.is_none());
         assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
     }
+    #[cfg(target_os = "linux")]
     #[test]
     fn stopped_owner_clears_viewer_and_can_be_explicitly_started(){
         let (mut d,requests)=test_viewer();
@@ -1686,6 +1780,7 @@ mod tests {
         d.owner_action(OwnerAction::Start);
         assert!(matches!(requests.try_recv().unwrap(),Request::Owner(_,_,OwnerAction::Start)));
     }
+    #[cfg(target_os = "linux")]
     #[test]
     fn malformed_or_changed_announced_owner_is_never_adopted(){
         for serial in ["", "rynk:", "other","rynk:RMK","rynk:bad id","rynk:012345678901234567890123456789012345"]{
@@ -1700,6 +1795,7 @@ mod tests {
         assert!(d.status.is_none()&&!d.monitoring);
         assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
     }
+    #[cfg(target_os = "linux")]
     #[test]
     fn terminal_stream_events_clear_live_and_cancel_pending_layout(){
         for invalid in [true,false] {
@@ -1717,6 +1813,7 @@ mod tests {
         }
     }
     #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn obsolete_shared_layout_capture_is_cancelled_and_reaped(){
         let epoch=AtomicU64::new(1);
@@ -1728,6 +1825,7 @@ mod tests {
         assert!(result.unwrap_err().contains("cancelled")&&start.elapsed()<Duration::from_secs(3));
     }
     #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn real_watch_worker_reports_eof_and_invalid_utf8_while_child_still_alive(){
         for invalid in [true,false]{
@@ -1755,6 +1853,7 @@ mod tests {
             registry_profile("board-0123456789ab","rynk:two","/tmp/tmk-rmk/board-0123456789ab.sock")],
             service_available:true,default_profile:Some("default".into()),pinned_profile:Some("default".into()),error:None}
     }
+    #[cfg(target_os = "linux")]
     #[test]
     fn profile_selection_detaches_viewer_only_and_checks_exact_other_board(){
         let (mut d,requests)=test_viewer();
@@ -1781,6 +1880,7 @@ mod tests {
         d.apply_shared_status(enrolled_status("rynk:two",1,"usb"));
         assert!(d.status.is_none()&&!d.monitoring); // same name, wrong physical serial
     }
+    #[cfg(target_os = "linux")]
     #[test]
     fn registry_duplicate_serial_refuses_selection_and_pinning_preserves_viewer(){
         let (mut d,requests)=test_viewer();
@@ -1799,6 +1899,7 @@ mod tests {
         assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
         assert!(matches!(requests.try_recv().unwrap(),Request::Discover(_)));
     }
+    #[cfg(target_os = "linux")]
     #[test]
     fn registry_selected_tuple_cannot_be_replaced_between_list_and_status(){
         for altered in ["serial","product","socket"]{
@@ -1818,6 +1919,7 @@ mod tests {
             assert!(d.selected_profile.is_none()&&requests.try_recv().is_err()); // explicit reselection required
         }
     }
+    #[cfg(target_os = "linux")]
     #[test]
     fn registry_refresh_detects_replacement_without_silent_switch(){
         let (mut d,requests)=test_viewer();
@@ -1830,6 +1932,7 @@ mod tests {
         assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
         assert_eq!(d.registry.as_ref().unwrap().profiles[0].owner_identity.as_deref(),Some("rynk:changed"));
     }
+    #[cfg(target_os = "linux")]
     #[test]
     fn newly_enrolled_profile_must_match_explicit_usb_product_and_serial(){
         for altered in ["serial","product","default"]{
@@ -1853,6 +1956,7 @@ mod tests {
         assert!(matches!(requests.try_recv().unwrap(),Request::Connect(_,Target::Shared(_))));
         assert!(matches!(requests.try_recv().unwrap(),Request::Owner(_,_,OwnerAction::List)));
     }
+    #[cfg(target_os = "linux")]
     #[test]
     fn explicit_owner_restart_is_scoped_to_exact_selected_tuple(){
         let (mut d,requests)=test_viewer();
@@ -1997,6 +2101,7 @@ mod tests {
         child.join().unwrap();
         assert!(start.elapsed()<Duration::from_secs(3));
     }
+    #[cfg(target_os = "linux")]
     #[test]
     fn shared_launch_arguments_never_claim_a_device() {
         let (backend, socket,profile)=parse_launch(["--socket","/run/user/1000/tmk-rmk/status.sock","--backend","/tmp/bin"].map(Into::into).to_vec()).unwrap();
@@ -2011,6 +2116,7 @@ mod tests {
         assert!(parse_launch(["--socket","--backend"].map(Into::into).to_vec()).is_err());
     }
     #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn shared_worker_uses_only_socket_subscribers_and_keeps_owner_untouched() {
         let fixture=TestBackend::new("shared.sh");
@@ -2028,6 +2134,17 @@ mod tests {
         assert!(matches!(&observed,Event::SharedLayout(1,7,Ok(LayoutReply{connected:true,..}))),"unexpected fixture event: {}",event_description(&observed));
         epoch.store(2,Ordering::Release); tx.send(Request::Shutdown).unwrap(); child.join().unwrap();
         assert_eq!(std::fs::read_to_string(&log).unwrap(),"--socket /tmp/test-owner.sock --watch\n--socket /tmp/test-owner.sock --layout\n");
+    }
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn non_linux_direct_launch_rejects_owner_modes_and_helper() {
+        let (backend,socket,profile)=parse_launch(["--backend","explicit-backend"].map(Into::into).to_vec()).unwrap();
+        assert_eq!(backend,PathBuf::from("explicit-backend"));
+        assert!(socket.is_none()&&profile.is_none());
+        assert!(parse_launch(["--profile","default"].map(Into::into).to_vec()).is_err());
+        assert!(parse_launch(["--socket","/tmp/example.sock"].map(Into::into).to_vec()).is_err());
+        assert!(find_owner_helper(&backend).is_none());
+        assert_eq!(default_backend().file_name().unwrap(),format!("rmk-status{}",std::env::consts::EXE_SUFFIX).as_str());
     }
     #[test]
     fn authored_42_geometry_fixture_uses_final_centers_and_rotation_once() {
