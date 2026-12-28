@@ -428,9 +428,10 @@ fn keymap_json(rows: u8, cols: u8, layers: u8, actions: &[KeyAction], names: &[S
     let labels: Vec<String> = actions.iter().map(|a| format!("{a:?}")).collect();
     Ok(json!({"rows":rows,"cols":cols,"layers":layers,"actions":actions,"labels":labels,"layer_names":names}))
 }
-async fn inspect_layout(client: &Client, transport: &str, labels: &[String]) -> Result<Value,String> {
+async fn inspect_layout(client: &Client, transport: &str, labels: &[String], enrollment:Option<&follow::Enrollment>) -> Result<Value,String> {
     let work = async {
         let info = required(client.get_device_info()).await?;
+        if let Some(e)=enrollment {e.verify(info.product_name.as_str(),info.serial_number.as_str())?;}
         let caps = required(client.get_capabilities()).await?;
         let lock = required(client.get_lock_status()).await?;
         let total = usize::from(caps.num_rows) * usize::from(caps.num_cols) * usize::from(caps.num_layers);
@@ -463,7 +464,7 @@ async fn session<D:RynkDevice>(
         .map_err(|e| format!("{label}: {e}"))?;
     let work = async {
         if opt.layout {
-            println!("{}", inspect_layout(&client,transport,labels).await?);
+            println!("{}", inspect_layout(&client,transport,labels,None).await?);
             return Ok(());
         }
         let info = required(client.get_device_info()).await?;

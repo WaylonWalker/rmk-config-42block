@@ -285,7 +285,7 @@ async fn broker_session<D:RynkDevice>(device:D,transport:&'static str,labels:&[S
                     match req {
                         Some(OwnerRequest::Layout(reply))=>if !reply.is_closed() {
                             let name=status.device.clone();
-                            let mut answer=during_topics(&client,labels,state,&mut status,inspect_layout(&client,transport,labels)).await
+                            let mut answer=during_topics(&client,labels,state,&mut status,inspect_layout(&client,transport,labels,enrollment)).await
                                 .unwrap_or_else(|e|layout_error(name,e));
                             if let Some(e)=enrollment {
                                 answer["owner_identity"]=json!(e.serial);
@@ -385,9 +385,11 @@ pub(super) async fn serve(opt:&Options)->Result<(),String> {
     let (listener,_guard)=bind(path)?;
     // Prevent a second enrolled owner for the same serial under a different
     // socket name. This is not a global lock against legacy direct clients.
-    let _identity_guard=if let Some(e)=&opt.follow {
-        let guard=path.parent().ok_or("Missing runtime socket directory")?.join(e.guard_name());
-        Some(bind(&guard)?)
+    let _identity_guards=if let Some(e)=&opt.follow {
+        let dir=path.parent().ok_or("Missing runtime socket directory")?;
+        let serial_guard=bind(&dir.join(e.guard_name()))?;
+        let ble_guard=bind(&dir.join(e.ble_guard_name()))?;
+        Some((serial_guard,ble_guard))
     } else {None};
     let (state,state_rx)=watch::channel(Status::disconnected(opt,None));
     let (layout_tx,layout_rx)=mpsc::channel(4);

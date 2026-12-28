@@ -272,7 +272,8 @@ protocol product and serial after each handshake. BLE must match the exact
 OS identifier AND be paired/connected, then report the same protocol serial
 and product. It prefers verified USB, falls back to the enrolled BLE device
 when USB is gone or temporarily blocked, and returns to USB after inert
-descriptor discovery and dropping BLE first. Ambiguous USB identities are
+descriptor discovery and dropping BLE first. Platform USB enumeration errors permit fallback to only the enrolled,
+paired BLE identity. Ambiguous USB identities and product mismatches are
 refused; an existing verified BLE session remains on that board rather than
 switching to an ambiguous USB device. A USB failure gives a 10-second retry
 cooldown to avoid thrashing a live BLE status session. There is no raw key
@@ -290,8 +291,8 @@ viewers can invalidate stale layout snapshots and re-read after a switch.
 
 For multiple keyboards, give each confirmed physical board its own
 enrollment, serial and socket (for example shortblock.sock and portajohn.sock).
-An additional private runtime socket guard prevents two enrolled owners with
-the same serial even under different socket names. It does not stop legacy
+Private runtime socket guards prevent two enrolled owners with the same
+serial or same canonical BLE ID even under different socket names. It does not stop legacy
 direct clients or owners on another user/session. Waybar can subscribe to
 each socket independently; choosing an active device based on WPM/status,
 a GUI enrollment/registry and persistent user-service lifecycle are separate
