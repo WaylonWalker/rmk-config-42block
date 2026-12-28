@@ -215,6 +215,18 @@ mod tests{
         }
     }
     #[test]
+    fn replacing_socket_path_during_exchange_invalidates_receipt(){
+        let mut f=Fixture::new();let r=f.request();let path=f.path.clone();
+        let worker=f.run(move|mut stream,v|{
+            fs::remove_file(&path).unwrap();
+            let replacement=UnixListener::bind(&path).unwrap();fs::set_permissions(&path,fs::Permissions::from_mode(0o600)).unwrap();
+            stream.write_all(format!("{}\n",response(&v)).as_bytes()).unwrap();
+            let mut b=[0];assert_eq!(stream.read(&mut b).unwrap(),0);
+            drop(replacement);
+        });
+        assert!(exchange_at(&f.runtime,&f.path,&r,||false,Duration::from_secs(3)).is_err());worker.join().unwrap();
+    }
+    #[test]
     fn invalid_socket_permissions_refused_without_connect(){
         let f=Fixture::new();let r=f.request();fs::set_permissions(&f.path,fs::Permissions::from_mode(0o666)).unwrap();
         assert!(exchange_at(&f.runtime,&f.path,&r,||false,Duration::from_secs(1)).is_err());

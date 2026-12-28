@@ -68,11 +68,15 @@ jobs:
             sleep 1
             click() { python3 "$fixtures/click_fixture_text.py" "$win" "editor-integration-dist/$1.png" "$2"; sleep 1; }
             click selected "Edit this key"
-            click choose "B"
+            import -window "$win" editor-integration-dist/choose.png
+            # Observed native 1120x760 fixture layout: first row B button.
+            # Single glyph OCR is unreliable; synthetic owner rejects any other candidate.
+            xdotool mousemove --window "$win" 325 440 click 1
+            sleep 1
             click candidate "Check change"
             grep -qx preview "$log"
             ! grep -qx apply "$log"
-            click preview "Confirm & hold keys"
+            click preview "hold keys"
             sleep 2
             import -window "$win" editor-integration-dist/complete.png
             test "$(grep -cx preview "$log")" = 1

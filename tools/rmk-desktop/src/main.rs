@@ -1375,6 +1375,11 @@ impl eframe::App for Desktop {
         self.drain();
         #[cfg(target_os="linux")]
         let mut open_edit=None;
+        #[cfg(target_os="linux")]
+        let bound_owner=self.helper.is_none()&&self.status.as_ref().is_some_and(|s|s.connected&&s.guarded_single_hid_enabled==Some(true)&&s.edit_session.as_ref().is_some_and(|e|e.valid()&&
+            self.socket.as_ref().and_then(|p|p.to_str())==Some(e.socket.as_str())&&s.transport.as_deref()==Some("usb")));
+        #[cfg(not(target_os="linux"))]
+        let bound_owner=false;
         ctx.request_repaint_after(Duration::from_millis(150));
         egui::TopBottomPanel::top("masthead").frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(18))).show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -1382,7 +1387,7 @@ impl eframe::App for Desktop {
                 ui.separator();
                 ui.vertical(|ui| {
                     ui.label(RichText::new("DEVICE WORKBENCH").small().strong().color(INK));
-                    ui.label(RichText::new(if self.socket.is_some() { "RYNK / SHARED / READ-ONLY" } else { "RYNK / READ-ONLY" }).monospace().small().color(MUTED));
+                    ui.label(RichText::new(if bound_owner { "RYNK / BOUND USB / GUARDED" } else if self.socket.is_some() { "RYNK / SHARED / READ-ONLY" } else { "RYNK / READ-ONLY" }).monospace().small().color(MUTED));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (label, color) = if self.status.as_ref().is_some_and(|s| s.connected) { ("●  LIVE", ACCENT) }
@@ -1449,7 +1454,7 @@ impl eframe::App for Desktop {
                 }
                 ui.add_space(14.);
                 ui.separator();
-                ui.label(RichText::new("An enrolled owner follows the same physical keyboard across USB and paired Bluetooth. Search and layout refresh automatically on connection changes. Waybar can subscribe too.").small().color(MUTED));
+                ui.label(RichText::new(if bound_owner {"Manual identity-bound USB owner. Select a physical key to check edit eligibility. No automatic owner start, stop or mode change."} else {"An enrolled owner follows the same physical keyboard across USB and paired Bluetooth. Search and layout refresh automatically on connection changes. Waybar can subscribe too."}).small().color(MUTED));
             } else if self.helper.is_some()&&self.registry.as_ref().is_some_and(|r|!r.profiles.is_empty())&&self.owner_state.is_none()&&!self.adding_board{
                 ui.label("Select an enrolled board above. All other owners remain running.");
             } else if self.helper.is_some(){
@@ -1536,7 +1541,7 @@ impl eframe::App for Desktop {
                 let live = self.status.as_ref().filter(|s| s.connected);
                 let title = self.selected.as_ref().map(|d| d.name.as_str()).unwrap_or(if self.socket.is_some() { "Shared keyboard" } else { "Find your keyboard" });
                 ui.heading(RichText::new(title).size(32.).strong().color(INK));
-                ui.label(RichText::new(if self.socket.is_some() { "Read-only view of the local USB or Bluetooth owner · No direct device claim." } else if self.selected.is_some() { "Device overview · Nothing is written to the board." } else { "Connect a USB keyboard or an already-connected Bluetooth device." }).color(MUTED));
+                ui.label(RichText::new(if bound_owner {"Identity-bound USB owner · guarded edit requires a fresh capture and explicit confirmation."} else if self.socket.is_some() { "Read-only view of the local USB or Bluetooth owner · No direct device claim." } else if self.selected.is_some() { "Device overview · Nothing is written to the board." } else { "Connect a USB keyboard or an already-connected Bluetooth device." }).color(MUTED));
                 ui.add_space(18.);
                 ui.horizontal_wrapped(|ui| {
                     metric(ui, "ACTIVE LAYER", live.and_then(|s| s.layer_name.clone().or_else(|| s.layer.map(|n| n.to_string()))).unwrap_or("—".into()));
