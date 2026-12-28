@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# No auto-claiming owner. Use an existing shared socket or launch direct viewer.
+set -euo pipefail
+dir=$(dirname "$(readlink -f -- "$0")")
+case "${1:-}" in
+  --version) [[ $# == 1 ]] || exit 2; cat "$dir/VERSION"; exit 0;;
+  --version-json) [[ $# == 1 ]] || exit 2; cat "$dir/manifest.json"; exit 0;;
+esac
+if (($#)); then exec "$dir/rmk-desktop" --backend "$dir/rmk-status" "$@"; fi
+if [[ -n ${TMK_RMK_SOCKET:-} ]]; then
+  exec "$dir/rmk-desktop" --backend "$dir/rmk-status" --socket "$TMK_RMK_SOCKET"
+fi
+if [[ -n ${XDG_RUNTIME_DIR:-} && -S $XDG_RUNTIME_DIR/tmk-rmk/status.sock ]]; then
+  exec "$dir/rmk-desktop" --backend "$dir/rmk-status" --socket "$XDG_RUNTIME_DIR/tmk-rmk/status.sock"
+fi
+exec "$dir/rmk-desktop" --backend "$dir/rmk-status"
