@@ -200,7 +200,7 @@ map = """
 [host]
 vial_enabled = false
 rynk_enabled = true
-unlock_keys = [[0, 0], [0, 11]]
+unlock_keys = [[0, 2], [0, 10]]
 write_requires_unlock = true
 
 [ble]

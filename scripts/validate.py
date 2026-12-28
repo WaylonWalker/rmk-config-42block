@@ -43,7 +43,9 @@ assert len(rendered)==42
 for actual,key in zip(rendered,physical):
     expected=tuple(key[k] for k in ('row','col','x','y','r','rx','ry'))
     assert all(abs(a-b)<1e-6 for a,b in zip(actual,expected)), (actual,expected)
-assert d['host']['unlock_keys']==[[0,0],[0,11]]
+assert d['host']['unlock_keys']==[[0,2],[0,10]]
+assert k['layer'][0]['keys'].split()[2]=='W' and k['layer'][0]['keys'].split()[10]=='P'
+assert not d['host'].get('insecure', False)
 assert m['row_pins']==migration['matrix']['rows'] and m['col_pins']==migration['matrix']['cols']
 assert k['layers']==len(k['layer'])==12
 for layer in k['layer']:

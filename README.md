@@ -72,7 +72,7 @@ wasm-pack build --target web
 python3 -m http.server 8000
 ```
 
-Open <http://localhost:8000> in Chromium or Chrome and choose the bonded keyboard's Rynk HID device. For protected operations (including writes) hold the two outermost top-row keys, positions (0,0) and (0,11), when prompted. This is WebHID over the existing Bluetooth OS link, not direct Web Bluetooth. The pinned reference demo does not support USB Rynk; native Rynk USB tooling does. The hosted GUI implements WebUSB for the same vendor interface. On Linux, see the USB access instructions below.
+Open <http://localhost:8000> in Chromium or Chrome and choose the bonded keyboard's Rynk HID device. For protected operations (including writes) hold physical W and P (top-row positions (0,2) and (0,10)) simultaneously when prompted. This is WebHID over the existing Bluetooth OS link, not direct Web Bluetooth. The pinned reference demo does not support USB Rynk; native Rynk USB tooling does. The hosted GUI implements WebUSB for the same vendor interface. On Linux, see the USB access instructions below.
 
 ### USB access on Linux (Arch/Omarchy)
 
@@ -85,7 +85,7 @@ sudo udevadm control --reload-rules
 
 Unplug/replug and close other configurator tabs before reconnecting. Verify the device with `lsusb -d 4c4b:4643`. The USB vendor interface is not a hidraw device. Use Chromium's `chrome://device-log` for open/claim errors.
 
-When unlocking, press and hold the physical outermost top-row Tab and Backspace **on the RMK keyboard**, simultaneously, while the dialog is open. Keep both held for a few seconds. The firmware reads the physical matrix, not the OS key codes, so other keyboards cannot unlock it. If progress remains zero, first verify those keys type normally, then report which keys register. Do not disable the physical unlock gate.
+When unlocking, press and hold the physical top-row W and P **on the RMK keyboard**, simultaneously, while the dialog is open. Keep both held for a few seconds. The firmware reads the physical matrix, not the OS key codes, so other keyboards cannot unlock it. If progress remains zero, first verify those keys type normally, then report which keys register. The unlock chord is built into firmware, so reflashing it updates the challenge without clearing stored bonds, keymaps or layout. Do not disable the physical unlock gate.
 
 ## Spare keyboard validation checklist
 
