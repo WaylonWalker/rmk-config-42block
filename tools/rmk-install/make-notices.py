@@ -167,6 +167,8 @@ def main():
                 lines.append("  Canonical terms reference: https://spdx.org/licenses/MIT.html (template, not upstream copyright)")
             if "CC0-1.0" in license_id:
                 lines.append("  Canonical terms reference: https://creativecommons.org/publicdomain/zero/1.0/legalcode")
+            if "Zlib" in license_id:
+                lines.append("  Canonical terms reference: https://zlib.net/zlib_license.html")
         if not found:
             item = f'{package["name"]} {package["version"]} ({scope}): {license_id}; {package.get("repository") or "repository not declared"}; {vcs}'
             missing.append(item)
@@ -184,7 +186,7 @@ def main():
     for digest, body in sorted(texts.items()):
         lines.extend([f"----- LICENSE/NOTICE TEXT sha256:{digest} -----", body, ""])
     for digest, body in sorted(declaration_texts.items()):
-        lines.extend([f"----- UPSTREAM PACKAGE MANIFEST DECLARATION ONLY sha256:{digest} -----", body, ""])
+        lines.extend([f"----- UPSTREAM LICENSE OR PACKAGE MANIFEST DECLARATION ONLY sha256:{digest} -----", body, ""])
     Path(sys.argv[1]).write_text("\n".join(lines), encoding="utf-8")
     print(f"Third-party inventory: {len(packages)} packages, {len(texts)} license/notice texts, {len(missing)} not located ({len(normal_missing)} normal dependency closure)")
     for item in missing:
