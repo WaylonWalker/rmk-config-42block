@@ -18,8 +18,10 @@ Start one explicit owner with the exact device name from `rmk-status --list`:
 ```sh
 SOCKET="$XDG_RUNTIME_DIR/tmk-rmk/status.sock"
 rmk-status --serve --socket "$SOCKET" --transport usb --device shortblock --exact-device
+# OR, with the keyboard already paired/connected over Bluetooth:
+rmk-status --serve --socket "$SOCKET" --transport ble --device shortblock_1 --exact-device
 ```
-Run the desktop and Waybar as subscribers in separate processes:
+Choose only one of those owner commands, using the exact name from `--list`. The desktop and Waybar use the same socket regardless of transport; neither opens USB or BLE. Run the desktop and Waybar as subscribers in separate processes:
 ```sh
 rmk-desktop --backend /absolute/path/to/rmk-status --socket "$SOCKET"
 rmk-status --socket "$SOCKET" --watch --waybar
@@ -36,11 +38,11 @@ or close the window only detaches the viewer; stop the owner explicitly with
 Install both matching binaries into `~/.local/bin`, then start the owner once
 using the exact device selection shown above. Copy the adjacent
 `tools/rmk-status/waybar.jsonc` module named `custom/rmk` into your Waybar config.
-Its status process and left-click launch use the exact same owner socket:
+Its status process and left-click launch use the exact same owner socket. The launcher uses `flock` (util-linux) to allow one Waybar-launched manager at a time; if already open, switch to its existing window with your window manager. It does not claim to raise the window automatically.
 
 ```jsonc
 "exec": "$HOME/.local/bin/rmk-status --socket \"$XDG_RUNTIME_DIR/tmk-rmk/status.sock\" --watch --waybar",
-"on-click": "$HOME/.local/bin/rmk-desktop --backend \"$HOME/.local/bin/rmk-status\" --socket \"$XDG_RUNTIME_DIR/tmk-rmk/status.sock\""
+"on-click": "flock -n \"$XDG_RUNTIME_DIR/tmk-rmk-viewer.lock\" \"$HOME/.local/bin/rmk-desktop\" --backend \"$HOME/.local/bin/rmk-status\" --socket \"$XDG_RUNTIME_DIR/tmk-rmk/status.sock\""
 ```
 
 The legacy direct monitor is available as `custom/rmk-direct`; do not start it
@@ -53,7 +55,7 @@ Ctrl+F focuses global key search. Query by action/key face, layer name or
 number, aliases (return, spacebar, escape, control, super), modifier combos
 (e.g. `ctrl+a`) or matrix position. Combine terms:
 `layer:symbols key:enter`, `layer:8`, `row:3 col:4`.
-Results group by layer and include actual action label and coordinates. Arrow
+Results group by layer and include actual action label and coordinates. Numeric layer selectors are exact; Ctrl+A searches a real modified key action, not a tap/hold with Ctrl on hold. Search stays visible while moving through the keyboard; all matching entries remain scrollable. Arrow
 keys navigate, Enter or click jumps to the exact physical key and previews its
 layer locally; a selected key is outlined and its raw binding remains visible.
 Esc or Clear empties the search. Only positions present in the selected live
