@@ -1,0 +1,338 @@
+//! Explicit, bounded single ordinary-HID edit transaction on a shared Rynk
+//! session. No bulk writes, resets, bonds, boot commands or raw matrix reads.
+use super::*;
+use rynk::rmk_types::{
+    action::{Action,KeyAction}, combo::Combo, fork::Fork, keycode::{HidKeyCode,KeyCode},
+    protocol::rynk::LockStatus,
+};
+use std::sync::atomic::{AtomicU64,Ordering};
+use std::time::{Instant,SystemTime,UNIX_EPOCH};
+
+const PREVIEW_TTL:Duration=Duration::from_secs(60);
+const UNLOCK_TIMEOUT:Duration=Duration::from_secs(20);
+const UNLOCK_POLL:Duration=Duration::from_millis(150);
+const GUARD_TIMEOUT:Duration=Duration::from_secs(30);
+const WRITE_TIMEOUT:Duration=Duration::from_secs(8);
+const RELOCK_WINDOW:Duration=Duration::from_millis(1000);
+const RELOCK_STATUS_POLL:Duration=Duration::from_millis(100);
+static NEXT_TOKEN:AtomicU64=AtomicU64::new(1);
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize)]
+pub(super) struct Position { pub layer:u8,pub row:u8,pub col:u8 }
+
+#[derive(Clone)]
+struct Guard {
+    old:KeyAction, lock:LockStatus, storage:bool, physical:bool, combos:Vec<Combo>, forks:Vec<Fork>,
+}
+pub(super) struct Preview {
+    token:String, deadline:Instant, position:Position, old:KeyAction,new:KeyAction,
+    challenge:Vec<(u8,u8)>,
+}
+pub(super) struct ApplyResult { pub reply:Value, pub reconnect:bool }
+
+pub(super) fn rejected(reason:impl Into<String>)->Value {
+    json!({"ok":false,"error":reason.into(),"write_attempted":false})
+}
+
+// Explicit list, not arbitrary HID values, modifiers, system controls or
+// parsed debug strings. Serde decodes the exact pinned HID enum variant.
+fn ordinary_hid(name:&str)->Option<HidKeyCode> {
+    let letter=name.len()==1 && name.as_bytes()[0].is_ascii_uppercase();
+    let digit=name.strip_prefix("Kc").is_some_and(|s|s.len()==1 && s.as_bytes()[0].is_ascii_digit());
+    let other=matches!(name,"Enter"|"Escape"|"Backspace"|"Tab"|"Space"|"Minus"|"Equal"|
+        "LeftBracket"|"RightBracket"|"Backslash"|"Semicolon"|"Quote"|"Grave"|"Comma"|
+        "Dot"|"Slash"|"Insert"|"Home"|"PageUp"|"Delete"|"End"|"PageDown"|
+        "Right"|"Left"|"Down"|"Up"|"F1"|"F2"|"F3"|"F4"|"F5"|"F6"|"F7"|
+        "F8"|"F9"|"F10"|"F11"|"F12");
+    if !(letter||digit||other) {return None}
+    serde_json::from_value(Value::String(name.into())).ok()
+}
+pub(super) fn replacement(name:&str)->Option<KeyAction> {
+    Some(KeyAction::Single(Action::Key(KeyCode::Hid(ordinary_hid(name)?))))
+}
+fn ordinary(action:KeyAction)->bool {
+    if let KeyAction::Single(Action::Key(KeyCode::Hid(h)))=action {
+        serde_json::to_value(h).ok().and_then(|v|v.as_str().and_then(ordinary_hid)).is_some()
+    } else {false}
+}
+// KeyAction PartialEq intentionally ignores tap-hold/sticky profile indices.
+// Compare complete serialized representation for transaction/readback identity.
+fn exact(a:KeyAction,b:KeyAction)->bool {
+    serde_json::to_value(a).ok().zip(serde_json::to_value(b).ok()).is_some_and(|(a,b)|a==b)
+}
+fn challenge(lock:&LockStatus)->Vec<(u8,u8)> {lock.key_positions.iter().copied().collect()}
+
+fn validate(position:Position,new:KeyAction,g:&Guard)->Result<(),String> {
+    if !g.storage {return Err("Persistent storage is not enabled".into())}
+    if !g.physical {return Err("Selected matrix coordinate is not a key in the device's default physical layout".into())}
+    if !g.lock.locked || g.lock.unlocking || g.lock.key_positions.is_empty() {
+        return Err("A fresh locked physical challenge is required; no editing on an insecure or already-unlocked session".into())
+    }
+    if g.lock.key_positions.iter().any(|&(r,c)|r==position.row && c==position.col) {
+        return Err("Physical unlock challenge keys are protected on every layer".into())
+    }
+    if !ordinary(g.old)||!ordinary(new) {return Err("Only ordinary single HID key replacements are supported".into())}
+    if exact(g.old,new) {return Err("Old and new action are identical".into())}
+    for combo in &g.combos {
+        // Combo identity intentionally matches actions (not coordinates).
+        // Conservative: block both trigger and output references on all layers.
+        if combo.actions.iter().any(|a|*a==g.old||*a==new) || combo.output==g.old || combo.output==new {
+            return Err("Old or replacement action is referenced by a combo; edit refused".into())
+        }
+    }
+    if g.forks.iter().any(|f| f.trigger==g.old||f.trigger==new) {
+        return Err("Old or replacement action triggers a fork; edit refused".into())
+    }
+    Ok(())
+}
+
+trait EditLink {
+    async fn guard(&self,p:Position)->Result<Guard,String>;
+    async fn read_key(&self,p:Position)->Result<KeyAction,String>;
+    async fn unlock_poll(&self)->Result<LockStatus,String>;
+    async fn lock(&self)->Result<(),String>;
+    async fn lock_status(&self)->Result<LockStatus,String>;
+    async fn write_key_once(&self,p:Position,new:KeyAction)->Result<(),String>;
+}
+impl EditLink for Client {
+    async fn guard(&self,p:Position)->Result<Guard,String> {
+        tokio::time::timeout(GUARD_TIMEOUT,async {
+            let caps=self.get_capabilities().await.map_err(|e|e.to_string())?;
+            if p.layer>=caps.num_layers||p.row>=caps.num_rows||p.col>=caps.num_cols {
+                return Err("Key coordinate out of range".into())
+            }
+            if caps.max_forks>32 {return Err("Fork count exceeds inspection bound".into())}
+            let lock=self.get_lock_status().await.map_err(|e|e.to_string())?;
+            let layout=self.get_layout().await.map_err(|e|e.to_string())?;
+            let physical=layout.variants.get(layout.default_variant as usize)
+                .is_some_and(|v|v.keys.iter().any(|k|k.row==p.row&&k.col==p.col));
+            let old=self.get_key(p.layer,p.row,p.col).await.map_err(|e|e.to_string())?;
+            let combos=self.read_all_combos().await.map_err(|e|e.to_string())?;
+            if combos.len()!=caps.max_combos as usize {return Err("Incomplete combo snapshot".into())}
+            let mut forks=Vec::with_capacity(caps.max_forks as usize);
+            for n in 0..caps.max_forks {forks.push(self.get_fork(n).await.map_err(|e|e.to_string())?);}
+            Ok(Guard{old,lock,storage:caps.storage_enabled,physical,combos,forks})
+        }).await.map_err(|_|"Edit guard read timed out".to_string())?
+    }
+    async fn read_key(&self,p:Position)->Result<KeyAction,String> {required(self.get_key(p.layer,p.row,p.col)).await}
+    async fn unlock_poll(&self)->Result<LockStatus,String> {required(Client::unlock_poll(self)).await}
+    async fn lock(&self)->Result<(),String> {required(Client::lock(self)).await}
+    async fn lock_status(&self)->Result<LockStatus,String> {required(self.get_lock_status()).await}
+    async fn write_key_once(&self,p:Position,new:KeyAction)->Result<(),String> {
+        tokio::time::timeout(WRITE_TIMEOUT,self.set_key(p.layer,p.row,p.col,new)).await
+            .map_err(|_|"SetKeyAction timed out".to_string())?.map_err(|e|e.to_string())
+    }
+}
+
+async fn preview<L:EditLink>(link:&L,p:Position,new:KeyAction)->Result<(Preview,Value),String> {
+    let g=link.guard(p).await?;
+    validate(p,new,&g)?;
+    let time=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e|e.to_string())?.as_nanos();
+    let token=format!("{time:x}-{:x}",NEXT_TOKEN.fetch_add(1,Ordering::Relaxed));
+    let challenge=challenge(&g.lock);
+    let value=json!({"ok":true,"stage":"preview","token":token,"expires_in_seconds":PREVIEW_TTL.as_secs(),
+        "position":p,"old_action":g.old,"new_action":new,"challenge":challenge,
+        "write_attempted":false,
+        "instruction":"Confirm this token, then hold all reported physical challenge coordinates simultaneously. No change has been made."});
+    Ok((Preview{token,deadline:Instant::now()+PREVIEW_TTL,position:p,old:g.old,new,challenge},value))
+}
+pub(super) async fn make_preview(client:&Client,p:Position,new:KeyAction)->Result<(Preview,Value),String> {
+    preview(client,p,new).await
+}
+pub(super) fn take_preview(pending:&mut Option<Preview>,token:&str)->Result<Preview,String> {
+    let Some(p)=pending.as_ref() else {return Err("No pending preview in this owner session".into())};
+    if Instant::now()>=p.deadline {*pending=None;return Err("Preview expired; read it again".into())}
+    if p.token!=token {return Err("Confirmation token does not match pending preview".into())}
+    Ok(pending.take().expect("preview exists"))
+}
+
+async fn physical_unlock<L:EditLink>(link:&L,p:&Preview,cancelled:&impl Fn()->bool)->Result<(),String> {
+    let start=Instant::now();
+    loop {
+        if cancelled() {return Err("Edit cancelled before write".into())}
+        if start.elapsed()>=UNLOCK_TIMEOUT {return Err("Physical challenge timed out; no key write attempted".into())}
+        let lock=link.unlock_poll().await?;
+        if challenge(&lock)!=p.challenge {return Err("Physical challenge changed; edit refused".into())}
+        if !lock.locked {
+            if lock.remaining_keys!=0 {return Err("Inconsistent physical challenge result".into())}
+            return Ok(())
+        }
+        tokio::time::sleep(UNLOCK_POLL).await;
+    }
+}
+async fn relock<L:EditLink>(link:&L)->bool {
+    if link.lock().await.is_err() {return false}
+    // The pinned HostLock::lock clears the unlocked bit but a previously
+    // armed challenge may remain "unlocking" until its ~500 ms poll window
+    // expires. Poll only passive GetLockStatus, never re-arm or retry a write.
+    tokio::time::timeout(RELOCK_WINDOW,async {
+        loop {
+            match link.lock_status().await {
+                Ok(s) if s.locked&&!s.unlocking=>return true,
+                Ok(s) if s.locked&&s.unlocking=>tokio::time::sleep(RELOCK_STATUS_POLL).await,
+                _=>return false
+            }
+        }
+    }).await.unwrap_or(false)
+}
+async fn apply<L:EditLink>(link:&L,p:Preview,cancelled:impl Fn()->bool)->ApplyResult {
+    let fail=|e:String,reconnect:bool| ApplyResult{reply:rejected(e),reconnect};
+    if cancelled() {return fail("Edit cancelled before write".into(),false)}
+    let g=match link.guard(p.position).await {Ok(g)=>g,Err(e)=>return fail(e,false)};
+    if !exact(g.old,p.old) {return fail("Current action changed after preview; read it again".into(),false)}
+    if challenge(&g.lock)!=p.challenge {return fail("Physical challenge changed after preview".into(),false)}
+    if let Err(e)=validate(p.position,p.new,&g) {return fail(e,!g.lock.locked||g.lock.unlocking)}
+    if cancelled() {return fail("Edit cancelled before write".into(),false)}
+    // Always relock after arming an attempt, successful or not.
+    let mut write_attempted=false;
+    let mut readback=None;
+    let outcome=async {
+        physical_unlock(link,&p,&cancelled).await?;
+        if cancelled() {return Err("Edit cancelled before write".into())}
+        if !exact(link.read_key(p.position).await?,p.old) {return Err("Current action changed during challenge".into())}
+        if cancelled() {return Err("Edit cancelled before write".into())}
+        write_attempted=true;
+        // Exactly one set request. Even a timeout or storage fault can change
+        // RAM first in the firmware; read back, never retry blindly.
+        let write=link.write_key_once(p.position,p.new).await;
+        let after=link.read_key(p.position).await;
+        readback=after.as_ref().ok().copied();
+        match (write,after) {
+            (Ok(()),Ok(v)) if exact(v,p.new)=>Ok(()),
+            (Err(e),_)=>Err(format!("Write result indeterminate: {e}")),
+            (Ok(()),Err(e))=>Err(format!("Write acknowledged but readback failed: {e}")),
+            (Ok(()),Ok(_))=>Err("Write acknowledged but readback differs".into()),
+        }
+    }.await;
+    let lock_verified=relock(link).await;
+    let persistence=if !write_attempted {"not_attempted"} else if outcome.is_ok() {"acknowledged_and_read_back"} else {"indeterminate"};
+    let error=outcome.err().or_else(||(!lock_verified).then(||"Relock not verified; owner will reconnect".into()));
+    ApplyResult{reply:json!({"ok":error.is_none(),"stage":"apply","position":p.position,
+        "old_action":p.old,"new_action":p.new,"write_attempted":write_attempted,"readback_action":readback,
+        "persistence":persistence,"lock_verified":lock_verified,"error":error}),reconnect:!lock_verified}
+}
+pub(super) async fn apply_preview(client:&Client,p:Preview,cancelled:impl Fn()->bool)->ApplyResult {
+    apply(client,p,cancelled).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    fn hid(n:&str)->KeyAction {replacement(n).unwrap()}
+    fn lock_status(locked:bool)->LockStatus {
+        LockStatus{locked,unlocking:false,remaining_keys:if locked{2}else{0},key_positions:[(0,2),(0,10)].into_iter().collect()}
+    }
+    fn fixture()->Guard {Guard{old:hid("A"),lock:lock_status(true),storage:true,physical:true,combos:vec![],forks:vec![]}}
+    const POS:Position=Position{layer:1,row:2,col:3};
+    struct Fake {
+        g:Guard,current:Cell<KeyAction>,locked:Cell<bool>,polls:Cell<u32>,
+        writes:Cell<u32>,locks:Cell<u32>,fail_write:bool,allow_unlock:bool,fail_lock:bool,armed_reads:Cell<u32>,status_reads:Cell<u32>,
+    }
+    impl Fake {fn new()->Self {Self{g:fixture(),current:Cell::new(hid("A")),locked:Cell::new(true),
+        polls:Cell::new(0),writes:Cell::new(0),locks:Cell::new(0),fail_write:false,allow_unlock:true,fail_lock:false,armed_reads:Cell::new(0),status_reads:Cell::new(0)}}}
+    impl EditLink for Fake {
+        async fn guard(&self,_:Position)->Result<Guard,String> {
+            let mut g=self.g.clone();g.old=self.current.get();g.lock=lock_status(self.locked.get());Ok(g)
+        }
+        async fn read_key(&self,_:Position)->Result<KeyAction,String>{Ok(self.current.get())}
+        async fn unlock_poll(&self)->Result<LockStatus,String>{self.polls.set(self.polls.get()+1);if self.allow_unlock {self.locked.set(false)};Ok(lock_status(self.locked.get()))}
+        async fn lock(&self)->Result<(),String>{self.locks.set(self.locks.get()+1);if self.fail_lock{return Err("mock relock fault".into())};self.locked.set(true);Ok(())}
+        async fn lock_status(&self)->Result<LockStatus,String>{
+            self.status_reads.set(self.status_reads.get()+1);
+            let mut status=lock_status(self.locked.get());
+            let n=self.armed_reads.get();if n>0 {status.unlocking=true;self.armed_reads.set(n-1)}
+            Ok(status)
+        }
+        async fn write_key_once(&self,_:Position,new:KeyAction)->Result<(),String>{
+            assert!(!self.locked.get());self.writes.set(self.writes.get()+1);self.current.set(new);
+            if self.fail_write {Err("mock flash fault after RAM update".into())}else{Ok(())}
+        }
+    }
+    #[test]
+    fn guard_refuses_protected_and_referenced_actions() {
+        assert!(replacement("KbPower").is_none());
+        assert!(replacement("LCtrl").is_none());
+        assert!(replacement("No").is_none());
+        let mut g=fixture();
+        assert!(validate(Position{layer:0,row:0,col:2},hid("B"),&g).is_err());
+        assert!(validate(POS,KeyAction::Transparent,&g).is_err());
+        g.old=KeyAction::Single(Action::LayerOn(1));assert!(validate(POS,hid("B"),&g).is_err());
+        g=fixture();g.combos.push(Combo::new([hid("B"),hid("C")],hid("D"),Some(0)));
+        assert!(validate(POS,hid("B"),&g).is_err());
+        g=fixture();g.lock=lock_status(false);assert!(validate(POS,hid("B"),&g).is_err());
+        g=fixture();g.physical=false;assert!(validate(POS,hid("B"),&g).is_err());
+        g=fixture();g.storage=false;assert!(validate(POS,hid("B"),&g).is_err());
+    }
+    #[tokio::test]
+    async fn one_write_requires_preview_and_physical_challenge_then_relocks() {
+        let f=Fake::new();
+        let (p,v)=preview(&f,POS,hid("B")).await.unwrap();
+        assert_eq!(v["write_attempted"],false);assert_eq!(f.polls.get(),0);assert_eq!(f.writes.get(),0);
+        let token=p.token.clone();let mut pending=Some(p);
+        assert!(take_preview(&mut pending,"wrong").is_err());
+        let p=take_preview(&mut pending,&token).unwrap();
+        assert!(take_preview(&mut pending,&token).is_err());
+        let r=apply(&f,p,||false).await;
+        assert_eq!(r.reply["ok"],true);assert_eq!(r.reply["lock_verified"],true);
+        assert_eq!(f.writes.get(),1);assert_eq!(f.polls.get(),1);assert_eq!(f.locks.get(),1);
+        assert!(exact(f.current.get(),hid("B")));assert!(!r.reconnect);
+    }
+    #[tokio::test]
+    async fn expired_preview_is_consumed_without_unlock_or_write() {
+        let f=Fake::new();
+        let (mut p,_)=preview(&f,POS,hid("B")).await.unwrap();
+        p.deadline=Instant::now();
+        let token=p.token.clone();let mut pending=Some(p);
+        assert!(take_preview(&mut pending,&token).is_err());
+        assert!(pending.is_none());assert_eq!(f.polls.get(),0);assert_eq!(f.writes.get(),0);
+    }
+    #[tokio::test]
+    async fn physical_presence_required_and_relock_failure_reconnects() {
+        let mut f=Fake::new();f.allow_unlock=false;
+        let (p,_)=preview(&f,POS,hid("B")).await.unwrap();
+        let r=apply(&f,p,||f.polls.get()>0).await;
+        assert_eq!(r.reply["write_attempted"],false);assert_eq!(f.writes.get(),0);
+        assert!(f.locked.get());assert_eq!(f.locks.get(),1);
+        let mut f=Fake::new();f.fail_lock=true;
+        let (p,_)=preview(&f,POS,hid("B")).await.unwrap();
+        let r=apply(&f,p,||false).await;
+        assert_eq!(r.reply["ok"],false);assert_eq!(r.reply["lock_verified"],false);assert!(r.reconnect);
+        assert_eq!(f.writes.get(),1);assert_eq!(f.locks.get(),1);
+    }
+    #[tokio::test]
+    async fn relock_waits_passively_for_armed_challenge_expiration() {
+        let mut f=Fake::new();f.allow_unlock=false;f.armed_reads.set(2);
+        let (p,_)=preview(&f,POS,hid("B")).await.unwrap();
+        let r=apply(&f,p,||f.polls.get()>0).await;
+        assert_eq!(r.reply["write_attempted"],false);
+        assert_eq!(r.reply["lock_verified"],true);assert!(!r.reconnect);
+        assert_eq!(f.status_reads.get(),3);assert_eq!(f.polls.get(),1);
+        assert_eq!(f.writes.get(),0);assert_eq!(f.locks.get(),1);
+    }
+    #[tokio::test]
+    async fn persistent_armed_challenge_times_out_and_reconnects_without_write() {
+        let mut f=Fake::new();f.allow_unlock=false;f.armed_reads.set(u32::MAX);
+        let (p,_)=preview(&f,POS,hid("B")).await.unwrap();
+        let r=apply(&f,p,||f.polls.get()>0).await;
+        assert_eq!(r.reply["write_attempted"],false);
+        assert_eq!(r.reply["lock_verified"],false);assert!(r.reconnect);
+        assert!(f.status_reads.get()>1);assert_eq!(f.polls.get(),1);
+        assert_eq!(f.writes.get(),0);assert_eq!(f.locks.get(),1);
+    }
+    #[tokio::test]
+    async fn stale_cancel_and_flash_fault_are_not_retried() {
+        let f=Fake::new();
+        let (p,_)=preview(&f,POS,hid("B")).await.unwrap();
+        f.current.set(hid("C"));assert_eq!(apply(&f,p,||false).await.reply["ok"],false);assert_eq!(f.writes.get(),0);
+        f.current.set(hid("A"));let (p,_)=preview(&f,POS,hid("B")).await.unwrap();
+        let r=apply(&f,p,||f.polls.get()>0).await;assert_eq!(r.reply["write_attempted"],false);
+        assert_eq!(f.writes.get(),0);assert!(f.locked.get());
+        let mut f=Fake::new();f.fail_write=true;
+        let (p,_)=preview(&f,POS,hid("B")).await.unwrap();
+        let r=apply(&f,p,||false).await;
+        assert_eq!(r.reply["ok"],false);assert_eq!(r.reply["persistence"],"indeterminate");
+        assert_eq!(r.reply["readback_action"],serde_json::to_value(hid("B")).unwrap());
+        assert_eq!(f.writes.get(),1);assert!(f.locked.get());assert_eq!(f.locks.get(),1);
+    }
+}

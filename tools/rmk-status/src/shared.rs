@@ -1,11 +1,11 @@
-//! Opt-in, local-only read-only shared session. Exactly one owner opens the
+//! Opt-in local shared session, read-only unless owner explicitly enables guarded edits. Exactly one owner opens the
 //! chosen USB/BLE link. Clients only send a small fixed vocabulary over AF_UNIX.
 use super::*;
 use std::{
     fs, io,
     os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc,atomic::{AtomicBool,Ordering}},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -17,7 +17,45 @@ const IO_TIMEOUT: Duration = Duration::from_secs(3);
 const LAYOUT_REPLY_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_RESPONSE: u64 = 4 * 1024 * 1024;
 const MAX_PEERS: usize = 16;
-type LayoutRequest = oneshot::Sender<Value>;
+const EDIT_REPLY_TIMEOUT:Duration=Duration::from_secs(90);
+enum OwnerRequest {
+    Layout(oneshot::Sender<Value>),
+    Preview(edit::Position,rynk::rmk_types::action::KeyAction,oneshot::Sender<Value>),
+    Apply(String,oneshot::Sender<Value>),
+}
+impl OwnerRequest {
+    fn disconnected(self,device:Option<String>,reason:String) {
+        match self {
+            Self::Layout(reply)=>{let _=reply.send(layout_error(device,reason));},
+            Self::Preview(_,_,reply)|Self::Apply(_,reply)=>{let _=reply.send(edit::rejected(reason));}
+        }
+    }
+}
+fn interrupted_edit()->Value {
+    json!({"ok":false,"error":"Apply interrupted; write state is unknown. Reconnect and inspect the key before any retry.",
+        "write_attempted":null,"persistence":"indeterminate","lock_verified":null})
+}
+fn parse_socket_edit(command:&str,reply:oneshot::Sender<Value>)->Result<OwnerRequest,String> {
+    let fields:Vec<_>=command.split_whitespace().collect();
+    match fields.as_slice() {
+        ["edit-preview",l,r,c,name]=>{
+            let num=|s:&str|s.parse::<u8>().map_err(|_|"Invalid key coordinate".to_string());
+            let p=edit::Position{layer:num(l)?,row:num(r)?,col:num(c)?};
+            let new=edit::replacement(name).ok_or("Replacement is not an allowed ordinary HID key")?;
+            Ok(OwnerRequest::Preview(p,new,reply))
+        }
+        ["edit-apply",token] if !token.is_empty()&&token.len()<=64&&token.bytes().all(|b|b.is_ascii_hexdigit()||b==b'-')=>
+            Ok(OwnerRequest::Apply((*token).into(),reply)),
+        _=>Err("Invalid guarded edit command".into())
+    }
+}
+struct ActiveEdit<'a>(&'a AtomicBool);
+impl<'a> ActiveEdit<'a> {
+    fn acquire(flag:&'a AtomicBool)->Option<Self> {
+        flag.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).ok().map(|_|Self(flag))
+    }
+}
+impl Drop for ActiveEdit<'_> {fn drop(&mut self){self.0.store(false,Ordering::Release);}}
 
 fn safe_path_in(runtime: &Path, path: &Path, create: bool) -> Result<u32,String> {
     // Linux-only application: /proc/self is owned by this process's UID.
@@ -95,7 +133,7 @@ async fn read_request(stream:&mut UnixStream)->Result<String,String> {
     // Read exactly one bounded ASCII command, terminated by newline.
     tokio::time::timeout(IO_TIMEOUT,async {
         let mut line=Vec::with_capacity(32);
-        for _ in 0..64 {
+        for _ in 0..160 {
             let byte=stream.read_u8().await.map_err(|e|e.to_string())?;
             if byte==b'\n' {
                 return String::from_utf8(line).map_err(|_|"Invalid request".to_string())
@@ -107,7 +145,7 @@ async fn read_request(stream:&mut UnixStream)->Result<String,String> {
 }
 
 async fn serve_peer(mut stream:UnixStream, mut state:watch::Receiver<Status>,
-    layouts:mpsc::Sender<LayoutRequest>, stop:mpsc::Sender<()>) -> Result<(),String> {
+    layouts:mpsc::Sender<OwnerRequest>, stop:mpsc::Sender<()>, allow_edits:bool, editing:Arc<AtomicBool>) -> Result<(),String> {
     let command=read_request(&mut stream).await?;
     match command.as_str() {
         "status"|"waybar" => {
@@ -133,7 +171,7 @@ async fn serve_peer(mut stream:UnixStream, mut state:watch::Receiver<Status>,
                 layout_error(snapshot.device,snapshot.error.unwrap_or_else(||"Keyboard disconnected".into()))
             } else {
                 let (tx,rx)=oneshot::channel();
-                if layouts.try_send(tx).is_err() {
+                if layouts.try_send(OwnerRequest::Layout(tx)).is_err() {
                     layout_error(snapshot.device,"Layout request queue is busy".into())
                 } else {
                     match tokio::time::timeout(LAYOUT_REPLY_TIMEOUT,rx).await {
@@ -145,25 +183,54 @@ async fn serve_peer(mut stream:UnixStream, mut state:watch::Receiver<Status>,
             write_json(&mut stream,answer).await
         }
         "stop" => {
-            write_json(&mut stream,json!({"stopped":true})).await?;
+            if editing.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_err() {
+                return write_json(&mut stream,json!({"stopped":false,"error":"Guarded edit in progress or owner already stopping; wait for readback/relock"})).await
+            }
+            // Reserve the same activity gate before awaiting the response; a
+            // pending apply cannot begin while stop is being acknowledged.
+            if let Err(e)=write_json(&mut stream,json!({"stopped":true})).await {
+                editing.store(false,Ordering::Release);return Err(e)
+            }
             let _=stop.try_send(());
             Ok(())
+        }
+        command if command.starts_with("edit-preview ")||command.starts_with("edit-apply ")=>{
+            if !allow_edits {return write_json(&mut stream,edit::rejected("Owner is read-only; guarded editing is not enabled")).await}
+            let snapshot=state.borrow().clone();
+            if !snapshot.connected {return write_json(&mut stream,edit::rejected("Keyboard disconnected")).await}
+            let apply=command.starts_with("edit-apply ");
+            let (tx,rx)=oneshot::channel();
+            let req=match parse_socket_edit(command,tx){Ok(req)=>req,Err(e)=>return write_json(&mut stream,edit::rejected(e)).await};
+            if layouts.try_send(req).is_err() {return write_json(&mut stream,edit::rejected("Owner request queue is busy")).await}
+            let mut byte=[0u8;1];
+            // If the client closes during physical presence, dropping rx
+            // cancels before set_key. After set_key starts, owner finishes
+            // readback/relock independently of the client.
+            let answer=tokio::select! {
+                result=tokio::time::timeout(EDIT_REPLY_TIMEOUT,rx)=>match result {
+                    Ok(Ok(v))=>v,
+                    _ if apply=>interrupted_edit(),
+                    _=>edit::rejected("Preview interrupted or timed out"),
+                },
+                _=stream.read(&mut byte)=>return Ok(())
+            };
+            write_json(&mut stream,answer).await
         }
         _=>write_json(&mut stream,json!({"error":"Unsupported read-only socket command"})).await
     }
 }
 
 async fn accept_loop(listener:UnixListener, uid:u32, state:watch::Receiver<Status>,
-    layouts:mpsc::Sender<LayoutRequest>, stop:mpsc::Sender<()>) -> Result<(),String> {
+    layouts:mpsc::Sender<OwnerRequest>, stop:mpsc::Sender<()>, allow_edits:bool,editing:Arc<AtomicBool>) -> Result<(),String> {
     let permits=Arc::new(Semaphore::new(MAX_PEERS));
     loop {
         let (stream,_)=listener.accept().await.map_err(|e|e.to_string())?;
         if stream.peer_cred().map(|cred|cred.uid()!=uid).unwrap_or(true) { continue }
         let Ok(permit)=permits.clone().try_acquire_owned() else { continue };
-        let (state,layouts,stop)=(state.clone(),layouts.clone(),stop.clone());
+        let (state,layouts,stop,editing)=(state.clone(),layouts.clone(),stop.clone(),editing.clone());
         tokio::spawn(async move {
             let _permit=permit;
-            let _=serve_peer(stream,state,layouts,stop).await;
+            let _=serve_peer(stream,state,layouts,stop,allow_edits,editing).await;
         });
     }
 }
@@ -171,8 +238,17 @@ async fn accept_loop(listener:UnixListener, uid:u32, state:watch::Receiver<Statu
 // Same upstream Rynk driver, discovery and refresh helpers as direct mode.
 // While a layout is read, the driver keeps pumping protocol traffic, and the
 // single consumer resumes status topics immediately afterwards.
+async fn during_topics<F:Future>(client:&Client,labels:&[String],state:&watch::Sender<Status>,status:&mut Status,work:F)->F::Output {
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            result=&mut work=>return result,
+            topic=client.next_topic()=>{status.topic(topic,labels);publish(state,status.clone());}
+        }
+    }
+}
 async fn broker_session<D:RynkDevice>(device:D,transport:&'static str,labels:&[String],
-    state:&watch::Sender<Status>, layouts:&mut mpsc::Receiver<LayoutRequest>)->Result<(),String> {
+    state:&watch::Sender<Status>, layouts:&mut mpsc::Receiver<OwnerRequest>,allow_edits:bool,editing:&AtomicBool)->Result<(),String> {
     let label=device.label();
     let (client,mut driver)=tokio::time::timeout(HANDSHAKE_TIMEOUT,device.connect()).await
         .map_err(|_|format!("{label}: Rynk handshake timed out"))?
@@ -185,18 +261,52 @@ async fn broker_session<D:RynkDevice>(device:D,transport:&'static str,labels:&[S
         publish(state,status.clone());
         let mut tick=tokio::time::interval(RESYNC);
         tick.tick().await;
+        let mut pending=None;
         loop {
             tokio::select! {
                 topic=client.next_topic()=>{status.topic(topic,labels);publish(state,status.clone());},
                 _=tick.tick()=>{refresh(&client,&mut status,labels).await?;publish(state,status.clone());},
                 req=layouts.recv()=>{
-                    if let Some(req)=req {
-                        if !req.is_closed() {
-                            let answer=inspect_layout(&client,transport,labels).await
-                                .unwrap_or_else(|e|layout_error(status.device.clone(),e));
-                            let _=req.send(answer);
-                        }
-                    } else {return Ok(())}
+                    match req {
+                        Some(OwnerRequest::Layout(reply))=>if !reply.is_closed() {
+                            let name=status.device.clone();
+                            let answer=during_topics(&client,labels,state,&mut status,inspect_layout(&client,transport,labels)).await
+                                .unwrap_or_else(|e|layout_error(name,e));
+                            let _=reply.send(answer);
+                        },
+                        Some(OwnerRequest::Preview(p,new,reply))=>{
+                            pending=None;
+                            if !allow_edits {let _=reply.send(edit::rejected("Owner is read-only"));continue}
+                            if reply.is_closed(){continue}
+                            let preview=during_topics(&client,labels,state,&mut status,edit::make_preview(&client,p,new)).await;
+                            let answer=match preview {
+                                Ok((p,mut value))=>{
+                                    value["device"]=json!(status.device);
+                                    value["transport"]=json!(transport);
+                                    if !reply.is_closed(){pending=Some(p)}
+                                    value
+                                },
+                                Err(e)=>edit::rejected(e)
+                            };
+                            let _=reply.send(answer);
+                        },
+                        Some(OwnerRequest::Apply(token,reply))=>{
+                            if !allow_edits {let _=reply.send(edit::rejected("Owner is read-only"));continue}
+                            if reply.is_closed(){continue}
+                            let p=match edit::take_preview(&mut pending,&token){
+                                Ok(p)=>p,Err(e)=>{let _=reply.send(edit::rejected(e));continue}
+                            };
+                            let Some(_active)=ActiveEdit::acquire(editing) else {
+                                let _=reply.send(edit::rejected("Owner is stopping or an edit is already active"));continue
+                            };
+                            let result=during_topics(&client,labels,state,&mut status,edit::apply_preview(&client,p,||reply.is_closed())).await;
+                            let reconnect=result.reconnect;
+                            let mut value=result.reply;value["device"]=json!(status.device);value["transport"]=json!(transport);
+                            let _=reply.send(value);
+                            if reconnect{return Err("Edit relock not verified; restarting session".into())}
+                        },
+                        None=>return Ok(())
+                    }
                 }
             }
         }
@@ -207,12 +317,12 @@ async fn broker_session<D:RynkDevice>(device:D,transport:&'static str,labels:&[S
     }
 }
 
-async fn owner_loop(opt:&Options,state:watch::Sender<Status>,mut layouts:mpsc::Receiver<LayoutRequest>) {
+async fn owner_loop(opt:&Options,state:watch::Sender<Status>,mut layouts:mpsc::Receiver<OwnerRequest>,editing:Arc<AtomicBool>) {
     let labels=layer_names();
     loop {
         let result=match discover_one(opt).await {
-            Ok(Some(Device::Usb(d)))=>broker_session(d,"usb",&labels,&state,&mut layouts).await,
-            Ok(Some(Device::Ble(d)))=>broker_session(d,"ble",&labels,&state,&mut layouts).await,
+            Ok(Some(Device::Usb(d)))=>broker_session(d,"usb",&labels,&state,&mut layouts,opt.allow_key_edits,&editing).await,
+            Ok(Some(Device::Ble(d)))=>broker_session(d,"ble",&labels,&state,&mut layouts,opt.allow_key_edits,&editing).await,
             Ok(None)=>Ok(()),
             Err(e)=>Err(e)
         };
@@ -221,7 +331,7 @@ async fn owner_loop(opt:&Options,state:watch::Sender<Status>,mut layouts:mpsc::R
         // Finish any request queued just before the link disconnected, rather
         // than accidentally handling it against a later session.
         while let Ok(req)=layouts.try_recv() {
-            let _=req.send(layout_error(opt.device.clone(),error.clone().unwrap_or_else(||"Keyboard disconnected".into())));
+            req.disconnected(opt.device.clone(),error.clone().unwrap_or_else(||"Keyboard disconnected".into()));
         }
         let delay=tokio::time::sleep(RETRY);
         tokio::pin!(delay);
@@ -229,7 +339,7 @@ async fn owner_loop(opt:&Options,state:watch::Sender<Status>,mut layouts:mpsc::R
             tokio::select! {
                 _=&mut delay=>break,
                 req=layouts.recv()=>match req {
-                    Some(req)=>{let _=req.send(layout_error(opt.device.clone(),error.clone().unwrap_or_else(||"Keyboard disconnected".into())));},
+                    Some(req)=>req.disconnected(opt.device.clone(),error.clone().unwrap_or_else(||"Keyboard disconnected".into())),
                     None=>return,
                 }
             }
@@ -244,10 +354,11 @@ pub(super) async fn serve(opt:&Options)->Result<(),String> {
     let (state,state_rx)=watch::channel(Status::disconnected(opt,None));
     let (layout_tx,layout_rx)=mpsc::channel(4);
     let (stop_tx,mut stop_rx)=mpsc::channel(1);
-    eprintln!("Shared read-only RMK owner listening on {}",path.display());
+    let editing=Arc::new(AtomicBool::new(false));
+    eprintln!("Shared RMK owner listening on {} ({})",path.display(),if opt.allow_key_edits {"guarded edits enabled"}else{"read-only"});
     tokio::select! {
-        r=accept_loop(listener,uid,state_rx,layout_tx,stop_tx)=>r,
-        _=owner_loop(opt,state,layout_rx)=>Ok(()),
+        r=accept_loop(listener,uid,state_rx,layout_tx,stop_tx,opt.allow_key_edits,editing.clone())=>r,
+        _=owner_loop(opt,state,layout_rx,editing)=>Ok(()),
         _=stop_rx.recv()=>Ok(())
     }
 }
@@ -265,23 +376,39 @@ pub(super) async fn client(opt:&Options)->Result<(),String> {
     if stream.peer_cred().map_err(|e|e.to_string())?.uid()!=uid {
         return Err("Shared socket owner UID mismatch".into());
     }
-    let request=if opt.stop {"stop"} else if opt.layout {"layout"} else if opt.watch {
+    let request=if let Some(cmd)=&opt.key_edit {
+        match cmd {
+            EditCli::Preview(p,name)=>format!("edit-preview {} {} {} {name}",p.layer,p.row,p.col),
+            EditCli::Apply(token)=>{eprintln!("Confirming preview. Hold all challenge keys shown in the preview; the owner will check physical presence after revalidation.");format!("edit-apply {token}")}
+        }
+    } else { (if opt.stop {"stop"} else if opt.layout {"layout"} else if opt.watch {
         if opt.waybar {"watch-waybar"} else {"watch"}
-    } else if opt.waybar {"waybar"} else {"status"};
-    stream.write_all(format!("{request}\n").as_bytes()).await.map_err(|e|e.to_string())?;
+    } else if opt.waybar {"waybar"} else {"status"}).to_owned() };
+    let applying=matches!(&opt.key_edit,Some(EditCli::Apply(_)));
+    if let Err(e)=stream.write_all(format!("{request}\n").as_bytes()).await {
+        if applying {println!("{}",interrupted_edit());return Ok(())}
+        return Err(e.to_string())
+    }
     let mut reader=BufReader::new(stream);
     let mut first=true;
     loop {
         let mut line=String::new();
         let mut bounded=(&mut reader).take(MAX_RESPONSE+1);
         let read=bounded.read_line(&mut line);
-        let n=if first {
-            tokio::time::timeout(LAYOUT_REPLY_TIMEOUT+IO_TIMEOUT,read).await.map_err(|_|"Shared owner response timed out".to_string())?
-        } else { read.await }.map_err(|e|e.to_string())?;
+        let response=if first {
+            tokio::time::timeout(if opt.key_edit.is_some(){EDIT_REPLY_TIMEOUT+IO_TIMEOUT}else{LAYOUT_REPLY_TIMEOUT+IO_TIMEOUT},read).await
+                .map_err(|_|"Shared owner response timed out".to_string()).and_then(|r|r.map_err(|e|e.to_string()))
+        } else { read.await.map_err(|e|e.to_string()) };
         first=false;
-        if n==0 { return Err("Shared owner disconnected".into()) }
-        if n as u64>MAX_RESPONSE || !line.ends_with('\n') { return Err("Invalid shared owner response".into()) }
-        let value:Value=serde_json::from_str(&line).map_err(|e|format!("Invalid shared owner JSON: {e}"))?;
+        let parsed=response.and_then(|n| {
+            if n==0 {return Err("Shared owner disconnected".into())}
+            if n as u64>MAX_RESPONSE || !line.ends_with('\n') {return Err("Invalid shared owner response".into())}
+            serde_json::from_str::<Value>(&line).map_err(|e|format!("Invalid shared owner JSON: {e}"))
+        });
+        let value=match parsed {
+            Ok(v)=>v,Err(_) if applying=>{println!("{}",interrupted_edit());return Ok(())},
+            Err(e)=>return Err(e)
+        };
         println!("{value}");
         let _=std::io::Write::flush(&mut std::io::stdout());
         if !opt.watch { return Ok(()) }
@@ -297,14 +424,14 @@ mod tests {
         let (layout_tx,mut layout_rx)=mpsc::channel(4);
         let (stop_tx,_)=mpsc::channel(1);
         let (mut a,b)=UnixStream::pair().unwrap();
-        let peer=tokio::spawn(serve_peer(b,rx.clone(),layout_tx.clone(),stop_tx.clone()));
+        let peer=tokio::spawn(serve_peer(b,rx.clone(),layout_tx.clone(),stop_tx.clone(),false,Arc::new(AtomicBool::new(false))));
         a.write_all(b"watch\n").await.unwrap();
         let mut reader=BufReader::new(a);
         let mut line=String::new();
         reader.read_line(&mut line).await.unwrap();
         assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["layer"],0);
         let (mut a2,b2)=UnixStream::pair().unwrap();
-        let peer2=tokio::spawn(serve_peer(b2,rx.clone(),layout_tx.clone(),stop_tx.clone()));
+        let peer2=tokio::spawn(serve_peer(b2,rx.clone(),layout_tx.clone(),stop_tx.clone(),false,Arc::new(AtomicBool::new(false))));
         a2.write_all(b"watch\n").await.unwrap();
         let mut reader2=BufReader::new(a2);
         let mut line2=String::new();
@@ -317,10 +444,11 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(&line2).unwrap()["layer"],4);
 
         let (mut c,d)=UnixStream::pair().unwrap();
-        let inspector=tokio::spawn(serve_peer(d,rx,layout_tx,stop_tx));
+        let inspector=tokio::spawn(serve_peer(d,rx,layout_tx,stop_tx,false,Arc::new(AtomicBool::new(false))));
         c.write_all(b"layout\n").await.unwrap();
         // The sole fake session handles the request while the watcher remains open.
-        layout_rx.recv().await.unwrap().send(json!({"connected":true,"layout":{"fixture":true}})).unwrap();
+        let OwnerRequest::Layout(reply)=layout_rx.recv().await.unwrap() else {panic!("expected layout")};
+        reply.send(json!({"connected":true,"layout":{"fixture":true}})).unwrap();
         let mut result=String::new();
         BufReader::new(c).read_line(&mut result).await.unwrap();
         assert_eq!(serde_json::from_str::<Value>(&result).unwrap()["layout"]["fixture"],true);
@@ -357,19 +485,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn status_subscriber_keeps_receiving_during_pending_edit_request() {
+        let (state,rx)=watch::channel(Status{connected:true,device:Some("fixture".into()),layer:Some(0),..Status::default()});
+        let (tx,mut requests)=mpsc::channel(4);
+        let (stop_tx,_)=mpsc::channel(1);let flag=Arc::new(AtomicBool::new(false));
+        let (mut a,b)=UnixStream::pair().unwrap();
+        let watcher=tokio::spawn(serve_peer(b,rx.clone(),tx.clone(),stop_tx.clone(),true,flag.clone()));
+        a.write_all(b"watch\n").await.unwrap();
+        let mut reader=BufReader::new(a);let mut line=String::new();
+        reader.read_line(&mut line).await.unwrap();assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["layer"],0);
+        let (mut a,b)=UnixStream::pair().unwrap();
+        let edit_peer=tokio::spawn(serve_peer(b,rx,tx,stop_tx,true,flag.clone()));
+        a.write_all(b"edit-apply a-b\n").await.unwrap();
+        let OwnerRequest::Apply(_,reply)=requests.recv().await.unwrap() else{panic!("expected typed apply")};
+        let active=ActiveEdit::acquire(&flag).unwrap();
+        publish(&state,Status{connected:true,device:Some("fixture".into()),layer:Some(3),..Status::default()});
+        line.clear();reader.read_line(&mut line).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["layer"],3);
+        // Fake read-only result: no actual keyboard or write is involved.
+        reply.send(edit::rejected("fake edit result")).unwrap();drop(active);
+        line.clear();BufReader::new(a).read_line(&mut line).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["write_attempted"],false);
+        edit_peer.await.unwrap().unwrap();
+        drop(reader);watcher.await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn activity_gate_prevents_apply_start_during_stop_reservation() {
+        let flag=AtomicBool::new(false);
+        let guard=ActiveEdit::acquire(&flag).unwrap();
+        assert!(ActiveEdit::acquire(&flag).is_none());
+        drop(guard);
+        assert!(flag.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_ok());
+        assert!(ActiveEdit::acquire(&flag).is_none());
+    }
+    #[tokio::test]
+    async fn socket_edits_are_opt_in_and_cancelled_clients_drop_reply() {
+        let (_state,rx)=watch::channel(Status{connected:true,device:Some("fixture".into()),..Status::default()});
+        let (tx,mut requests)=mpsc::channel(4);
+        let (stop_tx,mut stop_rx)=mpsc::channel(1);
+        let flag=Arc::new(AtomicBool::new(false));
+        let (mut a,b)=UnixStream::pair().unwrap();
+        let peer=tokio::spawn(serve_peer(b,rx.clone(),tx.clone(),stop_tx.clone(),false,flag.clone()));
+        a.write_all(b"edit-preview 1 2 3 A\n").await.unwrap();
+        let mut line=String::new();BufReader::new(a).read_line(&mut line).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["write_attempted"],false);
+        assert!(requests.try_recv().is_err());peer.await.unwrap().unwrap();
+
+        let (mut a,b)=UnixStream::pair().unwrap();
+        let peer=tokio::spawn(serve_peer(b,rx.clone(),tx.clone(),stop_tx.clone(),true,flag.clone()));
+        a.write_all(b"edit-apply a-b\n").await.unwrap();
+        let OwnerRequest::Apply(token,reply)=requests.recv().await.unwrap() else{panic!("expected typed apply")};
+        assert_eq!(token,"a-b");drop(a);
+        peer.await.unwrap().unwrap();assert!(reply.is_closed());
+
+        flag.store(true,Ordering::Release);
+        let (mut a,b)=UnixStream::pair().unwrap();
+        let peer=tokio::spawn(serve_peer(b,rx,tx,stop_tx,true,flag));
+        a.write_all(b"stop\n").await.unwrap();line.clear();BufReader::new(a).read_line(&mut line).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["stopped"],false);
+        assert!(stop_rx.try_recv().is_err());peer.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
     async fn refuses_unrecognized_command_and_replies_to_stop() {
         let (_state,rx)=watch::channel(Status::default());
         let (layout_tx,_)=mpsc::channel(4);
         let (stop_tx,mut stop_rx)=mpsc::channel(1);
         let (mut a,b)=UnixStream::pair().unwrap();
-        let peer=tokio::spawn(serve_peer(b,rx.clone(),layout_tx.clone(),stop_tx.clone()));
+        let peer=tokio::spawn(serve_peer(b,rx.clone(),layout_tx.clone(),stop_tx.clone(),false,Arc::new(AtomicBool::new(false))));
         a.write_all(b"unlock\n").await.unwrap();
         let mut result=String::new();
         BufReader::new(a).read_line(&mut result).await.unwrap();
         assert!(serde_json::from_str::<Value>(&result).unwrap()["error"].is_string());
         peer.await.unwrap().unwrap();
         let (mut a,b)=UnixStream::pair().unwrap();
-        let peer=tokio::spawn(serve_peer(b,rx,layout_tx,stop_tx));
+        let peer=tokio::spawn(serve_peer(b,rx,layout_tx,stop_tx,false,Arc::new(AtomicBool::new(false))));
         a.write_all(b"stop\n").await.unwrap();
         result.clear(); BufReader::new(a).read_line(&mut result).await.unwrap();
         assert_eq!(serde_json::from_str::<Value>(&result).unwrap()["stopped"],true);

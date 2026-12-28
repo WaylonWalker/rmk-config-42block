@@ -3,7 +3,7 @@
   // Add "custom/rmk" to modules-left, modules-center, or modules-right.
   "custom/rmk": {
     "exec": "$HOME/.local/bin/rmk-status --socket \"$XDG_RUNTIME_DIR/tmk-rmk/status.sock\" --watch --waybar",
-    "on-click": "flock -n \"$XDG_RUNTIME_DIR/tmk-rmk-viewer.lock\" \"$HOME/.local/bin/rmk-desktop\" --backend \"$HOME/.local/bin/rmk-status\" --socket \"$XDG_RUNTIME_DIR/tmk-rmk/status.sock\"",
+    "on-click": "flock -n -o \"$XDG_RUNTIME_DIR/tmk-rmk-viewer.lock\" \"$HOME/.local/bin/rmk-desktop\" --backend \"$HOME/.local/bin/rmk-status\" --socket \"$XDG_RUNTIME_DIR/tmk-rmk/status.sock\"",
     "return-type": "json",
     "format": "{}",
     "tooltip": true,

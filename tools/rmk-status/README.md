@@ -1,6 +1,6 @@
 # rmk-status
 
-A small native **read-only** Linux status client for the project's experimental RMK
+A small native **read-only by default** Linux status client for the project's experimental RMK
 firmware. Uses the upstream Rynk host libraries pinned to the exact firmware
 revision `357ec559547a709292ce95663c8834aefffebd3c` (protocol 0.3), not a
 second implementation of the wire protocol. No firmware changes required.
@@ -10,7 +10,7 @@ state, battery level (when measured), estimated WPM, sleep state, and lock LEDs.
 RMK reports the layer number; the matching names on this family's known
 firmware come from the single shared `keyboard.toml` at host build time. It
 does not read keypresses or matrix state, send keystrokes,
-unlock the device, write configuration, pair devices, or change profiles. Ordinary status mode does not read keymap
+unlock the device, write configuration, pair devices, or change profiles in default mode. Ordinary status mode does not read keymap
 contents; the explicit `--layout` mode is a read-only inspection.
 
 **USB:** Uses the same vendor bulk interface as the Rynk browser GUI. Apply this
@@ -173,12 +173,12 @@ keyboard reconnects only by the same exact advertised label and transport;
 duplicate labels remain ambiguous. Only a duplicate bind of the **same socket path**
 is rejected by the local owner guard. This is not a system-wide keyboard lock:
 different socket filenames or direct-mode clients can still contend for the
-same physical interface. Choose one owner per keyboard. No device commands are sent by `--stop`.
+same physical interface. Choose one owner per keyboard. No device commands are sent by `--stop`. Guarded edits require a separate explicit owner option; the default owner is read-only.
 Use it instead of killing the owner to remove its socket cleanly. If a crash
 leaves a stale socket, check no owner process is running and manually remove
 that socket before restarting. The owner deliberately refuses to unlink any
-pre-existing path. No TCP listener, configuration writes, unlock attempts or
-raw key/matrix requests.
+pre-existing path. No TCP listener or raw key/matrix requests. Configuration writes and unlock attempts
+are disabled by default (see separate guarded-edit opt-in below).
 
 The socket is a named Unix stream under `$XDG_RUNTIME_DIR/tmk-rmk/`. Its directory
 must be owned by the current user and not accessible by others; the socket
@@ -192,3 +192,54 @@ remains unchanged.
 
 For Waybar, use an explicit absolute path in the custom module exec, e.g.
 `$HOME/.local/bin/rmk-status --socket "$XDG_RUNTIME_DIR/tmk-rmk/status.sock" --watch --waybar`.
+
+## Experimental guarded single-key edits (explicit owner opt-in)
+
+**Default is still read-only.** Do not use this until testing on a spare board.
+Start one owner with the extra explicit flag; close other editors first.
+
+```sh
+rmk-status --serve --socket "$SOCKET" --transport usb --device shortblock --exact-device --allow-key-edits
+# Use real, observed matrix coordinates from --layout; example only:
+rmk-status --socket "$SOCKET" --edit-preview 1 2 3 F11
+# Read the returned position, old_action, new_action, physical challenge and token.
+# Only if you agree with precisely that change:
+rmk-status --socket "$SOCKET" --edit-apply TOKEN_FROM_PREVIEW
+```
+
+A successful preview creates one 60-second, single-use confirmation token
+bound to the current owner Rynk session, exact coordinate, observed old and
+proposed new typed actions, and actual firmware challenge coordinates.
+Preview is read-only and does not arm the unlock. The apply command is the
+explicit confirmation. After revalidation, press and hold all physical challenge
+keys simultaneously (usually W+P on this family, but the actual reported
+coordinates govern). Polling is bounded (~150 ms, 20 s window) and never
+performed until the apply command. No insecure/already-unlocked or missing
+challenge is accepted. Cancel before the set request by closing the client;
+after it starts, owner finishes readback/relock even if the client disconnects.
+Local stop is refused while an apply is in progress.
+
+Only existing ordinary single HID keys and a small allowlist of replacement
+HID keys (letters, top-row digits as Kc0–Kc9, ordinary punctuation, navigation,
+F1–F12, Space, Tab, Enter, Escape, Backspace, Delete) are supported. Physical
+unlock positions, layer/macro/boot/other complex actions, combo-referenced
+old/new actions (including outputs), and fork trigger references are refused.
+The actual default physical layout and storage capability are checked.
+One write only is attempted; exact serialized readback and explicit relock
+follow. A storage error or timeout can have changed RAM even without
+acknowledged flash persistence. The response then marks persistence
+indeterminate and shows the readback if available. Never automatically retry:
+reconnect and read the current key first. An interrupted apply with an unknown
+write state is reported as indeterminate as well. A successful response means
+the firmware acknowledged the write and the same session read it back; it is
+not a physical reboot/power-loss persistence test.
+
+Use `ok`, `write_attempted`, `persistence`, `readback_action`, and
+`lock_verified` from the JSON result. To undo an acknowledged ordinary-key
+change, explicitly preview the exact old ordinary HID again and repeat the
+same physical confirmation; there is no blind undo. Existing status
+subscribers keep receiving live topics; inspection and writes are serialized
+through one owner. This is not a global lock against other physical
+transport sessions. No bulk key writes, bond management, bootloader, reset,
+storage clearing, raw matrix or key capture. This CLI is a backend experiment,
+not a desktop edit UI.

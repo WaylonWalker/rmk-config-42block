@@ -42,7 +42,7 @@ Its status process and left-click launch use the exact same owner socket. The la
 
 ```jsonc
 "exec": "$HOME/.local/bin/rmk-status --socket \"$XDG_RUNTIME_DIR/tmk-rmk/status.sock\" --watch --waybar",
-"on-click": "flock -n \"$XDG_RUNTIME_DIR/tmk-rmk-viewer.lock\" \"$HOME/.local/bin/rmk-desktop\" --backend \"$HOME/.local/bin/rmk-status\" --socket \"$XDG_RUNTIME_DIR/tmk-rmk/status.sock\""
+"on-click": "flock -n -o \"$XDG_RUNTIME_DIR/tmk-rmk-viewer.lock\" \"$HOME/.local/bin/rmk-desktop\" --backend \"$HOME/.local/bin/rmk-status\" --socket \"$XDG_RUNTIME_DIR/tmk-rmk/status.sock\""
 ```
 
 The legacy direct monitor is available as `custom/rmk-direct`; do not start it
