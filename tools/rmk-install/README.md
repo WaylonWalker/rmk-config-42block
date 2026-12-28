@@ -107,3 +107,12 @@ subscriptions and the safe shared owner boundary. Read-only defaults, no raw
 key events or matrix capture. Live hardware operation needs validation on real
 keyboards; CI uses mock and deliberately nonexistent selectors, never hardware
 writes.
+
+
+### Multiple enrolled boards (unreleased candidate)
+
+The existing `owner.json`, `status.sock`, and `tmk-rmk-owner.service` remain the **default** profile unchanged. Add another board in the desktop's Your Boards panel. Select its exact USB serial and already-paired BLE OS identity, confirm both are the same physical board, give it a label, and explicitly enroll/start/enable at login. New profiles use private `profiles/board-<id>.json`, independent `board-<id>.sock` and `tmk-rmk-owner@board-<id>.service` instances. Serial and canonical BLE identity are unique across all profiles. A same-name board is not automatically trusted. Starting a new profile installs the byte-identical packaged service template only if its destination is empty, never overwrites a user template. Selecting a board only detaches the viewer; all other owners remain running. Read-only is unchanged.
+
+Pin a board in the native registry for Waybar. `tmk-rmk-owner waybar` follows the explicit pinned profile (legacy default if not changed), and `tmk-rmk-owner open-pinned` opens the same profile through the verified local helper, not a direct transport. No automatic typing/activity inference is enabled in this candidate.
+
+For local agent/CLI use: `tmk-rmk-owner list`, `tmk-rmk-owner status --profile ID`, `start --profile ID`, `stop --profile ID` (temporary), `disable --profile ID` (stops and disables login), `pin --profile ID`. New enrollment requires `enroll --new --alias LABEL --device EXACT_PRODUCT --follow-serial SERIAL --ble-id JSON_ID --start`. Keep local identities private. The default commands without `--profile` are unchanged. Uninstall refuses to remove launchers if managed profile instances cannot be safely disabled or a foreign unit/template is in the way; private enrollment files are retained.

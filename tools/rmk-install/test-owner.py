@@ -34,25 +34,41 @@ class Fixture(unittest.TestCase):
         owner.BACKEND = self.root / "rmk-status"
         owner.CONFIG_HOME = self.root / "config"
         owner.CONFIG_DIR = owner.CONFIG_HOME / "ticklemykeys" / "rmk"
-        owner.CONFIG = owner.CONFIG_DIR / "owner.json"
-        owner.UNIT_PATH = owner.CONFIG_HOME / "systemd" / "user" / owner.UNIT
-        owner.SOCKET = str(self.root / "runtime" / "tmk-rmk" / "status.sock")
+        owner.RUNTIME = str(self.root / "runtime")
+        owner.select_profile("default")
         owner.UNIT_PATH.parent.mkdir(parents=True)
         unit = "fixture managed unit\n"
         (owner.HERE / owner.UNIT).write_text(unit)
+        (owner.HERE / owner.PROFILE_UNIT).write_text("fixture managed profile template\n")
         owner.UNIT_PATH.write_text(unit)
         self.devices = [{"transport": "usb", "name": DEVICE, "usb_serial": SERIAL},
                         {"transport": "ble", "name": DEVICE + "_1", "ble_id": BLE, "paired": True}]
         self.calls = []
-        self.active = False
-        self.enabled = False
-        self.fragment = str(owner.UNIT_PATH)
+        self.active_units = set()
+        self.enabled_units = set()
+        self.fragment = None
         self.dropins = ""
         self.main_pid = 4321
         self.addCleanup(patch.stopall)
         patch.object(owner, "command", side_effect=self.command).start()
         patch.object(owner.shutil, "which", return_value="/fake/systemctl").start()
         patch.object(owner, "socket_identity", return_value=True).start()
+
+    @property
+    def active(self):
+        return owner.UNIT in self.active_units
+
+    @active.setter
+    def active(self, value):
+        (self.active_units.add if value else self.active_units.discard)(owner.UNIT)
+
+    @property
+    def enabled(self):
+        return owner.UNIT in self.enabled_units
+
+    @enabled.setter
+    def enabled(self, value):
+        (self.enabled_units.add if value else self.enabled_units.discard)(owner.UNIT)
 
     def command(self, args, timeout=10):
         args = [str(a) for a in args]
@@ -66,7 +82,7 @@ class Fixture(unittest.TestCase):
         self.assertEqual(args[:2], ["systemctl", "--user"])
         cmd = args[2]
         if cmd == "show":
-            return subprocess.CompletedProcess(args, 0, f"FragmentPath={self.fragment}\nDropInPaths={self.dropins}\nMainPID={self.main_pid}\n", "")
+            return subprocess.CompletedProcess(args, 0, f"FragmentPath={self.fragment or owner.UNIT_PATH}\nDropInPaths={self.dropins}\nMainPID={self.main_pid}\n", "")
         if cmd == "is-active":
             return subprocess.CompletedProcess(args, 0 if self.active else 3, "", "")
         if cmd == "is-enabled":
@@ -148,6 +164,144 @@ class Fixture(unittest.TestCase):
         result = self.cli("status")
         self.assertFalse(result["configured"])
         self.assertIn("private", result["error"])
+
+    def test_two_same_name_boards_independent_profiles_and_pinning(self):
+        serial2 = "rynk:fixture456"
+        ble2 = '{"id":"fixture-ble2"}'
+        self.devices.extend([{"transport":"usb","name":DEVICE,"usb_serial":serial2},
+            {"transport":"ble","name":DEVICE+"_1","ble_id":ble2,"paired":True}])
+        first = self.cli("enroll","--device",DEVICE,"--follow-serial",SERIAL,"--ble-id",BLE,"--start")
+        self.assertEqual(first["profile_id"],"default")
+        legacy = owner.CONFIG.read_bytes()
+        second = self.cli("enroll","--new","--alias","Other shortblock","--device",DEVICE,"--follow-serial",serial2,"--ble-id",ble2,"--start")
+        self.assertIsNone(second["error"])
+        pid = second["profile_id"]
+        self.assertRegex(pid,r"^board-[0-9a-f]{12}$")
+        self.assertNotEqual(first["socket"],second["socket"])
+        self.assertEqual(second["alias"],"Other shortblock")
+        self.assertEqual(len(self.active_units),2)
+        self.assertEqual(owner.CONFIG_DIR.joinpath("owner.json").read_bytes(),legacy)
+        self.assertEqual(owner.CONFIG.stat().st_mode & 0o777,0o600)
+        listed=self.cli("list")
+        self.assertEqual(len(listed["profiles"]),2)
+        self.assertEqual(listed["pinned_profile"],"default")
+        self.assertEqual(self.cli("pin","--profile",pid)["pinned_profile"],pid)
+        duplicate=self.cli("enroll","--new","--device",DEVICE,"--follow-serial",serial2,"--ble-id",BLE)
+        self.assertIn("already belongs",duplicate["error"])
+        self.assertEqual(len(self.cli("list")["profiles"]),2)
+        # Alternate JSON spelling of the same BLE OS identity cannot bypass uniqueness.
+        duplicate=self.cli("enroll","--new","--device",DEVICE,"--follow-serial","rynk:other","--ble-id",'{ "id" : "fixture-ble2" }')
+        self.assertIn("already belongs",duplicate["error"])
+        self.assertEqual(len(self.active_units),2)
+        stopped=self.cli("stop","--profile",pid)
+        self.assertFalse(stopped["active"])
+        self.assertIn(owner.DEFAULT_UNIT,self.active_units)
+        self.assertEqual(len(self.active_units),1)
+        resumed=self.cli("start","--profile",pid)
+        self.assertTrue(resumed["active"])
+        self.assertEqual(len(self.active_units),2)
+        with patch.object(owner.os,"execv") as execv:
+            owner.run()
+            argv=execv.call_args.args[1]
+            self.assertIn(second["socket"],argv)
+            self.assertIn(serial2,argv)
+            self.assertNotIn("--allow-key-edits",argv)
+
+    def test_manually_duplicated_registry_cannot_start_or_run(self):
+        self.cli("enroll","--device",DEVICE,"--follow-serial",SERIAL,"--ble-id",BLE)
+        pid="board-0123456789ab"
+        owner.select_profile(pid)
+        owner.write_config({"device":DEVICE,"owner_identity":SERIAL,"ble_id":'{"id":"other"}',"alias":"Duplicate"})
+        result=self.cli("start","--profile",pid)
+        self.assertIn("already belongs",result["error"])
+        self.assertFalse(any("enable" in c for c in self.calls))
+        with patch.object(owner.os,"execv") as execv:
+            with self.assertRaisesRegex(ValueError,"already belongs"):
+                owner.run()
+            execv.assert_not_called()
+        result=self.cli("stop","--profile","board-ffffffffffff")
+        self.assertIn("Unknown board profile",result["error"])
+
+    def test_profile_template_is_never_overwritten(self):
+        path=owner.UNIT_PATH.parent / owner.PROFILE_UNIT
+        path.write_text("unrelated template")
+        result=self.cli("enroll","--new","--device",DEVICE,"--follow-serial",SERIAL,"--ble-id",BLE,"--start")
+        self.assertIn("unmanaged",result["error"])
+        self.assertEqual(path.read_text(),"unrelated template")
+        self.assertEqual(len(self.cli("list")["profiles"]),0)
+        self.assertFalse(self.active_units)
+
+    def test_pinned_waybar_same_stream_identity_gate(self):
+        self.cli("enroll","--device",DEVICE,"--follow-serial",SERIAL,"--ble-id",BLE)
+        class FakeStream:
+            def __init__(self):
+                self.sent=[]
+            def sendall(self,value): self.sent.append(value)
+            def settimeout(self,_): pass
+            def recv(self,_):
+                first={"status":{"device":DEVICE,"owner_identity":SERIAL},
+                       "waybar":{"text":"valid","class":"connected"}}
+                wrong={"status":{"device":DEVICE,"owner_identity":"rynk:wrong"},
+                       "waybar":{"text":"wrong","class":"connected"}}
+                return (json.dumps(first)+"\n"+json.dumps(wrong)+"\n").encode()
+            def __enter__(self): return self
+            def __exit__(self,*_): pass
+        stream=FakeStream();output=io.StringIO()
+        with patch.object(owner,"managed_socket",return_value=stream),contextlib.redirect_stdout(output):
+            with self.assertRaisesRegex(ValueError,"identity mismatch"):
+                owner.pinned_waybar("default")
+        self.assertEqual(stream.sent,[b"watch-waybar-profile\n"])
+        self.assertEqual(json.loads(output.getvalue())["text"],"valid")
+        self.assertNotIn("owner_identity",output.getvalue())
+
+    def test_malformed_waybar_envelopes_fail_closed(self):
+        self.cli("enroll","--device",DEVICE,"--follow-serial",SERIAL,"--ble-id",BLE)
+        for payload in [[], {"status":[]}, {"status":{"device":DEVICE,"owner_identity":SERIAL},"waybar":[]},
+                        {"status":{"device":DEVICE,"owner_identity":SERIAL},"waybar":{"text":[]}}]:
+            class FakeStream:
+                def sendall(self,_):pass
+                def settimeout(self,_):pass
+                def recv(self,_):return (json.dumps(payload)+"\n").encode()
+                def __enter__(self):return self
+                def __exit__(self,*_):pass
+            with patch.object(owner,"managed_socket",return_value=FakeStream()):
+                with self.assertRaises(ValueError):
+                    owner.pinned_waybar("default")
+
+    def test_explicit_pin_change_switches_only_waybar_subscriber(self):
+        serial2="rynk:fixture789";ble2='{"id":"another-peer"}'
+        self.devices.extend([{"transport":"usb","name":DEVICE,"usb_serial":serial2},
+            {"transport":"ble","name":DEVICE+"_1","ble_id":ble2,"paired":True}])
+        self.cli("enroll","--device",DEVICE,"--follow-serial",SERIAL,"--ble-id",BLE)
+        other=self.cli("enroll","--new","--alias","Desk <2>","--device",DEVICE,"--follow-serial",serial2,"--ble-id",ble2)
+        pid=other["profile_id"]
+        class FakeStream:
+            def __init__(self,serial,callback=None):
+                self.serial=serial;self.callback=callback;self.closed=False;self.count=0;self.sent=[]
+            def sendall(self,value):self.sent.append(value)
+            def settimeout(self,_):pass
+            def recv(self,_):
+                self.count+=1
+                if self.count>1:return b""
+                if self.callback:self.callback()
+                return (json.dumps({"status":{"device":DEVICE,"owner_identity":self.serial},
+                    "waybar":{"text":"active","class":"connected"}})+"\n").encode()
+            def __enter__(self):return self
+            def __exit__(self,*_):self.closed=True
+        first=FakeStream(SERIAL,lambda:owner.set_pin(pid));second=FakeStream(serial2)
+        output=io.StringIO()
+        with patch.object(owner,"managed_socket",side_effect=[first,second]),contextlib.redirect_stdout(output):
+            with self.assertRaisesRegex(ValueError,"stream ended"):
+                owner.pinned_waybar(None)
+        self.assertTrue(first.closed and second.closed)
+        self.assertEqual(first.sent, [b"watch-waybar-profile\n"])
+        self.assertEqual(second.sent,[b"watch-waybar-profile\n"])
+        rows=[json.loads(line) for line in output.getvalue().splitlines()]
+        # Pin changed while the first recv was blocked; never forward that
+        # stale frame to a Waybar click now targeting the second profile.
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]["text"],"Desk &lt;2&gt; · active")
+        self.assertFalse(any("stop" in c for c in self.calls))
 
     def test_same_name_wrong_unit_is_never_started_or_stopped(self):
         self.cli("enroll", "--device", DEVICE, "--follow-serial", SERIAL, "--ble-id", BLE)

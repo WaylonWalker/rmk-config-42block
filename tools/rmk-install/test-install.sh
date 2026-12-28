@@ -26,6 +26,14 @@ test "$(readlink "$bin/rmk-status")" = "$root/current/rmk-status"
 test "$("$bin/tmk-rmk" --version)" = v0.1.0
 test -x "$bin/tmk-rmk-owner" && test -f "$XDG_CONFIG_HOME/systemd/user/tmk-rmk-owner.service"
 test ! -e "$XDG_CONFIG_HOME/systemd/user/default.target.wants/tmk-rmk-owner.service"
+test -f "$root/current/tmk-rmk-owner@.service"
+test ! -e "$XDG_CONFIG_HOME/systemd/user/tmk-rmk-owner@.service"
+# A created template is not silently removed when the user manager cannot
+# be inspected. Preserve all launchers and config until a scoped uninstall.
+cp "$root/current/tmk-rmk-owner@.service" "$XDG_CONFIG_HOME/systemd/user/tmk-rmk-owner@.service"
+if install_it --uninstall; then echo 'Unverified profile uninstall accepted' >&2; exit 1; fi
+test -L "$bin/rmk-status" && test -f "$XDG_CONFIG_HOME/systemd/user/tmk-rmk-owner@.service"
+rm "$XDG_CONFIG_HOME/systemd/user/tmk-rmk-owner@.service"
 "$bin/tmk-rmk" --version-json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["version"]=="v0.1.0" and d["hook_schema"]==1 and len(d["archive_sha256"])==64'
 "$bin/tmk-rmk" | grep -Fx -- '--backend'
 TMK_RMK_SOCKET="$work/nonexistent-explicit.sock" "$bin/tmk-rmk" | grep -Fx -- "$work/nonexistent-explicit.sock"

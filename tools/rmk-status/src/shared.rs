@@ -152,10 +152,15 @@ async fn serve_peer(mut stream:UnixStream, mut state:watch::Receiver<Status>,
             let value=encoded(&state.borrow(),command=="waybar");
             write_json(&mut stream,value).await
         }
-        "watch"|"watch-waybar" => {
+        "watch"|"watch-waybar"|"watch-waybar-profile" => {
             let wb=command=="watch-waybar";
             loop {
-                let value=encoded(&state.borrow_and_update(),wb);
+                // Local profile helper verifies the complete read-only status
+                // identity before forwarding only the existing Waybar output.
+                let value=if command=="watch-waybar-profile"{
+                    let status=state.borrow_and_update();
+                    json!({"status":&*status,"waybar":waybar(&status)})
+                }else{encoded(&state.borrow_and_update(),wb)};
                 write_json(&mut stream,value).await?;
                 let mut byte=[0u8;1];
                 tokio::select! {
@@ -458,6 +463,25 @@ pub(super) async fn client(opt:&Options)->Result<(),String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn pinned_waybar_envelope_preserves_private_identity_and_existing_format(){
+        let (state,rx)=watch::channel(Status{connected:false,device:Some("shortblock".into()),owner_identity:Some("rynk:fixture".into()),..Status::default()});
+        let (layout_tx,_layout_rx)=mpsc::channel(4);let (stop_tx,_)=mpsc::channel(1);
+        let (mut a,b)=UnixStream::pair().unwrap();
+        let peer=tokio::spawn(serve_peer(b,rx,layout_tx,stop_tx,false,Arc::new(AtomicBool::new(false))));
+        a.write_all(b"watch-waybar-profile\n").await.unwrap();
+        let mut reader=BufReader::new(a);let mut line=String::new();
+        reader.read_line(&mut line).await.unwrap();
+        let value:Value=serde_json::from_str(&line).unwrap();
+        assert_eq!(value["status"]["owner_identity"],"rynk:fixture");
+        assert_eq!(value["waybar"]["class"],"disconnected");
+        assert!(value["waybar"].get("owner_identity").is_none());
+        publish(&state,Status{connected:true,device:Some("shortblock".into()),owner_identity:Some("rynk:fixture".into()),session_generation:Some(1),transport:Some("usb"),..Status::default()});
+        line.clear();reader.read_line(&mut line).await.unwrap();
+        let value:Value=serde_json::from_str(&line).unwrap();
+        assert_eq!(value["status"]["session_generation"],1);
+        drop(reader);peer.await.unwrap().unwrap();
+    }
     #[tokio::test]
     async fn shared_watch_and_layout_use_same_fake_session() {
         let (state,rx)=watch::channel(Status{connected:true,device:Some("shortblock".into()),layer:Some(0),..Status::default()});

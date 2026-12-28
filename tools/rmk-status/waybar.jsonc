@@ -1,9 +1,10 @@
 {
-  // Shared owner mode (recommended): start one rmk-status --serve owner first.
+  // Installed profile mode: pin an explicitly enrolled board in the desktop.
+  // The helper validates the managed owner and uses its private socket.
   // Add "custom/rmk" to modules-left, modules-center, or modules-right.
   "custom/rmk": {
-    "exec": "$HOME/.local/bin/rmk-status --socket \"$XDG_RUNTIME_DIR/tmk-rmk/status.sock\" --watch --waybar",
-    "on-click": "flock -n -o \"$XDG_RUNTIME_DIR/tmk-rmk-viewer.lock\" \"$HOME/.local/bin/rmk-desktop\" --backend \"$HOME/.local/bin/rmk-status\" --socket \"$XDG_RUNTIME_DIR/tmk-rmk/status.sock\"",
+    "exec": "$HOME/.local/bin/tmk-rmk-owner waybar",
+    "on-click": "flock -n -o \"$XDG_RUNTIME_DIR/tmk-rmk-viewer.lock\" \"$HOME/.local/bin/tmk-rmk-owner\" open-pinned",
     "return-type": "json",
     "format": "{}",
     "tooltip": true,
