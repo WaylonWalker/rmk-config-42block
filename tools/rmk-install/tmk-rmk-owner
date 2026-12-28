@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Local user service enrollment; read-only auto-follow, no automatic trust."""
 import argparse
+import contextlib
+import fcntl
+import html
+import re
+import secrets
 import json
 import os
 from pathlib import Path
@@ -13,7 +18,13 @@ import sys
 import tempfile
 import time
 
-UNIT = "tmk-rmk-owner.service"
+DEFAULT_UNIT = "tmk-rmk-owner.service"
+PROFILE_UNIT = "tmk-rmk-owner@.service"
+PROFILE_RE = re.compile(r"board-[0-9a-f]{12}")
+MAX_PROFILES = 8
+PROFILE = "default"
+UNIT = DEFAULT_UNIT
+UNIT_TEMPLATE = DEFAULT_UNIT
 HERE = Path(__file__).resolve().parent
 BACKEND = HERE / "rmk-status"
 CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
@@ -22,6 +33,102 @@ CONFIG = CONFIG_DIR / "owner.json"
 UNIT_PATH = CONFIG_HOME / "systemd" / "user" / UNIT
 RUNTIME = os.environ.get("XDG_RUNTIME_DIR")
 SOCKET = str(Path(RUNTIME) / "tmk-rmk" / "status.sock") if RUNTIME and Path(RUNTIME).is_absolute() else None
+
+
+def validate_profile(profile):
+    if profile != "default" and not PROFILE_RE.fullmatch(profile):
+        raise ValueError("Invalid board profile ID")
+    return profile
+
+
+def select_profile(profile):
+    global PROFILE, UNIT, UNIT_TEMPLATE, UNIT_PATH, CONFIG, SOCKET
+    PROFILE = validate_profile(profile)
+    if profile == "default":
+        UNIT = UNIT_TEMPLATE = DEFAULT_UNIT
+        CONFIG = CONFIG_DIR / "owner.json"
+        filename = "status.sock"
+    else:
+        UNIT = f"tmk-rmk-owner@{profile}.service"
+        UNIT_TEMPLATE = PROFILE_UNIT
+        CONFIG = CONFIG_DIR / "profiles" / f"{profile}.json"
+        filename = f"{profile}.sock"
+    UNIT_PATH = CONFIG_HOME / "systemd" / "user" / UNIT_TEMPLATE
+    SOCKET = str(Path(RUNTIME) / "tmk-rmk" / filename) if RUNTIME and Path(RUNTIME).is_absolute() else None
+
+
+def private_dir(path, create=False):
+    if create:
+        path.mkdir(parents=True, mode=0o700, exist_ok=True)
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("Enrollment directory must be private and owner-owned")
+
+
+@contextlib.contextmanager
+def registry_lock():
+    if not CONFIG_HOME.is_absolute():
+        raise ValueError("XDG_CONFIG_HOME must be absolute")
+    private_dir(CONFIG_DIR, create=True)
+    fd = os.open(CONFIG_DIR / "registry.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("Registry lock must be private and owner-owned")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def profiles():
+    # Legacy default is always inspected as-is, never automatically moved.
+    if CONFIG_DIR.exists() or CONFIG_DIR.is_symlink():
+        private_dir(CONFIG_DIR)
+    directory = CONFIG_DIR / "profiles"
+    ids = ["default"]
+    if directory.exists() or directory.is_symlink():
+        private_dir(directory)
+        for path in sorted(directory.glob("*.json")):
+            if path.stem == "default":
+                raise ValueError("Default enrollment must remain in owner.json")
+            ids.append(validate_profile(path.stem))
+    if len(ids) > MAX_PROFILES:
+        raise ValueError("Too many enrolled boards")
+    return ids
+
+
+def all_configs():
+    old = PROFILE
+    found = {}
+    try:
+        for pid in profiles():
+            select_profile(pid)
+            config = safe_config()
+            if config is not None:
+                assert_unique(config, found)
+                found[pid] = config
+    finally:
+        select_profile(old)
+    return found
+
+
+def canonical_ble(value):
+    # Equivalent JSON representations may not enroll the same OS peer twice.
+    return json.dumps(json.loads(value), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def assert_unique(config, others):
+    identity = canonical_ble(config["ble_id"])
+    for pid, existing in others.items():
+        if pid != PROFILE and (existing["owner_identity"] == config["owner_identity"] or canonical_ble(existing["ble_id"]) == identity):
+            raise ValueError("USB serial or BLE identity already belongs to another enrolled board")
+
+
+def validate_alias(alias):
+    if not isinstance(alias, str) or not alias.strip() or len(alias) > 64 or any(not c.isprintable() for c in alias):
+        raise ValueError("Board label must be 1–64 printable characters")
+    return alias.strip()
 
 
 def command(args, timeout=10):
@@ -37,9 +144,9 @@ def safe_config():
         raise ValueError("XDG_CONFIG_HOME must be absolute")
     if not CONFIG.exists() and not CONFIG.is_symlink():
         return None
-    directory = CONFIG_DIR.lstat()
-    if not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid() or directory.st_mode & 0o077:
-        raise ValueError("Enrollment directory is not private and owner-owned")
+    private_dir(CONFIG_DIR)
+    if PROFILE != "default":
+        private_dir(CONFIG.parent)
     info = CONFIG.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise ValueError("Enrollment file is not a private owner-owned regular file")
@@ -49,9 +156,14 @@ def safe_config():
     fd = os.open(CONFIG, os.O_RDONLY | os.O_NOFOLLOW)
     with os.fdopen(fd, "r", encoding="utf-8") as f:
         config = json.load(f)
-    if set(config) != {"device", "owner_identity", "ble_id"}:
+    fields = {"device", "owner_identity", "ble_id"}
+    if PROFILE != "default":
+        fields.add("alias")
+    if not isinstance(config, dict) or set(config) != fields:
         raise ValueError("Invalid enrollment schema")
     validate(config["device"], config["owner_identity"], config["ble_id"])
+    if PROFILE != "default":
+        validate_alias(config["alias"])
     return config
 
 
@@ -87,9 +199,39 @@ def discovery_matches(config):
 def owned_service():
     # A user-modified or unrelated service is never started/stopped by this helper.
     try:
-        return UNIT_PATH.is_file() and not UNIT_PATH.is_symlink() and UNIT_PATH.read_bytes() == (HERE / UNIT).read_bytes()
+        return UNIT_PATH.is_file() and not UNIT_PATH.is_symlink() and UNIT_PATH.read_bytes() == (HERE / UNIT_TEMPLATE).read_bytes()
     except OSError:
         return False
+
+
+def ensure_profile_unit():
+    if PROFILE == "default" or owned_service():
+        return
+    if UNIT_PATH.exists() or UNIT_PATH.is_symlink():
+        raise ValueError("Existing profile service template is unmanaged; nothing replaced")
+    info = UNIT_PATH.parent.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        raise ValueError("User service directory must be owner-owned and not writable by others")
+    source = HERE / PROFILE_UNIT
+    if not source.is_file() or source.is_symlink():
+        raise ValueError("Installed package does not contain the profile service template")
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=UNIT_PATH.parent, delete=False) as f:
+            temp = Path(f.name)
+            f.write(source.read_bytes())
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(temp, 0o644)
+        # Atomic no-replace link: never overwrite a user-created service.
+        try:
+            os.link(temp, UNIT_PATH)
+        except FileExistsError:
+            if not owned_service():
+                raise ValueError("Profile service template appeared during setup; nothing replaced")
+    finally:
+        if temp is not None and temp.exists():
+            temp.unlink()
 
 
 def unit_properties():
@@ -135,31 +277,112 @@ def status(error=None):
         error = error or f"Enrollment unavailable: {e}"
     available, active, enabled = service_state()
     return {"configured": config is not None,
+            "profile_id": PROFILE,
+            "alias": config.get("alias", config["device"]) if config else None,
             "device": config["device"] if config else None,
             "owner_identity": config["owner_identity"] if config else None,
             "service_available": available, "active": active, "enabled": enabled,
             "socket": SOCKET, "error": error}
 
 
-def write_config(config):
-    CONFIG_DIR.mkdir(parents=True, mode=0o700, exist_ok=True)
-    info = CONFIG_DIR.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise ValueError("Enrollment directory must be private and owner-owned")
-    # safe_config refuses an existing unrelated/symlink path before this call.
+def write_private_json(path, config):
+    # Caller verifies private parent and existing path before calling.
     temp = None
     try:
-        with tempfile.NamedTemporaryFile(dir=CONFIG_DIR, mode="w", encoding="utf-8", delete=False) as f:
+        with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as f:
             temp = Path(f.name)
             json.dump(config, f, sort_keys=True)
             f.write("\n")
             f.flush()
             os.fsync(f.fileno())
         os.chmod(temp, 0o600)
-        os.replace(temp, CONFIG)
+        os.replace(temp, path)
     finally:
         if temp is not None and temp.exists():
             temp.unlink()
+
+
+def write_config(config):
+    private_dir(CONFIG_DIR, create=True)
+    if PROFILE != "default":
+        private_dir(CONFIG.parent, create=True)
+    write_private_json(CONFIG, config)
+
+
+def pinned_profile(configs):
+    path = CONFIG_DIR / "pinned.json"
+    if not path.exists() and not path.is_symlink():
+        return "default" if "default" in configs else None
+    private_dir(CONFIG_DIR)
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size > 1024:
+        raise ValueError("Pinned board preference is not a private owner-owned file")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict) or set(data) != {"profile_id"}:
+        raise ValueError("Invalid pinned board preference")
+    pid = validate_profile(data["profile_id"])
+    if pid not in configs:
+        raise ValueError("Pinned board is no longer enrolled")
+    return pid
+
+
+def set_pin(profile):
+    with registry_lock():
+        configs = all_configs()
+        if profile not in configs:
+            raise ValueError("Only an explicitly enrolled board can be pinned")
+        # Refuse to replace malformed or unrelated existing preference.
+        pinned_profile(configs)
+        write_private_json(CONFIG_DIR / "pinned.json", {"profile_id": profile})
+
+
+def find_selected(profile):
+    configs = all_configs()
+    pid = profile or pinned_profile(configs)
+    if pid is None or pid not in configs:
+        raise ValueError("Select an enrolled pinned board in the desktop")
+    select_profile(pid)
+    return configs[pid]
+
+
+def pinned_waybar(profile):
+    while True:
+        config = find_selected(profile)
+        current = PROFILE
+        # Verify effective systemd unit/MainPID on the SAME stream we watch.
+        with managed_socket() as stream:
+            stream.sendall(b"watch-waybar-profile\n")
+            stream.settimeout(1)
+            pending = b""
+            while True:
+                if profile is None and pinned_profile(all_configs()) != current:
+                    break  # explicit pin change; close only this subscriber
+                try:
+                    chunk = stream.recv(65536)
+                except socket.timeout:
+                    continue
+                if not chunk:
+                    raise ValueError("Pinned owner status stream ended")
+                pending += chunk
+                while b"\n" in pending:
+                    line, pending = pending.split(b"\n", 1)
+                    if len(line) > 1024 * 1024:
+                        raise ValueError("Pinned owner status exceeds size bound")
+                    envelope = json.loads(line)
+                    status_value = envelope.get("status", {})
+                    if status_value.get("owner_identity") != config["owner_identity"] or status_value.get("device") != config["device"]:
+                        raise ValueError("Pinned owner identity mismatch")
+                    value = envelope.get("waybar")
+                    if not isinstance(value, dict):
+                        raise ValueError("Pinned owner returned invalid Waybar status")
+                    alias = config.get("alias")
+                    if alias and alias != config["device"]:
+                        value["text"] = html.escape(alias, quote=False) + " · " + value.get("text", "")
+                    print(json.dumps(value), flush=True)
+                if len(pending) > 1024 * 1024:
+                    raise ValueError("Pinned owner status exceeds size bound")
 
 
 def ensure_service():
@@ -229,9 +452,10 @@ def start():
     config = safe_config()
     if config is None:
         raise ValueError("Enroll a specific physical board first")
+    ensure_profile_unit()
     active = ensure_service()
     if not active and SOCKET and os.path.lexists(SOCKET):
-        raise ValueError("Default owner socket already exists; stop its owner explicitly or inspect a stale socket. Nothing was removed.")
+        raise ValueError("Selected owner socket already exists; stop its owner explicitly or inspect a stale socket. Nothing was removed.")
     check(systemctl("daemon-reload"), "Reload user services")
     effective_unit()
     check(systemctl("enable", "--now", UNIT, timeout=30), "Enable/start owner")
@@ -264,12 +488,42 @@ def run():
                      "--ble-id", config["ble_id"]])
 
 
+def list_profiles():
+    old = PROFILE
+    rows = []
+    try:
+        configs = all_configs()
+        for pid in configs:
+            select_profile(pid)
+            rows.append(status())
+        select_profile("default")
+        default_state = status()
+        # No auto-selected alternate board: default if it exists, otherwise
+        # the GUI requests explicit profile selection.
+        return {"profiles": rows, "service_available": default_state["service_available"],
+                "default_profile": "default" if "default" in configs else None,
+                "pinned_profile": pinned_profile(configs),
+                "error": default_state["error"]}
+    finally:
+        select_profile(old)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Explicit physical board enrollment for the read-only TMK owner")
     sub = parser.add_subparsers(dest="command", required=True)
     for name, description in (("status","Inspect local enrollment"),("start","Start and enable at future user logins"),("stop","Temporarily stop; keep login enablement"),("disable","Stop and disable future logins"),("run","Internal user service process"),("service-stop","Internal scoped service shutdown")):
-        sub.add_parser(name, help=description)
+        p = sub.add_parser(name, help=description)
+        p.add_argument("--profile", default="default")
+    sub.add_parser("list", help="List explicitly enrolled board profiles")
+    pin = sub.add_parser("pin", help="Pin an explicitly enrolled board in Waybar")
+    pin.add_argument("--profile", required=True)
+    for name in ("waybar", "open-pinned"):
+        p = sub.add_parser(name)
+        p.add_argument("--profile", help="Override pinned profile explicitly")
     enroll = sub.add_parser("enroll")
+    enroll.add_argument("--profile", default="default")
+    enroll.add_argument("--new", action="store_true", help="Add another physical board; never replace the default")
+    enroll.add_argument("--alias", help="Label for a new board profile")
     enroll.add_argument("--device", required=True)
     enroll.add_argument("--follow-serial", required=True)
     enroll.add_argument("--ble-id", required=True)
@@ -279,6 +533,20 @@ def main():
     try:
         if os.geteuid() == 0:
             raise ValueError("Run as your desktop user, not root")
+        select_profile(getattr(args, "profile", None) or "default")
+        if args.command == "list":
+            print(json.dumps(list_profiles()))
+            return 0
+        if args.command == "pin":
+            set_pin(PROFILE)
+            print(json.dumps(list_profiles()))
+            return 0
+        if args.command == "waybar":
+            pinned_waybar(args.profile)
+            return 0
+        if args.command == "open-pinned":
+            find_selected(args.profile)
+            os.execv(HERE / "tmk-rmk", [str(HERE / "tmk-rmk"), "--profile", PROFILE])
         if args.command == "run":
             run()
         elif args.command == "service-stop":
@@ -294,20 +562,42 @@ def main():
             return 0 if result.get("stopped") is True else 1
         elif args.command == "enroll":
             config = validate(args.device, args.follow_serial, args.ble_id)
-            old = safe_config()
-            if old != config:
-                if old is not None and not args.replace:
-                    raise ValueError("Already enrolled; explicit --replace confirmation required")
-                discovery_matches(config)
-                if args.start or old is not None:
-                    active = ensure_service()
-                    if active:
-                        stop()
-                    if args.start and SOCKET and os.path.lexists(SOCKET):
-                        raise ValueError("Default owner socket already exists; enrollment was not saved. Inspect the existing socket before starting the managed service.")
-                write_config(config)
-            if args.start:
-                start()
+            if args.new and (args.profile != "default" or args.replace):
+                raise ValueError("Use --new to add a board, not to replace or select another profile")
+            if args.alias is not None and not args.new:
+                raise ValueError("Board alias is set only on explicit new enrollment")
+            with registry_lock():
+                others = all_configs()
+                if args.new:
+                    if len(others) >= MAX_PROFILES - 1:
+                        raise ValueError("Too many enrolled boards")
+                    pid = "board-" + secrets.token_hex(6)
+                    while pid in others:
+                        pid = "board-" + secrets.token_hex(6)
+                    select_profile(pid)
+                    config["alias"] = validate_alias(args.alias if args.alias is not None else args.device)
+                old = safe_config()
+                if PROFILE != "default" and old is not None:
+                    config["alias"] = old["alias"]
+                if PROFILE != "default" and not args.new and old is None:
+                    raise ValueError("Unknown board profile; use explicit --new enrollment")
+                assert_unique(config, others)
+                if old != config:
+                    if old is not None and not args.replace:
+                        raise ValueError("Already enrolled; explicit --replace confirmation required")
+                    discovery_matches(config)
+                    if args.start or old is not None:
+                        ensure_profile_unit()
+                        active = ensure_service()
+                        if active:
+                            if args.new:
+                                raise ValueError("New service instance already active; no enrollment written")
+                            stop()
+                        if args.start and SOCKET and os.path.lexists(SOCKET):
+                            raise ValueError("Selected owner socket already exists; enrollment was not saved. Inspect it before starting the service.")
+                    write_config(config)
+                if args.start:
+                    start()
         elif args.command == "start":
             start()
         elif args.command in ("stop", "disable"):
@@ -318,7 +608,16 @@ def main():
             # systemd only; do not log raw identities.
             print("TMK enrolled owner could not start; inspect local enrollment/service", file=sys.stderr)
             return 1
-        print(json.dumps(status(str(e))))
+        if args.command in ("list", "pin"):
+            print(json.dumps({"profiles": [], "service_available": False, "default_profile": None, "pinned_profile": None, "error": str(e)}))
+        elif args.command == "waybar":
+            print(json.dumps({"text":"○ RMK · offline","tooltip":"Pinned board unavailable; check the desktop owner","class":"disconnected"}), flush=True)
+            return 1
+        elif args.command == "open-pinned":
+            print("Select an enrolled pinned board in the TMK desktop.", file=sys.stderr)
+            return 1
+        else:
+            print(json.dumps(status(str(e))))
     return 0
 
 

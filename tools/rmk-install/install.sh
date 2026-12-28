@@ -5,6 +5,7 @@ umask 077
 VERSION_DEFAULT=v0.1.0
 REPO=WaylonWalker/rmk-config-42block
 UNIT=tmk-rmk-owner.service
+PROFILE_UNIT=tmk-rmk-owner@.service
 version=$VERSION_DEFAULT
 yes=0 noninteractive=0 dryrun=0 uninstall=0 from_dir=
 managed_marker='# Managed by the ticklemykeys RMK installer'
@@ -68,6 +69,7 @@ apps=$data_home/applications
 desktop=$apps/com.ticklemykeys.rmk.desktop
 units=$config_home/systemd/user
 unit_path=$units/$UNIT
+profile_unit_path=$units/$PROFILE_UNIT
 version_dir=$root/releases/$version
 managed_names=(rmk-status rmk-desktop tmk-rmk tmk-rmk-owner)
 release_tag=tmk-tools-$version
@@ -154,6 +156,44 @@ if ((uninstall)); then
     old_current=$(readlink -- "$root/current")
     [[ $old_current =~ ^releases/v[0-9]+\.[0-9]+\.[0-9]+$ && -d $root/$old_current && ! -L $root/$old_current ]] || fail 'Current release target is unmanaged; inspect it before uninstall.'
     secure_dir "$root/$old_current"
+  fi
+  # Profile template is installed only on explicit new-board start by the
+  # helper. Refuse removing launchers while any profile unit cannot be safely
+  # disabled; never stop a foreign effective unit or remove unmanaged files.
+  if [[ -e $profile_unit_path || -L $profile_unit_path ]]; then
+    [[ -f $profile_unit_path && ! -L $profile_unit_path && -f $root/current/$PROFILE_UNIT ]] &&
+      cmp -s "$profile_unit_path" "$root/current/$PROFILE_UNIT" || fail 'Profile service template is unmanaged; inspect it before uninstall.'
+    systemd_user_available || fail 'User manager unavailable; disable enrolled profile owners before uninstall.'
+    profile_json=$("$root/current/tmk-rmk-owner" list) || fail 'Cannot inspect managed board profiles.'
+    profile_ids=$(python3 -c 'import json,sys,re; d=json.load(sys.stdin); assert not d.get("error"); ids=[p["profile_id"] for p in d["profiles"] if p["profile_id"]!="default"]; assert all(re.fullmatch(r"board-[0-9a-f]{12}",x) for x in ids); print("\\n".join(ids))' <<<"$profile_json") || fail 'Cannot verify board profile registry.'
+    # Refuse any active instance not represented by the private registry.
+    active_instances=$(systemctl --user list-units --type=service --state=active,activating,deactivating --no-legend --plain 'tmk-rmk-owner@*.service') || fail 'Cannot inspect active profile services.'
+    while read -r instance _; do
+      [[ -n $instance ]] || continue
+      [[ $instance =~ ^tmk-rmk-owner@(board-[0-9a-f]{12})\.service$ ]] &&
+        grep -Fxq "${BASH_REMATCH[1]}" <<<"$profile_ids" || fail 'Unexpected active profile service; nothing removed.'
+    done <<<"$active_instances"
+    # Preflight all effective instances before disabling any managed profile.
+    while IFS= read -r pid; do
+      [[ -n $pid ]] || continue
+      instance="tmk-rmk-owner@$pid.service"
+      properties=$(systemctl --user show "$instance" --property=FragmentPath --property=DropInPaths 2>/dev/null) || fail 'Cannot verify profile unit.'
+      grep -q '^FragmentPath=' <<<"$properties" && grep -q '^DropInPaths=' <<<"$properties" || fail 'Incomplete profile unit metadata.'
+      fragment=$(sed -n 's/^FragmentPath=//p' <<<"$properties")
+      dropins=$(sed -n 's/^DropInPaths=//p' <<<"$properties")
+      [[ -z $dropins && $fragment == "$profile_unit_path" ]] || fail 'Profile effective unit shadowed or has drop-ins; nothing removed.'
+    done <<<"$profile_ids"
+    while IFS= read -r pid; do
+      [[ -n $pid ]] || continue
+      result=$("$root/current/tmk-rmk-owner" disable --profile "$pid") || fail 'Could not disable a managed board profile.'
+      python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d.get("error") and not d["active"] and not d["enabled"]' <<<"$result" || fail 'Profile disable not verified; launchers retained.'
+    done <<<"$profile_ids"
+    # Refuse an unexpected enabled instance not represented by the registry.
+    for link in "$units/default.target.wants"/tmk-rmk-owner@board-*.service; do
+      [[ ! -e $link && ! -L $link ]] || fail 'An enabled profile instance remains; inspect it before uninstall.'
+    done
+    rm -- "$profile_unit_path"
+    systemctl --user daemon-reload || true
   fi
   # Stop/disable only our byte-identical unit, never a manually created owner.
   if owned_unit; then
@@ -252,9 +292,18 @@ printf '%s  %s\n' "$digest" "$work/$archive" | sha256sum -c - >/dev/null || fail
 
 # Exact file allowlist. Extract content only to private staging files, never
 # extract archive paths, links, permissions or owners into the filesystem.
-files=(rmk-status rmk-desktop tmk-rmk tmk-rmk-owner "$UNIT" VERSION SOURCE_REVISION GLIBC_MIN README.md HOOKS.md THIRD_PARTY_NOTICES.txt waybar.jsonc waybar.css SHA256SUMS)
-printf '%s\n' "${files[@]}" | LC_ALL=C sort > "$work/expected"
+files=(rmk-status rmk-desktop tmk-rmk tmk-rmk-owner "$UNIT" "$PROFILE_UNIT" VERSION SOURCE_REVISION GLIBC_MIN README.md HOOKS.md THIRD_PARTY_NOTICES.txt waybar.jsonc waybar.css SHA256SUMS)
 tar -tzf "$work/$archive" | LC_ALL=C sort > "$work/actual"
+# The immutable first release predates profile templates. Keep its exact
+# legacy allowlist, but never downgrade a profile-enabled installation to a
+# helper that cannot manage its instances.
+if [[ $version == v0.1.0 ]] && ! grep -Fxq "$PROFILE_UNIT" "$work/actual"; then
+  [[ ! -e $profile_unit_path && ! -L $profile_unit_path ]] || fail 'Disable and uninstall profile-enabled tools before installing the legacy release.'
+  legacy_files=()
+  for name in "${files[@]}"; do [[ $name == "$PROFILE_UNIT" ]] || legacy_files+=("$name"); done
+  files=("${legacy_files[@]}")
+fi
+printf '%s\n' "${files[@]}" | LC_ALL=C sort > "$work/expected"
 cmp -s "$work/expected" "$work/actual" || fail 'Unexpected archive contents, paths or duplicate members.'
 tar -tvzf "$work/$archive" | awk 'substr($1,1,1)!="-" {bad=1} END {exit bad}' || fail 'Archive members must all be regular files.'
 stage=$(mktemp -d "$root/releases/.stage.XXXXXX")
