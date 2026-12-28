@@ -1,9 +1,11 @@
-//! Read-only Rynk 0.3 status client for the 42block family. No key event or
-//! keymap requests, configuration writes, unlocks, pairing or profile changes.
+//! Read-only Rynk 0.3 status client for the 42block family. No key events,
+//! configuration writes, unlocks, pairing or profile changes. Keymap reads
+//! require explicit --layout; ordinary status mode does not read them.
 use std::{future::Future, time::Duration};
 
 use rynk::{Client, RynkDevice, RynkHostError};
 use rynk::rmk_types::{
+    action::KeyAction,
     battery::{BatteryStatus, ChargeState},
     connection::{ConnectionStatus, ConnectionType},
     led_indicator::LedIndicator,
@@ -17,6 +19,7 @@ use serde_json::{Value, json};
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(3);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+const INSPECT_TIMEOUT: Duration = Duration::from_secs(30);
 const RETRY: Duration = Duration::from_secs(3);
 const RESYNC: Duration = Duration::from_secs(30);
 
@@ -30,20 +33,22 @@ struct Options {
     watch: bool,
     waybar: bool,
     list: bool,
+    layout: bool,
 }
 
 const HELP: &str = "\
-rmk-status [--transport auto|usb|ble] [--device NAME] [--watch] [--waybar] [--list]\n\
+rmk-status [--transport auto|usb|ble] [--device NAME] [--watch] [--waybar] [--list] [--layout]\n\
 Read only live RMK/Rynk status. Auto prefers USB; BLE uses already-connected devices.\n\
 --device NAME   Select a product or BLE profile name (e.g. shortblock or shortblock_1)\n\
 --list          Discover available devices without opening/configuring them\n\
+--layout        Read live physical geometry and complete keymap once (read-only)\n\
 --watch         Emit changed JSON lines; reconnect automatically\n\
 --waybar        Format output for a Waybar custom module (combine with --watch)\n\
 Default is one JSON snapshot. No device is a valid disconnected status.\n";
 
 fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String> {
     let mut args = args.into_iter();
-    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false };
+    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false };
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => return Ok(None),
@@ -59,10 +64,12 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
             "--watch" => opt.watch = true,
             "--waybar" => opt.waybar = true,
             "--list" => opt.list = true,
+            "--layout" => opt.layout = true,
             _ => return Err(format!("unknown argument {arg}")),
         }
     }
-    if opt.list && (opt.watch || opt.waybar) { return Err("--list cannot be combined with --watch or --waybar".into()); }
+    if opt.list && (opt.watch || opt.waybar || opt.layout) { return Err("--list cannot be combined with --watch, --waybar or --layout".into()); }
+    if opt.layout && (opt.watch || opt.waybar) { return Err("--layout is a one-shot read and cannot be combined with --watch or --waybar".into()); }
     Ok(Some(opt))
 }
 
@@ -316,6 +323,49 @@ fn emit(s: &Status, opt: &Options, last: &mut Option<Status>) {
     *last = Some(s.clone());
 }
 
+// Inspect is a separate one-shot read, so the status-only monitor never reads keymap
+// contents. The firmware serves these GET endpoints while locked; never arm
+// an unlock attempt, issue a write, request matrix state, or read key events.
+fn layout_offline(opt: &Options, error: Option<String>) -> Value {
+    json!({
+        "connected": false, "device": opt.device, "transport": null, "error": error,
+        "layout": null, "keymap": null, "lock": null, "device_info": null, "capabilities": null
+    })
+}
+fn keymap_json(rows: u8, cols: u8, layers: u8, actions: &[KeyAction], names: &[String]) -> Result<Value,String> {
+    let expected = usize::from(rows) * usize::from(cols) * usize::from(layers);
+    if actions.len() != expected {
+        return Err(format!("Incomplete keymap: expected {expected} actions, received {}", actions.len()));
+    }
+    let labels: Vec<String> = actions.iter().map(|a| format!("{a:?}")).collect();
+    Ok(json!({"rows":rows,"cols":cols,"layers":layers,"actions":actions,"labels":labels,"layer_names":names}))
+}
+async fn inspect_layout(client: &Client, transport: &str, labels: &[String]) -> Result<Value,String> {
+    let work = async {
+        let info = required(client.get_device_info()).await?;
+        let caps = required(client.get_capabilities()).await?;
+        let lock = required(client.get_lock_status()).await?;
+        let total = usize::from(caps.num_rows) * usize::from(caps.num_cols) * usize::from(caps.num_layers);
+        if total == 0 || total > 16_384 || caps.max_bulk_keys == 0 || !caps.bulk_transfer_supported {
+            return Err("Unsupported keymap dimensions or bulk-read capability".into());
+        }
+        let layout = client.get_layout().await.map_err(|e| e.to_string())?;
+        let actions = client.read_all_keymap().await.map_err(|e| e.to_string())?;
+        let names: Vec<String> = (0..caps.num_layers).map(|layer| {
+            if known_product(info.product_name.as_str()) {
+                labels.get(layer as usize).cloned().unwrap_or_else(||format!("L{layer}"))
+            } else { format!("L{layer}") }
+        }).collect();
+        let keymap = keymap_json(caps.num_rows,caps.num_cols,caps.num_layers,&actions,&names)?;
+        Ok(json!({
+            "connected":true,"device":info.product_name.as_str(),"transport":transport,"error":null,
+            "layout":layout,"keymap":keymap,"lock":lock,"device_info":info,"capabilities":caps
+        }))
+    };
+    tokio::time::timeout(INSPECT_TIMEOUT,work).await
+        .map_err(|_| "Rynk layout/keymap read timed out".to_string())?
+}
+
 async fn session<D:RynkDevice>(
     device:D, transport:&'static str, opt:&Options, labels:&[String], last:&mut Option<Status>
 ) -> Result<(),String> {
@@ -324,6 +374,10 @@ async fn session<D:RynkDevice>(
         .map_err(|_| format!("{label}: Rynk handshake timed out"))?
         .map_err(|e| format!("{label}: {e}"))?;
     let work = async {
+        if opt.layout {
+            println!("{}", inspect_layout(&client,transport,labels).await?);
+            return Ok(());
+        }
         let info = required(client.get_device_info()).await?;
         let mut status = Status { connected:true, device:Some(info.product_name.to_string()), transport:Some(transport), ..Status::default() };
         refresh(&client, &mut status, labels).await?;
@@ -365,12 +419,16 @@ async fn main() {
             Ok(Some(Device::Usb(d))) => session(d,"usb",&opt,&labels,&mut last).await,
             Ok(Some(Device::Ble(d))) => session(d,"ble",&opt,&labels,&mut last).await,
             Ok(None) => {
-                emit(&Status::disconnected(&opt,None),&opt,&mut last);
+                if opt.layout { println!("{}", layout_offline(&opt,None)); }
+                else { emit(&Status::disconnected(&opt,None),&opt,&mut last); }
                 Ok(())
             }
             Err(e) => Err(e),
         };
-        if let Err(e) = outcome { emit(&Status::disconnected(&opt,Some(e)),&opt,&mut last); }
+        if let Err(e) = outcome {
+            if opt.layout { println!("{}", layout_offline(&opt,Some(e))); }
+            else { emit(&Status::disconnected(&opt,Some(e)),&opt,&mut last); }
+        }
         if !opt.watch { break }
         tokio::time::sleep(RETRY).await;
     }
@@ -439,6 +497,50 @@ mod tests {
         assert_eq!(layer_badge("default_layer"), "BASE");
         assert_eq!(layer_badge("numpad"), "NUM");
         assert_eq!(layer_badge("L7"), "L7");
+    }
+    #[test]
+    fn inspect_preserves_serialized_actions_and_matrix_order() {
+        use rynk::rmk_types::action::Action;
+        let actions = [KeyAction::No,KeyAction::Transparent,KeyAction::Single(Action::LayerOn(1)),KeyAction::No];
+        let map=keymap_json(1,2,2,&actions,&["base".into(),"other".into()]).unwrap();
+        assert_eq!(map["rows"],1);
+        assert_eq!(map["cols"],2);
+        assert_eq!(map["layers"],2);
+        assert_eq!(map["actions"][0],"No");
+        assert_eq!(map["actions"][1],"Transparent");
+        assert_eq!(map["actions"][2],json!({"Single":{"LayerOn":1}}));
+        assert_eq!(map["labels"][2],"Single(LayerOn(1))");
+        assert_eq!(map["layer_names"][1],"other");
+        assert!(keymap_json(1,2,2,&actions[..3],&[]).is_err());
+    }
+    #[test]
+    fn inspect_geometry_uses_upstream_center_and_rotation_schema() {
+        use rynk::layout::{Key,LayoutInfo,Rect,Variant};
+        let layout=LayoutInfo {
+            default_variant:0,variants:vec![Variant{
+                name:"fixture".into(),encoders:vec![],keys:vec![Key {
+                    row:3,col:4,r:14.0,rect:Rect{x:2.25,y:3.5,w:1.0,h:1.0},rect2:None,pivot:None
+                }]
+            }]
+        };
+        let out=serde_json::to_value(layout).unwrap();
+        let key=&out["variants"][0]["keys"][0];
+        assert_eq!(key["row"],3);
+        assert_eq!(key["col"],4);
+        assert_eq!(key["rect"]["x"],2.25);
+        assert_eq!(key["rect"]["y"],3.5);
+        assert_eq!(key["r"],14.0);
+        assert!(key["rect2"].is_null());
+    }
+    #[test]
+    fn inspect_keeps_offline_schema_and_disallows_monitor_modes() {
+        let opt=parse(["--device","shortblock","--layout"].map(str::to_string)).unwrap().unwrap();
+        let s=layout_offline(&opt,None);
+        assert_eq!(s["connected"],false);
+        assert_eq!(s["device"],"shortblock");
+        assert!(s["layout"].is_null() && s["keymap"].is_null() && s["lock"].is_null());
+        assert!(parse(["--layout","--watch"].map(str::to_string)).is_err());
+        assert!(parse(["--layout","--list"].map(str::to_string)).is_err());
     }
     #[test]
     fn offline_and_invalid_arguments() {

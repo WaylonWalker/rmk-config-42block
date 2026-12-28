@@ -9,8 +9,9 @@ It reads the actual current layer, selected BLE profile, input transport, charge
 state, battery level (when measured), estimated WPM, sleep state, and lock LEDs.
 RMK reports the layer number; the matching names on this family's known
 firmware come from the single shared `keyboard.toml` at host build time. It
-does not read keypresses, matrix state or keymap contents, send keystrokes,
-unlock the device, write configuration, pair devices, or change profiles.
+does not read keypresses or matrix state, send keystrokes,
+unlock the device, write configuration, pair devices, or change profiles. Ordinary status mode does not read keymap
+contents; the explicit `--layout` mode is a read-only inspection.
 
 **USB:** Uses the same vendor bulk interface as the Rynk browser GUI. Apply this
 repo's existing per-device `uaccess` rule if Linux denies access. Close the
@@ -109,3 +110,35 @@ nonexistent device selector to test the offline path. It cannot physically
 connect to your keyboard; USB and BLE hardware operation still need testing.
 
 Upstream libraries: [Rynk](https://github.com/rmk-rs/rmk/tree/357ec559547a709292ce95663c8834aefffebd3c/rynk).
+
+## Read-only layout and management UI API
+
+```sh
+rmk-status --transport usb --device shortblock --layout
+```
+
+This is a one-shot JSON snapshot from the pinned firmware's actual GetLayout,
+GetKeymapBulk, GetDeviceInfo, GetCapabilities and GetLockStatus endpoints — no
+unlock attempt or write. Stop any status watcher/browser session before the
+request and resume afterwards. The JSON is an object with `connected`,
+`device`, `transport`, `error`, `layout`, `keymap`, `lock`, `device_info`,
+`capabilities`. Failure/offline records retain these fields, with null layout,
+keymap and metadata. A missing physical map is represented by the firmware's
+empty variants, never made-up geometry. A layout snapshot does not sample live
+matrix presses. It may take longer over BLE (bounded at 30 seconds).
+
+The upstream decoded `layout` is `{default_variant, variants}`, each variant has
+`name`, `keys`, `encoders`. Each key is `{row,col,rect,r,rect2,pivot}`; rect
+`{x,y,w,h}` is a center and size in key units, rotate clockwise by `r` degrees
+around that center. `rect2` is the optional second rectangle for L-shaped keys;
+pivot is editor metadata, not an additional transform. The firmware may
+provide schematic rather than dimensionally verified layout metadata; the host
+shows the actual values without claiming mechanical accuracy.
+
+`keymap` contains `rows`, `cols`, `layers`, `layer_names`, flat `actions` and equally
+sized `labels`. The flat index is `(layer*rows+row)*cols+col` including unused
+matrix cells. Raw actions are upstream serde KeyAction values; labels are debug
+representations for display, not protocol strings to parse. For example,
+`{"Single":{"LayerOn":1}}` has the label `Single(LayerOn(1))`. Names come from the
+shared config for known products otherwise L0, L1 etc. A complete keymap is
+required; incomplete snapshots return an explicit error.

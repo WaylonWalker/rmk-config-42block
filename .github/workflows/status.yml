@@ -50,6 +50,7 @@ jobs:
           "$bin" --transport usb --device __ci_nonexistent__ | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["connected"] is False and d["layer"] is None'
           "$bin" --transport usb --device __ci_nonexistent__ --waybar | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["class"] == "disconnected"'
           "$bin" --transport usb --device __ci_nonexistent__ --list | python3 -c 'import json,sys; assert json.load(sys.stdin)["devices"] == []'
+          "$bin" --transport usb --device __ci_nonexistent__ --layout | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["connected"] is False and d["layout"] is None and d["keymap"] is None and d["lock"] is None'
           rc=0
           timeout 5s "$bin" --transport usb --device __ci_nonexistent__ --watch > offline.jsonl || rc=$?
           test "$rc" = 124
