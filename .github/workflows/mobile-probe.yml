@@ -36,6 +36,13 @@ jobs:
         run: |
           node --test tools/rmk-mobile-probe/transport.test.mjs
           node --check tools/rmk-mobile-probe/probe.mjs
+      - name: Isolate host protocol build from firmware-only Cargo configuration
+        shell: bash
+        run: |
+          empty_config="$RUNNER_TEMP/rynk-host-defaults.toml"
+          : > "$empty_config"
+          echo "KEYBOARD_TOML_PATH=$empty_config" >> "$GITHUB_ENV"
+          echo "CARGO_BUILD_TARGET=wasm32-unknown-unknown" >> "$GITHUB_ENV"
       - name: Build and test pinned upstream Rynk WASM
         working-directory: upstream-rmk/rynk/rynk-wasm
         shell: bash

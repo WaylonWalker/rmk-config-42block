@@ -26,6 +26,28 @@ export class ByteQueue {
     const data=this.items.shift();this.bytes-=data.byteLength;return data;
   }
 }
+// Browser device APIs are not abortable. Bound our wait and tear down any
+// operation that completes late; AbortSignal ends the logical link immediately.
+export function bounded(work,{signal,ms=5000,label="Transport operation",late}={}){
+  if(signal?.aborted)return Promise.reject(signal.reason||new Error("Cancelled"));
+  return new Promise((resolve,reject)=>{
+    let done=false;
+    const finish=(fn,value)=>{
+      if(done)return false;
+      done=true;clearTimeout(timer);signal?.removeEventListener("abort",abort);fn(value);return true;
+    };
+    const abort=()=>finish(reject,signal.reason||new Error("Cancelled"));
+    const timer=setTimeout(()=>finish(reject,new Error(label+" timed out")),ms);
+    signal?.addEventListener("abort",abort,{once:true});
+    Promise.resolve().then(()=>{
+      if(signal?.aborted)throw signal.reason||new Error("Cancelled");
+      return work();
+    }).then(value=>{
+      if(!finish(resolve,value)&&late)Promise.resolve().then(late).catch(()=>{});
+    },error=>finish(reject,error));
+  });
+}
+const quiet=(work,ms)=>bounded(work,{ms,label:"Cleanup"}).catch(()=>{});
 function usbMatches(device){
   return device.vendorId===USB.vendorId&&device.productId===USB.productId;
 }
@@ -45,27 +67,33 @@ export function findUsbInterface(device) {
   if(matches.length!==1)throw new Error("Expected exactly one Rynk vendor bulk interface; no HID claim");
   return matches[0];
 }
-export async function openUsbLink(device) {
+export async function openUsbLink(device,{signal,stepMs=5000,cleanupMs=600}={}) {
   const match=findUsbInterface(device),queue=new ByteQueue();
-  let claimed=false,closing=false;
-  const close=async()=>{
-    if(closing)return;
-    closing=true;queue.end();
-    if(claimed)try{await device.releaseInterface(match.interfaceNumber);}catch{}
-    try{if(device.opened)await device.close();}catch{}
+  let claimed=false,closing=false,closed=null;
+  // Must also run after an abandoned open/claim completes late.
+  const tearDown=async()=>{
+    try{if(claimed)await quiet(()=>device.releaseInterface(match.interfaceNumber),cleanupMs);}
+    finally{await quiet(()=>device.close(),cleanupMs);}
   };
+  const close=()=>{
+    if(closed)return closed;
+    closing=true;queue.end();signal?.removeEventListener("abort",close);
+    closed=tearDown();return closed;
+  };
+  const step=(work,label,late=tearDown)=>bounded(work,{signal,ms:stepMs,label,late});
+  signal?.addEventListener("abort",close,{once:true});
   try{
-    await device.open();
-    if(!device.configuration)await device.selectConfiguration(match.configurationValue);
-    // Recheck active descriptors after opening; never switch an already active configuration.
+    await step(()=>device.open(),"USB open");
+    if(!device.configuration)await step(()=>device.selectConfiguration(match.configurationValue),"USB configuration");
     const active=findUsbInterface(device);
     if(active.configurationValue!==match.configurationValue||active.interfaceNumber!==match.interfaceNumber||
        active.alternateSetting!==match.alternateSetting||active.epIn!==match.epIn||active.epOut!==match.epOut)
       throw new Error("USB interface changed while opening");
-    await device.claimInterface(match.interfaceNumber);claimed=true;
+    await step(async()=>{await device.claimInterface(match.interfaceNumber);claimed=true;},"USB claim");
     const intf=device.configuration.interfaces.find(i=>i.interfaceNumber===match.interfaceNumber);
     if(intf.alternate?.alternateSetting!==match.alternateSetting)
-      await device.selectAlternateInterface(match.interfaceNumber,match.alternateSetting);
+      await step(()=>device.selectAlternateInterface(match.interfaceNumber,match.alternateSetting),"USB alternate");
+    if(closing||signal?.aborted)throw new Error("Cancelled");
     (async()=>{
       try{
         while(!closing){
@@ -77,12 +105,12 @@ export async function openUsbLink(device) {
       }catch(e){if(!closing)queue.end(e);}
     })();
     return {
-      kind:"usb", label:device.productName||"TMK USB device", descriptorSerial:device.serialNumber||"",
+      kind:"usb",label:device.productName||"TMK USB device",descriptorSerial:device.serialNumber||"",
       descriptorProduct:device.productName||"",
       async send(bytes){
         if(closing||queue.closed)throw new Error("USB link closed");
         const data=new Uint8Array(bytes);
-        const result=await device.transferOut(match.epOut,data);
+        const result=await step(()=>device.transferOut(match.epOut,data),"USB request");
         if(result.status!=="ok"||result.bytesWritten!==data.byteLength)throw new Error("USB short or failed write");
       },
       recv:()=>queue.recv(),close,
@@ -101,38 +129,47 @@ export async function chooseBle(namePrefix,navigatorObject=navigator){
   // user-supplied name and request permission only for its custom UUID.
   return navigatorObject.bluetooth.requestDevice({filters:[{namePrefix:prefix}],optionalServices:[GATT.service]});
 }
-export async function openBleLink(device){
+export async function openBleLink(device,{signal,stepMs=5000,cleanupMs=600}={}){
   const queue=new ByteQueue();
-  let input=null,output=null,closing=false;
+  let input=null,output=null,closing=false,closed=null;
   const notification=event=>{
     const value=event.target.value;
     if(value?.byteLength)queue.push(new Uint8Array(value.buffer,value.byteOffset,value.byteLength));
   };
   const disconnected=()=>queue.end();
-  const close=async()=>{
-    if(closing)return;
-    closing=true;queue.end();device.removeEventListener("gattserverdisconnected",disconnected);
-    if(input){input.removeEventListener("characteristicvaluechanged",notification);try{if(device.gatt.connected)await input.stopNotifications();}catch{}}
-    try{if(device.gatt.connected)device.gatt.disconnect();}catch{}
+  const tearDown=async()=>{
+    try{
+      if(input){
+        input.removeEventListener("characteristicvaluechanged",notification);
+        if(device.gatt.connected)await quiet(()=>input.stopNotifications(),cleanupMs);
+      }
+    }finally{try{device.gatt.disconnect();}catch{}}
   };
+  const close=()=>{
+    if(closed)return closed;
+    closing=true;queue.end();device.removeEventListener("gattserverdisconnected",disconnected);
+    signal?.removeEventListener("abort",close);closed=tearDown();return closed;
+  };
+  const step=(work,label)=>bounded(work,{signal,ms:stepMs,label,late:tearDown});
   device.addEventListener("gattserverdisconnected",disconnected);
+  signal?.addEventListener("abort",close,{once:true});
   try{
-    const server=await device.gatt.connect(); // user selected, no explicit bond/pair operation
-    const service=await server.getPrimaryService(GATT.service);
-    input=await service.getCharacteristic(GATT.input);
-    output=await service.getCharacteristic(GATT.output);
+    const server=await step(()=>device.gatt.connect(),"BLE connection");
+    const service=await step(()=>server.getPrimaryService(GATT.service),"BLE service discovery");
+    input=await step(()=>service.getCharacteristic(GATT.input),"BLE input discovery");
+    output=await step(()=>service.getCharacteristic(GATT.output),"BLE output discovery");
     if(!input.properties.notify||!output.properties.write||typeof output.writeValueWithResponse!=="function")
       throw new Error("Missing expected encrypted Rynk characteristic properties");
     input.addEventListener("characteristicvaluechanged",notification);
-    await input.startNotifications();
+    await step(()=>input.startNotifications(),"BLE notifications");
+    if(closing||signal?.aborted)throw new Error("Cancelled");
     return {
       kind:"ble",label:device.name||"Selected BLE device",
       async send(bytes){
         if(closing||queue.closed)throw new Error("BLE link closed");
-        // Safe ATT-minimum payload; acknowledgements make failures visible.
         for(let off=0;off<bytes.length;off+=20){
           if(closing||queue.closed)throw new Error("BLE link closed");
-          await output.writeValueWithResponse(new Uint8Array(bytes.subarray(off,off+20)));
+          await step(()=>output.writeValueWithResponse(new Uint8Array(bytes.subarray(off,off+20))),"BLE request");
         }
       },
       recv:()=>queue.recv(),close,
@@ -150,7 +187,7 @@ export function validateIdentity(info,link,expected={}){
   if(expected.serial&&info.serial_number!==expected.serial)throw new Error("Expected serial does not match reported identity");
   if(link.kind==="usb"){
     if(!validSerial(link.descriptorSerial)||info.serial_number!==link.descriptorSerial||
-      (link.descriptorProduct&&info.product_name!==link.descriptorProduct))
+      (!link.descriptorProduct||info.product_name!==link.descriptorProduct))
       throw new Error("USB descriptor and Rynk protocol identity disagree");
     return true;
   }

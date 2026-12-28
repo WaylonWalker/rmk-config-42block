@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {ByteQueue,USB,GATT,findUsbInterface,openUsbLink,openBleLink,chooseUsb,chooseBle,validateIdentity,readProbe} from "./transport.mjs";
+import {ByteQueue,USB,GATT,findUsbInterface,openUsbLink,openBleLink,chooseUsb,chooseBle,validateIdentity,readProbe,bounded} from "./transport.mjs";
 
 const alt=(cls=USB.classCode,sub=USB.subclassCode,proto=USB.protocolCode)=>({
   interfaceClass:cls,interfaceSubclass:sub,interfaceProtocol:proto,alternateSetting:0,
@@ -91,4 +91,63 @@ test("identity mismatch stops before additional status; exact BLE expected tuple
   result=await readProbe(client,{kind:"ble"},{product:"shortblock",serial:"rynk:abc"});
   assert.equal(result.verified,true);
   assert.deepEqual(calls,["get_device_info","get_version","get_current_layer","get_battery_status","get_connection_status","get_wpm"]);
+});
+const tick=()=>new Promise(resolve=>setTimeout(resolve,10));
+test("cancel during pending USB open and clean up a late completion",async()=>{
+  let finishOpen,closes=0,claims=0;
+  const device={vendorId:USB.vendorId,productId:USB.productId,configuration:config(),opened:false,
+    async open(){await new Promise(resolve=>{finishOpen=resolve;});this.opened=true;},
+    async claimInterface(){claims++;},
+    async close(){closes++;this.opened=false;}
+  };
+  const controller=new AbortController();
+  const opening=openUsbLink(device,{signal:controller.signal,stepMs:100,cleanupMs:10});
+  await tick();controller.abort(new Error("Cancelled"));
+  await assert.rejects(opening,/Cancelled/);
+  finishOpen();await tick();
+  assert.equal(device.opened,false);assert.equal(claims,0);assert.ok(closes>=2);
+});
+test("pending USB release is bounded and cannot prevent close",async()=>{
+  let closed=false;
+  const device={vendorId:USB.vendorId,productId:USB.productId,configuration:config(),
+    async open(){},async claimInterface(){},async transferIn(){return new Promise(()=>{});},
+    async releaseInterface(){return new Promise(()=>{});},async close(){closed=true;}
+  };
+  const link=await openUsbLink(device,{cleanupMs:10});
+  const read=link.recv();await link.close();assert.equal(closed,true);
+  assert.deepEqual([...await read],[]);
+});
+test("late BLE connect is disconnected after cancellation",async()=>{
+  let finishConnect,disconnects=0,discovery=0;
+  const device={addEventListener(){},removeEventListener(){},gatt:{
+    connected:false,async connect(){await new Promise(resolve=>{finishConnect=resolve;});this.connected=true;return{
+      async getPrimaryService(){discovery++;}};},
+    disconnect(){this.connected=false;disconnects++;}
+  }};
+  const controller=new AbortController();
+  const opening=openBleLink(device,{signal:controller.signal,stepMs:100,cleanupMs:10});
+  await tick();controller.abort(new Error("Cancelled"));await assert.rejects(opening,/Cancelled/);
+  finishConnect();await tick();assert.equal(device.gatt.connected,false);
+  assert.equal(discovery,0);assert.ok(disconnects>=2);
+});
+test("pending BLE notification stop cannot prevent disconnect",async()=>{
+  let disconnected=false;
+  const input={properties:{notify:true},addEventListener(){},removeEventListener(){},
+    async startNotifications(){},async stopNotifications(){return new Promise(()=>{});}};
+  const output={properties:{write:true},async writeValueWithResponse(){}};
+  const device={addEventListener(){},removeEventListener(){},gatt:{
+    connected:true,async connect(){return{async getPrimaryService(){return{async getCharacteristic(id){return id===GATT.input?input:output;}};}};},
+    disconnect(){this.connected=false;disconnected=true;}
+  }};
+  const link=await openBleLink(device,{cleanupMs:10});await link.close();assert.equal(disconnected,true);
+});
+test("USB descriptor product is mandatory even if protocol identity matches",()=>{
+  assert.throws(()=>validateIdentity(info,{kind:"usb",descriptorSerial:"rynk:abc",descriptorProduct:""}),/disagree/);
+});
+
+test("bounded handshake wait rejects and tears down late completion",async()=>{
+  let settle,late=false;
+  const work=bounded(()=>new Promise(resolve=>{settle=resolve;}),{ms:10,label:"Handshake",late:()=>{late=true;}});
+  await assert.rejects(work,/Handshake timed out/);
+  settle();await tick();assert.equal(late,true);
 });

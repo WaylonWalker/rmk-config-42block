@@ -1,4 +1,4 @@
-import {chooseUsb,chooseBle,openUsbLink,openBleLink,readProbe,validSerial} from "./transport.mjs";
+import {chooseUsb,chooseBle,openUsbLink,openBleLink,readProbe,validSerial,bounded} from "./transport.mjs";
 import init,{connect} from "./pkg/rynk_wasm.js";
 const $=id=>document.getElementById(id);
 let active=null,operation=0,ready=false,running=false;
@@ -10,12 +10,10 @@ function controls(busy){
   $("cancel").disabled=!busy;
 }
 function show(state,result){$("state").textContent=state;$("result").textContent=typeof result==="string"?result:JSON.stringify(result,(_,value)=>typeof value==="bigint"?String(value):value,2);}
-function deadline(promise,ms,label){
-  let timer;return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error(label+" timed out")),ms);})]).finally(()=>clearTimeout(timer));
-}
-async function closeActive(){
-  const link=active;active=null;
-  if(link)try{await deadline(link.close(),3000,"Close");}catch{}
+function closeActive(){
+  const task=active;active=null;
+  task?.controller.abort(new Error("Probe closed"));
+  return task?.link?.close();
 }
 async function run(kind){
   if(running)return;
@@ -23,34 +21,36 @@ async function run(kind){
   const expected={product:$("expectedProduct").value.trim(),serial:$("expectedSerial").value.trim()};
   if(expected.serial&&!validSerial(expected.serial)){show("Invalid expected serial","Use the exact printable rynk: serial from your keyboard.");return;}
   running=true;controls(true);show("Waiting for your device choice…","Choose your spare keyboard, or cancel the browser picker.");
-  let link=null;
+  const controller=new AbortController(),task={controller,link:null};
+  active=task;let link=null;
   try{
     // Browser chooser call must be started directly from this click; no
     // auto-connect, polling, or reuse of previously granted devices.
     const device=kind==="usb"?await chooseUsb():await chooseBle($("bleName").value);
     if(id!==operation)return;
     show("Opening selected transport…","No configuration writes. Bluetooth may be blocked for bonded HID devices.");
-    link=kind==="usb"?await openUsbLink(device):await openBleLink(device);
+    link=kind==="usb"?await openUsbLink(device,{signal:controller.signal}):await openBleLink(device,{signal:controller.signal});
     if(id!==operation){await link.close();return;}
-    active=link;
+    task.link=link;
     show("Checking pinned Rynk protocol…","Reading identity from the selected keyboard.");
-    const client=await deadline(connect(link),12000,"Rynk handshake");
-    const result=await deadline(readProbe(client,link,expected),15000,"Identity/status");
+    const client=await bounded(()=>connect(link),{signal:controller.signal,ms:12000,label:"Rynk handshake"});
+    const result=await bounded(()=>readProbe(client,link,expected),{signal:controller.signal,ms:15000,label:"Identity/status"});
     if(id!==operation)return;
     show(result.verified?"Identity verified; read-only status snapshot. Closing connection.":"Identity observed only. Closing connection.",result);
   }catch(error){
     if(id===operation)show("Probe did not complete.",
       String(error?.message||error)+"\n\nNo configuration changes attempted. Check USB data cable, browser support, bonded BLE restrictions, and exact firmware revision.");
   }finally{
-    if(link&&active!==link)try{await deadline(link.close(),3000,"Close");}catch{}
-    if(id===operation)await closeActive();
+    controller.abort(new Error("Probe finished"));
+    if(link)await link.close();
+    if(active===task)active=null;
     running=false;controls(false);
   }
 }
 $("usb").addEventListener("click",()=>run("usb"));
 $("ble").addEventListener("click",()=>run("ble"));
 $("cancel").addEventListener("click",async()=>{
-  ++operation;await closeActive();show("Probe closed.","No device status or configuration changes retained.");controls(running);
+  ++operation;await closeActive();show("Probe closed.","No device status or configuration changes retained. If the browser chooser remains open, dismiss it before trying again.");controls(running);
 });
 window.addEventListener("pagehide",()=>{++operation;void closeActive();});
 $("availability").textContent=window.isSecureContext
