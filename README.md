@@ -42,6 +42,10 @@ See `migration.json` for every source binding and mapped action, original combo 
 * Firmware changes do not automatically override Rynk-edited layout stored on the controller. For an existing RMK installation use a one-time `clear_layout = true` build to restore firmware layout and behavior while preserving BLE bonds, then restore `false`. A fresh RMK installation does not need this. Do not use `clear_storage = true` for layout changes.
 * This is a lab experiment, not validated production firmware.
 
+## Named firmware targets
+
+Choose `shortblock-rmk` or `portajohn-rmk` in the Actions artifacts. They share all 42 electrical positions, exact PortaJohn-derived display layout, 12 layers, behavior, Bluetooth capacity and secure W+P unlock. Only the advertised USB and Bluetooth device identity differs: `shortblock` or `portajohn`. The existing `42block-rmk-experimental` build remains available with the `42block-RMK` identity. The Ironhorse central/View has a different transform and split-peripheral topology and is not interchangeable with these unibody builds.
+
 ## Build locally (Arch Linux or a Linux server)
 
 Install Rust via your usual rustup setup and Python 3.11+, plus the ARM C compiler and libclang required for the Nordic radio and P-256 dependencies. On Arch: `sudo pacman -S arm-none-eabi-gcc arm-none-eabi-newlib clang`. On Debian/Ubuntu: `sudo apt install gcc-arm-none-eabi libnewlib-arm-none-eabi libclang-dev`. Then:
@@ -50,10 +54,12 @@ Install Rust via your usual rustup setup and Python 3.11+, plus the ARM C compil
 rustup target add thumbv7em-none-eabihf
 rustup component add llvm-tools
 cargo install flip-link --locked
-bash scripts/build.sh
+bash scripts/build.sh              # experimental 42block
+bash scripts/build.sh shortblock   # dist/shortblock-rmk.uf2
+bash scripts/build.sh portajohn    # dist/portajohn-rmk.uf2
 ```
 
-The first build downloads and compiles the embedded dependencies. Later builds reuse Cargo's cache. On GitHub, use the **Build experimental RMK firmware** workflow, and download the `42block-rmk-experimental` artifact after a green run. It contains the UF2, checksum, and resolved Cargo.lock. The Python checks alone are **not** a compiler result.
+The first build downloads and compiles the embedded dependencies. Later builds reuse Cargo's cache. On GitHub, use the **Build experimental RMK firmware** workflow, and download the artifact for your keyboard after a green run. Each ZIP contains its distinct UF2, checksum, and resolved Cargo.lock. The named variants are generated from the single shared `keyboard.toml`; no duplicated keymap. The Python checks alone are **not** a compiler result.
 
 RMK revision: [357ec559](https://github.com/rmk-rs/rmk/commit/357ec559547a709292ce95663c8834aefffebd3c). ZMK baseline: [c2981d6](https://github.com/WaylonWalker/zmk-config-42block/commit/c2981d66a193c91d52fea0bcc216458244953723).
 
