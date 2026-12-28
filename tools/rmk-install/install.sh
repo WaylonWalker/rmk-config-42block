@@ -2,7 +2,7 @@
 # Tickle My Keys native RMK tools installer. Public release assets only.
 set -euo pipefail
 umask 077
-VERSION_DEFAULT=v0.1.0
+VERSION_DEFAULT=v0.2.0
 REPO=WaylonWalker/rmk-config-42block
 UNIT=tmk-rmk-owner.service
 PROFILE_UNIT=tmk-rmk-owner@.service
@@ -12,10 +12,10 @@ managed_marker='# Managed by the ticklemykeys RMK installer'
 usage() {
   cat <<'HELP'
 Install TMK RMK Tools (Linux x86_64, glibc; user-level, no sudo).
-  bash install.sh [--version v0.1.0] [--yes] [--non-interactive] [--dry-run]
+  bash install.sh [--version v0.2.0] [--yes] [--non-interactive] [--dry-run]
   bash install.sh --uninstall
   bash install.sh --print-udev-rule
---version           Exact release, defaults to v0.1.0.
+--version           Exact release, defaults to v0.2.0.
 --yes               Explicitly allow backing up/replacing unmanaged same-name files.
 --non-interactive   Refuse unmanaged-file replacement without --yes.
 --from-dir DIR      Use an explicitly supplied local release archive + checksum.
