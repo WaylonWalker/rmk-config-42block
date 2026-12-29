@@ -6,12 +6,12 @@ The existing `tmk skill show` prints a packaged read-only skill. This separate m
 
 ```sh
 # Choose an existing personally-owned skill parent and exact child directory.
-tmk skill install --dest "$HOME/.config/agent/skills/tmk-agent" --plan
+tmk skill install --dest "$HOME/.config/opencode/skills/tmk-agent" --plan
 # Only after the user reviews the exact destination and content hash:
-tmk skill install --dest "$HOME/.config/agent/skills/tmk-agent" --confirm EXACT_DIGEST_FROM_PLAN
+tmk skill install --dest "$HOME/.config/opencode/skills/tmk-agent" --confirm EXACT_DIGEST_FROM_PLAN
 ```
 
-These are proposed commands, not currently exposed. The parent directory must already exist; only the final `tmk-agent` subdirectory and its regular UTF-8 `SKILL.md` may be created. Use a destination selected by the user (agent-specific skill paths vary). Existing identical bytes are already installed, no mutation; differing file or nonempty unrelated directory is refused, no replacement flag. Print friendly errors; no silent settings change, shell installation, auto-enrollment, agent autostart, remote downloads, or touching any device. Retain the installed skill on app uninstall unless the user separately requests removing it.
+These are proposed commands, not currently exposed. The parent directory must already exist; only the final `tmk-agent` subdirectory and its regular UTF-8 `SKILL.md` may be created. Choose the directory yourself: [OpenCode's documented global skills](https://opencode.ai/docs/skills) use `$HOME/.config/opencode/skills/tmk-agent`; [Codex's personal skill example](https://developers.openai.com/cookbook/examples/codex/workflow_review/readme) uses `$HOME/.agents/skills/tmk-agent`. Neither is automatically selected. Existing identical bytes are already installed, no mutation; differing file or nonempty unrelated directory is refused, no replacement flag. Print friendly errors; no silent settings change, shell installation, auto-enrollment, agent autostart, remote downloads, or touching any device. Retain the installed skill on app uninstall unless the user separately requests removing it.
 
 ## Caller contract
 
@@ -27,9 +27,9 @@ These are proposed commands, not currently exposed. The parent directory must al
 - Uses owned directory file descriptors and O_NOFOLLOW from root through home and existing parent, rejecting path traversal, symlink directories/file, special files, unsafe group/world-writable directories, root/setuid and paths outside owned home.
 - Plan never creates a directory or file. Confirmation digest covers exact managed CLI hash/version, exact skill SHA-256, exact destination, home/parent inode and target state. Reopens and revalidates before publishing. Changed package or inode requires fresh confirmation.
 - Publication uses a private regular temporary file and an exclusive hard link from the still-open source descriptor (/proc/self/fd) to publish the complete file atomically without overwriting. Pre/post inode/content checks and fsync; if anything is uncertain after publishing, report indeterminate and inspect locally, never falsely claim no write.
-- No security claim against arbitrary concurrent code running as the same local UID; no unrelated files read or modified; no automatic rollback or cleanup of unknown files. Filesystems without safe hard-link support fail closed. A failed directory creation/publication may leave a new empty directory, safely re-reviewable.
+- No security claim against arbitrary concurrent code running as the same local UID; no unrelated files read or modified; no automatic rollback or cleanup of unknown files. Filesystems without same-directory exclusive hard-link support or a usable /proc/self/fd source fail closed; no copy/overwrite fallback. Linux ext4 and tmpfs were actually tested. Btrfs, XFS, network or FUSE filesystems have not been tested here; an unsupported link is explicitly tested as a refusal, and inability to verify directory sync after publication is indeterminate. A failed publication may leave a new empty directory, safely re-reviewable.
 - Content is the packaged non-executable skill Markdown only, not a script or arbitrary supplied document.
 
 ## Tests
 
-Run `python3 -B tools/rmk-install/test_skill_install.py -v`. All 12 local tests passed with isolated temporary homes (including one with spaces). Coverage: dry plan no writes, exact confirm/idempotency, empty directory, differing file and unrelated content, wrong token/source change, replaced parent/target, outside/traversal, symlinks, FIFO/special file, permissions, missing parent, concurrent file conflict, late sync indeterminate, invalid embedded skill/checksum. No actual installed skill/agent configuration or live device was touched. CI/package integration remains a follow-on.
+Run `python3 -B tools/rmk-install/test_skill_install.py -v`. All 13 local tests passed with isolated temporary homes (including one with spaces); actual testing used both Linux ext4 and tmpfs. Coverage: dry plan no writes, exact confirm/idempotency, empty directory, differing file and unrelated content, wrong token/source change, replaced parent/target, outside/traversal, symlinks, FIFO/special file, permissions, missing parent, concurrent file conflict, unsupported hard link (no fallback), late sync indeterminate, invalid embedded skill/checksum. No actual installed skill/agent configuration or live device was touched. CI/package integration remains a follow-on.
