@@ -4,6 +4,10 @@ mod editor_state;
 mod editor_transport;
 #[cfg(target_os="linux")]
 mod editor_dialog;
+#[cfg(target_os="linux")]
+mod first_flash;
+#[cfg(target_os="linux")]
+mod first_flash_dialog;
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Shape, Stroke, Vec2};
 use serde::Deserialize;
 use std::{
@@ -559,6 +563,8 @@ struct Desktop {
     #[cfg(target_os="linux")]
     editor:editor_dialog::Dialog,
     #[cfg(target_os="linux")]
+    first_flash:first_flash_dialog::Dialog,
+    #[cfg(target_os="linux")]
     editor_layout_revision:u64,
     #[cfg(target_os="linux")]
     editor_highlight:Option<(editor_state::Selection,serde_json::Value)>,
@@ -581,6 +587,8 @@ impl Desktop {
             monitoring: false, variant: 0, preview_layer: None, search: SearchState::default(), selected_key: None,
             #[cfg(target_os="linux")]
             editor:editor_dialog::Dialog::default(),
+            #[cfg(target_os="linux")]
+            first_flash:first_flash_dialog::Dialog::default(),
             #[cfg(target_os="linux")]
             editor_layout_revision:0,
             #[cfg(target_os="linux")]
@@ -1511,6 +1519,8 @@ impl eframe::App for Desktop {
         });
         egui::SidePanel::left("devices").resizable(false).default_width(238.).frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(16))).show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui,|ui|{
+            #[cfg(target_os="linux")]
+            if self.socket.is_none()&&!self.monitoring{if ui.button("First firmware (preview)").clicked(){self.first_flash.open();}ui.separator();}
             if self.helper.is_some(){
                 ui.label(RichText::new("01 / YOUR BOARDS").small().strong().color(MUTED));
                 if let Some(registry)=self.registry.clone(){
@@ -1724,6 +1734,7 @@ impl eframe::App for Desktop {
         #[cfg(target_os="linux")] {
             if let Some(pos)=open_edit {self.open_editor(pos);}
             self.show_editor(ctx);
+            self.first_flash.show(ctx);
         }
     }
 }
@@ -1815,6 +1826,8 @@ mod tests {
             preview_layer:None,search:SearchState::default(),selected_key:None,
             #[cfg(target_os="linux")]
             editor:editor_dialog::Dialog::default(),
+            #[cfg(target_os="linux")]
+            first_flash:first_flash_dialog::Dialog::default(),
             #[cfg(target_os="linux")]
             editor_layout_revision:0,
             #[cfg(target_os="linux")]
