@@ -185,6 +185,11 @@ class Unit(unittest.TestCase):
   self.assertEqual([s["key"]["col"] for s in route["steps"]],[1,2,1]);self.assertEqual(meta["default_layer"],1)
   direct,_=self.path_to(d,0,0,"T")
   self.assertEqual(direct["steps"][0]["gesture"],"tap")
+  ambiguous,_=self.path_to(d,0,0)
+  self.assertEqual(ambiguous["status"],"unknown_target_gesture");self.assertEqual(ambiguous["steps"][0]["gesture"],"tap_or_hold_unknown")
+  macro=self.route_fixture([[{"Single":{"TriggerMacro":0}}]],0)
+  unknown,_=self.path_to(macro,0,0)
+  self.assertEqual(unknown["status"],"unknown_target_gesture");self.assertEqual(unknown["steps"][0]["gesture"],"unsupported_target_action")
  def test_builtin_tri_layer_and_transparent_fallthrough(self):
   grid=[
    [{"Single":"TriLayerLower"},{"Single":"TriLayerUpper"},"No"],
