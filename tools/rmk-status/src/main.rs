@@ -50,6 +50,7 @@ struct Options {
     paired_ble_id:Option<String>,
     expected_serial:Option<String>,
     expected_product:Option<String>,
+    inspect_usb_serial:Option<String>,
 }
 #[derive(Debug)]
 enum EditCli { Preview(edit::Position,String), Apply(String) }
@@ -69,6 +70,7 @@ Read-only by default. Auto prefers USB; BLE uses already-connected devices.\n\
 --edit-apply TOKEN   Socket-only confirmation; then hold physical challenge keys\n\
 --paired-ble-id JSON   Selected paired BLE OS identity for one read-only layout or serial-pinned watch\n\
 --expected-serial SERIAL --expected-product PRODUCT   Required for paired BLE watch; no automatic reconnect or enrollment\n\
+--inspect-usb-serial SERIAL   Exact USB serial + product, read-only one-shot layout; no owner/edits\n\
 --list          Discover available devices without opening/configuring them\n\
 --layout        Read live physical geometry and complete keymap once (read-only)\n\
 --watch         Emit changed JSON lines; reconnect automatically\n\
@@ -77,7 +79,7 @@ Default is one JSON snapshot. No device is a valid disconnected status.\n";
 
 fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String> {
     let mut args = args.into_iter();
-    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, exact_device: false, socket: None, serve: false, stop: false, allow_key_edits: false, key_edit: None, follow: None, bound_edit:None,paired_ble_id:None,expected_serial:None,expected_product:None };
+    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, exact_device: false, socket: None, serve: false, stop: false, allow_key_edits: false, key_edit: None, follow: None, bound_edit:None,paired_ble_id:None,expected_serial:None,expected_product:None,inspect_usb_serial:None };
     let mut follow_serial=None;
     let mut ble_id=None;
     let mut bound_serial=None;
@@ -130,6 +132,12 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
                 let product=args.next().filter(|p|!p.trim().is_empty()&&p.len()<=128).ok_or("Missing expected Rynk product")?;
                 opt.expected_product=Some(product);
             },
+            "--inspect-usb-serial" => {
+                if opt.inspect_usb_serial.is_some(){return Err("Specify one exact USB serial".into())}
+                let serial=args.next().ok_or("Missing exact USB Rynk serial")?;
+                if !valid_ephemeral_serial(&serial){return Err("Invalid exact USB Rynk serial".into())}
+                opt.inspect_usb_serial=Some(serial);
+            },
             "--serve" => opt.serve = true,
             "--stop" => opt.stop = true,
             "--allow-key-edits" => opt.allow_key_edits = true,
@@ -175,6 +183,11 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
             return Err("Paired BLE is an explicit read-only layout or serial-pinned watch, not an owner or enrollment".into())
         }
     }else if opt.expected_serial.is_some()||opt.expected_product.is_some(){return Err("Expected serial requires explicit paired BLE ID".into())}
+    if opt.inspect_usb_serial.is_some(){
+        if opt.transport!=Transport::Usb||!opt.exact_device||opt.device.is_none()||!opt.layout||opt.watch||opt.list||opt.waybar||opt.socket.is_some()||opt.serve||opt.stop||opt.follow.is_some()||opt.bound_edit.is_some()||opt.allow_key_edits||opt.key_edit.is_some()||opt.paired_ble_id.is_some(){
+            return Err("Exact USB inspection requires --transport usb --exact-device --device PRODUCT --inspect-usb-serial SERIAL --layout, read-only".into())
+        }
+    }
     if opt.serve {
         if opt.socket.is_none() || (!opt.exact_device && opt.follow.is_none()) || opt.watch || opt.layout || opt.list || opt.waybar || opt.stop || opt.key_edit.is_some() {
             return Err("--serve requires --socket PATH and either explicit exact device/transport or enrolled read-only auto-follow; no other mode".into());
@@ -198,6 +211,14 @@ fn verify_ephemeral_identity(opt:&Options,product:&str,serial:&str)->Result<(),S
         !name_matches(opt.device.as_deref().unwrap_or(""),Some(product),false)||
         opt.expected_serial.as_deref().is_some_and(|s|s!=serial)||opt.expected_product.as_deref().is_some_and(|p|p!=product)){
         return Err("Selected paired Bluetooth returned a different or invalid Rynk identity".into())
+    }
+    Ok(())
+}
+fn verify_inspected_usb(opt:&Options,product:&str,serial:&str)->Result<(),String>{
+    if let Some(expected)=opt.inspect_usb_serial.as_deref(){
+        if opt.device.as_deref()!=Some(product)||expected!=serial||!valid_ephemeral_serial(serial){
+            return Err("Selected USB returned a different Rynk product/serial; no layout accepted".into())
+        }
     }
     Ok(())
 }
@@ -254,6 +275,9 @@ fn choose(mut devices: Vec<Device>, opt: &Options) -> Result<Option<Device>, Str
 }
 
 async fn discover_one(opt: &Options) -> Result<Option<Device>, String> {
+    if let Some(serial)=opt.inspect_usb_serial.as_deref(){
+        return follow::usb_identity(opt.device.as_deref().ok_or("Missing exact USB product")?,serial).await.map(|d|d.map(Device::Usb)).map_err(|e|e.to_string())
+    }
     if let Some(id)=opt.paired_ble_id.as_deref() {
         let selected=follow::paired_ble(id).await?;
         if selected.as_ref().is_some_and(|d|opt.device.as_deref()!=Some(d.label().as_str())){return Err("Paired BLE advertisement changed; select again".into())}
@@ -528,7 +552,7 @@ async fn session<D:RynkDevice>(
     // A watch has already learned its exact serial from the explicitly paired
     // layout session; reserve that serial before GATT opens, matching owner
     // reservation order. First discovery can only reserve serial after GET.
-    let _known_serial_lease=opt.expected_serial.as_deref().map(|serial|shared::ephemeral_lease(&follow::serial_guard_name(serial))).transpose()?;
+    let _known_serial_lease=opt.expected_serial.as_deref().or(opt.inspect_usb_serial.as_deref()).map(|serial|shared::ephemeral_lease(&follow::serial_guard_name(serial))).transpose()?;
     let _ble_lease=opt.paired_ble_id.as_deref().map(|id|shared::ephemeral_lease(&follow::ble_guard_name(id))).transpose()?;
     let (client, mut driver) = tokio::time::timeout(HANDSHAKE_TIMEOUT, device.connect()).await
         .map_err(|_| format!("{label}: Rynk handshake timed out"))?
@@ -536,19 +560,21 @@ async fn session<D:RynkDevice>(
     let work = async {
         let mut serial_lease=None;
         let mut lease_identity=None;
-        if opt.paired_ble_id.is_some(){
+        if opt.paired_ble_id.is_some()||opt.inspect_usb_serial.is_some(){
             let info=required(client.get_device_info()).await?;
             verify_ephemeral_identity(opt,info.product_name.as_str(),info.serial_number.as_str())?;
-            if opt.expected_serial.is_none(){serial_lease=Some(shared::ephemeral_lease(&follow::serial_guard_name(info.serial_number.as_str()))?);}
+            verify_inspected_usb(opt,info.product_name.as_str(),info.serial_number.as_str())?;
+            if opt.expected_serial.is_none()&&opt.inspect_usb_serial.is_none(){serial_lease=Some(shared::ephemeral_lease(&follow::serial_guard_name(info.serial_number.as_str()))?);}
             lease_identity=Some((info.product_name.to_string(),info.serial_number.to_string()));
         }
         let _serial_lease=serial_lease;
         if opt.layout {
             let mut layout=inspect_layout(&client,transport,labels,None).await?;
-            if opt.paired_ble_id.is_some(){
+            if opt.paired_ble_id.is_some()||opt.inspect_usb_serial.is_some(){
                 let product=layout["device_info"]["product_name"].as_str().ok_or("Missing Rynk product")?;
                 let serial=layout["device_info"]["serial_number"].as_str().ok_or("Missing Rynk serial")?;
                 verify_ephemeral_identity(opt,product,serial)?;
+                verify_inspected_usb(opt,product,serial)?;
                 if lease_identity.as_ref().is_none_or(|(p,s)|p!=product||s!=serial){return Err("Rynk identity changed after acquiring lease".into())}
                 let serial=serial.to_owned();layout["direct_serial"]=json!(serial);
             }
@@ -612,7 +638,7 @@ async fn run_main() {
     }
     if opt.list { println!("{}", discover_all(&opt).await); return }
     let labels = layer_names();
-    if opt.paired_ble_id.is_some(){
+    if opt.paired_ble_id.is_some()||opt.inspect_usb_serial.is_some(){
         // GUI holds an anonymous stdin pipe open; EOF cancels the work and
         // drops the runtime leases even during discovery/handshake/read.
         let (closed,rx)=tokio::sync::oneshot::channel();
@@ -851,6 +877,19 @@ mod tests {
         assert!(verify_ephemeral_identity(&opt,"shortblock_2","rynk:abc").is_err());
         assert!(verify_ephemeral_identity(&opt,"shortblock","rynk:def").is_err());
         assert!(verify_ephemeral_identity(&opt,"shortblock","rynk:abc").is_ok());
+    }
+
+    #[test]
+    fn exact_usb_inspection_is_serial_bound_and_read_only(){
+        let args=|extra:&[&str]|{let mut a=vec!["--transport","usb","--exact-device","--device","wyatt-macro15","--inspect-usb-serial","rynk:fixture","--layout"];a.extend_from_slice(extra);parse(a.into_iter().map(str::to_owned))};
+        let o=args(&[]).unwrap().unwrap();
+        assert_eq!(o.inspect_usb_serial.as_deref(),Some("rynk:fixture"));
+        assert!(verify_inspected_usb(&o,"wyatt-macro15","rynk:fixture").is_ok());
+        assert!(verify_inspected_usb(&o,"wyatt-macro15","rynk:other").is_err());
+        assert!(verify_inspected_usb(&o,"tmk-sam","rynk:fixture").is_err());
+        for bad in [&["--watch"][..],&["--transport","ble"],&["--list"],&["--serve","--socket","/tmp/test.sock"],&["--allow-key-edits"],&["--inspect-usb-serial","rynk:other"]]{assert!(args(bad).is_err())}
+        assert!(parse(["--inspect-usb-serial","rynk:fixture","--layout"].map(str::to_string)).is_err());
+        assert!(parse(["--transport","usb","--exact-device","--device","wyatt-macro15","--inspect-usb-serial","rynk:RMK","--layout"].map(str::to_string)).is_err());
     }
 
 }
