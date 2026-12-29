@@ -1,7 +1,7 @@
 {
   "schema": "tmk.agent.command-manifest.proposal.v1",
   "status": "source-design-only",
-  "baseline": "d7a0717bfff73904c3dfb551c770d289aa94e0fa",
+  "baseline": "ac3dea325194db2ed8979d3c469dd8f78f72bb50",
   "wire": {
     "version": "0.3",
     "commit": "357ec559547a709292ce95663c8834aefffebd3c"
@@ -24,7 +24,7 @@
         "tmk",
         "--version-json"
       ],
-      "state": "draft-40",
+      "state": "merged-source-48-unreleased",
       "access": "read",
       "scope": "package",
       "output": "package version manifest"
@@ -37,11 +37,12 @@
         "--profile",
         "ID"
       ],
-      "state": "draft-40",
+      "state": "merged-source-48-unreleased",
       "access": "local-ui",
       "scope": "profile",
       "optional": [
-        "--profile ID"
+        "--profile ID",
+        "--x11"
       ],
       "output": "viewer process"
     },
@@ -52,7 +53,7 @@
         "devices",
         "--json"
       ],
-      "state": "draft-40",
+      "state": "merged-source-48-unreleased",
       "access": "read",
       "scope": "registry",
       "output": "opaque profile entries"
@@ -66,7 +67,7 @@
         "--profile",
         "ID"
       ],
-      "state": "draft-40",
+      "state": "merged-source-48-unreleased",
       "access": "read",
       "scope": "exact-enrolled-profile",
       "output": "owner status snapshot"
@@ -79,7 +80,7 @@
         "--profile",
         "ID"
       ],
-      "state": "draft-40",
+      "state": "merged-source-48-unreleased",
       "access": "read",
       "scope": "exact-enrolled-profile",
       "output": "status JSONL; no raw keypress"
@@ -92,7 +93,7 @@
         "--profile",
         "ID"
       ],
-      "state": "draft-40",
+      "state": "merged-source-48-unreleased",
       "access": "read",
       "scope": "exact-enrolled-profile",
       "output": "terminal status view"
@@ -105,7 +106,7 @@
         "--check",
         "--json"
       ],
-      "state": "draft-40",
+      "state": "merged-source-48-unreleased",
       "access": "read",
       "scope": "public release metadata",
       "output": "availability; no execution"
@@ -118,7 +119,7 @@
         "--version",
         "VERSION"
       ],
-      "state": "draft-41",
+      "state": "merged-source-48-unreleased",
       "access": "mutation",
       "scope": "package only",
       "confirmation": "explicit exact version; version lease; verified local installer"
@@ -129,7 +130,7 @@
         "tmk",
         "uninstall"
       ],
-      "state": "draft-41",
+      "state": "merged-source-48-unreleased",
       "access": "mutation",
       "scope": "owned files/services only",
       "confirmation": "explicit uninstall; version lease; retain private enrollment/cache"
@@ -141,7 +142,7 @@
         "schema",
         "--json"
       ],
-      "state": "proposed",
+      "state": "draft-49-readonly-fixture-tested",
       "access": "read",
       "scope": "package",
       "output": "versioned runtime command registry, JSON schema and capabilities"
@@ -153,7 +154,7 @@
         "skill",
         "show"
       ],
-      "state": "proposed",
+      "state": "draft-49-readonly-fixture-tested",
       "access": "read",
       "scope": "package",
       "output": "verified bundled skill Markdown"
@@ -193,13 +194,12 @@
       "id": "device.capabilities",
       "argv": [
         "tmk",
-        "device",
-        "capabilities",
+        "inspect",
         "--profile",
         "ID",
         "--json"
       ],
-      "state": "proposed",
+      "state": "draft-49-readonly-fixture-tested",
       "access": "read",
       "scope": "exact-enrolled-profile",
       "output": "wire and device-specific supported limits"
@@ -257,7 +257,7 @@
         "ID",
         "--json"
       ],
-      "state": "proposed",
+      "state": "draft-49-readonly-fixture-tested",
       "access": "read",
       "scope": "exact-enrolled-profile",
       "output": "physical geometry, positions and current keymap"
@@ -288,7 +288,7 @@
         "QUERY",
         "--json"
       ],
-      "state": "proposed",
+      "state": "draft-49-readonly-fixture-tested",
       "access": "read",
       "scope": "exact-enrolled-profile",
       "output": "search matches, coordinates, layers"
@@ -498,6 +498,8 @@
   "sources": {
     "cli": "https://github.com/WaylonWalker/rmk-config-42block/pull/40",
     "packaging": "https://github.com/WaylonWalker/rmk-config-42block/pull/41",
-    "compat": "https://github.com/WaylonWalker/rmk-config-42block/pull/46"
+    "compat": "https://github.com/WaylonWalker/rmk-config-42block/pull/46",
+    "integrated": "https://github.com/WaylonWalker/rmk-config-42block/pull/48",
+    "native_query": "https://github.com/WaylonWalker/rmk-config-42block/pull/49"
   }
 }
