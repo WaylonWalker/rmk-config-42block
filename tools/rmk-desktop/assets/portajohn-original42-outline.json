@@ -729,5 +729,6 @@
     }
   ],
   "layout_source": "WaylonWalker/rmk-config-42block source/portajohn.json at 58328cb9d99c7648f2beafedc2e7a8a392dd0548",
-  "layout_registration": "All 42 source CAD switch centers and yaw registered to firmware, max center residual <0.000014 mm; exact model product and geometry required."
+  "layout_registration": "All 42 source CAD switch centers and yaw registered to firmware, max center residual <0.000014 mm; exact model product and geometry required.",
+  "display_label": "CAD reference · PortaJohn original42 outer envelope (not measured hardware)"
 }

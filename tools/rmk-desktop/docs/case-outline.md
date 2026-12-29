@@ -1,7 +1,7 @@
 # Case outline reference
 
-Only **PortaJohn original42 outer stock** has a validated public CAD reference.
-The UI verifies the exact product name and all 42 reported row/column positions,
+**PortaJohn original42 outer stock** and **TMK SAM Rev 1** have separately verified reference outlines.
+The UI verifies the exact product name and all reported row/column positions,
 centers, widths, heights and rotations (tolerance 0.0001 key unit) before
 drawing the envelope; unknown or changed layouts explicitly show no outline.
 A model name or identical electrical matrix is insufficient. This is a CAD
@@ -23,9 +23,23 @@ Native CAD coordinates map into firmware/display key units by
 All 42 public CAD switch centers and yaw match the pinned
 `source/portajohn.json` fixture (maximum center residual <0.000014 mm).
 The data in `assets/portajohn-original42-outline.json` contains the reference
-only; no inferred shell for Shortblock, Ironhorse or SAM. Any additional
+only; no inferred shell for Shortblock or Ironhorse. Any additional
 model should use a separately reviewed, source-proven outline registered to
 its actual key geometry.
+
+## SAM Rev 1
+
+The original owner-provided board geometry was projected from every mesh
+triangle onto a 0.05 mm XY grid; the exterior contour was traced after filling
+internal holes, then simplified by RDP at 0.07 mm. The result has 72 points;
+all 433,147 unique projected source vertices are inside the contour at
+0.20 mm tolerance. The 19 mm pitch frame maps native coordinates as
+`x_u=x_mm/19+5.5`, `y_u=-y_mm/19+1.5`. The 21 measured source switch centers
+match the actual linked Rynk layout from firmware source 9ca386e2621d68d08f4c95d253207379e59290c4
+(maximum residual <0.000008 mm, main yaw zero, thumb yaw +11 degrees in
+editor-down coordinates). Only the owner-authorized derived 2D silhouette
+and already linked layout are distributed; no original mesh, private CAD or
+photos are included.
 
 Native UI tests cover exact model/geometry gating and rotated rounded-key
 rendering. CI screenshots display a synthetic source-layout fixture, not

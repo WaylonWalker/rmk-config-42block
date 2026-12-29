@@ -1,4 +1,4 @@
-//! Display-only reference from public source-native CAD. A product name alone
+//! Display-only reference from source-verified model outlines. A product name alone
 //! never authorizes an outline: verify every reported switch center and yaw.
 use super::Variant;
 use eframe::egui::Pos2;
@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 
 #[derive(Deserialize)]
 pub(super) struct CaseReference {
+    pub(super) display_label: String,
     outline: Vec<[f32;2]>,
     keys: Vec<ReferenceKey>,
 }
@@ -18,7 +19,7 @@ impl CaseReference {
     }
     fn matches(&self,variant:&Variant)->bool{
         let close=|a:f32,b:f32|a.is_finite()&&(a-b).abs()<0.0001;
-        self.keys.len()==42&&variant.keys.len()==self.keys.len()
+        !self.keys.is_empty()&&variant.keys.len()==self.keys.len()
             &&self.outline.len()>=3&&self.outline.iter().flatten().all(|v|v.is_finite()&&v.abs()<100.)
             &&self.keys.iter().all(|expected|{
                 let mut keys=variant.keys.iter().filter(|k|k.row==expected.row&&k.col==expected.col);
@@ -29,12 +30,14 @@ impl CaseReference {
     }
 }
 pub(super) fn for_layout(product:Option<&str>,variant:&Variant)->Option<&'static CaseReference>{
-    // Only this one model has a measured registration against public native
-    // CAD. Other electrical layouts, even identical key maps, are not evidence
-    // of the same physical case. This is a reference revision, not hardware scan.
-    if product!=Some("portajohn"){return None}
-    static REFERENCE:OnceLock<Option<CaseReference>>=OnceLock::new();
-    let reference=REFERENCE.get_or_init(||serde_json::from_str(include_str!("../assets/portajohn-original42-outline.json")).ok()).as_ref()?;
+    // A matching electrical matrix alone is never evidence for a case.
+    static PORTA:OnceLock<Option<CaseReference>>=OnceLock::new();
+    static SAM:OnceLock<Option<CaseReference>>=OnceLock::new();
+    let reference=match product{
+        Some("portajohn")=>PORTA.get_or_init(||serde_json::from_str(include_str!("../assets/portajohn-original42-outline.json")).ok()),
+        Some("tmk-sam")=>SAM.get_or_init(||serde_json::from_str(include_str!("../assets/sam-rev1-outline.json")).ok()),
+        _=>return None,
+    }.as_ref()?;
     reference.matches(variant).then_some(reference)
 }
 
@@ -59,5 +62,15 @@ mod tests{
         variant.keys[0].r-=1.;
         variant.keys.pop();
         assert!(for_layout(Some("portajohn"),variant).is_none());
+    }
+    #[test]
+    fn sam_reference_requires_exact_model_and_linked_geometry(){
+        let mut layout:Layout=serde_json::from_str(include_str!("../tests/fixtures/sam-linked-layout.json")).unwrap();
+        let variant=&mut layout.variants[0];
+        assert_eq!(for_layout(Some("tmk-sam"),variant).unwrap().points().count(),72);
+        assert!(for_layout(Some("shortblock"),variant).is_none());
+        assert!(for_layout(Some("portajohn"),variant).is_none());
+        variant.keys[20].r=0.;
+        assert!(for_layout(Some("tmk-sam"),variant).is_none());
     }
 }

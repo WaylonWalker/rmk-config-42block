@@ -1400,7 +1400,7 @@ fn keyboard_view(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, 
         p.add(Shape::closed_line(case.points().map(|xy|map(xy)).collect(),Stroke::new(1.7,Color32::from_rgb(91,103,110))));
     }
     if show_case_label{
-        let label=if reference.is_some(){"CAD reference · PortaJohn original42 outer envelope (not measured hardware)"}
+        let label=if let Some(case)=reference{case.display_label.as_str()}
                   else{"Case outline unavailable for this model/layout"};
         p.text(space.left_top()+Vec2::new(6.,3.),egui::Align2::LEFT_TOP,label,FontId::proportional(10.),MUTED);
     }

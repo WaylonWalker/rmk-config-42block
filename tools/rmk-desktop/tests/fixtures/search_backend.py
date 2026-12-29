@@ -8,8 +8,9 @@ import time
 
 if len(sys.argv) != 4 or sys.argv[1] != "--socket" or sys.argv[2] != "/tmp/tmk-search-ci-fixture.sock":
     sys.exit("CI fixture does not open devices or owners")
-reference_fixture = os.environ.get("TMK_CASE_OUTLINE_FIXTURE") == "1"
-name = "portajohn" if reference_fixture else "CI FIXTURE — NOT HARDWARE"
+reference_model = os.environ.get("TMK_CASE_OUTLINE_FIXTURE")
+reference_fixture = reference_model in ("portajohn", "sam")
+name = {"portajohn": "portajohn", "sam": "tmk-sam"}.get(reference_model, "CI FIXTURE — NOT HARDWARE")
 status = {"connected": True, "device": name, "transport": "usb", "layer": 0,
           "layer_name": "CI FIXTURE · NOT HARDWARE" if reference_fixture else "Base", "wpm": 0, "profile": 0}
 if sys.argv[3] == "--watch":
@@ -17,7 +18,7 @@ if sys.argv[3] == "--watch":
     while True:
         time.sleep(30)
 elif sys.argv[3] == "--layout":
-    layout = json.loads(Path(__file__).with_name("42-source-layout.json").read_text())
+    layout = json.loads(Path(__file__).with_name("sam-linked-layout.json" if reference_model == "sam" else "42-source-layout.json").read_text())
     keys = layout["variants"][0]["keys"]
     rows = max(k["row"] for k in keys) + 1
     cols = max(k["col"] for k in keys) + 1
