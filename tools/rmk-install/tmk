@@ -422,6 +422,50 @@ def result_limit(v):
     return int(v)
 
 
+
+def ordinary_hid_name(value):
+    if isinstance(value,str) and (re.fullmatch(r"[A-Z]|Kc[0-9]|F(?:[1-9]|1[0-2])",value) or value in {
+        "Enter","Escape","Backspace","Tab","Space","Minus","Equal","LeftBracket","RightBracket","Backslash",
+        "Semicolon","Quote","Grave","Comma","Dot","Slash","Insert","Home","PageUp","Delete","End","PageDown","Right","Left","Down","Up"
+    }):
+        return value
+    raise argparse.ArgumentTypeError("Use an allowed ordinary HID name (A–Z, Kc0–Kc9, F1–F12, Enter etc.); no modifiers or system controls")
+
+
+def config_plan(a):
+    position={"layer":a.layer,"row":a.row,"col":a.col}
+    out={"schema":1,"profile_id":a.profile,"stage":"plan","position":position,"expected_old":a.expect,"replacement":a.new_name,
+         "write_attempted":False,"apply_authorized":False,"ok":False,"eligible":False,"identity_verified":False}
+    safe_codes={"INVALID_POSITION","GUARD_LIMIT","GUARD_INCOMPLETE","GUARD_TIMEOUT","GUARD_UNAVAILABLE","EXPECTED_OLD_MISMATCH",
+        "STORAGE_UNAVAILABLE","NOT_PHYSICAL_POSITION","FRESH_LOCK_REQUIRED","PROTECTED_POSITION","UNSUPPORTED_ACTION",
+        "UNCHANGED_ACTION","COMBO_REFERENCE","FORK_REFERENCE","GUARD_REJECTED","OWNER_UNAVAILABLE_OR_NOT_USB"}
+    try:
+        d=small_json([OWNER,"config-plan","--profile",a.profile,"--layer",a.layer,"--row",a.row,"--col",a.col,
+                      "--expect",a.expect,"--set",a.new_name],timeout=60)
+        need(type(d.get("schema")) is int and d["schema"]==1 and d.get("profile_id")==a.profile and d.get("stage")=="plan","Untrusted plan response")
+        need(type(d.get("ok")) is bool and d.get("eligible") is d["ok"] and type(d.get("identity_verified")) is bool
+             and d.get("write_attempted") is False and d.get("apply_authorized") is False,"Malformed plan response")
+        need(not any(k in d for k in ("token","challenge","owner_identity","edit_session","capture_id","preview_request_id")),"Unexpected plan authority data")
+        if d["identity_verified"]:
+            generation=d.get("session_generation")
+            need(type(generation) is int and 0<=generation<=2**64-1 and d.get("transport")=="usb" and clean_text(d.get("device")) is not None,
+                 "Unverified plan identity")
+            need(d.get("position")==position and d.get("expected_old")==a.expect and d.get("replacement")==a.new_name,"Plan diff changed")
+            out.update(identity_verified=True,device=d["device"],session_generation=generation,transport="usb")
+        if d["ok"]:
+            need(d["identity_verified"] and d.get("physical_confirmation_required") is True and d.get("requires_manual_bound_owner") is True,"Malformed plan eligibility")
+            out.update(ok=True,eligible=True,physical_confirmation_required=True,requires_manual_bound_owner=True)
+        else:
+            need(d.get("error_code") in safe_codes,"Unknown guard outcome")
+            out["error_code"]=d["error_code"]
+    except (ValueError,OSError,subprocess.SubprocessError,TypeError,KeyError):
+        # Never return a partially validated identity or a misleading diff as
+        # eligible. No raw backend error strings or confirmation token.
+        out={"schema":1,"profile_id":a.profile,"stage":"plan","position":position,"expected_old":a.expect,"replacement":a.new_name,
+             "write_attempted":False,"apply_authorized":False,"ok":False,"eligible":False,"identity_verified":False,
+             "error_code":"PLAN_UNAVAILABLE_OR_MALFORMED"}
+    return out
+
 def native_schema():
     # Actual implemented operations only, not the larger agent API proposal.
     operations=[
@@ -433,6 +477,7 @@ def native_schema():
         ("inspect",["tmk","inspect","--profile","ID","--json"],"read","enrolled-profile"),
         ("layout.get",["tmk","layout","get","--profile","ID","--json"],"sensitive-read","enrolled-profile"),
         ("find",["tmk","find","--profile","ID","--query","TEXT","--json"],"sensitive-read","enrolled-profile"),
+        ("config.plan",["tmk","config","plan","--profile","ID","--layer","L","--row","R","--col","C","--expect","OLD_HID","--set","NEW_HID","--json"],"read-guard-check","enrolled-usb-profile"),
         ("events",["tmk","events","--profile","ID"],"read-status-stream","enrolled-profile"),
         ("tui",["tmk","tui","--profile","ID"],"local-ui","enrolled-profile"),
         ("gui",["tmk","gui","--profile","ID"],"local-ui","enrolled-profile"),
@@ -458,7 +503,7 @@ description: Inspect local TMK RMK keyboards through native CLI discovery, statu
 3. Use `tmk layout get --profile ID --json` locally to inspect the default physical key geometry and per-layer binding labels. Labels correspond to physical keys in returned order, not unused matrix cells. These are display labels, not wire actions. Do not expose the user's layout or private data externally.
 4. Use `tmk find --profile ID --query Enter --json` for literal case-insensitive label matches; optional exact `--layer INDEX_OR_NAME`, `--row INDEX`, `--col INDEX`, `--limit COUNT`. Inspect additional filters if truncated. Add --paths to show bounded candidate routes from the actual reported default layer using typed momentary layer holds and explicit built-in tri-layer. Paths are conditional, not physically verified. No semantic chord resolution or key execution.
 5. `tmk events --profile ID` is observed firmware status (layer, WPM, battery, connection etc.), never raw key logging. Monitor transport and actual output may differ. Do not attempt matrix capture.
-6. Config writes, macro/layer creation, explicit enrollment, full action/combo route solving, flashing and MCP are not implemented in this slice. Never bypass native guards by clicking, calling direct Rynk, opening another transport, simulating physical unlock or running a raw write; explain the unsupported feature. User authorization and physical confirmation will still be needed when write operations land.
+6. For an ordinary key diff on the exact enrolled USB owner, use `tmk config plan --profile ID --layer L --row R --col C --expect OLD_HID --set NEW_HID --json`. Supply exact expected old and new ordinary HID values, not parsed display labels. This reuses the guarded eligibility check but creates no token, does not arm a physical unlock, and never changes the keyboard. Show the exact diff and eligibility or fixed rejection code. Config writes, macro/layer creation, explicit enrollment, full action/combo route solving, flashing and MCP are not implemented in this slice. Never bypass native guards by clicking, calling direct Rynk, opening another transport, simulating physical unlock or running a raw write; explain the unsupported feature. User authorization and physical confirmation will still be needed when write operations land.
 7. Package upgrades/uninstall require explicit operation-specific user authorization and the reviewed managed installer. Do not automatically run --yes, replace unrelated files, restart owners or stop another client's session.
 
 To install this skill manually, have the user select their own agent skill directory and write this output as SKILL.md (after reviewing it). `tmk skill show` has no filesystem side effect. Do not use a remote installer or change agent settings without permission.
@@ -475,6 +520,11 @@ def parse(argv):
     ins=sub.add_parser("inspect",help="Read exact owner layout capabilities");ins.add_argument("--profile",type=profile,required=True);ins.add_argument("--json",action="store_true")
     lay=sub.add_parser("layout",help="Read exact owner default physical layout");ls=lay.add_subparsers(dest="layout_command",required=True);lg=ls.add_parser("get");lg.add_argument("--profile",type=profile,required=True);lg.add_argument("--json",action="store_true")
     f=sub.add_parser("find",help="Literal display-label search over physical positions");f.add_argument("--profile",type=profile,required=True);f.add_argument("--query",type=search_text);f.add_argument("--layer",type=search_text);f.add_argument("--row",type=bounded_index);f.add_argument("--col",type=bounded_index);f.add_argument("--limit",type=result_limit,default=100);f.add_argument("--paths",action="store_true",help="Candidate physical hold paths from observed default layer; not a guarantee");f.add_argument("--json",action="store_true")
+    cfg=sub.add_parser("config",help="Read-only guarded configuration plan")
+    cs=cfg.add_subparsers(dest="config_command",required=True)
+    cp=cs.add_parser("plan",help="Check one ordinary key diff without token, unlock or write");cp.add_argument("--profile",type=profile,required=True)
+    for coord in ("layer","row","col"):cp.add_argument("--"+coord,type=bounded_index,required=True)
+    cp.add_argument("--expect",type=ordinary_hid_name,required=True);cp.add_argument("--set",dest="new_name",type=ordinary_hid_name,required=True);cp.add_argument("--json",action="store_true")
     for name in ("status","tui","events"):
         t=sub.add_parser(name);t.add_argument("--profile",required=True,type=profile)
         if name=="status":t.add_argument("--json",action="store_true",help="Explicit machine-readable snapshot (default)")
@@ -514,6 +564,8 @@ def main(argv=None):
             d=read_layout(a.profile);result=find_bindings(d,a.query,a.layer,a.row,a.col,a.limit)
             if a.paths:add_access_paths(d,result,a.query)
             write_json(result);return 0
+        if a.command=="config":
+            result=config_plan(a);write_json(result);return 0 if result["eligible"] else 1
         if a.command=="status":
             # Drain one-shot generator before presenting success.
             values=list(frames(a.profile,False));need(len(values)==1,"Expected one snapshot")
