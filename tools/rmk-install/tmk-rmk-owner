@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 
 DEFAULT_UNIT = "tmk-rmk-owner.service"
 PROFILE_UNIT = "tmk-rmk-owner@.service"
@@ -975,7 +976,7 @@ def layout_snapshot(value, config):
             "route_model":route_model(value,keymap,keys,rows,cols,layers)}
 
 
-def enrolled_layout(profile):
+def enrolled_layout_value(profile):
     if not profile:
         raise ValueError("Explicit profile required")
     config=find_selected(profile)
@@ -986,10 +987,72 @@ def enrolled_layout(profile):
     value=peer_json("layout",timeout=50)
     if all_configs().get(profile)!=config:
         raise ValueError("Selected enrollment changed")
+    return value,config
+
+
+def enrolled_layout(profile):
+    value,config=enrolled_layout_value(profile)
     result=layout_snapshot(value,config)
     line=json.dumps(result,separators=(",",":"),allow_nan=False)
     if len(line.encode("utf-8"))>1024*1024:
         raise ValueError("Layout exceeds bounded output")
+    print(line,flush=True)
+
+
+def inventory_projector():
+    # The unified CLI already checks current managed package/owner/module.
+    # A direct owner invocation also verifies the exact module bytes without
+    # importing through an ambient PYTHONPATH or writing bytecode.
+    def owned_bytes(name):
+        fd=os.open(HERE/name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+        with os.fdopen(fd,"rb") as f:
+            info=os.fstat(f.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o022 or info.st_size>65536:
+                raise ValueError("Unsafe inventory package file")
+            data=f.read(65537)
+            if len(data)>65536:
+                raise ValueError("Oversized inventory package file")
+            return data
+    dirinfo=HERE.lstat()
+    if not stat.S_ISDIR(dirinfo.st_mode) or dirinfo.st_uid!=os.getuid() or dirinfo.st_mode&0o022:
+        raise ValueError("Unsafe inventory package directory")
+    entries={}
+    for line in owned_bytes("SHA256SUMS").decode("ascii").splitlines():
+        match=re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9._@-]+)",line)
+        if match is None or match[2] in entries:
+            raise ValueError("Invalid inventory checksum manifest")
+        entries[match[2]]=match[1]
+    source=owned_bytes("keymap_inventory.py")
+    if entries.get("keymap_inventory.py")!=hashlib.sha256(source).hexdigest():
+        raise ValueError("Inventory helper checksum mismatch")
+    module=types.ModuleType("tmk_inventory_verified")
+    exec(compile(source,str(HERE/"keymap_inventory.py"),"exec"),module.__dict__)
+    return module.project_inventory
+
+
+def inventory_snapshot(value,config,project):
+    # Reuse the exact same owner identity, capabilities, keymap dimensions,
+    # actual default layout and physical-position validation used by layout.
+    # The raw typed key actions remain inside this local owner helper.
+    view=layout_snapshot(value,config)
+    caps=view["capabilities"];km=view["keymap"]
+    result=project(value["keymap"].get("actions"),view["layout"]["keys"],km["rows"],km["cols"],
+                   km["layers"],caps["max_macros"],caps["macro_space_size"])
+    result.update({k:view[k] for k in ("profile_id","device","transport","session_generation","access")})
+    result["identity_verified"]=True
+    return result
+
+
+def enrolled_inventory(profile):
+    # The projector is verified before accessing even the enrolled snapshot.
+    project=inventory_projector()
+    value,config=enrolled_layout_value(profile)
+    result=inventory_snapshot(value,config,project)
+    if all_configs().get(profile)!=config:
+        raise ValueError("Selected enrollment changed")
+    line=json.dumps(result,separators=(",",":"),allow_nan=False)
+    if len(line.encode("utf-8"))>1024*1024:
+        raise ValueError("Inventory exceeds bounded output")
     print(line,flush=True)
 
 
@@ -1214,6 +1277,8 @@ def main():
     telemetry_parser.add_argument("--watch",action="store_true")
     layout_parser=sub.add_parser("layout",help="Read exact enrolled owner physical layout; no direct claim")
     layout_parser.add_argument("--profile",required=True)
+    inventory_parser=sub.add_parser("inventory",help="Read selected physical inventory, typed refs only; no macro contents")
+    inventory_parser.add_argument("--profile",type=validate_profile,required=True)
     verify_parser=sub.add_parser("verify-firmware",help="Verify explicit enrolled USB model dimensions and exact compiled physical layout; read-only")
     verify_parser.add_argument("--profile",type=validate_profile,required=True)
     verify_parser.add_argument("--model",choices=tuple(FIRMWARE_LAYOUTS),required=True)
@@ -1258,6 +1323,9 @@ def main():
             return 0
         if args.command == "layout":
             enrolled_layout(args.profile)
+            return 0
+        if args.command == "inventory":
+            enrolled_inventory(args.profile)
             return 0
         if args.command == "verify-firmware":
             print(json.dumps(enrolled_firmware_verify(args.profile,args.model,args.expected_generation),separators=(",",":"),allow_nan=False),flush=True)
@@ -1348,7 +1416,7 @@ def main():
             print(json.dumps({"schema":1,"profile_id":args.profile,"identity_verified":False,"ok":False,"stage":"plan",
                               "eligible":False,"error_code":"OWNER_UNAVAILABLE_OR_NOT_USB","write_attempted":False,"apply_authorized":False}),flush=True)
             return 0
-        elif args.command in ("telemetry","layout"):
+        elif args.command in ("telemetry","layout","inventory"):
             print("Selected TMK owner unavailable; no fallback or device claim.",file=sys.stderr)
             return 1
         elif args.command == "open-pinned":

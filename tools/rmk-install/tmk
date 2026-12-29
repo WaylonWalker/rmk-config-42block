@@ -639,6 +639,131 @@ def run_skill_install(a):
     return 0
 
 
+INVENTORY_FILES={"tmk":MAX,"tmk-rmk-owner":MAX,"keymap_inventory.py":65536,"KEYMAP-INVENTORY.md":65536}
+
+
+def check_owner_capability_package(files):
+    _,entries=checked_local_release()
+    for name,limit in files.items():
+        data=checked_local_file(HERE/name,limit)
+        need(entries.get(name)==hashlib.sha256(data).hexdigest(),"Owner capability package checksum mismatch")
+
+
+def owner_capability_available(files):
+    try:
+        check_owner_capability_package(files)
+        return True
+    except (OSError,ValueError):
+        return False
+
+
+INVENTORY_LIMITATIONS=[
+    "Counts are exact only for explicit KeyAction::No and Transparent on the reported physical positions; No does not mean a layer is free.",
+    "References are direct syntactic bindings, not proof of activation or execution. Built-in tri-layer, Morse, combos, forks, encoder and touch mappings can add references outside this projection.",
+    "Firmware-declared macro capacity is not occupancy, remaining bytes, or a writable-slot guarantee. No macro contents were requested.",
+]
+INVENTORY_LAYER_ACTIONS={"LayerOn","LayerOnWithModifier","LayerOff","LayerToggle","DefaultLayer","LayerToggleOnly","OneShotLayer","PersistentDefaultLayer"}
+
+
+def validate_inventory(d,pid):
+    def integer(x,lo,hi):
+        return type(x) is int and lo<=x<=hi
+    fields={"schema","scope","compiled_layer_count","physical_key_count_per_layer","layers","macro_capacity",
+            "directly_referenced_layers","free_layers","limitations","profile_id","device","transport","session_generation",
+            "identity_verified","access"}
+    need(set(d)==fields and type(d["schema"]) is int and d["schema"]==1 and d["profile_id"]==pid
+         and d["scope"]=="physical_keymap_only" and d["identity_verified"] is True and d["access"]=="read-only"
+         and d["transport"] in ("usb","ble") and clean_text(d["device"]) is not None
+         and integer(d["session_generation"],0,2**64-1),"Unverified inventory owner")
+    layers,count=d["compiled_layer_count"],d["physical_key_count_per_layer"]
+    need(integer(layers,1,255) and integer(count,1,16384) and layers*count<=16384
+         and isinstance(d["layers"],list) and len(d["layers"])==layers and d["free_layers"] is None
+         and d["limitations"]==INVENTORY_LIMITATIONS,"Malformed inventory dimensions")
+    mc=d["macro_capacity"]
+    need(isinstance(mc,dict) and set(mc)=={"declared_slots","declared_space_bytes","occupancy","remaining_bytes","contents_read","directly_referenced_slots"}
+         and integer(mc["declared_slots"],0,255) and integer(mc["declared_space_bytes"],0,65535)
+         and mc["occupancy"] is None and mc["remaining_bytes"] is None and mc["contents_read"] is False,"Malformed macro capacity")
+    direct={"layer":set(),"macro":set()}
+    for i,row in enumerate(d["layers"]):
+        need(isinstance(row,dict) and set(row)=={"layer","physical_key_count","counts","unresolved_indirect_bindings","builtin_tri_layer_actions","invalid_references","direct_references"}
+             and integer(row["layer"],i,i) and integer(row["physical_key_count"],count,count),"Malformed physical layer")
+        counts=row["counts"]
+        need(isinstance(counts,dict) and set(counts)=={"no","transparent","assigned","unknown"}
+             and all(integer(v,0,count) for v in counts.values()) and sum(counts.values())==count,"Malformed layer counts")
+        need(integer(row["unresolved_indirect_bindings"],0,count) and integer(row["builtin_tri_layer_actions"],0,count*2)
+             and integer(row["invalid_references"],0,count*2) and isinstance(row["direct_references"],list)
+             and len(row["direct_references"])<=2*count,"Malformed direct references")
+        occurrences=0;seen=set()
+        for ref in row["direct_references"]:
+            need(isinstance(ref,dict) and set(ref)=={"target","action","index","role","occurrences"},"Malformed direct reference")
+            target,name,index,role,n=(ref[k] for k in ("target","action","index","role","occurrences"))
+            need(target in ("layer","macro") and (name in INVENTORY_LAYER_ACTIONS if target=="layer" else name=="TriggerMacro")
+                 and role in ("Single","Tap","TapHold.tap","TapHold.hold","Sticky")
+                 and integer(index,0,(layers if target=="layer" else mc["declared_slots"])-1)
+                 and integer(n,1,count*2),"Malformed typed reference")
+            key=(target,name,index,role)
+            need(key not in seen,"Duplicate direct reference")
+            seen.add(key);direct[target].add(index);occurrences+=n
+        need(occurrences+row["invalid_references"]+row["builtin_tri_layer_actions"]<=2*counts["assigned"],"Too many direct action references")
+    for got,kind in ((d["directly_referenced_layers"],"layer"),(mc["directly_referenced_slots"],"macro")):
+        need(isinstance(got,list) and all(type(i) is int for i in got) and got==sorted(direct[kind]),"Inconsistent direct reference summary")
+    return d
+
+
+def inventory_snapshot(pid):
+    check_owner_capability_package(INVENTORY_FILES)
+    return validate_inventory(small_json([OWNER,"inventory","--profile",pid],timeout=60),pid)
+
+
+VERIFY_DEVICE_FILES={"tmk":MAX,"tmk-rmk-owner":MAX}
+VERIFY_DEVICE_MODELS={"shortblock":"shortblock","portajohn":"portajohn","ironhorse":"ironhorse",
+                      "wyatt-macro15":"wyatt-macro15","tmk-sam":"tmk-sam","experimental":"42block-RMK"}
+
+
+def checked_generation(v):
+    if not re.fullmatch(r"[0-9]{1,20}",v) or int(v)>2**64-1:
+        raise argparse.ArgumentTypeError("Use exact unsigned 64-bit generation from a fresh selected USB status")
+    return int(v)
+
+
+def verify_device_receipt(d,pid,model,generation):
+    fields={"schema","operation","profile_id","model_id","product","transport","session_generation",
+            "source_revision","workflow_run_id","expected_uf2_sha256","layout_postcard_sha256","dimensions",
+            "identity_verified","compiled_layout_matches","exact_binary_verified","stored_keymap_verified",
+            "bootloader_runtime_identity_verified","physical_compatibility","write_attempted","flash_authorized"}
+    need(set(d)==fields and type(d["schema"]) is int and d["schema"]==1 and d["operation"]=="verify-firmware"
+         and d["profile_id"]==pid and d["model_id"]==model and d["product"]==VERIFY_DEVICE_MODELS[model]
+         and d["transport"]=="usb" and type(d["session_generation"]) is int and d["session_generation"]==generation,
+         "Wrong or unverified firmware owner receipt")
+    need(d["identity_verified"] is True and d["compiled_layout_matches"] is True
+         and all(d[k] is False for k in ("exact_binary_verified","stored_keymap_verified","bootloader_runtime_identity_verified","write_attempted","flash_authorized"))
+         and d["physical_compatibility"]=="unverified","Unexpected firmware verification authority")
+    need(d["source_revision"]=="9ca386e2621d68d08f4c95d253207379e59290c4"
+         and type(d["workflow_run_id"]) is int and d["workflow_run_id"]==52408585852
+         and all(isinstance(d[k],str) and re.fullmatch(r"[0-9a-f]{64}",d[k]) for k in ("expected_uf2_sha256","layout_postcard_sha256")),
+         "Unreviewed firmware evidence")
+    dims=d["dimensions"]
+    need(isinstance(dims,dict) and set(dims)=={"rows","columns","layers","positions"}
+         and all(type(v) is int and 1<=v<=255 for v in dims.values())
+         and dims["positions"]<=dims["rows"]*dims["columns"],"Malformed firmware dimensions")
+    return {**d,"operation":"verify-device","network_used":False}
+
+
+def run_verify_device(a):
+    try:
+        check_owner_capability_package(VERIFY_DEVICE_FILES)
+        d=small_json([OWNER,"verify-firmware","--profile",a.profile,"--model",a.model,
+                      "--expected-generation",a.expected_generation],timeout=60)
+        write_json(verify_device_receipt(d,a.profile,a.model,a.expected_generation));return 0
+    except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError):
+        write_json({"schema":1,"operation":"verify-device","profile_id":a.profile,"model_id":a.model,
+                    "status":"refused","error_code":"EXACT_ENROLLED_USB_MODEL_UNVERIFIED",
+                    "identity_verified":False,"compiled_layout_matches":False,"exact_binary_verified":False,
+                    "stored_keymap_verified":False,"bootloader_runtime_identity_verified":False,
+                    "physical_compatibility":"unverified","write_attempted":False,"flash_authorized":False,"network_used":False})
+        return 1
+
+
 def native_schema():
     # Actual implemented operations only, not the larger agent API proposal.
     operations=[
@@ -666,6 +791,12 @@ def native_schema():
     ]
     if skill_available():operations.extend(skill_operations)
     else:unavailable.extend(row[0] for row in skill_operations)
+    if owner_capability_available(INVENTORY_FILES):
+        operations.append(("inventory",["tmk","inventory","--profile","ID","--json"],"sensitive-read","enrolled-profile"))
+    else:unavailable.append("inventory")
+    if owner_capability_available(VERIFY_DEVICE_FILES):
+        operations.append(("firmware.verify-device",["tmk","firmware","verify-device","MODEL","--profile","ID","--expected-generation","GENERATION","--json"],"sensitive-read","enrolled-usb-profile"))
+    else:unavailable.append("firmware.verify-device")
     firmware_operations=[
         ("firmware.catalog",["tmk","firmware","catalog","--json"],"read","package"),
         ("firmware.model",["tmk","firmware","model","ID","--json"],"read","package"),
@@ -697,12 +828,12 @@ description: Inspect local TMK RMK keyboards through native CLI discovery, statu
 1. Run `tmk --version-json` and `tmk schema --json`; only the machine command registry is authoritative.
 2. Run `tmk devices --json`; ask the user to select an exact enrolled profile if ambiguous. Do not select by name alone or change the pin. Read `tmk status --profile ID --json` and `tmk inspect --profile ID --json` for live support. Offline/null telemetry is not live.
 3. Use `tmk layout get --profile ID --json` locally to inspect the default physical key geometry and per-layer binding labels. Labels correspond to physical keys in returned order, not unused matrix cells. These are display labels, not wire actions. Do not expose the user's layout or private data externally.
-4. Use `tmk find --profile ID --query Enter --json` for literal case-insensitive label matches; optional exact `--layer INDEX_OR_NAME`, `--row INDEX`, `--col INDEX`, `--limit COUNT`. Inspect additional filters if truncated. Add --paths to show bounded candidate routes from the actual reported default layer using typed momentary layer holds and explicit built-in tri-layer. Paths are conditional, not physically verified. No semantic chord resolution or key execution.
+4. When present in the runtime registry, `tmk inventory --profile ID --json` returns typed physical No/Transparent/assigned/unknown counts and direct layer/macro-slot references. It does not read macro contents, establish occupancy, free slots/layers or actual execution. Keep this configuration summary local.\n\nUse `tmk find --profile ID --query Enter --json` for literal case-insensitive label matches; optional exact `--layer INDEX_OR_NAME`, `--row INDEX`, `--col INDEX`, `--limit COUNT`. Inspect additional filters if truncated. Add --paths to show bounded candidate routes from the actual reported default layer using typed momentary layer holds and explicit built-in tri-layer. Paths are conditional, not physically verified. No semantic chord resolution or key execution.
 5. `tmk events --profile ID` is observed firmware status (layer, WPM, battery, connection etc.), never raw key logging. Monitor transport and actual output may differ. Do not attempt matrix capture.
 6. For an ordinary key diff on the exact enrolled USB owner, use `tmk config plan --profile ID --layer L --row R --col C --expect OLD_HID --set NEW_HID --json`. Supply exact expected old and new ordinary HID values, not parsed display labels. This reuses the guarded eligibility check but creates no token, does not arm a physical unlock, and never changes the keyboard. Show the exact diff and eligibility or fixed rejection code. Config writes, macro/layer creation, explicit enrollment, full action/combo route solving, flashing and MCP are not implemented in this slice. Never bypass native guards by clicking, calling direct Rynk, opening another transport, simulating physical unlock or running a raw write; explain the unsupported feature. User authorization and physical confirmation will still be needed when write operations land.
 7. Package upgrades/uninstall require explicit operation-specific user authorization and the reviewed managed installer. Do not automatically run --yes, replace unrelated files, restart owners or stop another client's session.
 8. When firmware operations are present in the runtime schema, use `tmk firmware catalog --json` and `tmk firmware model ID --json` to review exact pinned experimental firmware. Ask the user to choose the exact physical model manually; controller, bootloader, and similar product names do not identify wiring. `tmk firmware verify ID FILE --json` checks an explicitly selected local UF2; `verify-release MANIFEST SUMS` checks explicit local release metadata; `boot-info INFO_UF2.TXT` checks metadata text only. None download or flash.
-9. Only when the user asks to discover a bootloader, run `tmk firmware bootloaders --json`. Candidate IDs describe an already-mounted recognized USB mass-storage bootloader at one transient observation. They do not identify the physical keyboard model or authorize a transfer; never select automatically, mount/unmount, open another device or use discovery as a flash token. No firmware transfer, reset, or physical writes are supported. If a helper is unavailable, report that; do not fall back to direct USB/Rynk or arbitrary shell commands.
+9. When `firmware.verify-device` is present in the runtime registry, review the fresh exact selected USB profile and generation via `tmk status --profile ID --json` and ask for the intended reviewed model. `tmk firmware verify-device MODEL --profile ID --expected-generation GENERATION --json` compares exact enrolled identity and compiled physical geometry to reviewed source. It does not prove exact flashed binary, stored keymap, wiring or bootloader-to-runtime identity. No transfer/flash authorization, no automatic model selection.\n\n10. Only when the user asks to discover a bootloader, run `tmk firmware bootloaders --json`. Candidate IDs describe an already-mounted recognized USB mass-storage bootloader at one transient observation. They do not identify the physical keyboard model or authorize a transfer; never select automatically, mount/unmount, open another device or use discovery as a flash token. No firmware transfer, reset, or physical writes are supported. If a helper is unavailable, report that; do not fall back to direct USB/Rynk or arbitrary shell commands.
 
 `tmk skill show` has no filesystem side effect. When skill.install.plan and skill.install.confirm are in the runtime registry, ask the user to choose their own absolute home skill directory ending in tmk-agent (e.g. $HOME/.config/opencode/skills/tmk-agent with an existing parent). Use `tmk skill install --dest ABSOLUTE_DIR --plan --json`, show exact destination, source/content hashes and action, obtain explicit user approval, then repeat with `--confirm DIGEST` instead of --plan. No auto-selection, overwrite, network, service, MCP or agent settings changes. A digest does not replace human consent. If unavailable, only provide readable skill text for manual review.
 """
@@ -716,6 +847,7 @@ def parse(argv):
     sc=sub.add_parser("schema",help="List actual CLI operations");sc.add_argument("--json",action="store_true")
     sk=sub.add_parser("skill",help="Read or explicitly install the bundled native agent skill");ss=sk.add_subparsers(dest="skill_command",required=True);ss.add_parser("show")
     si=ss.add_parser("install",help="Plan or confirm one reviewed local skill file");si.add_argument("--dest",required=True,type=pathlib.Path);sg=si.add_mutually_exclusive_group(required=True);sg.add_argument("--plan",action="store_true");sg.add_argument("--confirm");si.add_argument("--json",action="store_true")
+    inv=sub.add_parser("inventory",help="Read typed physical layer/macro-reference counts; no macro contents");inv.add_argument("--profile",type=profile,required=True);inv.add_argument("--json",action="store_true")
     ins=sub.add_parser("inspect",help="Read exact owner layout capabilities");ins.add_argument("--profile",type=profile,required=True);ins.add_argument("--json",action="store_true")
     lay=sub.add_parser("layout",help="Read exact owner default physical layout");ls=lay.add_subparsers(dest="layout_command",required=True);lg=ls.add_parser("get");lg.add_argument("--profile",type=profile,required=True);lg.add_argument("--json",action="store_true")
     f=sub.add_parser("find",help="Literal display-label search over physical positions");f.add_argument("--profile",type=profile,required=True);f.add_argument("--query",type=search_text);f.add_argument("--layer",type=search_text);f.add_argument("--row",type=bounded_index);f.add_argument("--col",type=bounded_index);f.add_argument("--limit",type=result_limit,default=100);f.add_argument("--paths",action="store_true",help="Candidate physical hold paths from observed default layer; not a guarantee");f.add_argument("--json",action="store_true")
@@ -727,12 +859,17 @@ def parse(argv):
         ("verify","Verify explicit local UF2 against exact selected model"),
         ("verify-release","Verify exact local release manifest and checksums"),
         ("boot-info","Review explicit INFO_UF2.TXT metadata only"),
+        ("verify-device","Compare selected enrolled USB model and compiled layout; no flash"),
         ("bootloaders","Discover already-mounted recognized bootloader metadata; never claim or flash"),
     ):
         fwp=fs.add_parser(name,help=help_text)
         fwp.add_argument("--json",action="store_true",help="JSON output (default)")
         if name in ("model","verify"):fwp.add_argument("model",type=search_text)
         if name in ("verify","boot-info"):fwp.add_argument("file",type=pathlib.Path)
+        if name=="verify-device":
+            fwp.add_argument("model",choices=sorted(VERIFY_DEVICE_MODELS))
+            fwp.add_argument("--profile",type=profile,required=True)
+            fwp.add_argument("--expected-generation",type=checked_generation,required=True)
         if name=="verify-release":
             fwp.add_argument("manifest",type=pathlib.Path);fwp.add_argument("checksums",type=pathlib.Path)
     cfg=sub.add_parser("config",help="Read-only guarded configuration plan")
@@ -770,6 +907,10 @@ def main(argv=None):
         if a.command=="skill":
             if a.skill_command=="show":print(AGENT_SKILL,end="");return 0
             return run_skill_install(a)
+        if a.command=="inventory":
+            try:write_json(inventory_snapshot(a.profile));return 0
+            except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError):
+                write_json({"schema":1,"profile_id":a.profile,"status":"refused","error_code":"INVENTORY_UNAVAILABLE_OR_MALFORMED","device_writes":False});return 1
         if a.command=="inspect":
             write_json(inspect_layout(read_layout(a.profile)));return 0
         if a.command=="layout":
@@ -783,6 +924,7 @@ def main(argv=None):
         if a.command=="config":
             result=config_plan(a);write_json(result);return 0 if result["eligible"] else 1
         if a.command=="firmware":
+            if a.firmware_command=="verify-device":return run_verify_device(a)
             return run_firmware(a)
         if a.command=="status":
             # Drain one-shot generator before presenting success.

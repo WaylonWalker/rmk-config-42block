@@ -142,3 +142,9 @@ tmk skill install --dest "$HOME/.config/opencode/skills/tmk-agent" --plan --json
 tmk skill install --dest "$HOME/.config/opencode/skills/tmk-agent" --confirm DIGEST --json
 ```
 Only the embedded skill is written, without overwrite, network, or agent settings changes. Existing identical bytes are a no-op. A changed source or destination invalidates the plan. The current managed package, CLI and helper bytes must pass checksum verification. See [SKILL-INSTALL.md](SKILL-INSTALL.md). This is not in the public v0.3.1 package.
+
+### Read-only physical configuration inventory (source-only)
+
+`tmk inventory --profile ID --json` is conditional on the current checksum-covered package. It reuses the selected verified owner's layout read, no new Rynk connection or requests. Exact typed No/Transparent/assigned/unknown counts, direct layer and macro index references, firmware-declared capacity. Does not read macro contents, prove occupancy/remaining capacity, identify a free layer or execute any action. See [KEYMAP-INVENTORY.md](KEYMAP-INVENTORY.md).
+
+`tmk firmware verify-device MODEL --profile ID --expected-generation GENERATION --json` is conditional on the current exact owner package. Choose the physical model explicitly and obtain generation from a fresh live USB status. This verifies reviewed compiled physical geometry on the exact enrolled model, not exact binary, stored keymap, wiring, physical function, or bootloader-to-runtime identity. No flash/transfer; no new device claim.

@@ -4,13 +4,76 @@ from unittest.mock import patch
 P=pathlib.Path(__file__).resolve().parent
 def load(name,path):
  l=importlib.machinery.SourceFileLoader(name,str(path));s=importlib.util.spec_from_loader(name,l);m=importlib.util.module_from_spec(s);l.exec_module(m);return m
-cli=load("tmk",P/"tmk");owner=load("owner",P/"tmk-rmk-owner")
+cli=load("tmk",P/"tmk");owner=load("owner",P/"tmk-rmk-owner");inventory=load("inventory",P/"keymap_inventory.py")
 def sample():
  return {"connected":True,"device":"shortblock","owner_identity":"rynk:private","session_generation":1,"transport":"usb","layer":0,"layer_name":"BASE",
  "battery_percent":100,"charge_state":"charging","profile":0,"connected_profiles":1,"bonded_profiles":3,"active_transport":"usb","preferred_transport":"ble","wpm":0,"sleeping":False,
  "leds":{"caps_lock":False,"num_lock":False,"scroll_lock":False},"error":None,"edit_session":{"secret":"NOT_EXPOSED"}}
 CFG={"device":"shortblock","owner_identity":"rynk:private","alias":"My board"}
 class Unit(unittest.TestCase):
+ def test_verify_device_receipt_and_router_fail_closed(self):
+  receipt={"schema":1,"operation":"verify-firmware","profile_id":"default","model_id":"shortblock","product":"shortblock","transport":"usb",
+           "session_generation":9,"source_revision":"9ca386e2621d68d08f4c95d253207379e59290c4","workflow_run_id":52408585852,
+           "expected_uf2_sha256":"a"*64,"layout_postcard_sha256":"b"*64,"dimensions":{"rows":4,"columns":12,"layers":12,"positions":42},
+           "identity_verified":True,"compiled_layout_matches":True,"exact_binary_verified":False,"stored_keymap_verified":False,
+           "bootloader_runtime_identity_verified":False,"physical_compatibility":"unverified","write_attempted":False,"flash_authorized":False}
+  _,args=cli.parse(["firmware","verify-device","shortblock","--profile","default","--expected-generation","9","--json"])
+  output=io.StringIO()
+  with patch.object(cli,"check_owner_capability_package"),patch.object(cli,"small_json",return_value=receipt) as helper,contextlib.redirect_stdout(output):
+   self.assertEqual(cli.run_verify_device(args),0)
+   helper.assert_called_once_with([cli.OWNER,"verify-firmware","--profile","default","--model","shortblock","--expected-generation",9],timeout=60)
+  d=json.loads(output.getvalue());self.assertEqual(d["operation"],"verify-device");self.assertFalse(d["flash_authorized"])
+  for bad in (
+    {**receipt,"serial":"PRIVATE"},
+    {**receipt,"session_generation":10},
+    {**receipt,"transport":"ble"},
+    {**receipt,"physical_compatibility":"verified"},
+    {**receipt,"exact_binary_verified":True},
+    {**receipt,"flash_authorized":True},
+    {**receipt,"profile_id":"board-aaaaaaaaaaaa"},
+  ):
+   with self.assertRaises(ValueError):cli.verify_device_receipt(bad,"default","shortblock",9)
+  with self.assertRaises(SystemExit):cli.parse(["firmware","verify-device","shortblock","--profile","default","--expected-generation",str(2**64)])
+ 
+ def test_inventory_owner_uses_one_layout_read_and_redacts(self):
+  raw=self.layout_sample()
+  keys=raw["layout"]["variants"][0]["keys"];raw["capabilities"].update(max_macros=4,macro_space_size=512)
+  raw["keymap"]["actions"]=["No"]*96
+  i=keys[0]["row"]*12+keys[0]["col"]
+  raw["keymap"]["actions"][i]={"Single":{"TriggerMacro":1}}
+  hidden=next(i for i in range(48) if i not in {k["row"]*12+k["col"] for k in keys})
+  raw["keymap"]["actions"][hidden]={"Single":{"TriggerMacro":3}}
+  output=io.StringIO()
+  with patch.object(owner,"inventory_projector",return_value=inventory.project_inventory),patch.object(owner,"find_selected",return_value=CFG),patch.object(owner,"all_configs",return_value={"default":CFG}),patch.object(owner,"peer_json",return_value=raw) as read,contextlib.redirect_stdout(output):
+   owner.enrolled_inventory("default")
+   read.assert_called_once_with("layout",timeout=50)
+  d=json.loads(output.getvalue())
+  self.assertEqual(cli.validate_inventory(d,"default"),d)
+  self.assertEqual(d["macro_capacity"]["directly_referenced_slots"],[1])
+  self.assertEqual(d["layers"][0]["counts"],{"no":41,"transparent":0,"assigned":1,"unknown":0})
+  for secret in ("rynk:private","NOT_EXPOSED","UNUSED_PRIVATE_FIXTURE","owner_identity","key_positions","binding_labels","actions"):
+   self.assertNotIn('"'+secret+'"',output.getvalue())
+  self.assertNotIn("rynk:private",output.getvalue())
+  with self.assertRaises(ValueError):owner.inventory_snapshot({**raw,"owner_identity":"rynk:other"},CFG,inventory.project_inventory)
+  with self.assertRaises(ValueError):owner.inventory_snapshot({**raw,"keymap":{**raw["keymap"],"actions":[]}},CFG,inventory.project_inventory)
+ 
+ def test_inventory_validation_rejects_raw_and_wrong_identity(self):
+  base=inventory.project_inventory(["No",{"Single":{"TriggerMacro":1}},{"Single":{"LayerOn":0}},"Transparent"],[{"row":0,"col":0},{"row":0,"col":1}],1,2,2,3,256)
+  d={**base,"profile_id":"default","device":"shortblock","transport":"usb","session_generation":9,"identity_verified":True,"access":"read-only"}
+  self.assertEqual(cli.validate_inventory(d,"default"),d)
+  for mutate in (
+   lambda x:x.update(raw_actions=["PRIVATE"]),
+   lambda x:x.update(profile_id="board-aaaaaaaaaaaa"),
+   lambda x:x["macro_capacity"].update(occupancy=0),
+   lambda x:x["macro_capacity"].update(contents_read=True),
+   lambda x:x["layers"][0]["direct_references"][0].update(action="PRIVATE"),
+   lambda x:x["layers"][0]["direct_references"][0].update(index=3),
+   lambda x:x["layers"][0]["counts"].update(no=20),
+   lambda x:x.update(free_layers=[1]),
+  ):
+   copy=json.loads(json.dumps(d));mutate(copy)
+   with self.assertRaises(ValueError):cli.validate_inventory(copy,"default")
+ 
  def test_telemetry_private_and_fail_closed(self):
   f=owner.telemetry_snapshot(sample(),CFG);self.assertEqual(f["wpm"],0);self.assertEqual(f["profile"],0)
   self.assertNotIn("owner_identity",f);self.assertNotIn("edit_session",f)
@@ -149,7 +212,8 @@ class Unit(unittest.TestCase):
    r=run("schema","--json");self.assertEqual(r.returncode,0,r.stderr);schema=json.loads(r.stdout)
    self.assertIn("flash",schema["unimplemented"]);self.assertIn("layout.get",[o["id"] for o in schema["operations"]])
    self.assertEqual(len(schema["operations"]),len(set(o["id"] for o in schema["operations"])))
-   self.assertTrue({"skill.install.plan","skill.install.confirm"}<=set(schema["unavailable"]))
+   self.assertTrue({"skill.install.plan","skill.install.confirm","inventory","firmware.verify-device"}<=set(schema["unavailable"]))
+   r=run("inventory","--profile","default","--json");self.assertNotEqual(r.returncode,0);self.assertEqual(json.loads(r.stdout)["error_code"],"INVENTORY_UNAVAILABLE_OR_MALFORMED")
    r=run("skill","install","--dest",str(td/"tmk-agent"),"--plan")
    self.assertNotEqual(r.returncode,0);self.assertEqual(json.loads(r.stdout)["error_code"],"SKILL_PACKAGE_UNAVAILABLE")
    self.assertFalse((td/"tmk-agent").exists())

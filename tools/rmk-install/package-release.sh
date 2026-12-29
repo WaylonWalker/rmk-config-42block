@@ -53,7 +53,9 @@ case "$version" in
     install -m 644 "$here/BOOTLOADER-DISCOVERY.md" "$work/BOOTLOADER-DISCOVERY.md"
     install -m 644 "$here/skill_install.py" "$work/skill_install.py"
     install -m 644 "$here/SKILL-INSTALL.md" "$work/SKILL-INSTALL.md"
-    files+=(skill_install.py SKILL-INSTALL.md tmk install.sh UNIFIED-CLI.md tmk-firmware firmware_evidence.py catalog-source.json firmware-release-request.json FIRMWARE-PREFLIGHT.md tmk-bootloaders BOOTLOADER-DISCOVERY.md)
+    install -m 644 "$here/keymap_inventory.py" "$work/keymap_inventory.py"
+    install -m 644 "$here/KEYMAP-INVENTORY.md" "$work/KEYMAP-INVENTORY.md"
+    files+=(keymap_inventory.py KEYMAP-INVENTORY.md skill_install.py SKILL-INSTALL.md tmk install.sh UNIFIED-CLI.md tmk-firmware firmware_evidence.py catalog-source.json firmware-release-request.json FIRMWARE-PREFLIGHT.md tmk-bootloaders BOOTLOADER-DISCOVERY.md)
     ;;
 esac
 (cd "$work" && sha256sum "${files[@]}" > SHA256SUMS)

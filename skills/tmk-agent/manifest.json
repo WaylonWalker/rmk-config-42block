@@ -1,7 +1,7 @@
 {
   "schema": "tmk.agent.command-manifest.proposal.v1",
   "status": "source-design-only",
-  "baseline": "35ac91e7faf3060dbe626fdd42f68d917595d3f8",
+  "baseline": "20c07c097fcc84eb4e4b4277b67a56b020504462",
   "wire": {
     "version": "0.3",
     "commit": "357ec559547a709292ce95663c8834aefffebd3c"
@@ -39,7 +39,7 @@
       ],
       "state": "merged-source-48-unreleased",
       "access": "local-ui",
-      "scope": "profile",
+      "scope": "enrolled-profile",
       "optional": [
         "--profile ID",
         "--x11"
@@ -69,7 +69,7 @@
       ],
       "state": "merged-source-48-unreleased",
       "access": "read",
-      "scope": "exact-enrolled-profile",
+      "scope": "enrolled-profile",
       "output": "owner status snapshot"
     },
     {
@@ -81,8 +81,8 @@
         "ID"
       ],
       "state": "merged-source-48-unreleased",
-      "access": "read",
-      "scope": "exact-enrolled-profile",
+      "access": "read-status-stream",
+      "scope": "enrolled-profile",
       "output": "status JSONL; no raw keypress"
     },
     {
@@ -94,8 +94,8 @@
         "ID"
       ],
       "state": "merged-source-48-unreleased",
-      "access": "read",
-      "scope": "exact-enrolled-profile",
+      "access": "local-ui",
+      "scope": "enrolled-profile",
       "output": "terminal status view"
     },
     {
@@ -107,8 +107,8 @@
         "--json"
       ],
       "state": "merged-source-48-unreleased",
-      "access": "read",
-      "scope": "public release metadata",
+      "access": "read-public-index",
+      "scope": "package",
       "output": "availability; no execution"
     },
     {
@@ -120,8 +120,8 @@
         "VERSION"
       ],
       "state": "merged-source-48-unreleased",
-      "access": "mutation",
-      "scope": "package only",
+      "access": "explicit-confirmation",
+      "scope": "package",
       "confirmation": "explicit exact version; version lease; verified local installer"
     },
     {
@@ -131,8 +131,8 @@
         "uninstall"
       ],
       "state": "merged-source-48-unreleased",
-      "access": "mutation",
-      "scope": "owned files/services only",
+      "access": "explicit-confirmation",
+      "scope": "package",
       "confirmation": "explicit uninstall; version lease; retain private enrollment/cache"
     },
     {
@@ -170,9 +170,9 @@
         "--plan",
         "--json"
       ],
-      "state": "integration-draft-conditional-unreleased",
-      "access": "read",
-      "scope": "local chosen destination",
+      "state": "merged-source-57-conditional-unreleased",
+      "access": "read-local-path",
+      "scope": "explicit-home-skill-directory",
       "output": "explicit path/file diff and digest"
     },
     {
@@ -187,9 +187,9 @@
         "DIGEST",
         "--json"
       ],
-      "state": "integration-draft-conditional-unreleased",
-      "access": "mutation",
-      "scope": "local chosen destination",
+      "state": "merged-source-57-conditional-unreleased",
+      "access": "explicit-confirmation",
+      "scope": "same-reviewed-home-skill-directory",
       "confirmation": "same exact path and plan; refuse conflict/symlinks"
     },
     {
@@ -203,7 +203,7 @@
       ],
       "state": "merged-source-49-unreleased",
       "access": "read",
-      "scope": "exact-enrolled-profile",
+      "scope": "enrolled-profile",
       "output": "wire and device-specific supported limits"
     },
     {
@@ -260,8 +260,8 @@
         "--json"
       ],
       "state": "merged-source-49-unreleased",
-      "access": "read",
-      "scope": "exact-enrolled-profile",
+      "access": "sensitive-read",
+      "scope": "enrolled-profile",
       "output": "physical geometry, positions and current keymap"
     },
     {
@@ -291,8 +291,8 @@
         "--json"
       ],
       "state": "merged-source-51-unreleased",
-      "access": "read",
-      "scope": "exact-enrolled-profile",
+      "access": "sensitive-read",
+      "scope": "enrolled-profile",
       "output": "search matches, coordinates, layers",
       "optional": [
         "--layer INDEX_OR_NAME",
@@ -302,7 +302,7 @@
         "--paths"
       ],
       "path_guidance_draft": {
-        "state": "draft-51-fixture-tested-native-ci-pending",
+        "state": "merged-source-51-unreleased",
         "flag": "--paths",
         "meaning": "bounded candidate momentary layer access, not full route verification"
       }
@@ -536,7 +536,7 @@
         "--json"
       ],
       "state": "merged-source-56-conditional-unreleased",
-      "access": "read",
+      "access": "read-local-file",
       "scope": "explicit-file",
       "output": "read-only reviewed firmware metadata; no model inference, transfer or flash authorization"
     },
@@ -551,7 +551,7 @@
         "--json"
       ],
       "state": "merged-source-56-conditional-unreleased",
-      "access": "read",
+      "access": "read-local-file",
       "scope": "explicit-files",
       "output": "read-only reviewed firmware metadata; no model inference, transfer or flash authorization"
     },
@@ -565,7 +565,7 @@
         "--json"
       ],
       "state": "merged-source-56-conditional-unreleased",
-      "access": "read",
+      "access": "read-local-file",
       "scope": "explicit-file",
       "output": "read-only reviewed firmware metadata; no model inference, transfer or flash authorization"
     },
@@ -578,9 +578,41 @@
         "--json"
       ],
       "state": "merged-source-56-conditional-unreleased",
-      "access": "read",
+      "access": "read-metadata",
       "scope": "mounted-usb-bootloader",
       "output": "read-only reviewed firmware metadata; no model inference, transfer or flash authorization"
+    },
+    {
+      "id": "inventory",
+      "argv": [
+        "tmk",
+        "inventory",
+        "--profile",
+        "ID",
+        "--json"
+      ],
+      "state": "integration-draft-conditional-unreleased",
+      "access": "sensitive-read",
+      "scope": "enrolled-profile",
+      "output": "aggregate typed physical layer counts/direct references and declared capacity only; no macro contents, occupancy or free layers"
+    },
+    {
+      "id": "firmware.verify-device",
+      "argv": [
+        "tmk",
+        "firmware",
+        "verify-device",
+        "MODEL",
+        "--profile",
+        "ID",
+        "--expected-generation",
+        "GENERATION",
+        "--json"
+      ],
+      "state": "integration-draft-conditional-unreleased",
+      "access": "sensitive-read",
+      "scope": "enrolled-usb-profile",
+      "output": "exact enrolled identity and compiled geometry match, not proof of exact binary/wiring/stored keymap or flash authorization"
     }
   ],
   "wire_constraints": {
@@ -611,14 +643,19 @@
     "compat": "https://github.com/WaylonWalker/rmk-config-42block/pull/46",
     "integrated": "https://github.com/WaylonWalker/rmk-config-42block/pull/48",
     "native_query": "https://github.com/WaylonWalker/rmk-config-42block/pull/49",
-    "native_paths": "https://github.com/WaylonWalker/rmk-config-42block/pull/51"
+    "native_paths": "https://github.com/WaylonWalker/rmk-config-42block/pull/51",
+    "guard_plan": "https://github.com/WaylonWalker/rmk-config-42block/pull/54",
+    "firmware_router": "https://github.com/WaylonWalker/rmk-config-42block/pull/56",
+    "skill_install": "https://github.com/WaylonWalker/rmk-config-42block/pull/57",
+    "inventory_core": "https://github.com/WaylonWalker/rmk-config-42block/pull/58",
+    "firmware_verify_owner": "https://github.com/WaylonWalker/rmk-config-42block/pull/59"
   },
   "guarded_edit": {
     "state": "existing-source-manual-bound-gui-only",
     "normal_enrolled_owner": "read-only",
     "legacy_plain_preview_apply": "refused by identity-bound owner; not a supported agent workflow",
     "actual_wire": "version 1 typed bound JSON session/capture/request envelope validated by edit_identity.rs and shared/bound.rs; user holds physical challenge, one setter/readback/relock",
-    "native_plan": "proposed read-only guard check only; no token/unlock/apply",
+    "native_plan": "merged source PR54 unreleased: read-only ordinary HID guard check, no token/unlock/apply",
     "source": [
       "https://github.com/WaylonWalker/rmk-config-42block/blob/a42964da5c3d1c57f2fcc9e70fe113b1d62194c9/tools/rmk-status/src/edit_identity.rs",
       "https://github.com/WaylonWalker/rmk-config-42block/blob/a42964da5c3d1c57f2fcc9e70fe113b1d62194c9/tools/rmk-status/src/shared/bound.rs"
