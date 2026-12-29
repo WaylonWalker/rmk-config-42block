@@ -49,7 +49,9 @@ case "$version" in
     install -m 644 "$firmware/catalog-source.json" "$work/catalog-source.json"
     install -m 644 "$firmware/release-requests/tmk-firmware-2026.12.28.1.json" "$work/firmware-release-request.json"
     install -m 644 "$firmware/PREFLIGHT.md" "$work/FIRMWARE-PREFLIGHT.md"
-    files+=(tmk install.sh UNIFIED-CLI.md tmk-firmware firmware_evidence.py catalog-source.json firmware-release-request.json FIRMWARE-PREFLIGHT.md)
+    install -m 755 "$here/bootloader-discovery.py" "$work/tmk-bootloaders"
+    install -m 644 "$here/BOOTLOADER-DISCOVERY.md" "$work/BOOTLOADER-DISCOVERY.md"
+    files+=(tmk install.sh UNIFIED-CLI.md tmk-firmware firmware_evidence.py catalog-source.json firmware-release-request.json FIRMWARE-PREFLIGHT.md tmk-bootloaders BOOTLOADER-DISCOVERY.md)
     ;;
 esac
 (cd "$work" && sha256sum "${files[@]}" > SHA256SUMS)
