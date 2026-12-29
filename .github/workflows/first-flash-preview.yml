@@ -28,6 +28,7 @@ jobs:
         run: |
           cargo +stable test --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu first_flash::tests
           cargo +stable test --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu first_flash_transfer::tests
+          cargo +stable test --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu first_flash_postverify::tests
       - name: Compile experimental transfer feature, do not run it
         run: cargo +stable check --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu --features first-flash-beta
       # Exact already-built green CI source artifacts. This is a fixture
@@ -49,6 +50,8 @@ jobs:
           done
           TMK_UF2_FIXTURE_DIR="$PWD/reviewed-uf2" cargo +stable test --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu first_flash::tests::actual_reviewed_uf2_manifest -- --ignored
           TMK_UF2_FIXTURE_DIR="$PWD/reviewed-uf2" cargo +stable test --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu first_flash_transfer::tests::actual_manifest_confirmation_and_copy_fake_sink -- --ignored
+          python3 tools/rmk-desktop/tests/fixtures/extract_uf2_layout_fixture.py reviewed-uf2 reviewed-layout
+          TMK_POSTFLASH_FIXTURE_DIR="$PWD/reviewed-layout" cargo +stable test --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu first_flash_postverify::tests::actual_all_six_live_layout_geometry_matches_pinned_compiled_bytes -- --ignored
       - name: Build and view native preview with no physical device
         shell: bash
         run: |

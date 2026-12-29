@@ -19,15 +19,15 @@ const MAX_UF2:usize=((END-START) as usize/PAYLOAD)*BLOCK;
 pub struct Firmware{
     pub model:&'static str,pub product:&'static str,pub file:&'static str,
     pub artifact:u64,pub sha256:&'static str,pub blocks:usize,
-    pub rows:u8,pub cols:u8,pub positions:u16,
+    pub rows:u8,pub cols:u8,pub positions:u16,pub layers:u8,pub layout_postcard_sha256:&'static str,
 }
 pub const FIRMWARE:[Firmware;6]=[
-    Firmware{model:"Shortblock",product:"shortblock",file:"shortblock-rmk.uf2",artifact:18098610091,sha256:"d3ed8d305cfd0865eca3b1ac934ada484911ddfb208d1cd5841805b2837b7a78",blocks:1617,rows:4,cols:12,positions:42},
-    Firmware{model:"Porta John",product:"portajohn",file:"portajohn-rmk.uf2",artifact:18096634575,sha256:"1cabcd248de559cbbd9076e08debdcfc6aafe0d93638f2d094ddf4dd2172a4d3",blocks:1617,rows:4,cols:12,positions:42},
-    Firmware{model:"Ironhorse (standalone, no View)",product:"ironhorse",file:"ironhorse-rmk.uf2",artifact:18097447384,sha256:"0e0d68cc8df52a602ee01ef6cf0feeb221382f7dc2512b4923630e9e9b0433a2",blocks:1615,rows:4,cols:12,positions:42},
-    Firmware{model:"Wyatt 3×5 / 15 keys",product:"wyatt-macro15",file:"wyatt-macro15-rmk.uf2",artifact:18096473623,sha256:"bae49a5fc2c7c11c15ff21d8e0104cd36572d2202f7b86ca4c17e4f445541b4a",blocks:1518,rows:3,cols:5,positions:15},
-    Firmware{model:"TMK SAM Rev 1",product:"tmk-sam",file:"tmk-sam-rmk.uf2",artifact:18097197225,sha256:"ef0d350655736d2add74cd1e5346119729d784398bd256ca9f145f479f136068",blocks:1519,rows:4,cols:6,positions:21},
-    Firmware{model:"Experimental 42block",product:"42block-RMK",file:"42block-rmk.uf2",artifact:18095719082,sha256:"84994dc849de753ef47fd566b0a9c1c80942c6b68b653d80e27d6e9ad191012e",blocks:1617,rows:4,cols:12,positions:42},
+    Firmware{model:"Shortblock",product:"shortblock",file:"shortblock-rmk.uf2",artifact:18098610091,sha256:"d3ed8d305cfd0865eca3b1ac934ada484911ddfb208d1cd5841805b2837b7a78",blocks:1617,rows:4,cols:12,positions:42,layers:12,layout_postcard_sha256:"6815e6bf86b1dee1805ce657eb1de99bd779e9aa02b09521f6b18e7aa49d4957"},
+    Firmware{model:"Porta John",product:"portajohn",file:"portajohn-rmk.uf2",artifact:18096634575,sha256:"1cabcd248de559cbbd9076e08debdcfc6aafe0d93638f2d094ddf4dd2172a4d3",blocks:1617,rows:4,cols:12,positions:42,layers:12,layout_postcard_sha256:"6815e6bf86b1dee1805ce657eb1de99bd779e9aa02b09521f6b18e7aa49d4957"},
+    Firmware{model:"Ironhorse (standalone, no View)",product:"ironhorse",file:"ironhorse-rmk.uf2",artifact:18097447384,sha256:"0e0d68cc8df52a602ee01ef6cf0feeb221382f7dc2512b4923630e9e9b0433a2",blocks:1615,rows:4,cols:12,positions:42,layers:12,layout_postcard_sha256:"70535726d904199cddecc85a2e1de3dba7fd67537efb608c7dc8ced30206f451"},
+    Firmware{model:"Wyatt 3×5 / 15 keys",product:"wyatt-macro15",file:"wyatt-macro15-rmk.uf2",artifact:18096473623,sha256:"bae49a5fc2c7c11c15ff21d8e0104cd36572d2202f7b86ca4c17e4f445541b4a",blocks:1518,rows:3,cols:5,positions:15,layers:5,layout_postcard_sha256:"32934e1ea6936455655d2050ee828365b943978bff9c6bda7c23d00f2bc0d232"},
+    Firmware{model:"TMK SAM Rev 1",product:"tmk-sam",file:"tmk-sam-rmk.uf2",artifact:18097197225,sha256:"ef0d350655736d2add74cd1e5346119729d784398bd256ca9f145f479f136068",blocks:1519,rows:4,cols:6,positions:21,layers:1,layout_postcard_sha256:"6dc694416b5d876d626952ef58f4ecf9c032e1b07464288688ef97938710d703"},
+    Firmware{model:"Experimental 42block",product:"42block-RMK",file:"42block-rmk.uf2",artifact:18095719082,sha256:"84994dc849de753ef47fd566b0a9c1c80942c6b68b653d80e27d6e9ad191012e",blocks:1617,rows:4,cols:12,positions:42,layers:12,layout_postcard_sha256:"6815e6bf86b1dee1805ce657eb1de99bd779e9aa02b09521f6b18e7aa49d4957"},
 ];
 
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -212,7 +212,7 @@ fn structure(bytes:&[u8],model:Firmware)->Result<(),String>{
     }
     Ok(())
 }
-fn sha256(bytes:&[u8])->Result<String,String>{
+pub(crate) fn sha256(bytes:&[u8])->Result<String,String>{
     // Use the platform's installed hashing tool, fixed path, no shell or
     // filename argument. Hash the exact bounded bytes, not a re-opened file.
     let mut child=Command::new("/usr/bin/sha256sum").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_|"System sha256sum unavailable")?;

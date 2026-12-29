@@ -22,6 +22,12 @@ pub struct Dialog{
     pending_transfer:Option<Receiver<crate::first_flash_transfer::Outcome>>,
     #[cfg(feature="first-flash-beta")]
     outcome:Option<crate::first_flash_transfer::Outcome>,
+    #[cfg(feature="first-flash-beta")]
+    backend:std::path::PathBuf,
+    #[cfg(feature="first-flash-beta")]
+    postverify:crate::first_flash_postverify::Viewer,
+    #[cfg(feature="first-flash-beta")]
+    last_transfer_model:Option<crate::first_flash::Firmware>,
 }
 impl Dialog{
     pub fn open(&mut self){
@@ -60,6 +66,8 @@ impl Dialog{
         if self.pending_scan.is_some()||self.pending_verify.is_some(){ctx.request_repaint_after(Duration::from_millis(100));}
         #[cfg(feature="first-flash-beta")] self.poll_transfer(ctx);
     }
+    #[cfg(feature="first-flash-beta")]
+    pub fn set_backend(&mut self,path:std::path::PathBuf){self.backend=path;}
     #[cfg(feature="first-flash-beta")]
     pub fn transfer_active(&self)->bool{self.pending_transfer.is_some()}
     #[cfg(feature="first-flash-beta")]
@@ -126,6 +134,7 @@ impl Dialog{
             if ui.add_enabled(self.physical_confirmed&&self.confirmation==phrase,egui::Button::new("Flash selected keyboard — experimental")).clicked(){
                 // Consume the plan. Closing/reopening cannot replay it.
                 if let Some(plan)=self.plan.take(){
+                    self.last_transfer_model=Some(plan.model());
                     let confirmation=std::mem::take(&mut self.confirmation);
                     let physical=self.physical_confirmed;self.physical_confirmed=false;
                     let (tx,rx)=mpsc::channel();self.pending_transfer=Some(rx);
@@ -139,7 +148,7 @@ impl Dialog{
             ui.label("No flash occurs until exact review and explicit confirmation.");
         }
     }
-    pub fn show(&mut self,ctx:&egui::Context){
+    pub fn show(&mut self,ctx:&egui::Context,#[allow(unused_variables)] available:bool){
         self.poll(ctx);
         if !self.open{return}
         let mut open=self.open;
@@ -154,6 +163,11 @@ impl Dialog{
                 #[cfg(feature="first-flash-beta")] {
                     ui.label("Experimental local build. Select and verify one physical keyboard and confirm explicitly.");
                     if self.pending_transfer.is_some(){self.show_transfer(ui);return}
+                    if self.outcome.is_some(){
+                        self.show_transfer(ui);
+                        if let Some(model)=self.last_transfer_model{self.postverify.show(ui,model,&self.backend,available);}
+                        return
+                    }
                 }
                 ui.separator();
                 ui.label(RichText::new("1 / Choose your keyboard model").strong().size(18.));
@@ -209,8 +223,14 @@ impl Dialog{
                 }else{ui.label("Choose the model, exact controller volume, and verify its firmware.");}
                 ui.label("Keep your original working model UF2 before a future flash. Existing RMK stored keymaps/layout may override defaults; no silent storage erase or bond reset.");
                 #[cfg(not(feature="first-flash-beta"))] ui.add_enabled(false,egui::Button::new("Flash disabled — preview only"));
-                #[cfg(feature="first-flash-beta")] self.show_transfer(ui);
+                #[cfg(feature="first-flash-beta")] {
+                    self.show_transfer(ui);
+                    if let Some(model)=self.models.map(|i|FIRMWARE[i]){
+                        if self.pending_transfer.is_none(){self.postverify.show(ui,model,&self.backend,available);}
+                    }
+                }
             });
+        #[cfg(feature="first-flash-beta")] if self.open&&!open{self.postverify.cancel();}
         self.open=open;
     }
 }
