@@ -75,6 +75,33 @@ that layer and keys that enter it. `M01` is accepted as a visual alias for
 `MO1`. Access results say which layer they open, and the selected key is shown
 on a board minimap. The layer preview also has a **Find keys to L#** action.
 
+## Layer training
+
+Select a search result to ask the installed `tmk find --paths --json` planner
+for routes from the selected owner's reported default layer. The training card
+shows ordered physical holds, taps, target action and reverse releases; numbered
+badges mark the same coordinates on the real returned keyboard geometry. Select
+another numbered route to compare bounded alternatives. A TapHold target has
+explicit Tap and Hold branch controls when the binding itself does not identify
+one branch. Direct macro triggers are shown as target keypresses; macro bodies
+and layer changes inside macros are not expanded.
+
+The planner models pinned RMK semantics: `LayerToggle` changes state on key
+release, `LayerToggleOnly` clears other persistent layers except the default,
+and `OneShotLayer` stays armed across layer setup keys. The target action must
+happen before its configured timeout; the owner does not expose that timeout.
+Mixed one-shot/toggle routes are not expanded. One-shot timing and TapHold thresholds make these candidates
+conditional. Unsupported actions remain unknown; `not_found_within_model`
+means only that the bounded model found no route. Routes are never marked
+physically verified, and TMK does not synthesize presses. The optional floating
+overlay follows the owner-reported active layer and reads no keypresses.
+
+Agent callers use `tmk schema --json` to check `find` and its optional `--paths`
+and `--gesture` flags. `tmk find ... --paths --json` retains `access_path` for
+existing consumers and adds `access_paths` for up to three alternatives per
+match. The full route contract and pinned RMK semantics are documented in
+[`LAYER-TRAINING.md`](LAYER-TRAINING.md).
+
 ## Layer activity
 
 The in-session activity card separates layer time sampled while typing, idle,
@@ -85,7 +112,7 @@ disconnects or stalls are excluded. The summary is an estimate of time on the
 reported layer, not a switch count or per-key heat map.
 
 ## Verification
-Unit tests cover schema, zero profile and WPM, matrix/layer indexing, exact device/transport identity, geometry rotation, a test-only 42-key fixture derived from the authored source layout, capture cancellation and serial layout/monitor lifecycle with an explicitly fake test backend. Tests also verify shared viewer only invokes socket layout/watch commands, never direct claims or owner stop. CI builds native binaries and captures Xvfb screenshots with real no-device backends. A separate explicitly labeled CI fixture exercises search against source-derived 42-key geometry and synthetic bindings, never live hardware.
+Unit tests cover schema, zero profile and WPM, matrix/layer indexing, exact device/transport identity, geometry rotation, a test-only 42-key fixture derived from the authored source layout, capture cancellation and serial layout/monitor lifecycle with an explicitly fake test backend. Tests also verify shared viewer only invokes socket layout/watch commands, never direct claims or owner stop. CI builds native binaries and captures Xvfb screenshots with real no-device backends. Separate explicitly labeled CI fixtures exercise search and route training against source-derived 42-key geometry and synthetic bindings, never live hardware.
 
 
 ### Enrolled transport follow

@@ -115,6 +115,39 @@ jobs:
             test "$(identify -format "%k" desktop-dist/search-fixture-jump-native.png)" -gt 100
             kill -0 "$app"
           ' _ "$bin" "$fixture"
+          # Native layer-training fixture: owner and route CLI are explicit
+          # synthetic CI programs; no hardware/socket/service is opened.
+          training_root=$(mktemp -d)
+          mkdir -p "$training_root/bin" "$training_root/runtime" "$training_root/runtime/tmk-rmk"
+          chmod 700 "$training_root" "$training_root/bin" "$training_root/runtime" "$training_root/runtime/tmk-rmk"
+          chmod +x tools/rmk-desktop/tests/fixtures/profile_fixture.py tools/rmk-desktop/tests/fixtures/training_cli_fixture.py
+          ln -s "$PWD/tools/rmk-desktop/tests/fixtures/profile_fixture.py" "$training_root/bin/rmk-status"
+          ln -s "$PWD/tools/rmk-desktop/tests/fixtures/profile_fixture.py" "$training_root/bin/tmk-rmk-owner"
+          ln -s "$PWD/tools/rmk-desktop/tests/fixtures/42-source-layout.json" "$training_root/bin/42-source-layout.json"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 XDG_RUNTIME_DIR="$training_root/runtime" \
+            TMK_PROFILE_FIXTURE_MODE=training TMK_PROFILE_FIXTURE_LOG="$training_root/calls.jsonl" \
+            TMK_PROOF_READY_FILE="$training_root/ready" TMK_TRAINING_FIXTURE_LOG="$training_root/route-calls.jsonl" \
+            TMK_CLI="$PWD/tools/rmk-desktop/tests/fixtures/training_cli_fixture.py" \
+            xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+              "$1" --backend "$2" --profile board-0123456789ab >desktop-dist/training-fixture.log 2>&1 &
+              app=$!
+              trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+              sleep 5
+              kill -0 "$app"
+              win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}")
+              test -n "$win"
+              xdotool windowfocus --sync "$win"
+              xdotool key ctrl+f
+              xdotool type --clearmodifiers "layer:1 enter"
+              sleep 1
+              xdotool key Down Return
+              sleep 3
+              import -window "$win" desktop-dist/layer-training-native.png
+              test "$(identify -format "%k" desktop-dist/layer-training-native.png)" -gt 100
+              kill -0 "$app"
+            ' _ "$bin" "$training_root/bin/rmk-status"
+          python3 -c 'import json,sys; calls=[json.loads(line) for line in open(sys.argv[1])]; assert any(args[:1]==["find"] and "--paths" in args and "--profile" in args for args in calls), calls' "$training_root/route-calls.jsonl"
+          rm -rf "$training_root"
           cp "$bin" "$backend" desktop-dist/
           cp tools/rmk-desktop/{Cargo.lock,README.md} desktop-dist/
           cp tools/rmk-status/waybar.jsonc desktop-dist/

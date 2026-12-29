@@ -7,7 +7,7 @@ import sys
 import time
 
 mode = os.environ.get("TMK_PROFILE_FIXTURE_MODE")
-if mode not in ("registry", "onboarding"):
+if mode not in ("registry", "onboarding", "training"):
     sys.exit("This fixture is only for labeled native CI screenshots")
 root = Path(os.environ["XDG_RUNTIME_DIR"]) / "tmk-rmk"
 log = Path(os.environ["TMK_PROFILE_FIXTURE_LOG"])
@@ -36,10 +36,11 @@ def emit(data):
 
 if program == "tmk-rmk-owner":
     if args == ["list"]:
-        emit({"profiles": profiles if mode == "registry" else [], "service_available": True,
-              "default_profile": "default" if mode == "registry" else None,
-              "pinned_profile": pinned["profile_id"] if mode == "registry" else None, "error": None})
-    elif mode == "registry" and args == ["status", "--profile", pinned["profile_id"]]:
+        ready = mode in ("registry", "training")
+        emit({"profiles": profiles if ready else [], "service_available": True,
+              "default_profile": "default" if ready else None,
+              "pinned_profile": pinned["profile_id"] if ready else None, "error": None})
+    elif mode in ("registry", "training") and args == ["status", "--profile", pinned["profile_id"]]:
         emit(pinned)
     elif mode == "onboarding" and args == ["status"]:
         emit({"configured": False, "profile_id": "default", "alias": None, "device": None,
@@ -54,7 +55,7 @@ elif program == "rmk-status":
                           {"name": "Unpaired fixture", "transport": "ble", "ble_id": '"fixture-unpaired"', "paired": False}],
               "errors": []})
         ready.touch()
-    elif mode == "registry" and args[:2] == ["--socket", pinned["socket"]] and len(args) == 3:
+    elif mode in ("registry", "training") and args[:2] == ["--socket", pinned["socket"]] and len(args) == 3:
         status = {"connected": True, "device": product, "transport": "ble",
                   "owner_identity": pinned["owner_identity"], "session_generation": 2,
                   "layer": 1, "layer_name": "Symbols", "wpm": 27, "profile": 2}
@@ -73,10 +74,21 @@ elif program == "rmk-status":
             letters = "QWERTYUIOPASDFGHJKLZXCVBNM"
             for layer in range(len(names)):
                 for n, key in enumerate(keys):
-                    hid = "Enter" if n == 40 else "Space" if n == 41 else letters[(n + layer) % len(letters)]
+                    hid = "Enter" if n == 40 and (layer in (0, 2) or mode == "training") else "Space" if n == 41 else letters[(n + layer) % len(letters)]
                     i = (layer * rows + key["row"]) * cols + key["col"]
                     actions[i] = {"Single": {"Key": {"Hid": hid}}}
                     labels[i] = f"Single(Key(Hid({hid})))"
+            if mode == "training":
+                for layer in range(len(names)):
+                    for n in (0, 1):
+                        key = keys[n]
+                        i = (layer * rows + key["row"]) * cols + key["col"]
+                        if layer == 0:
+                            actions[i] = {"Single": {"LayerOn": 1}}
+                            labels[i] = "Single(LayerOn(1))"
+                        else:
+                            actions[i] = "Transparent"
+                            labels[i] = "Transparent"
             emit(dict(status, layout=layout, keymap=dict(rows=rows, cols=cols, layers=len(names),
                  actions=actions, labels=labels, layer_names=names)))
             ready.touch()

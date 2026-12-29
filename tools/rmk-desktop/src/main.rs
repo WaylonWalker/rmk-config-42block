@@ -350,6 +350,7 @@ enum Event {
     InvalidStatus(u64,String),
     Error(u64, String),
     Ended(u64),
+    Route(u64,Result<serde_json::Value,String>),
 }
 
 // A single serial worker owns all backend process lifetimes. No second USB
@@ -619,6 +620,10 @@ struct Desktop {
     layer_usage: analytics::LayerUsage,
     agent_cli: Option<PathBuf>,
     agent_schema: Option<AgentSchema>,
+    route_tx:Sender<Event>,
+    latest_route:Arc<AtomicU64>,
+    route_seq:u64,
+    training:TrainingState,
     maintenance: maintenance::PanelState,
     layout: Option<LayoutReply>,
     layout_error: Option<String>,
@@ -645,16 +650,19 @@ impl Desktop {
         let helper=if socket.is_none(){find_owner_helper(&backend)}else{None};
         let (tx, requests) = mpsc::channel();
         let (events, rx) = mpsc::channel();
+        let route_tx=events.clone();
         let epoch = Arc::new(AtomicU64::new(0));
         let worker_epoch = Arc::clone(&epoch);
         let latest_refresh=Arc::new(AtomicU64::new(0));
         let worker_refresh=Arc::clone(&latest_refresh);
+        let latest_route=Arc::new(AtomicU64::new(0));
         let worker = Some(thread::spawn(move || worker(backend, requests, events, worker_epoch,worker_refresh,ctx)));
         let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), errors: Vec::new(),
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
             status: None, layer_usage: analytics::LayerUsage::default(), agent_cli, agent_schema,
+            route_tx,latest_route,route_seq:0,training:TrainingState::default(),
             maintenance: maintenance::PanelState::default(), layout: None, layout_error: None, layout_stale: false, busy: false,
             monitoring: false, variant: 0, preview_layer: None, search: SearchState::default(), selected_key: None,
             #[cfg(target_os="linux")]
@@ -671,6 +679,8 @@ impl Desktop {
         this
     }
     fn reset_session(&mut self) {
+        self.latest_route.fetch_add(1,Ordering::AcqRel);
+        self.training=TrainingState::default();
         self.layer_usage.reset();
         #[cfg(target_os="linux")] {self.editor.observe(None);self.editor_highlight=None;}
         self.ephemeral_ble=false;self.ephemeral_serial=None;
@@ -690,6 +700,37 @@ impl Desktop {
         self.selected_key = None;
         self.busy = false;
         self.monitoring = false;
+    }
+    fn request_training_route(&mut self,hit:SearchHit,gesture:Option<String>){
+        self.route_seq=self.route_seq.wrapping_add(1).max(1);
+        let id=self.route_seq;self.latest_route.store(id,Ordering::Release);
+        self.training.hit=Some(hit.clone());
+        self.training.query=self.search.query.clone();
+        self.training.gesture=gesture.clone();
+        self.training.routes.clear();self.training.reason=None;self.training.selected_route=0;
+        self.training.status="unknown".into();self.training.pending=false;
+        let Some(profile)=self.selected_profile.clone() else {
+            self.training.reason=Some("Route planning needs a selected enrolled owner profile.".into());return
+        };
+        let Some(cli)=self.agent_cli.clone() else {
+            self.training.reason=Some("The installed agent CLI was not found; route planning is unavailable.".into());return
+        };
+        let supported=self.agent_schema.as_ref().is_some_and(|schema|schema.operations.iter().any(|op|
+            op.id=="find"&&op.optional_flags.iter().any(|flag|flag.starts_with("--paths"))));
+        if !supported {
+            self.training.reason=Some("The installed agent CLI does not advertise `find --paths` in tmk schema --json.".into());return
+        }
+        self.training.pending=true;
+        let mut args=vec!["find".to_owned(),"--profile".into(),profile,"--layer".into(),hit.layer.to_string(),
+            "--row".into(),hit.row.to_string(),"--col".into(),hit.col.to_string(),"--paths".into(),"--json".into()];
+        if let Some(gesture)=gesture {args.extend(["--gesture".into(),gesture]);}
+        let latest=Arc::clone(&self.latest_route);let sender=self.route_tx.clone();
+        thread::spawn(move||{
+            let refs=args.iter().map(String::as_str).collect::<Vec<_>>();
+            let result=capture_guarded(&cli,&refs,Duration::from_secs(20),&latest,id,None)
+                .and_then(|output|serde_json::from_str::<serde_json::Value>(&output).map_err(|e|format!("Invalid route JSON: {e}")));
+            let _=sender.send(Event::Route(id,result));
+        });
     }
     fn owner_action(&mut self,action:OwnerAction){
         let Some(helper)=self.helper.clone() else{return};
@@ -1243,6 +1284,30 @@ impl Desktop {
                         "Shared owner unavailable or subscription closed. Reconnect to retry.".into()
                     } else { "Status monitor exited. Reconnect to retry.".into() }));
                 }
+                Event::Route(id,result) if self.latest_route.load(Ordering::Acquire)==id=>{
+                    self.training.pending=false;
+                    match result {
+                        Err(error)=>{self.training.status="unknown".into();self.training.reason=Some(error);}
+                        Ok(value)=>{
+                            let Some((hit_layer,hit_row,hit_col))=self.training.hit.as_ref().map(|hit|(hit.layer,hit.row,hit.col)) else{continue};
+                            let matched=value.get("matches").and_then(serde_json::Value::as_array).and_then(|items|items.first());
+                            if matched.and_then(|item|item.get("layer")).and_then(serde_json::Value::as_u64)!=Some(hit_layer as u64)||
+                               matched.and_then(|item|item.get("row")).and_then(serde_json::Value::as_u64)!=Some(hit_row as u64)||
+                               matched.and_then(|item|item.get("col")).and_then(serde_json::Value::as_u64)!=Some(hit_col as u64){
+                                self.training.status="unknown".into();self.training.reason=Some("Route planner returned a different physical binding.".into());continue
+                            }
+                            let path=matched.and_then(|item|item.get("access_path"));
+                            self.training.status=path.and_then(|item|item.get("status")).and_then(serde_json::Value::as_str).unwrap_or("unknown").into();
+                            self.training.reason=path.and_then(|item|item.get("reason")).and_then(serde_json::Value::as_str).map(str::to_owned);
+                            self.training.routes=matched.and_then(|item|item.get("access_paths")).and_then(serde_json::Value::as_array)
+                                .cloned().unwrap_or_default();
+                            if self.training.routes.is_empty()&&self.training.status=="candidate"{
+                                if let Some(path)=path{self.training.routes.push(path.clone());}
+                            }
+                            self.training.selected_route=0;
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -1383,6 +1448,20 @@ struct SearchState {
     focus_pending:bool,
     variant:Option<usize>, index:Vec<SearchEntry>, hits:Vec<SearchHit>,
 }
+#[derive(Default)]
+struct TrainingState {
+    hit:Option<SearchHit>,
+    query:String,
+    status:String,
+    reason:Option<String>,
+    routes:Vec<serde_json::Value>,
+    selected_route:usize,
+    pending:bool,
+    overlay:bool,
+    gesture:Option<String>,
+}
+#[derive(Clone)]
+struct RouteMark { row:usize, col:usize, number:u8, target:bool }
 fn alias(term:&str)->&str {
     match term {
         "return"=>"enter", "spacebar"=>"space", "escape"=>"esc", "backspace"=>"bksp",
@@ -1490,6 +1569,30 @@ fn filter_search(index:&[SearchEntry],query:&str)->Vec<SearchHit> {
     }
     out.sort_by_key(|h|(h.layer,h.rank,h.row,h.col));out
 }
+fn route_marks(training:&TrainingState)->Vec<RouteMark>{
+    let Some(route)=training.routes.get(training.selected_route) else{return Vec::new()};
+    let Some(steps)=route.get("steps").and_then(serde_json::Value::as_array) else{return Vec::new()};
+    let mut marks=Vec::new();let mut used=std::collections::HashSet::new();let mut number=1u8;
+    for step in steps {
+        if step.get("gesture").and_then(serde_json::Value::as_str)==Some("release"){continue}
+        let Some(key)=step.get("key") else{continue};
+        let Some(row)=key.get("row").and_then(serde_json::Value::as_u64).and_then(|v|usize::try_from(v).ok()) else{continue};
+        let Some(col)=key.get("col").and_then(serde_json::Value::as_u64).and_then(|v|usize::try_from(v).ok()) else{continue};
+        if !used.insert((row,col)){continue}
+        let target=step.get("complete_target_before_setup_release").and_then(serde_json::Value::as_bool)==Some(true);
+        marks.push(RouteMark{row,col,number,target});number=number.saturating_add(1);
+    }
+    marks
+}
+fn route_gesture_title(value:&str)->&str{
+    match value {
+        "hold"=>"HOLD","hold_wait_for_layer"=>"HOLD · LAYER","hold_wait_for_resolution"=>"HOLD · RESOLVE",
+        "tap_to_toggle"=>"TAP · TOGGLE","tap_to_toggle_only"=>"TAP · SET LAYER","tap_to_arm_layer"=>"TAP · ONE SHOT",
+        "tap"=>"TAP","press_release"=>"PRESS · RELEASE","release"=>"RELEASE",
+        "tap_or_hold_unknown"=>"TAP-HOLD · UNKNOWN","unsupported_target_action"=>"ACTION · UNKNOWN",
+        _=>"STEP",
+    }
+}
 impl SearchState {
     fn ensure_index(&mut self,variant:usize,geometry:&Variant,keymap:&Keymap) {
         if self.variant!=Some(variant) {
@@ -1517,11 +1620,11 @@ fn geometry_points(g: Geometry, degrees: f32, anchor: (f32, f32)) -> Option<[Pos
     }))
 }
 fn keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer: usize, selected: Option<(usize,usize)>, matches: &[(usize,usize)], jump:bool) -> Option<(usize,usize)> {
-    render_keyboard(ui, variant, keymap, layer, selected, matches, jump, None)
+    render_keyboard(ui, variant, keymap, layer, selected, matches, jump, None, &[])
 }
 // The workbench passes the reported product so a source-verified CAD silhouette
 // can replace the derived plate envelope; the editor challenge passes None.
-fn render_keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer: usize, selected: Option<(usize,usize)>, matches: &[(usize,usize)], jump:bool, product:Option<&str>) -> Option<(usize,usize)> {
+fn render_keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer: usize, selected: Option<(usize,usize)>, matches: &[(usize,usize)], jump:bool, product:Option<&str>, route_marks:&[RouteMark]) -> Option<(usize,usize)> {
     let keys: Vec<_> = variant.keys.iter().filter_map(|key| {
         let a = (key.rect.x, key.rect.y);
         let polygon = geometry_points(key.rect, key.r, a)?;
@@ -1547,7 +1650,11 @@ fn render_keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>
         Pos2::new(plate_bounds.left() - pad_x, plate_bounds.top() - pad_top),
         Pos2::new(plate_bounds.right() + pad_x, plate_bounds.bottom() + pad_bottom));
     let width = ui.available_width().max(1.0);
-    let scale = ((width - 24.0).max(1.) / plate_units.width().max(0.1)).min(52.0);
+    let width_scale = ((width - 24.0).max(1.) / plate_units.width().max(0.1)).min(52.0);
+    let scale=if route_marks.is_empty(){width_scale}else{
+        let height_budget=(ui.available_height()-18.0).max(180.);
+        width_scale.min((height_budget/plate_units.height().max(0.1)).max(18.))
+    };
     let height = plate_units.height() * scale + 12.0;
     let (space, _) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
     if jump {ui.scroll_to_rect(space,Some(egui::Align::Center));}
@@ -1582,7 +1689,8 @@ fn render_keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>
         let face = raw.and_then(key_action_label).unwrap_or_else(||label.into());
         let pos=(key.row,key.col);
         let focused=selected==Some(pos);
-        let matched=matches.contains(&pos);
+        let route_mark=route_marks.iter().find(|mark|mark.row==key.row&&mark.col==key.col);
+        let matched=matches.contains(&pos)||route_mark.is_some();
         let shape = |r: [Pos2; 4]| {
             let center = r.iter().fold(Vec2::ZERO, |a, p| a + p.to_vec2()) / 4.0;
             let corners: Vec<Pos2> = r.map(|p| map((center + (p.to_vec2()-center)*0.90).to_pos2())).to_vec();
@@ -1592,6 +1700,13 @@ fn render_keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>
         p.add(shape(a));
         if let Some(b) = b { p.add(shape(b)); }
         let center = map(Pos2::new(key.rect.x, key.rect.y));
+        if let Some(mark)=route_mark {
+            let badge=map(Pos2::new(key.rect.x+key.rect.w*0.34,key.rect.y-key.rect.h*0.34));
+            let radius=(scale*0.17).clamp(7.,10.);
+            p.circle_filled(badge,radius,if mark.target{bench::LIME}else{bench::PLATE_RAISE});
+            p.circle_stroke(badge,radius,Stroke::new(1.0_f32,if mark.target{bench::LIME}else{bench::KEY_EDGE}));
+            p.text(badge,egui::Align2::CENTER_CENTER,mark.number.to_string(),bench::mono_bold((radius*1.15).clamp(8.,11.)),if mark.target{bench::LIME_INK}else{INK});
+        }
         let legend_color = if focused { bench::LIME } else if matched { bench::INK } else { bench::INK };
         // Tap/hold dual-role legends stack: tap above, hold below a hairline.
         if let Some((tap, hold)) = face.split_once('/') {
@@ -1617,7 +1732,7 @@ fn render_keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>
     }
     picked
 }
-fn search_view(ui:&mut egui::Ui,state:&mut SearchState,is_compact:bool,variant:&Variant,product:Option<&str>)->Option<SearchHit> {
+fn search_view(ui:&mut egui::Ui,state:&mut SearchState,is_compact:bool,variant:&Variant,product:Option<&str>,training_open:bool)->Option<SearchHit> {
     let ctx=ui.ctx().clone();
     let field_id=egui::Id::new("cross-layer-search");
     let focused=ctx.memory(|m|m.has_focus(field_id));
@@ -1667,7 +1782,9 @@ fn search_view(ui:&mut egui::Ui,state:&mut SearchState,is_compact:bool,variant:&
                 }
                 ui.add_space(4.);
                 let matches=hits.iter().map(|hit|(hit.row,hit.col)).collect::<Vec<_>>();
-                if ui.available_width()>=820. {
+                if training_open {
+                    search_result_rows(ui,state,&rows,next,prev,true,&mut chosen);
+                } else if ui.available_width()>=820. {
                     let map_width=250.;
                     let list_width=(ui.available_width()-map_width-10.).max(260.);
                     ui.horizontal(|ui|{
@@ -1742,6 +1859,118 @@ fn search_result_rows(ui:&mut egui::Ui,state:&mut SearchState,rows:&[(usize,bool
             }
         }
     });
+}
+
+fn training_panel(ui:&mut egui::Ui,state:&mut TrainingState,keymap:Option<&Keymap>,is_tap_hold:bool)->(Option<String>,bool){
+    let mut replan=None;let mut close=false;
+    egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32,bench::ETCH_SOFT))
+        .inner_margin(egui::Margin::symmetric(12,10)).corner_radius(6).show(ui,|ui|{
+            let status_label=if state.pending{"PLANNING".to_owned()}else{state.status.to_ascii_uppercase()};
+            ui.horizontal(|ui|{
+                ui.label(RichText::new("TRAIN THIS KEY").font(bench::mono_bold(10.)).color(ACCENT));
+                ui.label(RichText::new(status_label)
+                    .font(bench::mono_bold(9.)).color(if state.pending{bench::CYAN}else if state.status=="candidate"{ACCENT}else{bench::FAINT}));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                    if ui.small_button("×").on_hover_text("Close training route").clicked(){close=true;}
+                });
+            });
+            if let Some(hit)=&state.hit {
+                ui.horizontal_wrapped(|ui|{
+                    ui.label(RichText::new(format!("{}  ·  L{} {}  ·  R{} C{}",compact(&hit.face),hit.layer,hit.layer_name,hit.row,hit.col))
+                        .font(bench::display(13.)).color(INK));
+                    ui.label(RichText::new("FROM DEFAULT").font(bench::mono_bold(9.)).color(bench::FAINT));
+                });
+            }
+            if is_tap_hold {
+                ui.horizontal(|ui|{
+                    ui.label(RichText::new("Choose the dual-role branch:").font(FontId::proportional(11.)).color(MUTED));
+                    if ui.small_button("Tap").clicked(){replan=Some("tap".into());}
+                    if ui.small_button("Hold").clicked(){replan=Some("hold".into());}
+                });
+            }
+            if state.pending {
+                ui.label(RichText::new("Reading a bounded candidate route from the selected owner…").font(FontId::proportional(11.)).color(MUTED));
+            } else if state.routes.is_empty() {
+                let message=state.reason.as_deref().unwrap_or(match state.status.as_str(){
+                    "not_found_within_model"=>"No route in the supported model. This does not prove the binding is unreachable.",
+                    "unknown_target_gesture"=>"The binding is reachable, but its action gesture is ambiguous or unsupported.",
+                    _=>"Route status is unknown until a stable reported default layer and typed model are available.",
+                });
+                ui.label(RichText::new(message).font(FontId::proportional(11.)).color(MUTED));
+            } else {
+                let path_count=state.routes.len();
+                ui.horizontal_wrapped(|ui|{
+                    if path_count>1 {
+                        ui.label(RichText::new("ROUTES").font(bench::mono_bold(9.)).color(bench::FAINT));
+                        for index in 0..path_count {
+                            if ui.selectable_label(state.selected_route==index,RichText::new(format!("{:02}",index+1)).font(bench::mono_bold(10.))).clicked(){state.selected_route=index;}
+                        }
+                        ui.label(RichText::new("ordered by length · not reliability").font(bench::mono(9.)).color(bench::FAINT));
+                    }
+                    let route_label=if state.status=="candidate"{"CANDIDATE · NOT VERIFIED"}else{"GESTURE UNKNOWN · NOT VERIFIED"};
+                    ui.label(RichText::new(route_label).font(bench::mono_bold(9.)).color(bench::CYAN));
+                });
+                if let Some(route)=state.routes.get(state.selected_route){
+                    if let Some(steps)=route.get("steps").and_then(serde_json::Value::as_array){
+                        ui.horizontal_wrapped(|ui|{
+                            for (index,step) in steps.iter().enumerate(){
+                                let gesture=step.get("gesture").and_then(serde_json::Value::as_str).unwrap_or("step");
+                                let key=step.get("key");
+                                let layer_index=key.and_then(|value|value.get("layer")).and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                                let row=key.and_then(|value|value.get("row")).and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                                let col=key.and_then(|value|value.get("col")).and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                                let face=keymap.map(|map|compact(&face_at(map,layer_index,row,col))).unwrap_or_else(||"key".into());
+                                let layer=key.and_then(|value|value.get("layer_name")).and_then(serde_json::Value::as_str).unwrap_or("layer");
+                                egui::Frame::new().fill(bench::PLATE_RAISE).inner_margin(egui::Margin::symmetric(8,5)).corner_radius(4).show(ui,|ui|{
+                                    ui.vertical(|ui|{
+                                        ui.horizontal(|ui|{
+                                            ui.label(RichText::new(format!("{:02}",index+1)).font(bench::mono_bold(10.)).color(ACCENT));
+                                            ui.label(RichText::new(route_gesture_title(gesture)).font(bench::mono_bold(9.)).color(INK));
+                                        });
+                                        ui.label(RichText::new(format!("{} · {} · R{row} C{col}",face,compact(layer)))
+                                            .font(bench::mono(9.)).color(MUTED));
+                                    });
+                                });
+                            }
+                        });
+                    }
+                    if route.get("target_action").and_then(serde_json::Value::as_str)==Some("macro_trigger") ||
+                       route.get("steps").and_then(serde_json::Value::as_array).is_some_and(|steps|steps.iter().any(|step|step.get("target_action").and_then(serde_json::Value::as_str)==Some("macro_trigger"))){
+                        ui.label(RichText::new("This key invokes the macro; its body is not expanded.").font(bench::mono(9.)).color(bench::FAINT));
+                    }
+                }
+            }
+            ui.horizontal(|ui|{
+                ui.checkbox(&mut state.overlay,"Floating layer overlay");
+                ui.label(RichText::new("follows reported layer · no key capture").font(bench::mono(9.)).color(bench::FAINT));
+            });
+        });
+    (replan,close)
+}
+fn training_overlay(ctx:&egui::Context,state:&TrainingState,active_layer:Option<usize>,active_name:Option<&str>)->bool{
+    if !state.overlay{return false}
+    let mut open=true;
+    egui::Window::new("TMK · TRAINING")
+        .id(egui::Id::new("tmk-training-overlay")).default_pos(Pos2::new(790.,470.))
+        .resizable(false).collapsible(false).open(&mut open).show(ctx,|ui|{
+            ui.set_min_width(220.);ui.set_max_width(280.);
+            ui.label(RichText::new("REPORTED ACTIVE LAYER").font(bench::mono_bold(9.)).color(bench::FAINT));
+            ui.label(RichText::new(active_layer.map(|layer|format!("L{layer}  {}",active_name.unwrap_or(""))).unwrap_or_else(||"—  not reported".into()))
+                .font(bench::display(16.)).color(ACCENT));
+            if let Some(hit)=&state.hit {
+                ui.separator();
+                ui.label(RichText::new("TRAINING TARGET").font(bench::mono_bold(9.)).color(bench::FAINT));
+                ui.label(RichText::new(format!("{}  ·  L{} {}",compact(&hit.face),hit.layer,hit.layer_name)).font(bench::mono(11.)).color(INK));
+                if let Some(route)=state.routes.get(state.selected_route){
+                    if let Some(steps)=route.get("steps").and_then(serde_json::Value::as_array){
+                        ui.label(RichText::new(format!("{} ordered steps",steps.len())).font(bench::mono(10.)).color(MUTED));
+                    }
+                }
+            }
+            ui.label(RichText::new("Read-only layer telemetry · no keypresses recorded")
+                .font(bench::mono(8.5)).color(bench::FAINT));
+        });
+    open
 }
 
 fn search_minimap(ui:&mut egui::Ui,variant:&Variant,product:Option<&str>,hit:&SearchHit,matches:&[(usize,usize)],height:f32) {
@@ -2179,6 +2408,7 @@ impl eframe::App for Desktop {
                 return;
             }
             let mut jump=false;
+            let mut training_hit=None;
             if self.status.as_ref().is_some_and(|s|s.connected) {
                 if let Some(reply)=&self.layout {
                     if let (Some(v),Some(k))=(reply.layout.as_ref().and_then(|l|l.variants.get(self.variant)),reply.keymap.as_ref()) {
@@ -2187,15 +2417,27 @@ impl eframe::App for Desktop {
                         let compact_search = ui.available_width() < 820.0;
                         let product=self.selected.as_ref().map(|device|device.name.clone())
                             .or_else(||self.status.as_ref().and_then(|status|status.device.clone()));
-                        let found = centered_work_area(ui, 1240.0, |ui| search_view(ui, &mut self.search, compact_search, v,product.as_deref()));
+                        let found = centered_work_area(ui, 1240.0, |ui| search_view(ui, &mut self.search, compact_search, v,product.as_deref(),self.training.hit.is_some()));
                         if let Some(hit)=found {
                             jump=true;
                             self.preview_layer=Some(hit.layer);
                             self.selected_key=Some((hit.layer,hit.row,hit.col));
+                            training_hit=Some(hit);
                         }
                         ui.add_space(8.);
                     }
                 }
+            }
+            if let Some(hit)=training_hit {self.request_training_route(hit,None);}
+            if let Some(hit)=self.training.hit.clone() {
+                let is_tap_hold=self.layout.as_ref().and_then(|reply|reply.keymap.as_ref())
+                    .and_then(|keymap|keymap.action(hit.layer,hit.row,hit.col)).is_some_and(|action|action.get("TapHold").is_some());
+                let (gesture,close)=training_panel(ui,&mut self.training,self.layout.as_ref().and_then(|reply|reply.keymap.as_ref()),is_tap_hold);
+                if close {self.latest_route.fetch_add(1,Ordering::AcqRel);self.training=TrainingState::default();}
+                else if let Some(gesture)=gesture {
+                    if let Some(hit)=self.training.hit.clone(){self.request_training_route(hit,Some(gesture));}
+                }
+                ui.add_space(8.);
             }
             egui::ScrollArea::vertical().show(ui, |ui| {
                 centered_work_area(ui, 1240.0, |ui| {
@@ -2289,7 +2531,8 @@ impl eframe::App for Desktop {
                             let layer=self.preview_layer.or_else(||live.and_then(|s|s.layer)).unwrap_or(0);
                             let selected=self.selected_key.filter(|(l,_,_)|*l==layer).map(|(_,r,c)|(r,c));
                             let matches:Vec<_>=if self.search.variant==Some(self.variant) {self.search.hits.iter().filter(|h|h.layer==layer).map(|h|(h.row,h.col)).collect()}else{Vec::new()};
-                            if let Some((r,c))=render_keyboard(ui,v,reply.keymap.as_ref(),layer,selected,&matches,jump,reply.device.as_deref()) {
+                            let marks=route_marks(&self.training);
+                            if let Some((r,c))=render_keyboard(ui,v,reply.keymap.as_ref(),layer,selected,&matches,jump,reply.device.as_deref(),&marks) {
                                 self.selected_key=Some((layer,r,c));
                             }
                             ui.add_space(8.);
@@ -2356,6 +2599,9 @@ impl eframe::App for Desktop {
                 });
             });
         });
+        let active_layer=self.status.as_ref().filter(|status|status.connected).and_then(|status|status.layer);
+        let active_name=self.status.as_ref().and_then(|status|status.layer_name.as_deref());
+        self.training.overlay=training_overlay(ctx,&self.training,active_layer,active_name);
         #[cfg(target_os="linux")] {
             if let Some(pos)=open_edit {self.open_editor(pos);}
             self.show_editor(ctx);
@@ -2391,7 +2637,7 @@ fn main() -> eframe::Result<()> {
     };
     let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default()
         .with_app_id("com.ticklemykeys.rmk")
-        .with_inner_size([1120., 760.])
+        .with_inner_size([1120., 900.])
         .with_min_inner_size([760., 520.]), ..Default::default() };
     eframe::run_native("TMK · Device Workbench", options, Box::new(move |cc| {
         bench::install_fonts(&cc.egui_ctx);
@@ -2458,6 +2704,7 @@ mod tests {
             Event::Edit(g,id,r)=>format!("Edit({g}, {id}, {})",r.is_ok()),
             Event::Devices(g,_)=>format!("Devices({g})"),
             Event::Owner(g,_)=>format!("Owner({g})"),Event::Registry(g,_)=>format!("Registry({g})"),
+            Event::Route(id,result)=>format!("Route({id}, {})",result.is_ok()),
         }
     }
     fn test_viewer()->(Desktop,Receiver<Request>){
@@ -2467,7 +2714,7 @@ mod tests {
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
-            status:None,layer_usage:analytics::LayerUsage::default(),agent_cli:None,agent_schema:None,maintenance:maintenance::PanelState::default(),layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
+            status:None,layer_usage:analytics::LayerUsage::default(),agent_cli:None,agent_schema:None,route_tx:_events.clone(),latest_route:Arc::new(AtomicU64::new(0)),route_seq:0,training:TrainingState::default(),maintenance:maintenance::PanelState::default(),layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
             preview_layer:None,search:SearchState::default(),selected_key:None,
             #[cfg(target_os="linux")]
             editor:editor_dialog::Dialog::default(),
@@ -2897,6 +3144,40 @@ mod tests {
         assert_eq!(filter_search(&index,"backspace")[0].face,"Bksp");
         assert!(filter_search(&index,"col:1").is_empty());
         assert!(filter_search(&index,"").is_empty());
+    }
+    #[test]
+    fn training_marks_use_ordered_unique_physical_positions(){
+        use serde_json::json;
+        let mut state=TrainingState::default();
+        state.routes=vec![json!({"steps":[
+            {"gesture":"hold","key":{"row":0,"col":2}},
+            {"gesture":"press_release","complete_target_before_setup_release":true,"key":{"row":3,"col":4}},
+            {"gesture":"release","key":{"row":0,"col":2}}
+        ]})];
+        let marks=route_marks(&state);
+        assert_eq!(marks.iter().map(|mark|(mark.row,mark.col,mark.number,mark.target)).collect::<Vec<_>>(),
+            vec![(0,2,1,false),(3,4,2,true)]);
+        state.selected_route=1;
+        assert!(route_marks(&state).is_empty());
+    }
+    #[test]
+    fn stale_training_reply_is_ignored_and_matching_coordinates_are_checked(){
+        use serde_json::json;
+        let (mut desktop,_)=test_viewer();
+        desktop.training.hit=Some(SearchHit{layer:1,row:2,col:3,face:"Enter".into(),layer_name:"Symbols".into(),
+            raw_label:"Single(Key(Hid(Enter)))".into(),access_target:None,access_name:None,rank:0});
+        desktop.training.pending=true;desktop.latest_route.store(2,Ordering::Release);
+        let path=json!({"status":"candidate","physically_verified":false,"steps":[]});
+        let result=json!({"matches":[{"layer":1,"row":2,"col":3,"access_path":path,"access_paths":[path]}]});
+        desktop.route_tx.send(Event::Route(1,Ok(result.clone()))).unwrap();desktop.drain();
+        assert!(desktop.training.pending);assert!(desktop.training.routes.is_empty());
+        desktop.route_tx.send(Event::Route(2,Ok(result))).unwrap();desktop.drain();
+        assert!(!desktop.training.pending);assert_eq!(desktop.training.status,"candidate");assert_eq!(desktop.training.routes.len(),1);
+        let wrong=json!({"matches":[{"layer":1,"row":2,"col":4,"access_path":{"status":"candidate"}}]});
+        desktop.training.pending=true;desktop.latest_route.store(3,Ordering::Release);
+        desktop.route_tx.send(Event::Route(3,Ok(wrong))).unwrap();desktop.drain();
+        assert_eq!(desktop.training.status,"unknown");
+        assert!(desktop.training.reason.as_deref().unwrap_or_default().contains("different physical binding"));
     }
     #[test]
     fn layer_queries_find_access_keys_by_destination() {
