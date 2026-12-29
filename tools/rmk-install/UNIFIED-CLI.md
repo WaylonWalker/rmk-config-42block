@@ -32,3 +32,26 @@ Stable local JSONL can serve scripts, Waybar and any compatible panel. Existing 
 
 ## Evidence
 Local isolated fixture owner subprocess and helper tests, packaged launcher/installer fixture; no live controller or hardware writes. Public version remains v0.3.1.
+
+## Native agent read-only slice (merged CLI source + separate query draft)
+
+This slice extends the shared enrolled-owner path, not the UI or another Rynk connection:
+
+```sh
+tmk schema --json
+tmk skill show
+tmk devices --json
+# Choose the exact profile ID shown above:
+tmk inspect --profile ID --json
+tmk layout get --profile ID --json
+tmk find --profile ID --query Enter --json
+tmk find --profile ID --layer Base --row 0 --json
+```
+
+Schema advertises only implemented operations, plus a clear unimplemented list; it does not claim a specific device is online. Skill show prints packaged CLI-owned source (no filesystem side effect); the user can write it into an explicitly chosen skill directory as SKILL.md. No extra archive schema or downloaded scripts.
+
+Inspect/layout/find require a live exact enrolled Linux owner. The helper verifies MainPID and peer credentials on the same private connection, sends **only** the existing layout request, confirms exact owner and fresh protocol product/serial, checks the enrollment before and after reading, then excludes raw identity, raw typed actions, unused matrix cells, macro content, edit tokens, unlock positions and arbitrary extra fields. Default geometry keys are sorted by row/column. `keymap.binding_labels[layer][key_index]` corresponds to that physical key in `layout.keys`, not the full electrical matrix. Labels are display-only; do not parse as protocol actions. An empty or corrupt physical layout is rejected rather than guessed.
+
+Inspect presents firmware-reported capabilities, not enablement of a write API. Find is literal case-insensitive substring matching within display labels with optional exact layer name/index and row/column filters. At least one filter is required, default result limit 100 (1–500), and total/truncated explicitly reported. Semantic combo or activation route solving is not implemented. Searches remain local, read only, and do not execute keystrokes. Offline/mismatched owner returns a nonzero code; no direct fallback or owner changes. No writes, first-flash, enrollment, macro/layer edits, or MCP are supplied in this slice.
+
+Verification: source-derived 42-key geometry with synthetic bindings, explicitly fake owner and local subprocess. Reject wrong device/serial, changed enrollment, missing layout, invalid dimensions/geometry and duplicate coordinates; verify private fields are excluded, unused cells are never searched, exact filters and result truncation. Package fixture exercises installed schema and skill without hardware. No live keyboard or physical persistence claim.

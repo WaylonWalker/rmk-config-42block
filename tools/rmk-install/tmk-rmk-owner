@@ -6,6 +6,7 @@ import ctypes
 import errno
 import fcntl
 import html
+import math
 import re
 import secrets
 import json
@@ -440,10 +441,11 @@ def managed_socket():
         raise
 
 
-def peer_json(command_name):
+def peer_json(command_name, timeout=3):
     # Verify PID and send the single command on THAT SAME socket. No
     # check-then-reconnect race that could stop a different manual owner.
     with managed_socket() as stream:
+        stream.settimeout(timeout)
         stream.sendall((command_name + "\n").encode("ascii"))
         with stream.makefile("rb") as reply:
             line = reply.readline(1024 * 1024 + 1)
@@ -839,6 +841,96 @@ def telemetry(profile, watch):
                 if not watch:
                     return
 
+
+# Deliberately expose only default physical key geometry, read-only binding
+# labels and capability counts, never raw device_info/serial/lock coordinates,
+# arbitrary raw actions, matrix bitmap, macro payloads, or edit session.
+def layout_snapshot(value, config):
+    def require(ok, message):
+        if not ok:
+            raise ValueError(message)
+    def label(v, limit=512):
+        require(isinstance(v,str) and 1 <= len(v) <= limit and v.isprintable(), "Invalid layout label")
+        return v
+    def integer(v, lo, hi):
+        require(type(v) is int and lo <= v <= hi, "Invalid layout integer")
+        return v
+    def number(v):
+        require(type(v) in (int,float) and -10000 <= v <= 10000 and math.isfinite(v), "Invalid layout geometry")
+        return v
+    def rect(v):
+        require(isinstance(v,dict), "Invalid rectangle")
+        result={k:number(v.get(k)) for k in ("x","y","w","h")}
+        require(result["w"]>0 and result["h"]>0,"Invalid rectangle size")
+        return result
+    require(isinstance(value,dict) and value.get("owner_identity")==config["owner_identity"] and value.get("device")==config["device"], "Selected layout owner identity mismatch")
+    require(value.get("connected") is True and value.get("error") is None and value.get("transport") in ("usb","ble"), "Selected layout unavailable")
+    generation=integer(value.get("session_generation"),0,2**64-1)
+    info=value.get("device_info")
+    require(isinstance(info,dict) and info.get("serial_number")==config["owner_identity"] and info.get("product_name")==config["device"],"Live layout firmware identity mismatch")
+    raw=value.get("capabilities")
+    require(isinstance(raw,dict),"Missing device capabilities")
+    caps={}
+    for k,limit in (("num_rows",255),("num_cols",255),("num_layers",255),("num_encoders",255),("max_combos",255),
+                    ("max_combo_keys",255),("max_macros",255),("macro_space_size",65535),("max_morses",255),
+                    ("max_patterns_per_key",255),("max_forks",255),("num_split_peripherals",255),
+                    ("num_ble_profiles",255),("max_connections",255),("max_payload_size",65535),("max_bulk_keys",255),("max_bulk_items",255)):
+        caps[k]=integer(raw.get(k),0,limit)
+    for k in ("macros_writable","storage_enabled","lighting_enabled","is_split","ble_enabled","bulk_transfer_supported"):
+        require(type(raw.get(k)) is bool,"Invalid device capability")
+        caps[k]=raw[k]
+    d=raw.get("dongle_profile")
+    caps["dongle_profile"]=None if d is None else integer(d,0,255)
+    rows,cols,layers=(caps[k] for k in ("num_rows","num_cols","num_layers"))
+    require(0 < rows*cols*layers <= 16384,"Unsupported keymap dimensions")
+    keymap=value.get("keymap")
+    require(isinstance(keymap,dict) and all(type(keymap.get(k)) is int and keymap[k]==v for k,v in (("rows",rows),("cols",cols),("layers",layers))),"Keymap dimensions disagree")
+    names,labels=keymap.get("layer_names"),keymap.get("labels")
+    require(isinstance(names,list) and len(names)==layers and isinstance(labels,list) and len(labels)==rows*cols*layers,"Incomplete keymap")
+    names=[label(n,128) for n in names]
+    # Only physical positions contribute labels; unused cells are ignored.
+    layout=value.get("layout")
+    require(isinstance(layout,dict) and isinstance(layout.get("variants"),list) and 0<len(layout["variants"])<=255,"No default physical layout; refuse to guess positions")
+    dv=integer(layout.get("default_variant"),0,len(layout["variants"])-1)
+    variant=layout["variants"][dv]
+    require(isinstance(variant,dict) and isinstance(variant.get("keys"),list) and 0<len(variant["keys"])<=rows*cols,"Invalid physical key list")
+    keys=[];seen=set()
+    for raw_key in variant["keys"]:
+        require(isinstance(raw_key,dict),"Invalid physical key")
+        row=integer(raw_key.get("row"),0,rows-1);col=integer(raw_key.get("col"),0,cols-1)
+        require((row,col) not in seen,"Duplicate physical key coordinate")
+        seen.add((row,col))
+        key={"row":row,"col":col,"rect":rect(raw_key.get("rect")),"r":number(raw_key.get("r",0))}
+        key["rect2"]=None if raw_key.get("rect2") is None else rect(raw_key["rect2"])
+        keys.append(key)
+    keys.sort(key=lambda k:(k["row"],k["col"]))
+    # Each layer's labels follow precisely the order of the returned physical keys.
+    bindings=[[label(labels[(layer*rows+k["row"])*cols+k["col"]]) for k in keys] for layer in range(layers)]
+    lock=value.get("lock")
+    require(isinstance(lock,dict) and type(lock.get("locked")) is bool and type(lock.get("unlocking")) is bool,"Invalid lock status")
+    return {"schema":1,"profile_id":PROFILE,"device":label(config["device"],128),"connected":True,"transport":value["transport"],
+            "session_generation":generation,"layout":{"variant_name":label(variant.get("name"),128),"default_variant":dv,"keys":keys},
+            "keymap":{"rows":rows,"cols":cols,"layers":layers,"layer_names":names,"binding_labels":bindings},
+            "capabilities":caps,"lock":{"locked":lock["locked"],"unlocking":lock["unlocking"]},"access":"read-only","binding_labels_are_display_only":True}
+
+
+def enrolled_layout(profile):
+    if not profile:
+        raise ValueError("Explicit profile required")
+    config=find_selected(profile)
+    if all_configs().get(profile)!=config:
+        raise ValueError("Selected enrollment changed")
+    # inspect_layout is bounded at 30s and the owner reply at 45s;
+    # permit that existing timeout without taking a second direct transport.
+    value=peer_json("layout",timeout=50)
+    if all_configs().get(profile)!=config:
+        raise ValueError("Selected enrollment changed")
+    result=layout_snapshot(value,config)
+    line=json.dumps(result,separators=(",",":"),allow_nan=False)
+    if len(line.encode("utf-8"))>1024*1024:
+        raise ValueError("Layout exceeds bounded output")
+    print(line,flush=True)
+
 def main():
     parser = argparse.ArgumentParser(description="Explicit physical board enrollment for the read-only TMK owner")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -857,6 +949,8 @@ def main():
     telemetry_parser=sub.add_parser("telemetry",help="Read one explicit enrolled owner telemetry stream; no direct claim")
     telemetry_parser.add_argument("--profile",required=True)
     telemetry_parser.add_argument("--watch",action="store_true")
+    layout_parser=sub.add_parser("layout",help="Read exact enrolled owner physical layout; no direct claim")
+    layout_parser.add_argument("--profile",required=True)
     pin = sub.add_parser("pin", help="Pin an explicitly enrolled board in Waybar")
     pin.add_argument("--profile", required=True)
     for name in ("waybar", "open-pinned"):
@@ -889,6 +983,9 @@ def main():
             return 0
         if args.command == "telemetry":
             telemetry(args.profile,args.watch)
+            return 0
+        if args.command == "layout":
+            enrolled_layout(args.profile)
             return 0
         if args.command == "waybar":
             pinned_waybar(args.profile)
@@ -966,7 +1063,7 @@ def main():
         elif args.command == "waybar":
             print(json.dumps({"text":"○ RMK · offline","tooltip":"Pinned board unavailable; check the desktop owner. After upgrading, explicitly restart the selected owner.","class":"disconnected"}), flush=True)
             return 1
-        elif args.command == "telemetry":
+        elif args.command in ("telemetry","layout"):
             print("Selected TMK owner unavailable; no fallback or device claim.",file=sys.stderr)
             return 1
         elif args.command == "open-pinned":

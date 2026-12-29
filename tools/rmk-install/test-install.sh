@@ -152,6 +152,8 @@ test "$("$bin/tmk-rmk" --version)" = v0.3.2
 test -d "$root/releases/v0.3.1"
 test "$(readlink "$bin/tmk")" = "$root/current/tmk"
 test "$("$bin/tmk" --version)" = v0.3.2
+"$bin/tmk" schema --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert "layout.get" in [x["id"] for x in d["operations"]] and "flash" in d["unimplemented"]'
+"$bin/tmk" skill show | grep -Fx 'name: tmk-agent'
 test -f "$root/current/install.sh" && test -f "$root/current/UNIFIED-CLI.md"
 # A stale/replaced running CLI cannot mutate the currently active release.
 if install_it --expected-current v0.3.1 --uninstall; then echo 'Stale management lease accepted' >&2; exit 1; fi
