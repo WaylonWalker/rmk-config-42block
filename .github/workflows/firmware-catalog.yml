@@ -27,6 +27,10 @@ jobs:
         env:
           TMK_UF2_FIXTURE_DIR: catalog-dry-run
         run: python -B tools/firmware-catalog/test_preflight.py
+      - name: Verify read-only first-flash plan composition (fake bootloader)
+        env:
+          TMK_UF2_FIXTURE_DIR: catalog-dry-run
+        run: python -B tools/firmware-catalog/test_first_flash_plan.py
       - name: Verify candidate checksums
         working-directory: catalog-dry-run
         run: sha256sum -c SHA256SUMS

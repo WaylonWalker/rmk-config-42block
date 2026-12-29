@@ -2011,7 +2011,8 @@ impl eframe::App for Desktop {
                                 }
                             }
                             let group_width=widths.iter().sum::<f32>()+spacing*(widths.len().saturating_sub(1) as f32);
-                            let side=((ui.available_width()-group_width)*0.5).max(0.0);
+                            let available=ui.available_width();
+                            let side=if available>=1098.0 {((available-group_width)*0.5).max(0.0)} else {0.0};
                             ui.horizontal_wrapped(|ui| {
                             ui.add_space(side);
                             if layout.variants.len() > 1 {

@@ -19,9 +19,11 @@ const LAYOUT_REPLY_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_RESPONSE: u64 = 4 * 1024 * 1024;
 const MAX_PEERS: usize = 16;
 const EDIT_REPLY_TIMEOUT:Duration=Duration::from_secs(90);
+#[derive(Clone,Copy)]
+enum PlanMode { Ordinary,ExistingLayer }
 enum OwnerRequest {
     Layout(oneshot::Sender<Value>),
-    Plan(edit::Position,rynk::rmk_types::action::KeyAction,rynk::rmk_types::action::KeyAction,oneshot::Sender<Value>),
+    Plan(edit::Position,rynk::rmk_types::action::KeyAction,rynk::rmk_types::action::KeyAction,PlanMode,oneshot::Sender<Value>),
     Preview(edit::Position,rynk::rmk_types::action::KeyAction,oneshot::Sender<Value>),
     Apply(String,oneshot::Sender<Value>),
     Bound(edit_identity::WireRequest,u32,oneshot::Sender<Value>),
@@ -30,7 +32,7 @@ impl OwnerRequest {
     fn disconnected(self,device:Option<String>,reason:String) {
         match self {
             Self::Layout(reply)=>{let _=reply.send(layout_error(device,reason));},
-            Self::Plan(_,_,_,reply)=>{let _=reply.send(edit::plan_rejected("OWNER_UNAVAILABLE"));},
+            Self::Plan(_,_,_,_,reply)=>{let _=reply.send(edit::plan_rejected("OWNER_UNAVAILABLE"));},
             Self::Preview(_,_,reply)|Self::Apply(_,reply)=>{let _=reply.send(edit::rejected(reason));}
             Self::Bound(req,_,reply)=>{let _=reply.send(match req.request{edit_identity::Request::Apply(_)=>interrupted_edit(),_=>edit::rejected(reason)});}
         }
@@ -63,7 +65,14 @@ fn parse_socket_plan(command:&str,reply:oneshot::Sender<Value>)->Result<OwnerReq
             let p=edit::Position{layer:num(l)?,row:num(r)?,col:num(c)?};
             let old=edit::replacement(expected).ok_or(())?;
             let new=edit::replacement(name).ok_or(())?;
-            Ok(OwnerRequest::Plan(p,old,new,reply))
+            Ok(OwnerRequest::Plan(p,old,new,PlanMode::Ordinary,reply))
+        },
+        ["plan-layer-key",l,r,c,expected,name]=>{
+            let num=|s:&str|s.parse::<u8>().map_err(|_|());
+            let p=edit::Position{layer:num(l)?,row:num(r)?,col:num(c)?};
+            let old=edit::layer_plan_action(expected,true).ok_or(())?;
+            let new=edit::layer_plan_action(name,false).ok_or(())?;
+            Ok(OwnerRequest::Plan(p,old,new,PlanMode::ExistingLayer,reply))
         },
         _=>Err(())
     }
@@ -223,7 +232,7 @@ async fn serve_peer_command(mut stream:UnixStream,mut state:watch::Receiver<Stat
             write_json(&mut stream,answer).await
         }
 
-        command if command.starts_with("plan-key ")=>{
+        command if command.starts_with("plan-key ")||command.starts_with("plan-layer-key ")=>{
             let snapshot=state.borrow().clone();
             // Agent eligibility checking is restricted to the already
             // enrolled read-only USB owner; never the bound/edit owner.
@@ -359,7 +368,7 @@ async fn broker_session<D:RynkDevice>(device:D,transport:&'static str,labels:&[S
                             let _=reply.send(answer);
                         },
 
-                        Some(OwnerRequest::Plan(p,old,new,reply))=>{
+                        Some(OwnerRequest::Plan(p,old,new,mode,reply))=>{
                             if reply.is_closed(){continue}
                             let Some(e)=enrollment.filter(|_|!allow_edits&&transport=="usb") else {
                                 let _=reply.send(edit::plan_rejected("ENROLLED_USB_OWNER_REQUIRED"));continue
@@ -370,7 +379,10 @@ async fn broker_session<D:RynkDevice>(device:D,transport:&'static str,labels:&[S
                                 if first.vendor_id!=0x4c4b||first.product_id!=0x4643{
                                     return Err("Unexpected guarded firmware identity".to_owned())
                                 }
-                                let mut result=edit::read_only_plan(&client,p,old,new).await;
+                                let mut result=match mode {
+                                    PlanMode::Ordinary=>edit::read_only_plan(&client,p,old,new).await,
+                                    PlanMode::ExistingLayer=>edit::read_only_layer_plan(&client,p,old,new).await,
+                                };
                                 let after=required(client.get_device_info()).await?;
                                 e.verify(after.product_name.as_str(),after.serial_number.as_str())?;
                                 if after.vendor_id!=0x4c4b||after.product_id!=0x4643{
@@ -560,7 +572,7 @@ mod tests {
         let (mut a,b)=UnixStream::pair().unwrap();
         let peer=tokio::spawn(serve_peer(b,rx,tx,stop,false,Arc::new(AtomicBool::new(false))));
         a.write_all(b"plan-key 1 2 3 A F11\n").await.unwrap();
-        let OwnerRequest::Plan(p,old,new,reply)=requests.recv().await.unwrap()else{panic!("expected read-only plan")};
+        let OwnerRequest::Plan(p,old,new,PlanMode::Ordinary,reply)=requests.recv().await.unwrap()else{panic!("expected read-only plan")};
         assert_eq!(json!(p),json!({"layer":1,"row":2,"col":3}));
         assert_eq!(json!(old),json!({"Single":{"Key":{"Hid":"A"}}}));
         assert_eq!(json!(new),json!({"Single":{"Key":{"Hid":"F11"}}}));
@@ -571,6 +583,42 @@ mod tests {
         assert!(answer.get("token").is_none());peer.await.unwrap().unwrap();
         for bad in ["plan-key 1 2 999 A B","plan-key 1 2 3 LCtrl B","plan-key 1 2 3 A KbPower","plan-key 1 2 3 A B extra"] {
             assert!(parse_socket_plan(bad,oneshot::channel().0).is_err());
+        }
+    }
+    #[tokio::test]
+    async fn layer_plan_only_queues_typed_nonmutating_request() {
+        let (_state,rx)=watch::channel(Status{connected:true,device:Some("shortblock".into()),
+            transport:Some("usb"),owner_identity:Some("rynk:fixture".into()),session_generation:Some(7),..Status::default()});
+        let (tx,mut requests)=mpsc::channel(4);let (stop,_)=mpsc::channel(1);
+        let (mut a,b)=UnixStream::pair().unwrap();
+        let peer=tokio::spawn(serve_peer(b,rx,tx,stop,false,Arc::new(AtomicBool::new(false))));
+        a.write_all(b"plan-layer-key 1 2 3 Hid:A LayerOn:2\n").await.unwrap();
+        let OwnerRequest::Plan(p,old,new,PlanMode::ExistingLayer,reply)=requests.recv().await.unwrap()else{panic!("expected layer plan")};
+        assert_eq!(json!(p),json!({"layer":1,"row":2,"col":3}));
+        assert_eq!(json!(old),json!({"Single":{"Key":{"Hid":"A"}}}));
+        assert_eq!(json!(new),json!({"Single":{"LayerOn":2}}));
+        reply.send(edit::plan_rejected("GUARD_UNAVAILABLE")).unwrap();
+        let mut line=String::new();BufReader::new(a).read_line(&mut line).await.unwrap();
+        let answer:Value=serde_json::from_str(&line).unwrap();
+        assert_eq!(answer["write_attempted"],false);assert_eq!(answer["apply_authorized"],false);
+        assert!(answer.get("token").is_none());peer.await.unwrap().unwrap();
+        for bad in ["plan-layer-key 1 2 999 No Transparent","plan-layer-key 1 2 3 Hid:LCtrl No",
+            "plan-layer-key 1 2 3 No Hid:A","plan-layer-key 1 2 3 No LayerOn:256",
+            "plan-key 1 2 3 A LayerOn:2","plan-layer-key 1 2 3 No Transparent extra"]{
+            assert!(parse_socket_plan(bad,oneshot::channel().0).is_err());
+        }
+        for (transport,identity,allow_edits) in [(Some("ble"),Some("rynk:fixture"),false),
+            (Some("usb"),None,false),(Some("usb"),Some("rynk:fixture"),true)]{
+            let (_state,rx)=watch::channel(Status{connected:true,device:Some("shortblock".into()),
+                transport,owner_identity:identity.map(str::to_owned),..Status::default()});
+            let (tx,mut requests)=mpsc::channel(4);let (stop,_)=mpsc::channel(1);
+            let (mut a,b)=UnixStream::pair().unwrap();
+            let peer=tokio::spawn(serve_peer(b,rx,tx,stop,allow_edits,Arc::new(AtomicBool::new(false))));
+            a.write_all(b"plan-layer-key 1 2 3 No Transparent\n").await.unwrap();
+            let mut line=String::new();BufReader::new(a).read_line(&mut line).await.unwrap();
+            let answer:Value=serde_json::from_str(&line).unwrap();
+            assert_eq!(answer["error_code"],"ENROLLED_USB_OWNER_REQUIRED");
+            assert!(requests.try_recv().is_err());peer.await.unwrap().unwrap();
         }
     }
     #[tokio::test]

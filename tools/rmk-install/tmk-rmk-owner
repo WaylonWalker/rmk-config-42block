@@ -1257,6 +1257,87 @@ def enrolled_plan(profile,layer,row,col,expected,new):
         raise ValueError("Selected enrollment changed")
     return plan_snapshot(value,config,{"layer":layer,"row":row,"col":col},expected,new)
 
+LAYER_PLAN_CODES=PLAN_CODES|{"LAYER_TARGET_OUT_OF_RANGE"}
+
+
+def layer_plan_spec(value,allow_old_hid=False):
+    if isinstance(value,str):
+        if value in ("No","Transparent"):
+            return value
+        m=re.fullmatch(r"LayerOn:(0|[1-9][0-9]{0,2})",value)
+        if m is not None and int(m[1])<=255:
+            return {"Single":{"LayerOn":int(m[1])}}
+        if allow_old_hid and value.startswith("Hid:"):
+            return {"Single":{"Key":{"Hid":ordinary_name(value[4:])}}}
+    raise ValueError("Unsupported typed existing-layer action")
+
+
+def layer_target(action):
+    if isinstance(action,dict):
+        return action.get("Single",{}).get("LayerOn")
+    return None
+
+
+def layer_plan_warnings(old,new,position):
+    warnings=["ROUTE_REACHABILITY_NOT_ANALYZED","INDIRECT_REFERENCES_NOT_VERIFIED"]
+    if layer_target(old) is not None:warnings.append("MAY_REMOVE_LAYER_HOLD_ROUTE")
+    if old=="Transparent" or new=="Transparent":warnings.append("TRANSPARENT_FALLTHROUGH_CHANGED")
+    if new=="No":warnings.append("NO_BLOCKS_FALLTHROUGH")
+    if layer_target(new)==position["layer"]:warnings.append("SELF_LAYER_HOLD")
+    return warnings
+
+
+def layer_plan_snapshot(value,config,position,expected,new):
+    old_action=layer_plan_spec(expected,True)
+    new_action=layer_plan_spec(new)
+    if not isinstance(value,dict) or value.get("owner_identity")!=config["owner_identity"] or value.get("device")!=config["device"] or value.get("transport")!="usb":
+        raise ValueError("Selected enrolled USB identity unverified")
+    generation=value.get("session_generation")
+    if type(generation) is not int or not 0<=generation<=2**64-1:
+        raise ValueError("Invalid plan session generation")
+    common={"ok","stage","eligible","write_attempted","apply_authorized","device","owner_identity","session_generation","transport"}
+    if value.get("stage")!="plan" or value.get("write_attempted") is not False or value.get("apply_authorized") is not False or type(value.get("ok")) is not bool or value.get("eligible") is not value["ok"]:
+        raise ValueError("Malformed non-mutating layer plan response")
+    result={"schema":1,"profile_id":PROFILE,"device":config["device"],"session_generation":generation,
+            "transport":"usb","identity_verified":True,"ok":value["ok"],"stage":"plan","plan_kind":"existing-layer-action",
+            "eligible":value["ok"],"position":position,"expected_old":expected,"replacement":new,
+            "write_attempted":False,"apply_authorized":False,"layer_apply_supported":False,
+            "route_verified":False,"indirect_references_verified":False}
+    if value["ok"]:
+        fields={"plan_kind","position","old_action","new_action","compiled_layer_count","layer_apply_supported","route_verified","indirect_references_verified","warnings"}
+        if set(value)!=common|fields or value.get("plan_kind")!="existing-layer-action" or json.dumps(value.get("position"),sort_keys=True)!=json.dumps(position,sort_keys=True):
+            raise ValueError("Unexpected layer plan fields or coordinate")
+        # Compare typed serialized payloads, not Python equality (which
+        # aliases true/1) or display labels.
+        if json.dumps(value.get("old_action"),sort_keys=True)!=json.dumps(old_action,sort_keys=True) or json.dumps(value.get("new_action"),sort_keys=True)!=json.dumps(new_action,sort_keys=True):
+            raise ValueError("Changed typed layer plan actions")
+        layers=value["compiled_layer_count"]
+        if type(layers) is not int or not 1<=layers<=255 or not position["layer"]<layers or any(target is not None and not 0<=target<layers for target in (layer_target(old_action),layer_target(new_action))):
+            raise ValueError("Malformed compiled layer bounds")
+        if any(value[k] is not False for k in ("layer_apply_supported","route_verified","indirect_references_verified")) or value["warnings"]!=layer_plan_warnings(old_action,new_action,position):
+            raise ValueError("Unexpected layer plan claim or missing warnings")
+        result.update(compiled_layer_count=layers,warnings=value["warnings"],expected_old_action=old_action,replacement_action=new_action)
+    else:
+        if set(value)!=common|{"error_code"} or value.get("error_code") not in LAYER_PLAN_CODES:
+            raise ValueError("Unknown layer guard outcome")
+        result["error_code"]=value["error_code"]
+    return result
+
+
+def enrolled_layer_plan(profile,layer,row,col,expected,new):
+    validate_profile(profile)
+    if any(type(v) is not int or not 0<=v<=255 for v in (layer,row,col)):
+        raise ValueError("Explicit profile and exact matrix coordinates required")
+    layer_plan_spec(expected,True);layer_plan_spec(new)
+    config=find_selected(profile)
+    if all_configs().get(profile)!=config:
+        raise ValueError("Selected enrollment changed")
+    value=peer_json(f"plan-layer-key {layer} {row} {col} {expected} {new}",timeout=50)
+    if all_configs().get(profile)!=config:
+        raise ValueError("Selected enrollment changed")
+    return layer_plan_snapshot(value,config,{"layer":layer,"row":row,"col":col},expected,new)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Explicit physical board enrollment for the read-only TMK owner")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1288,6 +1369,10 @@ def main():
     plan_parser.add_argument("--profile",required=True)
     for coord in ("layer","row","col"):plan_parser.add_argument("--"+coord,type=int,required=True)
     plan_parser.add_argument("--expect",required=True);plan_parser.add_argument("--set",dest="new_name",required=True)
+    layer_plan_parser=sub.add_parser("layer-plan",help="Read-only existing-layer single-key plan; no apply or unlock")
+    layer_plan_parser.add_argument("--profile",type=validate_profile,required=True)
+    for coord in ("layer","row","col"):layer_plan_parser.add_argument("--"+coord,type=int,required=True)
+    layer_plan_parser.add_argument("--expect",required=True);layer_plan_parser.add_argument("--set",dest="new_name",required=True)
     pin = sub.add_parser("pin", help="Pin an explicitly enrolled board in Waybar")
     pin.add_argument("--profile", required=True)
     for name in ("waybar", "open-pinned"):
@@ -1329,6 +1414,9 @@ def main():
             return 0
         if args.command == "verify-firmware":
             print(json.dumps(enrolled_firmware_verify(args.profile,args.model,args.expected_generation),separators=(",",":"),allow_nan=False),flush=True)
+            return 0
+        if args.command == "layer-plan":
+            print(json.dumps(enrolled_layer_plan(args.profile,args.layer,args.row,args.col,args.expect,args.new_name),separators=(",",":"),allow_nan=False))
             return 0
         if args.command == "config-plan":
             print(json.dumps(enrolled_plan(args.profile,args.layer,args.row,args.col,args.expect,args.new_name),separators=(",",":"),allow_nan=False))
@@ -1412,6 +1500,12 @@ def main():
         elif args.command == "verify-firmware":
             print(json.dumps(firmware_verify_refusal(args.profile,args.model),separators=(",",":"),allow_nan=False),flush=True)
             return 1
+        elif args.command == "layer-plan":
+            print(json.dumps({"schema":1,"profile_id":args.profile,"identity_verified":False,"ok":False,"stage":"plan",
+                              "plan_kind":"existing-layer-action","eligible":False,"error_code":"LAYER_PLAN_OWNER_UNAVAILABLE_OR_NOT_USB",
+                              "write_attempted":False,"apply_authorized":False,"layer_apply_supported":False,
+                              "route_verified":False,"indirect_references_verified":False}),flush=True)
+            return 0
         elif args.command == "config-plan":
             print(json.dumps({"schema":1,"profile_id":args.profile,"identity_verified":False,"ok":False,"stage":"plan",
                               "eligible":False,"error_code":"OWNER_UNAVAILABLE_OR_NOT_USB","write_attempted":False,"apply_authorized":False}),flush=True)

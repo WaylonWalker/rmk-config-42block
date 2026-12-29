@@ -764,6 +764,82 @@ def run_verify_device(a):
         return 1
 
 
+def layer_plan_spec(value,allow_old_hid=False):
+    if isinstance(value,str):
+        if value in ("No","Transparent"):return value
+        m=re.fullmatch(r"LayerOn:(0|[1-9][0-9]{0,2})",value)
+        if m is not None and int(m[1])<=255:return {"Single":{"LayerOn":int(m[1])}}
+        if allow_old_hid and value.startswith("Hid:"):
+            return {"Single":{"Key":{"Hid":ordinary_hid_name(value[4:])}}}
+    raise argparse.ArgumentTypeError("Use No, Transparent, LayerOn:INDEX, or Hid:NAME for expected old only")
+
+
+def layer_old(v):layer_plan_spec(v,True);return v
+def layer_new(v):layer_plan_spec(v);return v
+
+
+def layer_target(action):
+    return action.get("Single",{}).get("LayerOn") if isinstance(action,dict) else None
+
+
+def layer_plan_warnings(old,new,position):
+    warnings=["ROUTE_REACHABILITY_NOT_ANALYZED","INDIRECT_REFERENCES_NOT_VERIFIED"]
+    if layer_target(old) is not None:warnings.append("MAY_REMOVE_LAYER_HOLD_ROUTE")
+    if old=="Transparent" or new=="Transparent":warnings.append("TRANSPARENT_FALLTHROUGH_CHANGED")
+    if new=="No":warnings.append("NO_BLOCKS_FALLTHROUGH")
+    if layer_target(new)==position["layer"]:warnings.append("SELF_LAYER_HOLD")
+    return warnings
+
+
+LAYER_PLAN_FILES={"tmk":MAX,"tmk-rmk-owner":MAX,"rmk-status":64*1024*1024}
+LAYER_PLAN_CODES={"INVALID_POSITION","GUARD_LIMIT","GUARD_INCOMPLETE","GUARD_TIMEOUT","GUARD_UNAVAILABLE","EXPECTED_OLD_MISMATCH",
+    "STORAGE_UNAVAILABLE","NOT_PHYSICAL_POSITION","FRESH_LOCK_REQUIRED","PROTECTED_POSITION","UNSUPPORTED_ACTION",
+    "UNCHANGED_ACTION","COMBO_REFERENCE","FORK_REFERENCE","GUARD_REJECTED","LAYER_TARGET_OUT_OF_RANGE",
+    "LAYER_PLAN_OWNER_UNAVAILABLE_OR_NOT_USB"}
+
+
+def layer_plan_result(a):
+    position={"layer":a.layer,"row":a.row,"col":a.col}
+    old_action,new_action=layer_plan_spec(a.expect,True),layer_plan_spec(a.new_name)
+    base={"schema":1,"profile_id":a.profile,"stage":"plan","plan_kind":"existing-layer-action","position":position,
+          "expected_old":a.expect,"replacement":a.new_name,"write_attempted":False,"apply_authorized":False,
+          "layer_apply_supported":False,"route_verified":False,"indirect_references_verified":False,"ok":False,"eligible":False,"identity_verified":False}
+    try:
+        check_owner_capability_package(LAYER_PLAN_FILES)
+        d=small_json([OWNER,"layer-plan","--profile",a.profile,"--layer",a.layer,"--row",a.row,"--col",a.col,
+                      "--expect",a.expect,"--set",a.new_name],timeout=60)
+        common={"schema","profile_id","stage","plan_kind","write_attempted","apply_authorized","layer_apply_supported",
+                "route_verified","indirect_references_verified","ok","eligible","identity_verified"}
+        need(type(d.get("schema")) is int and d["schema"]==1 and d.get("profile_id")==a.profile and d.get("stage")=="plan"
+             and d.get("plan_kind")=="existing-layer-action","Untrusted layer plan response")
+        need(type(d.get("ok")) is bool and d.get("eligible") is d["ok"] and type(d.get("identity_verified")) is bool
+             and all(d.get(k) is False for k in ("write_attempted","apply_authorized","layer_apply_supported","route_verified","indirect_references_verified")),
+             "Unexpected layer plan authority")
+        out=base.copy()
+        if d["identity_verified"]:
+            common|={"device","session_generation","transport","position","expected_old","replacement"}
+            generation=d.get("session_generation")
+            need(type(generation) is int and 0<=generation<=2**64-1 and d.get("transport")=="usb" and clean_text(d.get("device")) is not None,
+                 "Unverified USB owner")
+            need(json.dumps(d.get("position"),sort_keys=True)==json.dumps(position,sort_keys=True) and d.get("expected_old")==a.expect and d.get("replacement")==a.new_name,"Changed layer plan diff")
+            out.update(identity_verified=True,device=d["device"],session_generation=generation,transport="usb")
+        if d["ok"]:
+            need(d["identity_verified"] and set(d)==common|{"compiled_layer_count","warnings","expected_old_action","replacement_action"},"Unexpected layer plan fields")
+            layers=d.get("compiled_layer_count")
+            need(type(layers) is int and 1<=layers<=255 and a.layer<layers and all(t is None or 0<=t<layers for t in (layer_target(old_action),layer_target(new_action))),"Invalid compiled layer bounds")
+            need(json.dumps(d["expected_old_action"],sort_keys=True)==json.dumps(old_action,sort_keys=True)
+                 and json.dumps(d["replacement_action"],sort_keys=True)==json.dumps(new_action,sort_keys=True)
+                 and d["warnings"]==layer_plan_warnings(old_action,new_action,position),"Unexpected typed layer plan or warnings")
+            out.update(ok=True,eligible=True,compiled_layer_count=layers,warnings=d["warnings"],
+                       expected_old_action=old_action,replacement_action=new_action)
+        else:
+            need(set(d)==common|{"error_code"} and d.get("error_code") in LAYER_PLAN_CODES,"Unknown layer guard outcome")
+            out["error_code"]=d["error_code"]
+        return out
+    except (ValueError,OSError,subprocess.SubprocessError,TypeError,KeyError):
+        return {**base,"error_code":"LAYER_PLAN_UNAVAILABLE_OR_MALFORMED"}
+
+
 def native_schema():
     # Actual implemented operations only, not the larger agent API proposal.
     operations=[
@@ -792,6 +868,9 @@ def native_schema():
     ]
     if skill_available():operations.extend(skill_operations)
     else:unavailable.extend(row[0] for row in skill_operations)
+    if owner_capability_available(LAYER_PLAN_FILES):
+        operations.append(("config.layer-plan",["tmk","config","layer-plan","--profile","ID","--layer","L","--row","R","--col","C","--expect","OLD_ACTION","--set","NEW_ACTION","--json"],"read-guard-check","enrolled-usb-profile"))
+    else:unavailable.append("config.layer-plan")
     if owner_capability_available(INVENTORY_FILES):
         operations.append(("inventory",["tmk","inventory","--profile","ID","--json"],"sensitive-read","enrolled-profile"))
     else:unavailable.append("inventory")
@@ -832,7 +911,7 @@ description: Inspect local TMK RMK keyboards through native CLI discovery, statu
 4. When present in the runtime registry, `tmk inventory --profile ID --json` returns typed physical No/Transparent/assigned/unknown counts and direct layer/macro-slot references. It does not read macro contents, establish occupancy, free slots/layers or actual execution. Keep this configuration summary local.\n\nUse `tmk find --profile ID --query Enter --json` for literal case-insensitive label matches; optional exact `--layer INDEX_OR_NAME`, `--row INDEX`, `--col INDEX`, `--limit COUNT`. Inspect additional filters if truncated. Add --paths to show bounded candidate routes from the actual reported default layer using typed momentary layer holds and explicit built-in tri-layer. Paths are conditional, not physically verified. No semantic chord resolution or key execution.
 5. `tmk events --profile ID` is best-effort observed firmware status (layer, WPM, battery, connection etc.), not a complete event log and never raw key logging. The current firmware does not push per-key events; WPM is not a key-use count. Do not infer or create a key heat map. Monitor transport and actual output may differ. Do not attempt matrix capture.
 6. For an ordinary key diff on the exact enrolled USB owner, use `tmk config plan --profile ID --layer L --row R --col C --expect OLD_HID --set NEW_HID --json`. Supply exact expected old and new ordinary HID values, not parsed display labels. This reuses the guarded eligibility check but creates no token, does not arm a physical unlock, and never changes the keyboard. Show the exact diff and eligibility or fixed rejection code. Config writes, macro/layer creation, explicit enrollment, full action/combo route solving, flashing and MCP are not implemented in this slice. Never bypass native guards by clicking, calling direct Rynk, opening another transport, simulating physical unlock or running a raw write; explain the unsupported feature. User authorization and physical confirmation will still be needed when write operations land.
-7. Package upgrades/uninstall require explicit operation-specific user authorization and the reviewed managed installer. Do not automatically run --yes, replace unrelated files, restart owners or stop another client's session.
+6a. For an existing-layer action, use `tmk config layer-plan --profile ID --layer L --row R --col C --expect OLD_ACTION --set NEW_ACTION --json` only when `config.layer-plan` appears in the runtime registry. The new value must be No, Transparent or LayerOn:INDEX; the expected old value may also be Hid:NAME (ordinary HID only). This checks one exact physical position and current compiled bounds on the selected verified USB owner, not layer allocation. Show warnings: changing a hold may remove a route, Transparent falls through, No blocks fallback, and indirect references and reachability are unverified. No layer apply path exists even when eligible. Do not create or use an edit token.\n\n7. Package upgrades/uninstall require explicit operation-specific user authorization and the reviewed managed installer. Do not automatically run --yes, replace unrelated files, restart owners or stop another client's session.
 8. When firmware operations are present in the runtime schema, use `tmk firmware catalog --json` and `tmk firmware model ID --json` to review exact pinned experimental firmware. Ask the user to choose the exact physical model manually; controller, bootloader, and similar product names do not identify wiring. `tmk firmware verify ID FILE --json` checks an explicitly selected local UF2; `verify-release MANIFEST SUMS` checks explicit local release metadata; `boot-info INFO_UF2.TXT` checks metadata text only. None download or flash.
 9. When `firmware.verify-device` is present in the runtime registry, review the fresh exact selected USB profile and generation via `tmk status --profile ID --json` and ask for the intended reviewed model. `tmk firmware verify-device MODEL --profile ID --expected-generation GENERATION --json` compares exact enrolled identity and compiled physical geometry to reviewed source. It does not prove exact flashed binary, stored keymap, wiring or bootloader-to-runtime identity. No transfer/flash authorization, no automatic model selection.\n\n10. Only when the user asks to discover a bootloader, run `tmk firmware bootloaders --json`. Candidate IDs describe an already-mounted recognized USB mass-storage bootloader at one transient observation. They do not identify the physical keyboard model or authorize a transfer; never select automatically, mount/unmount, open another device or use discovery as a flash token. No firmware transfer, reset, or physical writes are supported. If a helper is unavailable, report that; do not fall back to direct USB/Rynk or arbitrary shell commands.
 
@@ -888,6 +967,10 @@ def parse(argv):
     cp=cs.add_parser("plan",help="Check one ordinary key diff without token, unlock or write");cp.add_argument("--profile",type=profile,required=True)
     for coord in ("layer","row","col"):cp.add_argument("--"+coord,type=bounded_index,required=True)
     cp.add_argument("--expect",type=ordinary_hid_name,required=True);cp.add_argument("--set",dest="new_name",type=ordinary_hid_name,required=True);cp.add_argument("--json",action="store_true")
+    lp=cs.add_parser("layer-plan",help="Review an exact existing-layer action diff; no layer creation/apply/unlock")
+    lp.add_argument("--profile",type=profile,required=True)
+    for coord in ("layer","row","col"):lp.add_argument("--"+coord,type=bounded_index,required=True)
+    lp.add_argument("--expect",type=layer_old,required=True);lp.add_argument("--set",dest="new_name",type=layer_new,required=True);lp.add_argument("--json",action="store_true")
     for name,description in (("status","Read one exact enrolled owner status snapshot"),
                              ("tui","Watch one exact owner's status in the terminal; Ctrl-C closes only this subscriber"),
                              ("events","Stream best-effort observed owner status changes as JSONL; not a complete event log")):
@@ -997,7 +1080,8 @@ def main(argv=None):
             if a.paths:add_access_paths(d,result,a.query)
             write_json(result);return 0
         if a.command=="config":
-            result=config_plan(a);write_json(result);return 0 if result["eligible"] else 1
+            result=layer_plan_result(a) if a.config_command=="layer-plan" else config_plan(a)
+            write_json(result);return 0 if result["eligible"] else 1
         if a.command=="firmware":
             if a.firmware_command=="verify-device":return run_verify_device(a)
             return run_firmware(a)
