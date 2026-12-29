@@ -79,7 +79,7 @@ jobs:
             sleep 1
             grep -qx preview "$log"
             ! grep -qx apply "$log"
-            click preview "hold keys"
+            click preview "Confirm & hold"
             sleep 2
             import -window "$win" editor-integration-dist/complete.png
             test "$(grep -cx preview "$log")" = 1
@@ -132,6 +132,24 @@ jobs:
             kill -0 "$app"
           ' _ "$bin" "$temp" "$locator"
           (cd editor-integration-dist && sha256sum *.png > SHA256SUMS)
+      - name: Native source-validated case references
+        shell: bash
+        run: |
+          set -euo pipefail
+          temp=$(mktemp -d)
+          trap 'rm -rf "$temp"' EXIT
+          install -m 755 tools/rmk-desktop/tests/fixtures/search_backend.py "$temp/rmk-status"
+          cp tools/rmk-desktop/tests/fixtures/{42-source-layout,sam-linked-layout}.json "$temp/"
+          bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+          for model in portajohn sam; do
+            rm -f "$temp/ready"
+            proof="editor-integration-dist/case-reference-$model"
+            TMK_CASE_OUTLINE_FIXTURE="$model" TMK_PROOF_READY_FILE="$temp/ready" TMK_PROOF_DIR="$proof" \
+              env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" \
+              bash tools/rmk-install/verify-installed-viewer.sh "$bin" --backend "$temp/rmk-status" --socket /tmp/tmk-search-ci-fixture.sock
+            printf '%s\n' 'Actual native reference envelope, source-layout fixture only; no physical device.' > "$proof/README.txt"
+          done
+          (cd editor-integration-dist && find . -name '*.png' -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         if: always()
         with:

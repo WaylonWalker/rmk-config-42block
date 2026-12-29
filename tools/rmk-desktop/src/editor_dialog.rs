@@ -126,7 +126,7 @@ impl Dialog{
                             ui.horizontal_wrapped(|ui|for n in names.iter().filter(|s|q.is_empty()||
                                 s.to_ascii_lowercase().contains(&q)||hid_label(s).to_ascii_lowercase().contains(&q)){
                                 if ui.add_enabled(hid(n).as_ref()!=Some(&target.old),
-                                    egui::Button::new(hid_label(n)).selected(self.candidate.as_ref()==Some(n)).min_size(Vec2::new(45.,32.))).clicked(){
+                                    egui::Button::new(hid_label(n)).selected(self.candidate.as_ref()==Some(n)).corner_radius(8).min_size(Vec2::new(45.,32.))).clicked(){
                                     self.candidate=Some(n.clone());
                                 }
                             });
@@ -197,8 +197,14 @@ const CARD:Color32=Color32::from_rgb(36,40,44);
 const BORDER:Color32=Color32::from_rgb(63,68,72);
 fn muted(ui:&mut egui::Ui,text:impl Into<String>){ui.label(RichText::new(text.into()).size(13.).color(MUTED));}
 fn button(ui:&mut egui::Ui,text:&str,enabled:bool,primary:bool)->bool{
-    ui.add_enabled(enabled,egui::Button::new(RichText::new(text).strong().color(if primary&&enabled{BG}else{INK}))
-        .fill(if primary&&enabled{ACCENT}else{CARD}).min_size(Vec2::new(0.,38.))).clicked()
+    // Keep the modal's existing vertical height and balance primary CTA
+    // horizontal padding; restore spacing immediately for every other widget.
+    let previous=ui.spacing().button_padding;
+    if primary{ui.spacing_mut().button_padding.x=16.;}
+    let clicked=ui.add_enabled(enabled,egui::Button::new(RichText::new(text).strong().color(if primary&&enabled{BG}else{INK}))
+        .fill(if primary&&enabled{ACCENT}else{CARD}).min_size(Vec2::new(0.,38.))).clicked();
+    if primary{ui.spacing_mut().button_padding=previous;}
+    clicked
 }
 fn cap(ui:&mut egui::Ui,text:&str,selected:bool){
     let (r,_)=ui.allocate_exact_size(Vec2::new(82.,58.),egui::Sense::hover());
