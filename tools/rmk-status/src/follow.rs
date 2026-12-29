@@ -136,6 +136,29 @@ pub(super) async fn discover(e:&Enrollment,prefer_usb:bool)->Result<Option<Devic
     }
     Ok(ble(e).await?.map(Device::Ble))
 }
+// Direct desktop identity selection does not enroll, pair, switch transport,
+// or authorize edits. USB descriptor serial uniqueness is checked before open;
+// BLE uses the exact already-connected OS DeviceId (pairing state not required).
+#[cfg(not(target_os = "linux"))]
+pub(super) async fn direct_usb(product:&str,serial:&str)->Result<Option<UsbDevice>,String> {
+    let selected=Enrollment{product:product.to_owned(),serial:serial.to_owned(),ble_id:String::new()};
+    usb(&selected).await.map_err(|err|match err{
+        UsbSelectionError::Unavailable(e)|UsbSelectionError::Identity(e)=>e
+    })
+}
+#[cfg(not(target_os = "linux"))]
+pub(super) async fn direct_ble(label:&str,id:&str)->Result<Option<BleDevice>,String> {
+    let devices=tokio::time::timeout(DISCOVERY_TIMEOUT,BleDevice::discover()).await
+        .map_err(|_|"BLE Rynk discovery timed out".to_string())?
+        .map_err(|e|format!("BLE discovery: {e}"))?;
+    let mut matches=Vec::new();
+    for device in devices { if ble_identity(&device)?==id {matches.push(device);} }
+    let selected=choose_identity(matches,"BLE OS identity")?;
+    if selected.as_ref().is_some_and(|d|d.label()!=label) {
+        return Err("Selected BLE advertisement changed; refusing selection".into());
+    }
+    Ok(selected)
+}
 pub(super) async fn describe(d:&Device)->Value {
     match d {
         Device::Usb(u)=>{

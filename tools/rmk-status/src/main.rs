@@ -3,6 +3,7 @@
 //! An explicit shared owner opt-in permits one guarded ordinary-HID edit. Keymap reads
 //! require explicit --layout; ordinary status mode does not read them.
 use std::{future::Future, path::PathBuf, time::Duration};
+#[cfg(target_os = "linux")]
 mod shared;
 mod edit;
 mod follow;
@@ -46,14 +47,25 @@ struct Options {
     allow_key_edits: bool,
     key_edit: Option<EditCli>,
     follow: Option<follow::Enrollment>,
+    #[cfg(target_os = "linux")]
     bound_edit: Option<shared::bound::BoundSelection>,
     paired_ble_id:Option<String>,
     expected_serial:Option<String>,
     expected_product:Option<String>,
+    #[cfg(not(target_os = "linux"))]
+    direct_identity: Option<DirectIdentity>,
+}
+#[cfg(not(target_os = "linux"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DirectIdentity { UsbSerial(String), BleId(String) }
+#[cfg(not(target_os = "linux"))]
+impl DirectIdentity {
+    fn value(&self) -> &str { match self { Self::UsbSerial(s) | Self::BleId(s) => s } }
 }
 #[derive(Debug)]
 enum EditCli { Preview(edit::Position,String), Apply(String) }
 
+#[cfg(target_os = "linux")]
 const HELP: &str = "\
 rmk-status [--transport auto|usb|ble] [--device NAME] [--watch] [--waybar] [--list] [--layout] [--exact-device] [--socket PATH] [--serve|--stop] [--allow-key-edits] [--follow-serial SERIAL --ble-id JSON]\n\
 Read-only by default. Auto prefers USB; BLE uses already-connected devices.\n\
@@ -75,11 +87,25 @@ Read-only by default. Auto prefers USB; BLE uses already-connected devices.\n\
 --waybar        Format output for a Waybar custom module (combine with --watch)\n\
 Default is one JSON snapshot. No device is a valid disconnected status.\n";
 
+#[cfg(not(target_os = "linux"))]
+const HELP: &str = "\
+rmk-status [--transport auto|usb|ble] [--device NAME] [--watch] [--list] [--layout] [--exact-device]\n\
+Read-only direct USB or already-connected Bluetooth on Windows/macOS.\n\
+--device NAME   Select a product or BLE profile name\n\
+--exact-device  Match exact advertised name; requires --device and explicit usb/ble transport\n\
+--direct-usb-serial SERIAL / --direct-ble-id JSON   Require exact identity from --list\n\
+--list          Discover available devices without opening/configuring them\n\
+--layout        Read live physical geometry and complete keymap once (read-only)\n\
+--watch         Emit changed JSON lines; reconnect only with exact stable identity\n\
+Default is one JSON snapshot. No device is a valid disconnected status.\n\
+Linux-only: shared sockets, owner service, auto-follow, Waybar and guarded edits.\n";
+
 fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String> {
     let mut args = args.into_iter();
-    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, exact_device: false, socket: None, serve: false, stop: false, allow_key_edits: false, key_edit: None, follow: None, bound_edit:None,paired_ble_id:None,expected_serial:None,expected_product:None };
+    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, exact_device: false, socket: None, serve: false, stop: false, allow_key_edits: false, key_edit: None, follow: None, #[cfg(target_os = "linux")] bound_edit:None,paired_ble_id:None,expected_serial:None,expected_product:None, #[cfg(not(target_os = "linux"))] direct_identity: None };
     let mut follow_serial=None;
     let mut ble_id=None;
+    #[cfg(target_os = "linux")]
     let mut bound_serial=None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -107,6 +133,7 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
                 if follow_serial.is_some(){return Err("Specify one serial".into())}
                 follow_serial=Some(args.next().ok_or("--follow-serial needs SERIAL")?);
             },
+            #[cfg(target_os = "linux")]
             "--bound-edit-serial" => {
                 if bound_serial.is_some(){return Err("Specify one bound edit serial".into())}
                 bound_serial=Some(args.next().ok_or("--bound-edit-serial needs SERIAL")?);
@@ -115,20 +142,39 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
                 if ble_id.is_some(){return Err("Specify one BLE ID".into())}
                 ble_id=Some(args.next().ok_or("--ble-id needs JSON ID from --list")?);
             },
+            #[cfg(target_os = "linux")]
             "--paired-ble-id" => {
                 if opt.paired_ble_id.is_some(){return Err("Specify one paired BLE ID".into())}
                 opt.paired_ble_id=Some(follow::canonical_ble_id(&args.next().ok_or("Missing paired BLE ID")?)?);
             },
+            #[cfg(target_os = "linux")]
             "--expected-serial" => {
                 if opt.expected_serial.is_some(){return Err("Specify one expected serial".into())}
                 let serial=args.next().ok_or("Missing expected Rynk serial")?;
                 if !valid_ephemeral_serial(&serial){return Err("Invalid Rynk serial".into())}
                 opt.expected_serial=Some(serial);
             },
+            #[cfg(target_os = "linux")]
             "--expected-product" => {
                 if opt.expected_product.is_some(){return Err("Specify one expected product".into())}
                 let product=args.next().filter(|p|!p.trim().is_empty()&&p.len()<=128).ok_or("Missing expected Rynk product")?;
                 opt.expected_product=Some(product);
+            },
+            #[cfg(not(target_os = "linux"))]
+            "--direct-usb-serial" => {
+                let serial=args.next().ok_or("--direct-usb-serial requires the exact serial from --list")?;
+                let valid=serial.strip_prefix("rynk:").is_some_and(|id|!id.is_empty()&&!id.eq_ignore_ascii_case("RMK"))
+                    && serial.len()<=32 && serial.bytes().all(|b|b.is_ascii_graphic());
+                if !valid || opt.direct_identity.is_some(){return Err("Invalid or duplicate direct USB serial".into())}
+                opt.direct_identity=Some(DirectIdentity::UsbSerial(serial));
+            },
+            #[cfg(not(target_os = "linux"))]
+            "--direct-ble-id" => {
+                let input=args.next().ok_or("--direct-ble-id requires the exact JSON ID from --list")?;
+                let id:bluest::DeviceId=serde_json::from_str(&input).map_err(|_|"Invalid direct BLE ID")?;
+                let canonical=serde_json::to_string(&id).map_err(|_|"Invalid direct BLE ID")?;
+                if input.len()>1024 || opt.direct_identity.is_some(){return Err("Invalid or duplicate direct BLE ID".into())}
+                opt.direct_identity=Some(DirectIdentity::BleId(canonical));
             },
             "--serve" => opt.serve = true,
             "--stop" => opt.stop = true,
@@ -162,6 +208,7 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
         let product=opt.device.clone().ok_or("Auto-follow requires exact USB product via --device")?;
         opt.follow=Some(follow::Enrollment::new(product,follow_serial.ok_or("Auto-follow needs --follow-serial")?,ble_id.ok_or("Auto-follow needs --ble-id")?)?);
     }
+    #[cfg(target_os = "linux")]
     if bound_serial.is_some() {
         if !opt.serve||!opt.allow_key_edits||opt.socket.is_none()||!opt.exact_device||opt.follow.is_some()||
             opt.transport!=Transport::Usb {
@@ -170,6 +217,7 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
         opt.bound_edit=Some(shared::bound::BoundSelection::new(opt.device.clone().ok_or("Expected exact product")?,
             bound_serial.ok_or("Expected exact physical serial")?,opt.transport)?);
     }
+    #[cfg(target_os = "linux")]
     if opt.paired_ble_id.is_some(){
         if opt.transport!=Transport::Ble||!opt.exact_device||opt.device.is_none()||opt.socket.is_some()||opt.serve||opt.stop||opt.follow.is_some()||opt.bound_edit.is_some()||opt.allow_key_edits||opt.key_edit.is_some()||opt.list||opt.waybar||(!opt.layout&&!opt.watch)|| (opt.watch&&(opt.expected_serial.is_none()||opt.expected_product.is_none())){
             return Err("Paired BLE is an explicit read-only layout or serial-pinned watch, not an owner or enrollment".into())
@@ -187,6 +235,18 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
             return Err("Socket clients inherit owner identity; use only --socket with --watch, --waybar, --layout or --stop".into());
         }
     } else if opt.stop || opt.key_edit.is_some() || opt.allow_key_edits { return Err("Owner/edit commands require --socket PATH".into()); }
+    #[cfg(not(target_os = "linux"))]
+    if opt.socket.is_some() || opt.serve || opt.stop || opt.follow.is_some()
+        || opt.allow_key_edits || opt.key_edit.is_some() || opt.waybar {
+        return Err("Shared owner, Waybar, auto-follow and edits are Linux-only; use direct read-only status/layout/watch".into());
+    }
+    #[cfg(not(target_os = "linux"))]
+    if let Some(id)=&opt.direct_identity {
+        let transport=match id {DirectIdentity::UsbSerial(_)=>Transport::Usb,DirectIdentity::BleId(_)=>Transport::Ble};
+        if !opt.exact_device || opt.device.is_none() || opt.transport!=transport || opt.list {
+            return Err("Direct identity requires exact device and matching explicit transport, not --list".into());
+        }
+    }
     Ok(Some(opt))
 }
 
@@ -254,10 +314,19 @@ fn choose(mut devices: Vec<Device>, opt: &Options) -> Result<Option<Device>, Str
 }
 
 async fn discover_one(opt: &Options) -> Result<Option<Device>, String> {
+    #[cfg(target_os = "linux")]
     if let Some(id)=opt.paired_ble_id.as_deref() {
         let selected=follow::paired_ble(id).await?;
         if selected.as_ref().is_some_and(|d|opt.device.as_deref()!=Some(d.label().as_str())){return Err("Paired BLE advertisement changed; select again".into())}
         return Ok(selected.map(Device::Ble));
+    }
+    #[cfg(not(target_os = "linux"))]
+    if let Some(id)=&opt.direct_identity {
+        let name=opt.device.as_deref().ok_or("Missing exact direct name")?;
+        return match id {
+            DirectIdentity::UsbSerial(serial)=>follow::direct_usb(name,serial).await.map(|d|d.map(Device::Usb)),
+            DirectIdentity::BleId(id)=>follow::direct_ble(name,id).await.map(|d|d.map(Device::Ble)),
+        };
     }
     let mut errors = Vec::new();
     if opt.transport != Transport::Ble {
@@ -315,6 +384,8 @@ struct Status {
     edit_session: Option<edit_identity::Session>,
     #[serde(skip_serializing_if="Option::is_none")]
     guarded_single_hid_enabled: Option<bool>,
+    #[cfg(not(target_os = "linux"))]
+    direct_identity: Option<String>,
     layer: Option<u8>,
     layer_name: Option<String>,
     battery_percent: Option<u8>,
@@ -351,7 +422,10 @@ fn known_product(name: &str) -> bool {
 
 impl Status {
     fn disconnected(opt: &Options, error: Option<String>) -> Self {
-        Self { device: opt.device.clone(), owner_identity:opt.follow.as_ref().map(|e|e.serial.clone()).or_else(||opt.bound_edit.as_ref().map(|e|e.expected_serial().to_owned())),
+        Self { device: opt.device.clone(),
+            #[cfg(target_os = "linux")]
+            owner_identity:opt.follow.as_ref().map(|e|e.serial.clone()).or_else(||opt.bound_edit.as_ref().map(|e|e.expected_serial().to_owned())),
+            #[cfg(target_os = "linux")]
             guarded_single_hid_enabled:opt.bound_edit.as_ref().map(|_|false),error, ..Self::default() }
     }
     fn layer(&mut self, v: u8, labels: &[String]) {
@@ -528,21 +602,50 @@ async fn session<D:RynkDevice>(
     // A watch has already learned its exact serial from the explicitly paired
     // layout session; reserve that serial before GATT opens, matching owner
     // reservation order. First discovery can only reserve serial after GET.
+    #[cfg(target_os = "linux")]
     let _known_serial_lease=opt.expected_serial.as_deref().map(|serial|shared::ephemeral_lease(&follow::serial_guard_name(serial))).transpose()?;
+    #[cfg(target_os = "linux")]
     let _ble_lease=opt.paired_ble_id.as_deref().map(|id|shared::ephemeral_lease(&follow::ble_guard_name(id))).transpose()?;
     let (client, mut driver) = tokio::time::timeout(HANDSHAKE_TIMEOUT, device.connect()).await
         .map_err(|_| format!("{label}: Rynk handshake timed out"))?
         .map_err(|e| format!("{label}: {e}"))?;
     let work = async {
+        #[cfg(not(target_os = "linux"))]
+        if let Some(id)=&opt.direct_identity {
+            let info=required(client.get_device_info()).await?;
+            let advertised=opt.device.as_deref().ok_or("Missing exact direct name")?;
+            if !name_matches(advertised,Some(info.product_name.as_str()),transport=="usb") {
+                return Err("Rynk product does not match exact selected identity".into());
+            }
+            if let DirectIdentity::UsbSerial(serial)=id {
+                if info.serial_number.as_str()!=serial {return Err("Rynk protocol serial differs from selected USB descriptor".into())}
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        if opt.layout {
+            let layout=inspect_layout(&client,transport,labels,None).await?;
+            let layout={
+                let mut layout=layout;
+                if let Some(id)=&opt.direct_identity {layout["direct_identity"]=json!(id.value());}
+                layout
+            };
+            println!("{layout}");
+            return Ok(());
+        }
+        #[cfg(target_os = "linux")]
         let mut serial_lease=None;
+        #[cfg(target_os = "linux")]
         let mut lease_identity=None;
+        #[cfg(target_os = "linux")]
         if opt.paired_ble_id.is_some(){
             let info=required(client.get_device_info()).await?;
             verify_ephemeral_identity(opt,info.product_name.as_str(),info.serial_number.as_str())?;
             if opt.expected_serial.is_none(){serial_lease=Some(shared::ephemeral_lease(&follow::serial_guard_name(info.serial_number.as_str()))?);}
             lease_identity=Some((info.product_name.to_string(),info.serial_number.to_string()));
         }
+        #[cfg(target_os = "linux")]
         let _serial_lease=serial_lease;
+        #[cfg(target_os = "linux")]
         if opt.layout {
             let mut layout=inspect_layout(&client,transport,labels,None).await?;
             if opt.paired_ble_id.is_some(){
@@ -556,8 +659,11 @@ async fn session<D:RynkDevice>(
             return Ok(());
         }
         let info = required(client.get_device_info()).await?;
+        #[cfg(target_os = "linux")]
         verify_ephemeral_identity(opt,info.product_name.as_str(),info.serial_number.as_str())?;
         let mut status = Status { connected:true, device:Some(info.product_name.to_string()), transport:Some(transport), direct_serial:opt.paired_ble_id.as_ref().map(|_|info.serial_number.to_string()), ..Status::default() };
+        #[cfg(not(target_os = "linux"))]
+        { status.direct_identity=opt.direct_identity.as_ref().map(|id|id.value().to_owned()); }
         refresh(&client, &mut status, labels).await?;
         emit(&status,opt,last);
         if !opt.watch { return Ok(()) }
@@ -589,6 +695,7 @@ async fn main() {
         Ok(None) => { print!("{HELP}"); return; }
         Err(err) => { eprintln!("{err}\n{HELP}"); std::process::exit(2); }
     };
+    #[cfg(target_os = "linux")]
     if opt.socket.is_some() {
         let result=if opt.serve { shared::serve(&opt).await } else { shared::client(&opt).await };
         if let Err(err)=result { eprintln!("{err}"); std::process::exit(1); }
@@ -596,6 +703,7 @@ async fn main() {
     }
     if opt.list { println!("{}", discover_all(&opt).await); return }
     let labels = layer_names();
+    #[cfg(target_os = "linux")]
     if opt.paired_ble_id.is_some(){
         // GUI holds an anonymous stdin pipe open; EOF cancels the work and
         // drops the runtime leases even during discovery/handshake/read.
@@ -624,6 +732,8 @@ async fn run_direct(opt:&Options,labels:&[String]){
             else { emit(&Status::disconnected(&opt,Some(e)),&opt,&mut last); }
         }
         if !opt.watch || opt.paired_ble_id.is_some() { break }
+        #[cfg(not(target_os = "linux"))]
+        if opt.direct_identity.is_none() { break } // no name-only reattachment
         tokio::time::sleep(RETRY).await;
     }
 }
@@ -764,6 +874,7 @@ mod tests {
         assert!(parse(["--layout","--watch"].map(str::to_string)).is_err());
         assert!(parse(["--layout","--list"].map(str::to_string)).is_err());
     }
+    #[cfg(target_os = "linux")]
     #[test]
     fn shared_modes_require_explicit_owner_and_no_client_fallback() {
         let owner=parse(["--serve","--socket","/tmp/example.sock","--transport","usb","--device","shortblock","--exact-device"].map(str::to_string)).unwrap().unwrap();
@@ -774,6 +885,7 @@ mod tests {
         assert!(parse(["--serve","--socket","/tmp/example.sock"].map(str::to_string)).is_err());
         assert!(parse(["--stop"].map(str::to_string)).is_err());
     }
+    #[cfg(target_os = "linux")]
     #[test]
     fn edits_require_explicit_owner_or_socket_client_mode() {
         assert!(parse(["--edit-preview","1","2","3","A"].map(str::to_string)).is_err());
@@ -782,6 +894,32 @@ mod tests {
         assert!(parse(["--socket","/tmp/test.sock","--allow-key-edits"].map(str::to_string)).is_err());
         let opt=parse(["--socket","/tmp/test.sock","--edit-preview","1","2","3","A"].map(str::to_string)).unwrap().unwrap();
         assert!(matches!(opt.key_edit,Some(EditCli::Preview(edit::Position{layer:1,row:2,col:3},_))));
+    }
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn non_linux_rejects_all_shared_owner_and_waybar_modes() {
+        for args in [
+            vec!["--socket","/tmp/test.sock","--watch"],
+            vec!["--serve","--socket","/tmp/test.sock","--transport","usb","--device","shortblock","--exact-device"],
+            vec!["--socket","/tmp/test.sock","--edit-preview","0","0","0","A"],
+            vec!["--socket","/tmp/test.sock","--stop"],
+            vec!["--watch","--waybar"],
+            vec!["--bound-edit-serial","rynk:test"],
+            vec!["--paired-ble-id","\"fixture\""],
+            vec!["--expected-serial","rynk:test"],
+            vec!["--expected-product","shortblock"],
+        ] { assert!(parse(args.into_iter().map(str::to_owned)).is_err()); }
+        for args in [vec!["--list"],vec!["--layout"],vec!["--watch","--transport","ble","--device","shortblock_2","--exact-device"]] {
+            assert!(parse(args.into_iter().map(str::to_owned)).unwrap().is_some());
+        }
+        let stable=parse(["--watch","--transport","usb","--device","shortblock","--exact-device","--direct-usb-serial","rynk:abc"].map(str::to_owned)).unwrap().unwrap();
+        assert!(matches!(stable.direct_identity,Some(DirectIdentity::UsbSerial(s)) if s=="rynk:abc"));
+        for extra in [
+            vec!["--direct-usb-serial","rynk:RMK"],
+            vec!["--direct-usb-serial","rynk:abc","--transport","ble","--device","shortblock","--exact-device"],
+            vec!["--direct-usb-serial","rynk:abc","--transport","usb","--device","shortblock"],
+            vec!["--direct-ble-id","invalid","--transport","ble","--device","shortblock","--exact-device"],
+        ] { assert!(parse(extra.into_iter().map(str::to_owned)).is_err()); }
     }
     #[test]
     fn offline_and_invalid_arguments() {
@@ -792,6 +930,7 @@ mod tests {
         assert!(parse(["--transport","bogus"].map(str::to_string)).is_err());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn bound_edits_require_manual_opt_in_exact_identity_and_transport() {
         let parse_owner=|extra:&[&str]|{
@@ -804,6 +943,7 @@ mod tests {
         assert!(parse_owner(&["--allow-key-edits","--bound-edit-serial","rynk:fixture","--transport","ble"]).is_err());
         assert!(parse_owner(&["--allow-key-edits","--follow-serial","rynk:fixture","--ble-id","invalid","--bound-edit-serial","rynk:fixture"]).is_err());
     }
+    #[cfg(target_os = "linux")]
     #[test]
     fn paired_ble_protocol_identity_is_pinned_not_advertisement_only(){
         let mut opt=parse(["--transport","ble","--device","shortblock_2","--exact-device","--layout"].map(str::to_string)).unwrap().unwrap();

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inventory resolved Linux Rust dependencies and preserve license texts.
+"""Inventory resolved native Rust dependencies and preserve license texts.
 
 Conservative attribution evidence, not an assertion every resolved crate is
 linked or that collecting metadata alone establishes legal compliance.
@@ -12,7 +12,10 @@ import re
 import subprocess
 import sys
 
-TARGET = "x86_64-unknown-linux-gnu"
+TARGET = os.environ.get("TMK_NOTICES_TARGET", "x86_64-unknown-linux-gnu")
+if TARGET not in {"x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc",
+                  "aarch64-apple-darwin", "x86_64-apple-darwin"}:
+    raise ValueError("Unsupported native notice target")
 ROOT = Path(__file__).resolve().parents[2]
 NOTICE_NAME = re.compile(r"(^|[._-])(LICEN[CS]E|COPYING|NOTICE|COPYRIGHT|OFL|UFL|FONTLOG)(?:$|[._-])", re.I)
 MAX_TEXT = 1024 * 1024
