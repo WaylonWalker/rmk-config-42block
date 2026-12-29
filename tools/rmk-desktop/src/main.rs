@@ -71,7 +71,10 @@ struct OwnerState{
     enabled:bool,
     socket:Option<PathBuf>,
     error:Option<String>,
+    socket_recovery:Option<SocketRecovery>,
 }
+#[derive(Clone,Debug,Deserialize)]
+struct SocketRecovery{state:String,reason:String,token:Option<String>,archive:Option<String>}
 #[derive(Clone,Default,Debug,Deserialize)]
 struct OwnerRegistry{
     profiles:Vec<OwnerState>,
@@ -113,6 +116,8 @@ enum OwnerAction{
     Status,
     Start,
     List,
+    InspectStale,
+    RecoverStale(String),
     ProfileStatus(String),
     ProfileStart(String),
     Restart{profile:String,product:String,serial:String,socket:String},
@@ -126,6 +131,8 @@ impl OwnerAction{
             Self::Status=>vec!["status"],
             Self::Start=>vec!["start"],
             Self::List=>vec!["list"],
+            Self::InspectStale=>vec!["inspect-stale"],
+            Self::RecoverStale(token)=>vec!["recover-stale","--expected-inode",token],
             Self::ProfileStatus(id)=>vec!["status","--profile",id],
             Self::ProfileStart(id)=>vec!["start","--profile",id],
             Self::Restart{profile,product,serial,socket}=>vec!["restart","--profile",profile,"--expected-device",product,"--expected-serial",serial,"--expected-socket",socket],
@@ -708,6 +715,15 @@ impl Desktop {
         self.busy=false;
         let pending=self.pending_enrollment.take();
         let state=match result{Ok(s)=>s,Err(e)=>{self.errors.push(e);return}};
+        if let Some(recovery)=state.socket_recovery.as_ref(){
+            if !self.first_run_recovery()||state.configured||state.active||state.profile_id.as_deref()!=Some("default"){
+                self.errors.push("Owner socket changed during recovery. Refresh setup; nothing else will be started.".into());return
+            }
+            let archived=recovery.state=="archived";
+            self.owner_state=Some(state.clone());
+            if archived{self.errors.clear();self.discover();}
+            return
+        }
         let failed=state.error.is_some();
         if let Some(e)=state.error.clone(){self.errors.push(e);}
         let newly_enrolled=state.configured&&pending.is_some();
@@ -758,7 +774,15 @@ impl Desktop {
             self.discover();
         }
     }
+    fn first_run_recovery(&self)->bool{
+        self.helper.is_some()&&self.socket.is_none()&&self.selected_profile.is_none()&&!self.adding_board&&!self.ephemeral_ble&&
+        self.registry.as_ref().is_some_and(|r|r.profiles.is_empty()&&r.error.is_none())
+    }
+    fn recovery_allows_setup(&self)->bool{
+        self.owner_state.as_ref().is_none_or(|o|o.socket_recovery.as_ref().is_none_or(|r|matches!(r.state.as_str(),"absent"|"archived")))
+    }
     fn enroll_selected(&mut self){
+        if !self.recovery_allows_setup(){return}
         if !self.enrollment_confirmed || self.owner_state.as_ref().is_none_or(|s|s.configured||!s.service_available){return}
         let (Some(u),Some(b))=(self.enrollment_usb.and_then(|i|self.devices.get(i)),self.enrollment_ble.and_then(|i|self.devices.get(i))) else{return};
         if !u.eligible_usb()||!b.eligible_ble(){return}
@@ -796,7 +820,7 @@ impl Desktop {
         let _ = self.tx.send(Request::Connect(self.generation, Target::Direct(d)));
     }
     fn can_use_paired_ble(&self)->bool{
-        self.socket.is_none()&&self.launch_profile.is_none()&&self.helper.is_some()&&
+        self.recovery_allows_setup()&&self.socket.is_none()&&self.launch_profile.is_none()&&self.helper.is_some()&&
         self.registry.as_ref().is_some_and(|r|r.service_available&&r.profiles.is_empty()&&r.error.is_none())&&
         self.owner_state.as_ref().is_some_and(|o|o.service_available&&!o.configured&&!o.active&&o.error.is_none())
     }
@@ -815,6 +839,22 @@ impl Desktop {
                 ui.heading(RichText::new("Connect your keyboard").size(32.).strong().color(INK));
                 ui.add_space(12.);
                 ui.label("Use Bluetooth right away, or link USB once for automatic switching.");
+                let recovery=self.owner_state.as_ref().and_then(|s|s.socket_recovery.clone());
+                let blocked=self.owner_state.as_ref().and_then(|s|s.error.as_deref()).is_some_and(|e|e.contains("Selected owner socket already exists"));
+                if self.first_run_recovery()&&(blocked||recovery.is_some()){
+                    ui.separator();ui.label(RichText::new("Finish previous setup").strong().size(22.));
+                    if let Some(r)=recovery.as_ref(){
+                        ui.label(&r.reason);
+                        if let Some(archive)=r.archive.as_ref(){ui.label(RichText::new(format!("Saved backup: {archive}")).small().color(MUTED));}
+                        if r.state=="stale"{
+                            if let Some(token)=r.token.as_ref(){
+                                if ui.add_enabled(!self.busy,egui::Button::new("Move stale socket aside")).clicked(){self.owner_action(OwnerAction::RecoverStale(token.clone()));}
+                            }
+                        }
+                    }else{ui.label("A previous setup left an owner socket. Check it before continuing; an active owner will not be stopped.");}
+                    if recovery.as_ref().is_none_or(|r|r.state!="archived")&&ui.add_enabled(!self.busy,egui::Button::new("Check owner socket")).clicked(){self.owner_action(OwnerAction::InspectStale);}
+                    ui.separator();
+                }
                 if self.owner_state.as_ref().is_some_and(|s|s.configured){
                     ui.label(RichText::new("A configured owner needs attention. No direct device connection will be attempted.").small().color(ERR));
                     if ui.add_enabled(!self.busy,egui::Button::new("Check owner")).clicked(){self.check_owner();}
@@ -853,7 +893,7 @@ impl Desktop {
                     ui.label(RichText::new("3 / Review and link").size(20.).strong());
                     if let (Some(u),Some(b))=(self.enrollment_usb.and_then(|i|self.devices.get(i)),self.enrollment_ble.and_then(|i|self.devices.get(i))){ui.label(RichText::new(format!("{} ↔ {}",u.name,b.name)).small().color(INK));}
                     ui.checkbox(&mut self.enrollment_confirmed,"Both entries are the same physical keyboard.");
-                    if ui.add_enabled(!self.busy&&self.enrollment_usb.is_some()&&self.enrollment_ble.is_some()&&self.enrollment_confirmed&&(!self.adding_board||!self.enrollment_alias.trim().is_empty()),
+                    if ui.add_enabled(!self.busy&&self.recovery_allows_setup()&&self.enrollment_usb.is_some()&&self.enrollment_ble.is_some()&&self.enrollment_confirmed&&(!self.adding_board||!self.enrollment_alias.trim().is_empty()),
                         egui::Button::new("Enroll, start & enable at login")).clicked(){self.enroll_selected();}
                     ui.label(RichText::new("Starts the read-only owner now and at sign-in. After it is live, unplug USB.").color(MUTED));
                 } else{
@@ -2027,9 +2067,30 @@ mod tests {
             assert!(start.elapsed()<Duration::from_secs(3));
         }
     }
+    #[test]
+    fn stale_socket_repair_requires_explicit_action_and_never_enrolls(){
+        let (mut d,requests)=test_viewer();
+        d.socket=None;d.monitoring=false;d.helper=Some("/fixture/tmk-rmk-owner".into());
+        d.registry=Some(OwnerRegistry{service_available:true,..Default::default()});
+        d.owner_state=Some(OwnerState{service_available:true,error:Some("Selected owner socket already exists".into()),..Default::default()});
+        assert!(d.first_run_recovery());
+        d.owner_action(OwnerAction::InspectStale);
+        assert!(matches!(requests.try_recv().unwrap(),Request::Owner(_,_,OwnerAction::InspectStale)));
+        let result=|state:&str,token:Option<&str>|OwnerState{profile_id:Some("default".into()),service_available:true,
+            socket_recovery:Some(SocketRecovery{state:state.into(),reason:"fixture".into(),token:token.map(str::to_owned),archive:None}),..Default::default()};
+        d.apply_owner_state(Ok(result("stale",Some("1:2:3"))));
+        assert!(!d.recovery_allows_setup());assert!(!d.can_use_paired_ble());
+        assert!(requests.try_recv().is_err());
+        d.owner_action(OwnerAction::RecoverStale("1:2:3".into()));
+        assert!(matches!(requests.try_recv().unwrap(),Request::Owner(_,_,OwnerAction::RecoverStale(t)) if t=="1:2:3"));
+        d.apply_owner_state(Ok(result("archived",None)));
+        assert!(d.recovery_allows_setup());
+        assert!(matches!(requests.try_recv().unwrap(),Request::Discover(_)));
+        assert!(requests.try_recv().is_err());
+    }
     fn registry_profile(id:&str,serial:&str,socket:&str)->OwnerState{
         OwnerState{configured:true,profile_id:Some(id.into()),alias:Some(id.into()),device:Some("shortblock".into()),
-            owner_identity:Some(serial.into()),service_available:true,active:true,enabled:true,socket:Some(socket.into()),error:None}
+            owner_identity:Some(serial.into()),service_available:true,active:true,enabled:true,socket:Some(socket.into()),error:None,socket_recovery:None}
     }
     fn two_board_registry()->OwnerRegistry{
         OwnerRegistry{profiles:vec![registry_profile("default","rynk:one","/tmp/tmk-rmk/status.sock"),
