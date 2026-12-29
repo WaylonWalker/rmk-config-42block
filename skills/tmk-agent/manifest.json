@@ -1,0 +1,664 @@
+{
+  "schema": "tmk.agent.command-manifest.proposal.v1",
+  "status": "source-design-only",
+  "baseline": "20c07c097fcc84eb4e4b4277b67a56b020504462",
+  "wire": {
+    "version": "0.3",
+    "commit": "357ec559547a709292ce95663c8834aefffebd3c"
+  },
+  "runtime_rule": "Runtime tmk schema --json is authoritative. Merged source and integration drafts are unreleased; conditional operations may be unavailable. Proposed argv is not runnable until runtime advertised.",
+  "legacy": {
+    "version": "v0.3.1",
+    "commands": [
+      "tmk-rmk --version-json",
+      "tmk-rmk-owner list",
+      "tmk-rmk-owner status --profile ID",
+      "rmk-status --socket SOCKET --layout"
+    ],
+    "note": "Exact configured managed owner only; no guessing a socket. Ordinary shared owner read-only."
+  },
+  "operations": [
+    {
+      "id": "version",
+      "argv": [
+        "tmk",
+        "--version-json"
+      ],
+      "state": "merged-source-48-unreleased",
+      "access": "read",
+      "scope": "package",
+      "output": "package version manifest"
+    },
+    {
+      "id": "gui",
+      "argv": [
+        "tmk",
+        "gui",
+        "--profile",
+        "ID"
+      ],
+      "state": "merged-source-48-unreleased",
+      "access": "local-ui",
+      "scope": "enrolled-profile",
+      "optional": [
+        "--profile ID",
+        "--x11"
+      ],
+      "output": "viewer process"
+    },
+    {
+      "id": "devices",
+      "argv": [
+        "tmk",
+        "devices",
+        "--json"
+      ],
+      "state": "merged-source-48-unreleased",
+      "access": "read",
+      "scope": "registry",
+      "output": "opaque profile entries"
+    },
+    {
+      "id": "status",
+      "argv": [
+        "tmk",
+        "status",
+        "--json",
+        "--profile",
+        "ID"
+      ],
+      "state": "merged-source-48-unreleased",
+      "access": "read",
+      "scope": "enrolled-profile",
+      "output": "owner status snapshot"
+    },
+    {
+      "id": "events",
+      "argv": [
+        "tmk",
+        "events",
+        "--profile",
+        "ID"
+      ],
+      "state": "merged-source-48-unreleased",
+      "access": "read-status-stream",
+      "scope": "enrolled-profile",
+      "output": "status JSONL; no raw keypress"
+    },
+    {
+      "id": "tui",
+      "argv": [
+        "tmk",
+        "tui",
+        "--profile",
+        "ID"
+      ],
+      "state": "merged-source-48-unreleased",
+      "access": "local-ui",
+      "scope": "enrolled-profile",
+      "output": "terminal status view"
+    },
+    {
+      "id": "update.check",
+      "argv": [
+        "tmk",
+        "update",
+        "--check",
+        "--json"
+      ],
+      "state": "merged-source-48-unreleased",
+      "access": "read-public-index",
+      "scope": "package",
+      "output": "availability; no execution"
+    },
+    {
+      "id": "upgrade",
+      "argv": [
+        "tmk",
+        "upgrade",
+        "--version",
+        "VERSION"
+      ],
+      "state": "merged-source-48-unreleased",
+      "access": "explicit-confirmation",
+      "scope": "package",
+      "confirmation": "explicit exact version; version lease; verified local installer"
+    },
+    {
+      "id": "uninstall",
+      "argv": [
+        "tmk",
+        "uninstall"
+      ],
+      "state": "merged-source-48-unreleased",
+      "access": "explicit-confirmation",
+      "scope": "package",
+      "confirmation": "explicit uninstall; version lease; retain private enrollment/cache"
+    },
+    {
+      "id": "schema",
+      "argv": [
+        "tmk",
+        "schema",
+        "--json"
+      ],
+      "state": "merged-source-49-unreleased",
+      "access": "read",
+      "scope": "package",
+      "output": "versioned runtime command registry, JSON schema and capabilities"
+    },
+    {
+      "id": "skill.show",
+      "argv": [
+        "tmk",
+        "skill",
+        "show"
+      ],
+      "state": "merged-source-49-unreleased",
+      "access": "read",
+      "scope": "package",
+      "output": "verified bundled skill Markdown"
+    },
+    {
+      "id": "skill.install.plan",
+      "argv": [
+        "tmk",
+        "skill",
+        "install",
+        "--dest",
+        "ABSOLUTE_DIR",
+        "--plan",
+        "--json"
+      ],
+      "state": "merged-source-57-conditional-unreleased",
+      "access": "read-local-path",
+      "scope": "explicit-home-skill-directory",
+      "output": "explicit path/file diff and digest"
+    },
+    {
+      "id": "skill.install.confirm",
+      "argv": [
+        "tmk",
+        "skill",
+        "install",
+        "--dest",
+        "ABSOLUTE_DIR",
+        "--confirm",
+        "DIGEST",
+        "--json"
+      ],
+      "state": "merged-source-57-conditional-unreleased",
+      "access": "explicit-confirmation",
+      "scope": "same-reviewed-home-skill-directory",
+      "confirmation": "same exact path and plan; refuse conflict/symlinks"
+    },
+    {
+      "id": "inspect",
+      "argv": [
+        "tmk",
+        "inspect",
+        "--profile",
+        "ID",
+        "--json"
+      ],
+      "state": "merged-source-49-unreleased",
+      "access": "read",
+      "scope": "enrolled-profile",
+      "output": "wire and device-specific supported limits"
+    },
+    {
+      "id": "setup.inspect",
+      "argv": [
+        "tmk",
+        "setup",
+        "inspect",
+        "--json"
+      ],
+      "state": "proposed",
+      "access": "read",
+      "scope": "local verified device choices",
+      "output": "redacted inert inventory"
+    },
+    {
+      "id": "setup.plan",
+      "argv": [
+        "tmk",
+        "setup",
+        "plan",
+        "--usb-choice",
+        "ID",
+        "--ble-choice",
+        "ID"
+      ],
+      "state": "proposed",
+      "access": "read",
+      "scope": "physical board choices",
+      "output": "enrollment and service plan"
+    },
+    {
+      "id": "setup.apply",
+      "argv": [
+        "tmk",
+        "setup",
+        "apply",
+        "--plan",
+        "ID"
+      ],
+      "state": "proposed",
+      "access": "mutation",
+      "scope": "exact physically confirmed board",
+      "confirmation": "user approval of enrollment and service/login scope; no automatic pairing"
+    },
+    {
+      "id": "layout.get",
+      "argv": [
+        "tmk",
+        "layout",
+        "get",
+        "--profile",
+        "ID",
+        "--json"
+      ],
+      "state": "merged-source-49-unreleased",
+      "access": "sensitive-read",
+      "scope": "enrolled-profile",
+      "output": "physical geometry, positions and current keymap"
+    },
+    {
+      "id": "config.export",
+      "argv": [
+        "tmk",
+        "config",
+        "export",
+        "--profile",
+        "ID",
+        "--json"
+      ],
+      "state": "proposed",
+      "access": "sensitive-read",
+      "scope": "exact-enrolled-profile",
+      "output": "local typed config, generation + revision"
+    },
+    {
+      "id": "find",
+      "argv": [
+        "tmk",
+        "find",
+        "--profile",
+        "ID",
+        "--query",
+        "QUERY",
+        "--json"
+      ],
+      "state": "merged-source-51-unreleased",
+      "access": "sensitive-read",
+      "scope": "enrolled-profile",
+      "output": "search matches, coordinates, layers",
+      "optional": [
+        "--layer INDEX_OR_NAME",
+        "--row INDEX",
+        "--col INDEX",
+        "--limit COUNT",
+        "--paths"
+      ],
+      "path_guidance_draft": {
+        "state": "merged-source-51-unreleased",
+        "flag": "--paths",
+        "meaning": "bounded candidate momentary layer access, not full route verification"
+      }
+    },
+    {
+      "id": "binding.route",
+      "argv": [
+        "tmk",
+        "route",
+        "--profile",
+        "ID",
+        "--from-layer",
+        "INDEX",
+        "--action",
+        "QUERY",
+        "--json"
+      ],
+      "state": "proposed",
+      "access": "read",
+      "scope": "exact-enrolled-profile",
+      "output": "tap/hold/chord/release steps or unknown"
+    },
+    {
+      "id": "config.plan.patch",
+      "argv": [
+        "tmk",
+        "config",
+        "plan",
+        "--profile",
+        "ID",
+        "--patch",
+        "FILE",
+        "--json"
+      ],
+      "state": "proposed",
+      "access": "read",
+      "scope": "exact-enrolled-profile",
+      "output": "proposed future multi-action patch plan, not current CLI"
+    },
+    {
+      "id": "config.apply",
+      "argv": [
+        "tmk",
+        "config",
+        "apply",
+        "--plan",
+        "ID",
+        "--json"
+      ],
+      "state": "proposed",
+      "access": "mutation",
+      "scope": "same exact enrolled profile",
+      "confirmation": "exact diff, validated revision/generation and old values, human physical unlock, readback/relock; initially USB only"
+    },
+    {
+      "id": "flash.inspect",
+      "argv": [
+        "tmk",
+        "flash",
+        "inspect",
+        "--json"
+      ],
+      "state": "proposed",
+      "access": "read",
+      "scope": "inert local bootloader inventory"
+    },
+    {
+      "id": "flash.plan",
+      "argv": [
+        "tmk",
+        "flash",
+        "plan",
+        "--target",
+        "ID",
+        "--volume-choice",
+        "ID",
+        "--json"
+      ],
+      "state": "proposed",
+      "access": "read",
+      "scope": "physical choice and exact catalog artifact",
+      "output": "verified bytes, model, recovery proof, exact destination"
+    },
+    {
+      "id": "flash.apply",
+      "argv": [
+        "tmk",
+        "flash",
+        "apply",
+        "--plan",
+        "ID",
+        "--json"
+      ],
+      "state": "blocked-hardware-review",
+      "access": "mutation",
+      "scope": "exact approved spare",
+      "confirmation": "user-approved physical model + exact volume identity + bootloader/flash map recovery + explicit enabled transfer"
+    },
+    {
+      "id": "flash.verify",
+      "argv": [
+        "tmk",
+        "flash",
+        "verify",
+        "--plan",
+        "ID",
+        "--profile",
+        "ID",
+        "--json"
+      ],
+      "state": "proposed",
+      "access": "read",
+      "scope": "post-copy exact USB identity",
+      "output": "compiled layout verification separate from functional test"
+    },
+    {
+      "id": "service.inspect",
+      "argv": [
+        "tmk",
+        "service",
+        "inspect",
+        "--profile",
+        "ID"
+      ],
+      "state": "proposed",
+      "access": "read",
+      "scope": "exact enrolled owner"
+    },
+    {
+      "id": "service.start",
+      "argv": [
+        "tmk",
+        "service",
+        "start",
+        "--profile",
+        "ID"
+      ],
+      "state": "proposed",
+      "access": "mutation",
+      "scope": "exact enrolled owner",
+      "confirmation": "explicit local service effect; no auto takeover"
+    },
+    {
+      "id": "service.stop",
+      "argv": [
+        "tmk",
+        "service",
+        "stop",
+        "--profile",
+        "ID"
+      ],
+      "state": "proposed",
+      "access": "mutation",
+      "scope": "exact enrolled owner",
+      "confirmation": "explicit local service effect; no auto takeover"
+    },
+    {
+      "id": "service.restart",
+      "argv": [
+        "tmk",
+        "service",
+        "restart",
+        "--profile",
+        "ID"
+      ],
+      "state": "proposed",
+      "access": "mutation",
+      "scope": "exact enrolled owner",
+      "confirmation": "explicit local service effect; no auto takeover"
+    },
+    {
+      "id": "config.plan",
+      "argv": [
+        "tmk",
+        "config",
+        "plan",
+        "--profile",
+        "ID",
+        "--layer",
+        "L",
+        "--row",
+        "R",
+        "--col",
+        "C",
+        "--expect",
+        "OLD_HID",
+        "--set",
+        "NEW_HID",
+        "--json"
+      ],
+      "state": "merged-source-54-unreleased",
+      "access": "read-guard-check",
+      "scope": "enrolled-usb-profile",
+      "output": "one ordinary HID diff guard eligibility; no token, write or unlock"
+    },
+    {
+      "id": "firmware.catalog",
+      "argv": [
+        "tmk",
+        "firmware",
+        "catalog",
+        "--json"
+      ],
+      "state": "merged-source-56-conditional-unreleased",
+      "access": "read",
+      "scope": "package",
+      "output": "read-only reviewed firmware metadata; no model inference, transfer or flash authorization"
+    },
+    {
+      "id": "firmware.model",
+      "argv": [
+        "tmk",
+        "firmware",
+        "model",
+        "ID",
+        "--json"
+      ],
+      "state": "merged-source-56-conditional-unreleased",
+      "access": "read",
+      "scope": "package",
+      "output": "read-only reviewed firmware metadata; no model inference, transfer or flash authorization"
+    },
+    {
+      "id": "firmware.verify",
+      "argv": [
+        "tmk",
+        "firmware",
+        "verify",
+        "ID",
+        "FILE",
+        "--json"
+      ],
+      "state": "merged-source-56-conditional-unreleased",
+      "access": "read-local-file",
+      "scope": "explicit-file",
+      "output": "read-only reviewed firmware metadata; no model inference, transfer or flash authorization"
+    },
+    {
+      "id": "firmware.verify-release",
+      "argv": [
+        "tmk",
+        "firmware",
+        "verify-release",
+        "MANIFEST",
+        "SUMS",
+        "--json"
+      ],
+      "state": "merged-source-56-conditional-unreleased",
+      "access": "read-local-file",
+      "scope": "explicit-files",
+      "output": "read-only reviewed firmware metadata; no model inference, transfer or flash authorization"
+    },
+    {
+      "id": "firmware.boot-info",
+      "argv": [
+        "tmk",
+        "firmware",
+        "boot-info",
+        "INFO_UF2.TXT",
+        "--json"
+      ],
+      "state": "merged-source-56-conditional-unreleased",
+      "access": "read-local-file",
+      "scope": "explicit-file",
+      "output": "read-only reviewed firmware metadata; no model inference, transfer or flash authorization"
+    },
+    {
+      "id": "firmware.bootloaders",
+      "argv": [
+        "tmk",
+        "firmware",
+        "bootloaders",
+        "--json"
+      ],
+      "state": "merged-source-56-conditional-unreleased",
+      "access": "read-metadata",
+      "scope": "mounted-usb-bootloader",
+      "output": "read-only reviewed firmware metadata; no model inference, transfer or flash authorization"
+    },
+    {
+      "id": "inventory",
+      "argv": [
+        "tmk",
+        "inventory",
+        "--profile",
+        "ID",
+        "--json"
+      ],
+      "state": "integration-draft-conditional-unreleased",
+      "access": "sensitive-read",
+      "scope": "enrolled-profile",
+      "output": "aggregate typed physical layer counts/direct references and declared capacity only; no macro contents, occupancy or free layers"
+    },
+    {
+      "id": "firmware.verify-device",
+      "argv": [
+        "tmk",
+        "firmware",
+        "verify-device",
+        "MODEL",
+        "--profile",
+        "ID",
+        "--expected-generation",
+        "GENERATION",
+        "--json"
+      ],
+      "state": "integration-draft-conditional-unreleased",
+      "access": "sensitive-read",
+      "scope": "enrolled-usb-profile",
+      "output": "exact enrolled identity and compiled geometry match, not proof of exact binary/wiring/stored keymap or flash authorization"
+    }
+  ],
+  "wire_constraints": {
+    "live_layer_count": "fixed",
+    "device_name": "firmware-compiled",
+    "physical_layout": "firmware-compiled",
+    "transport_selection": "status preferred/active; no distinct set-preferred endpoint",
+    "macros": "per slot plus shared byte budget, storage required",
+    "writes": "not atomic; per-op readback; no retry",
+    "matrix": "not exposed",
+    "events": "best-effort observed status; no keypresses"
+  },
+  "machine_output": {
+    "schema": "tmk.agent.v1",
+    "unary": "one JSON document stdout",
+    "stream": "JSONL snapshot/change/stream_end",
+    "diagnostics": "stderr only",
+    "identity": "opaque profile, generation, operation; no raw serial/BLE IDs in normal output"
+  },
+  "future_artifact_files": [
+    "SKILL.md",
+    "manifest.json",
+    "AGENT-INTERFACE.md"
+  ],
+  "sources": {
+    "cli": "https://github.com/WaylonWalker/rmk-config-42block/pull/40",
+    "packaging": "https://github.com/WaylonWalker/rmk-config-42block/pull/41",
+    "compat": "https://github.com/WaylonWalker/rmk-config-42block/pull/46",
+    "integrated": "https://github.com/WaylonWalker/rmk-config-42block/pull/48",
+    "native_query": "https://github.com/WaylonWalker/rmk-config-42block/pull/49",
+    "native_paths": "https://github.com/WaylonWalker/rmk-config-42block/pull/51",
+    "guard_plan": "https://github.com/WaylonWalker/rmk-config-42block/pull/54",
+    "firmware_router": "https://github.com/WaylonWalker/rmk-config-42block/pull/56",
+    "skill_install": "https://github.com/WaylonWalker/rmk-config-42block/pull/57",
+    "inventory_core": "https://github.com/WaylonWalker/rmk-config-42block/pull/58",
+    "firmware_verify_owner": "https://github.com/WaylonWalker/rmk-config-42block/pull/59"
+  },
+  "guarded_edit": {
+    "state": "existing-source-manual-bound-gui-only",
+    "normal_enrolled_owner": "read-only",
+    "legacy_plain_preview_apply": "refused by identity-bound owner; not a supported agent workflow",
+    "actual_wire": "version 1 typed bound JSON session/capture/request envelope validated by edit_identity.rs and shared/bound.rs; user holds physical challenge, one setter/readback/relock",
+    "native_plan": "merged source PR54 unreleased: read-only ordinary HID guard check, no token/unlock/apply",
+    "source": [
+      "https://github.com/WaylonWalker/rmk-config-42block/blob/a42964da5c3d1c57f2fcc9e70fe113b1d62194c9/tools/rmk-status/src/edit_identity.rs",
+      "https://github.com/WaylonWalker/rmk-config-42block/blob/a42964da5c3d1c57f2fcc9e70fe113b1d62194c9/tools/rmk-status/src/shared/bound.rs"
+    ]
+  }
+}

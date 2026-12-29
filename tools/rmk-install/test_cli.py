@@ -1,15 +1,79 @@
 """Source-only tests: actual local subprocess fixture, no real Rynk device."""
-import importlib.machinery,importlib.util,pathlib,tempfile,unittest,json,subprocess,sys,os,contextlib,io
+import importlib.machinery,importlib.util,pathlib,tempfile,unittest,json,subprocess,sys,os,contextlib,io,hashlib
+from unittest.mock import patch
 P=pathlib.Path(__file__).resolve().parent
 def load(name,path):
  l=importlib.machinery.SourceFileLoader(name,str(path));s=importlib.util.spec_from_loader(name,l);m=importlib.util.module_from_spec(s);l.exec_module(m);return m
-cli=load("tmk",P/"tmk");owner=load("owner",P/"tmk-rmk-owner")
+cli=load("tmk",P/"tmk");owner=load("owner",P/"tmk-rmk-owner");inventory=load("inventory",P/"keymap_inventory.py")
 def sample():
  return {"connected":True,"device":"shortblock","owner_identity":"rynk:private","session_generation":1,"transport":"usb","layer":0,"layer_name":"BASE",
  "battery_percent":100,"charge_state":"charging","profile":0,"connected_profiles":1,"bonded_profiles":3,"active_transport":"usb","preferred_transport":"ble","wpm":0,"sleeping":False,
  "leds":{"caps_lock":False,"num_lock":False,"scroll_lock":False},"error":None,"edit_session":{"secret":"NOT_EXPOSED"}}
 CFG={"device":"shortblock","owner_identity":"rynk:private","alias":"My board"}
 class Unit(unittest.TestCase):
+ def test_verify_device_receipt_and_router_fail_closed(self):
+  receipt={"schema":1,"operation":"verify-firmware","profile_id":"default","model_id":"shortblock","product":"shortblock","transport":"usb",
+           "session_generation":9,"source_revision":"9ca386e2621d68d08f4c95d253207379e59290c4","workflow_run_id":52408585852,
+           "expected_uf2_sha256":"a"*64,"layout_postcard_sha256":"b"*64,"dimensions":{"rows":4,"columns":12,"layers":12,"positions":42},
+           "identity_verified":True,"compiled_layout_matches":True,"exact_binary_verified":False,"stored_keymap_verified":False,
+           "bootloader_runtime_identity_verified":False,"physical_compatibility":"unverified","write_attempted":False,"flash_authorized":False}
+  _,args=cli.parse(["firmware","verify-device","shortblock","--profile","default","--expected-generation","9","--json"])
+  output=io.StringIO()
+  with patch.object(cli,"check_owner_capability_package"),patch.object(cli,"small_json",return_value=receipt) as helper,contextlib.redirect_stdout(output):
+   self.assertEqual(cli.run_verify_device(args),0)
+   helper.assert_called_once_with([cli.OWNER,"verify-firmware","--profile","default","--model","shortblock","--expected-generation",9],timeout=60)
+  d=json.loads(output.getvalue());self.assertEqual(d["operation"],"verify-device");self.assertFalse(d["flash_authorized"])
+  for bad in (
+    {**receipt,"serial":"PRIVATE"},
+    {**receipt,"session_generation":10},
+    {**receipt,"transport":"ble"},
+    {**receipt,"physical_compatibility":"verified"},
+    {**receipt,"exact_binary_verified":True},
+    {**receipt,"flash_authorized":True},
+    {**receipt,"profile_id":"board-aaaaaaaaaaaa"},
+  ):
+   with self.assertRaises(ValueError):cli.verify_device_receipt(bad,"default","shortblock",9)
+  with self.assertRaises(SystemExit):cli.parse(["firmware","verify-device","shortblock","--profile","default","--expected-generation",str(2**64)])
+
+ def test_inventory_owner_uses_one_layout_read_and_redacts(self):
+  raw=self.layout_sample()
+  keys=raw["layout"]["variants"][0]["keys"];raw["capabilities"].update(max_macros=4,macro_space_size=512)
+  raw["keymap"]["actions"]=["No"]*96
+  i=keys[0]["row"]*12+keys[0]["col"]
+  raw["keymap"]["actions"][i]={"Single":{"TriggerMacro":1}}
+  hidden=next(i for i in range(48) if i not in {k["row"]*12+k["col"] for k in keys})
+  raw["keymap"]["actions"][hidden]={"Single":{"TriggerMacro":3}}
+  output=io.StringIO()
+  with patch.object(owner,"inventory_projector",return_value=inventory.project_inventory),patch.object(owner,"find_selected",return_value=CFG),patch.object(owner,"all_configs",return_value={"default":CFG}),patch.object(owner,"peer_json",return_value=raw) as read,contextlib.redirect_stdout(output):
+   owner.enrolled_inventory("default")
+   read.assert_called_once_with("layout",timeout=50)
+  d=json.loads(output.getvalue())
+  self.assertEqual(cli.validate_inventory(d,"default"),d)
+  self.assertEqual(d["macro_capacity"]["directly_referenced_slots"],[1])
+  self.assertEqual(d["layers"][0]["counts"],{"no":41,"transparent":0,"assigned":1,"unknown":0})
+  for secret in ("rynk:private","NOT_EXPOSED","UNUSED_PRIVATE_FIXTURE","owner_identity","key_positions","binding_labels","actions"):
+   self.assertNotIn('"'+secret+'"',output.getvalue())
+  self.assertNotIn("rynk:private",output.getvalue())
+  with self.assertRaises(ValueError):owner.inventory_snapshot({**raw,"owner_identity":"rynk:other"},CFG,inventory.project_inventory)
+  with self.assertRaises(ValueError):owner.inventory_snapshot({**raw,"keymap":{**raw["keymap"],"actions":[]}},CFG,inventory.project_inventory)
+
+ def test_inventory_validation_rejects_raw_and_wrong_identity(self):
+  base=inventory.project_inventory(["No",{"Single":{"TriggerMacro":1}},{"Single":{"LayerOn":0}},"Transparent"],[{"row":0,"col":0},{"row":0,"col":1}],1,2,2,3,256)
+  d={**base,"profile_id":"default","device":"shortblock","transport":"usb","session_generation":9,"identity_verified":True,"access":"read-only"}
+  self.assertEqual(cli.validate_inventory(d,"default"),d)
+  for mutate in (
+   lambda x:x.update(raw_actions=["PRIVATE"]),
+   lambda x:x.update(profile_id="board-aaaaaaaaaaaa"),
+   lambda x:x["macro_capacity"].update(occupancy=0),
+   lambda x:x["macro_capacity"].update(contents_read=True),
+   lambda x:x["layers"][0]["direct_references"][0].update(action="PRIVATE"),
+   lambda x:x["layers"][0]["direct_references"][0].update(index=3),
+   lambda x:x["layers"][0]["counts"].update(no=20),
+   lambda x:x.update(free_layers=[1]),
+  ):
+   copy=json.loads(json.dumps(d));mutate(copy)
+   with self.assertRaises(ValueError):cli.validate_inventory(copy,"default")
+
  def test_telemetry_private_and_fail_closed(self):
   f=owner.telemetry_snapshot(sample(),CFG);self.assertEqual(f["wpm"],0);self.assertEqual(f["profile"],0)
   self.assertNotIn("owner_identity",f);self.assertNotIn("edit_session",f)
@@ -74,15 +138,16 @@ class Unit(unittest.TestCase):
    launch=td/"tmk-rmk";launch.write_text("#!/usr/bin/env python3\nimport sys,json\nprint(json.dumps(sys.argv[1:]))\n");launch.chmod(0o700)
    def run(*a):return subprocess.run([sys.executable,str(td/"tmk"),*a],capture_output=True,text=True)
    r=run();self.assertEqual(r.returncode,0);self.assertIn("tmk --help",r.stdout);self.assertIn("tmk --skill",r.stdout)
-   r=run("--help");self.assertEqual(r.returncode,0);self.assertIn("{gui,devices,status,tui,events,update,upgrade,uninstall,help}",r.stdout)
-   for command in ("gui","devices","status","tui","events","update","upgrade","uninstall"):
-    r=run(command,"--help");self.assertEqual(r.returncode,0,(command,r.stderr));self.assertIn("EXAMPLES",r.stdout)
-   r=run("help","status");self.assertEqual(r.returncode,0);self.assertIn("--profile PROFILE",r.stdout);self.assertIn("one snapshot",r.stdout)
+   r=run("--help");self.assertEqual(r.returncode,0);self.assertIn("{gui,devices,schema,skill,inventory,inspect,layout,find,firmware,config,status,tui,events,update,upgrade,uninstall,help}",r.stdout)
+   for command in ("gui","devices","schema","skill","inventory","inspect","layout","find","firmware","config","status","tui","events","update","upgrade","uninstall"):
+    r=run(command,"--help");self.assertEqual(r.returncode,0,(command,r.stderr));self.assertIn("Examples:",r.stdout)
+   r=run("help","status");self.assertEqual(r.returncode,0);self.assertIn("--profile PROFILE",r.stdout);self.assertIn("owner status snapshot",r.stdout)
    r=run("help","not-a-command");self.assertEqual(r.returncode,2);self.assertIn("Unknown help topic",r.stderr)
-   r=run("--skill");self.assertEqual(r.returncode,0,r.stderr);self.assertIn("# TMK CLI skill",r.stdout)
-   for command in ("gui","devices","status","tui","events","update","upgrade","uninstall"):
+   r=run("--skill");self.assertEqual(r.returncode,0,r.stderr);self.assertIn("# TMK agent skill",r.stdout)
+   for command in ("gui","devices","schema","skill","inventory","inspect","layout","find","firmware","config","status","tui","events","update","upgrade","uninstall"):
     self.assertIn(f"tmk {command} --help",r.stdout)
-   self.assertIn("best-effort",r.stdout);self.assertIn("does not push per-key events",r.stdout)
+   self.assertIn("best-effort",r.stdout);self.assertIn("does not push per-key events",r.stdout);self.assertIn("tmk schema --json",r.stdout)
+   r=run("help","firmware","verify");self.assertEqual(r.returncode,0);self.assertIn("Verify explicit local UF2",r.stdout)
    r=run("status","--profile","default","--json");self.assertEqual(r.returncode,0,r.stderr);self.assertEqual(json.loads(r.stdout)["wpm"],0)
    r=run("devices","--json");self.assertEqual(r.returncode,0);self.assertNotIn("rynk:private",r.stdout)
    r=run("events","--profile","default");self.assertEqual(r.returncode,1);self.assertEqual([json.loads(x)["event"]for x in r.stdout.splitlines()],["snapshot","change","session","stream_end"])
@@ -92,4 +157,329 @@ class Unit(unittest.TestCase):
    r=run("events");self.assertEqual(r.returncode,2)
    r=run("upgrade","--version","v0.4.0","--yes");self.assertEqual(r.returncode,1);self.assertIn("tmk:",r.stderr)
    r=run("uninstall","--yes");self.assertEqual(r.returncode,1);self.assertIn("tmk:",r.stderr)
+
+ def layout_sample(self):
+  geometry=json.loads((P.parent/"rmk-desktop/tests/fixtures/42-source-layout.json").read_text())
+  keys=geometry["variants"][0]["keys"];rows,cols,layers=4,12,2
+  labels=["UNUSED_PRIVATE_FIXTURE"]*(rows*cols*layers)
+  for layer in range(layers):
+   for key in keys:
+    labels[(layer*rows+key["row"])*cols+key["col"]]="Single(Key(Hid(Enter)))" if key is keys[0] else "Single(Key(Hid(A)))"
+  caps={k:0 for k in ("num_encoders","max_combos","max_combo_keys","max_macros","macro_space_size","max_morses","max_patterns_per_key","max_forks","num_split_peripherals","num_ble_profiles","max_connections","max_payload_size","max_bulk_keys","max_bulk_items")}
+  caps.update(num_rows=rows,num_cols=cols,num_layers=layers,macros_writable=False,storage_enabled=True,lighting_enabled=False,is_split=False,ble_enabled=True,bulk_transfer_supported=True,dongle_profile=None)
+  return {**sample(),"layout":geometry,"keymap":{"rows":rows,"cols":cols,"layers":layers,"layer_names":["Base","Symbols"],"labels":labels,"actions":["SECRET_ACTION_NOT_EXPOSED"]*len(labels)},"device_info":{"product_name":"shortblock","serial_number":"rynk:private"},"capabilities":caps,"lock":{"locked":True,"unlocking":False,"key_positions":[[0,2],[0,10]]}}
+ def test_layout_redacted_source_geometry_and_literal_find(self):
+  raw=self.layout_sample();d=owner.layout_snapshot(raw,CFG)
+  blob=json.dumps(d)
+  for secret in ("rynk:private","NOT_EXPOSED","SECRET_ACTION_NOT_EXPOSED","UNUSED_PRIVATE_FIXTURE","key_positions","owner_identity","edit_session"):
+   self.assertNotIn(secret,blob)
+  self.assertEqual(len(d["layout"]["keys"]),42);self.assertEqual(len(d["keymap"]["binding_labels"][0]),42)
+  self.assertEqual(cli.inspect_layout(d)["physical_key_count"],42)
+  found=cli.find_bindings(d,"enter",None,None,None,100);self.assertEqual(found["total"],2)
+  first=cli.find_bindings(d,"enter","symbols",0,0,1);self.assertEqual(first["matches"][0]["layer"],1)
+  truncated=cli.find_bindings(d,"hid(a)",None,None,None,1);self.assertEqual(truncated["total"],82);self.assertTrue(truncated["truncated"])
+  with self.assertRaises(ValueError):cli.find_bindings(d,"enter","bogus",None,None,10)
+  with self.assertRaises(ValueError):cli.find_bindings(d,None,None,None,None,10)
+ def test_layout_refuses_wrong_or_malformed_data(self):
+  import copy
+  raw=self.layout_sample()
+  for bad in (
+   {**raw,"owner_identity":"rynk:other"},
+   {**raw,"device_info":{**raw["device_info"],"serial_number":"rynk:other"}},
+   {**raw,"session_generation":None},
+   {**raw,"connected":False},
+   {**raw,"keymap":{**raw["keymap"],"labels":[]}},
+   {**raw,"layout":{"variants":[],"default_variant":0}},
+   {**raw,"capabilities":{**raw["capabilities"],"num_rows":True}},
+  ):
+   with self.assertRaises(ValueError):owner.layout_snapshot(bad,CFG)
+  bad=copy.deepcopy(raw);bad["layout"]["variants"][0]["keys"].append(bad["layout"]["variants"][0]["keys"][0])
+  with self.assertRaises(ValueError):owner.layout_snapshot(bad,CFG)
+  bad=copy.deepcopy(raw);bad["layout"]["variants"][0]["keys"][0]["rect"]["x"]=float("nan")
+  with self.assertRaises(ValueError):owner.layout_snapshot(bad,CFG)
+ def test_enrolled_layout_exact_single_command_and_rechecked_registry(self):
+  old=(owner.find_selected,owner.peer_json,owner.all_configs)
+  try:
+   owner.find_selected=lambda p:CFG
+   owner.all_configs=lambda:{"default":CFG}
+   requests=[]
+   def reply(command,timeout):
+    requests.append((command,timeout))
+    return self.layout_sample()
+   owner.peer_json=reply;out=io.StringIO()
+   with contextlib.redirect_stdout(out):owner.enrolled_layout("default")
+   self.assertEqual(requests,[("layout",50)])
+   self.assertEqual(json.loads(out.getvalue())["profile_id"],"default")
+   checks=iter([{"default":CFG},{"default":{**CFG,"owner_identity":"changed"}}]);owner.all_configs=lambda:next(checks)
+   with self.assertRaises(ValueError):owner.enrolled_layout("default")
+  finally:owner.find_selected,owner.peer_json,owner.all_configs=old
+ def test_agent_cli_real_subprocess_read_only_fixture(self):
+  with tempfile.TemporaryDirectory() as td:
+   td=pathlib.Path(td);(td/"tmk").write_bytes((P/"tmk").read_bytes())
+   helper=td/"tmk-rmk-owner";capture=owner.layout_snapshot(self.layout_sample(),CFG);calls=td/"calls"
+   helper.write_text("#!/usr/bin/env python3\nimport sys,json,pathlib\nwith pathlib.Path("+repr(str(calls))+").open('a') as f:f.write(repr(sys.argv[1:])+'\\n')\nif sys.argv[1:]==['layout','--profile','default']:print(json.dumps("+repr(capture)+"))\nelse:sys.exit(9)\n")
+   helper.chmod(0o700)
+   def run(*a):return subprocess.run([sys.executable,str(td/"tmk"),*a],capture_output=True,text=True)
+   r=run("schema","--json");self.assertEqual(r.returncode,0,r.stderr);schema=json.loads(r.stdout)
+   self.assertIn("flash",schema["unimplemented"]);self.assertIn("layout.get",[o["id"] for o in schema["operations"]])
+   self.assertEqual(len(schema["operations"]),len(set(o["id"] for o in schema["operations"])))
+   self.assertTrue({"skill.install.plan","skill.install.confirm","inventory","firmware.verify-device"}<=set(schema["unavailable"]))
+   r=run("inventory","--profile","default","--json");self.assertNotEqual(r.returncode,0);self.assertEqual(json.loads(r.stdout)["error_code"],"INVENTORY_UNAVAILABLE_OR_MALFORMED")
+   r=run("skill","install","--dest",str(td/"tmk-agent"),"--plan")
+   self.assertNotEqual(r.returncode,0);self.assertEqual(json.loads(r.stdout)["error_code"],"SKILL_PACKAGE_UNAVAILABLE")
+   self.assertFalse((td/"tmk-agent").exists())
+   self.assertNotEqual(run("skill","install","--dest",str(td/"tmk-agent")).returncode,0)
+   r=run("skill","show");self.assertEqual(r.returncode,0,r.stderr);self.assertTrue(r.stdout.startswith("---\nname: tmk-agent\n"))
+   r=run("inspect","--profile","default","--json");self.assertEqual(r.returncode,0,r.stderr);self.assertEqual(json.loads(r.stdout)["physical_key_count"],42)
+   r=run("layout","get","--profile","default","--json");self.assertEqual(r.returncode,0,r.stderr);self.assertNotIn("rynk:private",r.stdout)
+   r=run("find","--profile","default","--query","Enter","--layer","0","--json");self.assertEqual(r.returncode,0,r.stderr);self.assertEqual(json.loads(r.stdout)["total"],1)
+   r=run("find","--profile","default");self.assertNotEqual(r.returncode,0)
+   r=run("find","--profile","board-aaaaaaaaaaaa","--row","0");self.assertNotEqual(r.returncode,0)
+   for line in calls.read_text().splitlines():self.assertIn(line,("['layout', '--profile', 'default']","['layout', '--profile', 'board-aaaaaaaaaaaa']"))
+
+
+ def route_fixture(self,grid,default):
+  layers=len(grid);cols=len(grid[0])
+  keys=[{"row":0,"col":c,"rect":{"x":c,"y":0,"w":1,"h":1},"r":0,"rect2":None} for c in range(cols)]
+  model={"schema":1,"default_layer":default,"kinds":[[owner.route_key_kind(a,layers) for a in row] for row in grid]}
+  labels=[[json.dumps(a,separators=(",",":")) for a in row] for row in grid]
+  return {"profile_id":"default","device":"shortblock","session_generation":4,"layout":{"keys":keys},
+          "keymap":{"rows":1,"cols":cols,"layers":layers,"layer_names":[f"L{i}" for i in range(layers)],"binding_labels":labels},"route_model":model}
+ def path_to(self,d,layer,col,query=None):
+  result=cli.find_bindings(d,query,str(layer),0,col,10)
+  self.assertEqual(result["total"],1)
+  cli.add_access_paths(d,result,query)
+  return result["matches"][0]["access_path"],result["path_model"]
+ def test_typed_layer_path_taphold_nested_and_actual_default(self):
+  grid=[
+   [{"TapHold":[{"Key":{"Hid":"T"}},{"LayerOn":1},0]},"No","No"],
+   ["No",{"Single":{"LayerOn":2}},"No"],
+   ["No","No",{"Single":{"Key":{"Hid":"Enter"}}}]
+  ]
+  d=self.route_fixture(grid,0)
+  route,meta=self.path_to(d,2,2,"Enter")
+  self.assertEqual(route["status"],"candidate")
+  self.assertEqual([s["gesture"] for s in route["steps"]],["hold_wait_for_layer","hold","press_release","release","release"])
+  self.assertEqual([s["key"]["col"] for s in route["steps"]],[0,1,2,1,0])
+  self.assertFalse(route["physically_verified"]);self.assertEqual(meta["default_layer"],0)
+  route,meta=self.path_to(self.route_fixture(grid,1),2,2,"Enter")
+  self.assertEqual([s["key"]["col"] for s in route["steps"]],[1,2,1]);self.assertEqual(meta["default_layer"],1)
+  direct,_=self.path_to(d,0,0,"T")
+  self.assertEqual(direct["steps"][0]["gesture"],"tap")
+  ambiguous,_=self.path_to(d,0,0)
+  self.assertEqual(ambiguous["status"],"unknown_target_gesture");self.assertEqual(ambiguous["steps"][0]["gesture"],"tap_or_hold_unknown")
+  macro=self.route_fixture([[{"Single":{"TriggerMacro":0}}]],0)
+  unknown,_=self.path_to(macro,0,0)
+  self.assertEqual(unknown["status"],"unknown_target_gesture");self.assertEqual(unknown["steps"][0]["gesture"],"unsupported_target_action")
+ def test_builtin_tri_layer_and_transparent_fallthrough(self):
+  grid=[
+   [{"Single":"TriLayerLower"},{"Single":"TriLayerUpper"},"No"],
+   ["No","Transparent","No"],
+   ["No","No","No"],
+   ["No","No",{"Single":{"Key":{"Hid":"F11"}}}]
+  ]
+  route,meta=self.path_to(self.route_fixture(grid,0),3,2,"F11")
+  self.assertEqual(route["status"],"candidate")
+  self.assertEqual([s["key"]["col"] for s in route["steps"]],[0,1,2,1,0])
+  self.assertEqual(route["active_layers_at_binding"],[0,1,2,3])
+  grid[1][1]="No"
+  route,_=self.path_to(self.route_fixture(grid,0),3,2,"F11")
+  self.assertEqual(route["status"],"not_found_within_model")
+  grid[0][0]={"Single":{"LayerOn":1}};grid[0][1]={"Single":{"LayerOn":2}}
+  grid[1][1]="Transparent"
+  route,_=self.path_to(self.route_fixture(grid,0),3,2,"F11")
+  self.assertEqual(route["status"],"not_found_within_model") # no invented configured triangle
+ def test_route_unknown_default_and_bounded_unreachable(self):
+  grid=[["No"]*6 for _ in range(6)]
+  for l in range(5):grid[l][l]={"Single":{"LayerOn":l+1}}
+  grid[5][5]={"Single":{"Key":{"Hid":"E"}}}
+  d=self.route_fixture(grid,0);path,meta=self.path_to(d,5,5)
+  self.assertEqual(path["status"],"not_found_within_model");self.assertTrue(meta["bounded"])
+  d["route_model"]=None;path,meta=self.path_to(d,5,5)
+  self.assertEqual(path["status"],"unknown");self.assertEqual(meta["status"],"unavailable")
+  self.assertEqual(owner.route_key_kind({"Single":{"LayerOn":999}},3)["kind"],"unsupported")
+  self.assertEqual(owner.route_key_kind({"Single":"TriLayerLower"},3)["activation"],{"layer":1,"builtin_tri":False})
+  self.assertEqual(owner.route_key_kind({"Single":"TriLayerUpper"},2)["kind"],"unsupported")
+  self.assertEqual(owner.route_key_kind({"Morse":0},6)["kind"],"unsupported")
+ def test_route_projection_from_enrolled_snapshot_and_subprocess(self):
+  raw=self.layout_sample();raw["default_layer"]=0
+  keys=raw["layout"]["variants"][0]["keys"];km=raw["keymap"];cols=km["cols"]
+  km["actions"]=["No"]*len(km["actions"])
+  k0,k1=keys[0],keys[1]
+  km["actions"][k0["row"]*cols+k0["col"]]={"TapHold":[{"Key":{"Hid":"T"}},{"LayerOn":1},0]}
+  km["actions"][(km["rows"]+k1["row"])*cols+k1["col"]]={"Single":{"Key":{"Hid":"Enter"}}}
+  km["labels"][k0["row"]*cols+k0["col"]]="TapHold fixture"
+  km["labels"][(km["rows"]+k1["row"])*cols+k1["col"]]="Single Enter"
+  safe=owner.layout_snapshot(raw,CFG)
+  self.assertEqual(safe["route_model"]["default_layer"],0)
+  self.assertEqual(safe["route_model"]["kinds"][0][0]["activation"]["layer"],1)
+  self.assertNotIn("rynk:private",json.dumps(safe));self.assertNotIn('"actions"',json.dumps(safe))
+  with tempfile.TemporaryDirectory() as td:
+   td=pathlib.Path(td);(td/"tmk").write_bytes((P/"tmk").read_bytes())
+   helper=td/"tmk-rmk-owner"
+   helper.write_text("#!/usr/bin/env python3\nimport sys,json\nif sys.argv[1:]==['layout','--profile','default']:print(json.dumps("+repr(safe)+"))\nelse:sys.exit(9)\n");helper.chmod(0o700)
+   args=[sys.executable,str(td/"tmk"),"find","--profile","default","--layer","1","--row",str(k1["row"]),"--col",str(k1["col"]),"--query","Enter","--paths","--json"]
+   r=subprocess.run(args,capture_output=True,text=True)
+   self.assertEqual(r.returncode,0,r.stderr);result=json.loads(r.stdout)
+   self.assertEqual(result["matches"][0]["access_path"]["status"],"candidate")
+   self.assertEqual(result["matches"][0]["access_path"]["steps"][0]["gesture"],"hold_wait_for_layer")
+   self.assertNotIn("rynk:private",r.stdout);self.assertNotIn('"actions"',r.stdout)
+   raw.pop("default_layer");self.assertIsNone(owner.layout_snapshot(raw,CFG)["route_model"])
+
+
+ def plan_reply(self):
+  return {"ok":True,"stage":"plan","eligible":True,"write_attempted":False,"apply_authorized":False,
+          "position":{"layer":1,"row":2,"col":3},"old_action":{"Single":{"Key":{"Hid":"A"}}},"new_action":{"Single":{"Key":{"Hid":"F11"}}},
+          "physical_confirmation_required":True,"requires_manual_bound_owner":True,"owner_identity":"rynk:private",
+          "device":"shortblock","transport":"usb","session_generation":7}
+ def test_config_plan_sanitized_exact_diff_and_refusals(self):
+  p={"layer":1,"row":2,"col":3};raw=self.plan_reply()
+  v=owner.plan_snapshot(raw,CFG,p,"A","F11")
+  self.assertTrue(v["eligible"]);self.assertFalse(v["apply_authorized"]);self.assertFalse(v["write_attempted"])
+  for forbidden in ("rynk:private","owner_identity","old_action","new_action","token","challenge"):
+   self.assertNotIn(forbidden,json.dumps(v))
+  denied={"ok":False,"stage":"plan","eligible":False,"write_attempted":False,"apply_authorized":False,
+          "error_code":"COMBO_REFERENCE","owner_identity":"rynk:private","device":"shortblock","transport":"usb","session_generation":7}
+  self.assertEqual(owner.plan_snapshot(denied,CFG,p,"A","F11")["error_code"],"COMBO_REFERENCE")
+  for bad in ({**raw,"owner_identity":"rynk:other"},{**raw,"transport":"ble"},{**raw,"position":{"layer":1,"row":2,"col":4}},
+              {**raw,"old_action":{"Single":{"Key":{"Hid":"B"}}}},{**raw,"token":"never-expose"},
+              {**raw,"apply_authorized":True},{**raw,"write_attempted":True},{**denied,"error_code":"unexpected private detail"}):
+   with self.assertRaises(ValueError):owner.plan_snapshot(bad,CFG,p,"A","F11")
+  for name in ("LCtrl","KbPower","No","A B","F13"):
+   with self.assertRaises(ValueError):owner.ordinary_name(name)
+ def test_enrolled_plan_single_request_and_registry_change(self):
+  old=(owner.find_selected,owner.peer_json,owner.all_configs)
+  try:
+   owner.find_selected=lambda p:CFG;owner.all_configs=lambda:{"default":CFG}
+   calls=[]
+   def peer(command,timeout):
+    calls.append((command,timeout));return self.plan_reply()
+   owner.peer_json=peer
+   v=owner.enrolled_plan("default",1,2,3,"A","F11");self.assertTrue(v["eligible"])
+   self.assertEqual(calls,[("plan-key 1 2 3 A F11",50)])
+   checks=iter([{"default":CFG},{"default":{**CFG,"owner_identity":"changed"}}]);owner.all_configs=lambda:next(checks)
+   with self.assertRaises(ValueError):owner.enrolled_plan("default",1,2,3,"A","F11")
+   with self.assertRaises(ValueError):owner.enrolled_plan("default",1,2,3,"A","KbPower")
+  finally:owner.find_selected,owner.peer_json,owner.all_configs=old
+ def test_config_plan_real_cli_subprocess_no_apply_surface(self):
+  with tempfile.TemporaryDirectory() as td:
+   td=pathlib.Path(td);(td/"tmk").write_bytes((P/"tmk").read_bytes())
+   helper=td/"tmk-rmk-owner";capture=owner.plan_snapshot(self.plan_reply(),CFG,{"layer":1,"row":2,"col":3},"A","F11")
+   expected=["config-plan","--profile","default","--layer","1","--row","2","--col","3","--expect","A","--set","F11"]
+   helper.write_text("#!/usr/bin/env python3\nimport sys,json\nif sys.argv[1:]=="+repr(expected)+":print(json.dumps("+repr(capture)+"))\nelse:sys.exit(9)\n")
+   helper.chmod(0o700)
+   def run(*a):return subprocess.run([sys.executable,str(td/"tmk"),*a],capture_output=True,text=True)
+   args=["config","plan","--profile","default","--layer","1","--row","2","--col","3","--expect","A","--set","F11","--json"]
+   r=run(*args);self.assertEqual(r.returncode,0,r.stderr);v=json.loads(r.stdout);self.assertTrue(v["eligible"]);self.assertFalse(v["apply_authorized"])
+   self.assertNotIn("token",r.stdout);self.assertNotIn("rynk:private",r.stdout)
+   self.assertNotEqual(run("config","apply").returncode,0)
+   self.assertNotEqual(run("config","plan","--profile","default","--layer","1","--row","2","--col","3","--expect","A","--set","KbPower").returncode,0)
+   helper.write_text("#!/usr/bin/env python3\nimport json\nprint(json.dumps("+repr({**capture,"token":"secret-token"})+"))\n")
+   r=run(*args);self.assertEqual(r.returncode,1,r.stderr);v=json.loads(r.stdout)
+   self.assertFalse(v["eligible"]);self.assertFalse(v["identity_verified"]);self.assertEqual(v["error_code"],"PLAN_UNAVAILABLE_OR_MALFORMED")
+   self.assertNotIn("secret-token",r.stdout)
+   self.assertIn("config.plan",[p["id"] for p in json.loads(run("schema","--json").stdout)["operations"]])
+   self.assertIn("config.write",json.loads(run("schema","--json").stdout)["unimplemented"])
+
+ def make_firmware_fixture(self,td):
+  catalog=P.parent/"firmware-catalog"
+  sources={
+   "tmk-firmware":catalog/"preflight.py",
+   "firmware_evidence.py":catalog/"firmware_evidence.py",
+   "catalog-source.json":catalog/"catalog-source.json",
+   "firmware-release-request.json":catalog/"release-requests/tmk-firmware-2026.12.28.1.json",
+   "FIRMWARE-PREFLIGHT.md":catalog/"PREFLIGHT.md",
+   "BOOTLOADER-DISCOVERY.md":P/"BOOTLOADER-DISCOVERY.md",
+  }
+  for name,src in sources.items():(td/name).write_bytes(src.read_bytes())
+  # Bootloader process is a fake native helper. No CI test scans actual media.
+  candidate={"candidate_id":"mount-11-usb-1-7","mount_id":11,"mount_major":8,"mount_minor":1,
+             "usb_bus":1,"usb_device":7,"usb_vid":"239a","usb_pid":"00b3","mount_writable":True,
+             "board_id":"nRF52840-nicenano","bootloader_version":"0.9.2","boot_controller_model":"nice!nano",
+             "softdevice_version":"S140 6.1.1","untrusted_metadata_redacted":True,
+             "mount_identity_verified":True,"usb_identity_verified":True,
+             "physical_keyboard_model":None,"physical_compatibility":"unverified","flash_authorized":False}
+  reply={"schema":1,"operation":"bootloaders","read_only":True,"device_writes":False,
+         "network_used":False,"warnings":[],"candidates":[candidate]}
+  (td/"tmk-bootloaders").write_text("import json,sys\nassert sys.argv[1:]==['--json']\nprint(json.dumps("+repr(reply)+"))\n")
+  names=list(sources)+["tmk-bootloaders"]
+  (td/"SHA256SUMS").write_text("".join(hashlib.sha256((td/name).read_bytes()).hexdigest()+"  "+name+"\n" for name in names))
+
+ def test_firmware_router_real_subprocess_fixture_and_capabilities(self):
+  with tempfile.TemporaryDirectory() as temp:
+   td=pathlib.Path(temp);(td/"tmk").write_bytes((P/"tmk").read_bytes())
+   def run(*a):return subprocess.run([sys.executable,str(td/"tmk"),*a],capture_output=True,text=True)
+   def schema():return json.loads(run("schema","--json").stdout)
+   absent=schema()
+   self.assertNotIn("firmware.catalog",[o["id"] for o in absent["operations"]])
+   self.assertIn("firmware.bootloaders",absent["unavailable"])
+   self.assertEqual(json.loads(run("firmware","catalog").stdout)["error_code"],"FIRMWARE_HELPER_UNAVAILABLE_OR_INVALID")
+   self.make_firmware_fixture(td)
+   available=schema()
+   ids={o["id"] for o in available["operations"]}
+   self.assertTrue({"firmware.catalog","firmware.model","firmware.verify","firmware.verify-release","firmware.boot-info","firmware.bootloaders"}<=ids)
+   self.assertIn("flash",available["unimplemented"])
+   r=run("firmware","catalog","--json");self.assertEqual(r.returncode,0,r.stderr)
+   self.assertEqual(len(json.loads(r.stdout)["result"]["entries"]),6)
+   r=run("firmware","model","tmk-sam","--json");self.assertEqual(r.returncode,0,r.stderr)
+   self.assertEqual(json.loads(r.stdout)["result"]["layout"]["intended_positions"],21)
+   r=run("firmware","model","wyatt-macro18");self.assertEqual(r.returncode,1)
+   self.assertEqual(json.loads(r.stdout)["status"],"refused")
+   bad=td/"bad file.uf2";bad.write_bytes(b"wrong")
+   r=run("firmware","verify","tmk-sam",str(bad),"--json");self.assertEqual(r.returncode,1)
+   source=json.loads((td/"catalog-source.json").read_text())
+   base="https://github.com/"+source["source_repository"]+"/releases/download/"+source["proposed_release_tag"]
+   manifest=dict(source,publication_status="published-experimental",release_asset_base=base)
+   manifest["entries"]=[dict(e,download_url=base+"/"+e["uf2"]["asset"]) for e in source["entries"]]
+   raw=(json.dumps(manifest,indent=2)+"\n").encode()
+   release=td/"manifest.json";release.write_bytes(raw)
+   hashes={e["uf2"]["asset"]:e["uf2"]["sha256"] for e in source["entries"]};hashes["manifest.json"]=hashlib.sha256(raw).hexdigest()
+   sums=td/"release-sums";sums.write_text("".join(f"{h}  {n}\n" for n,h in sorted(hashes.items())))
+   r=run("firmware","verify-release",str(release),str(sums),"--json");self.assertEqual(r.returncode,0,r.stderr)
+   self.assertTrue(json.loads(r.stdout)["result"]["exact_local_release_metadata_verified"])
+   sums.write_text("wrong")
+   self.assertEqual(run("firmware","verify-release",str(release),str(sums)).returncode,1)
+   info=td/"INFO_UF2.TXT";info.write_text("UF2 Bootloader 0.9.2 test\nBoard-ID: nRF52840-nicenano\n")
+   r=run("firmware","boot-info",str(info));self.assertEqual(r.returncode,0,r.stderr)
+   self.assertFalse(json.loads(r.stdout)["result"]["flash_authorized"])
+   r=run("firmware","bootloaders","--json");self.assertEqual(r.returncode,0,r.stderr)
+   candidate=json.loads(r.stdout)["candidates"][0]
+   self.assertEqual(candidate["candidate_id"],"mount-11-usb-1-7")
+   self.assertIsNone(candidate["physical_keyboard_model"]);self.assertFalse(candidate["flash_authorized"])
+   self.assertNotEqual(run("firmware","flash","tmk-sam").returncode,0)
+   self.assertNotEqual(run("firmware","bootloaders",str(info)).returncode,0)
+   # Tampering with one helper disables that group, not unrelated verified
+   # operations. No execution of the tampered component occurs.
+   helper=td/"tmk-firmware";helper.write_text("raise RuntimeError('must-not-run')\n")
+   ids={o["id"] for o in schema()["operations"]}
+   self.assertNotIn("firmware.catalog",ids);self.assertIn("firmware.bootloaders",ids)
+   r=run("firmware","catalog");self.assertEqual(r.returncode,1)
+   self.assertNotIn("must-not-run",r.stdout+r.stderr)
+   self.assertEqual(json.loads(r.stdout)["error_code"],"FIRMWARE_HELPER_UNAVAILABLE_OR_INVALID")
+   self.assertFalse((td/"__pycache__").exists())
+
+ def test_firmware_helper_timeout_and_malformed_fail_closed(self):
+  with tempfile.TemporaryDirectory() as temp:
+   td=pathlib.Path(temp);self.make_firmware_fixture(td)
+   args=cli.parse(["firmware","bootloaders"])[1]
+   with patch.object(cli,"HERE",td), patch.object(cli.subprocess,"run",side_effect=subprocess.TimeoutExpired("private",15)):
+    out=io.StringIO()
+    with contextlib.redirect_stdout(out):self.assertEqual(cli.run_firmware(args),1)
+    self.assertEqual(json.loads(out.getvalue())["error_code"],"FIRMWARE_HELPER_TIMEOUT")
+    self.assertNotIn("private",out.getvalue())
+   bad_candidate={"flash_authorized":True,"physical_keyboard_model":"guessed","physical_compatibility":"verified",
+                  "mount_identity_verified":True,"usb_identity_verified":True}
+   for reply in (
+     {"schema":1,"operation":"bootloaders","device_writes":True,"network_used":False},
+     {"schema":1,"operation":"bootloaders","device_writes":False,"network_used":False,
+      "read_only":True,"warnings":[],"candidates":[bad_candidate]},
+   ):
+    fake=subprocess.CompletedProcess([],0,json.dumps(reply).encode())
+    with patch.object(cli,"HERE",td), patch.object(cli.subprocess,"run",return_value=fake):
+     out=io.StringIO()
+     with contextlib.redirect_stdout(out):self.assertEqual(cli.run_firmware(args),1)
+     self.assertFalse(json.loads(out.getvalue())["device_writes"])
+     self.assertEqual(json.loads(out.getvalue())["error_code"],"FIRMWARE_HELPER_UNAVAILABLE_OR_INVALID")
+     self.assertNotIn("guessed",out.getvalue())
+
 if __name__=="__main__":unittest.main()

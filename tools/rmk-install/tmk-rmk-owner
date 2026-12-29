@@ -5,7 +5,9 @@ import contextlib
 import ctypes
 import errno
 import fcntl
+import hashlib
 import html
+import math
 import re
 import secrets
 import json
@@ -19,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 
 DEFAULT_UNIT = "tmk-rmk-owner.service"
 PROFILE_UNIT = "tmk-rmk-owner@.service"
@@ -440,10 +443,11 @@ def managed_socket():
         raise
 
 
-def peer_json(command_name):
+def peer_json(command_name, timeout=3):
     # Verify PID and send the single command on THAT SAME socket. No
     # check-then-reconnect race that could stop a different manual owner.
     with managed_socket() as stream:
+        stream.settimeout(timeout)
         stream.sendall((command_name + "\n").encode("ascii"))
         with stream.makefile("rb") as reply:
             line = reply.readline(1024 * 1024 + 1)
@@ -839,6 +843,420 @@ def telemetry(profile, watch):
                 if not watch:
                     return
 
+
+
+# Projection of pinned serde KeyAction values. No parsing debug labels,
+# no raw action serialization in the selected agent snapshot.
+def route_key_kind(value, layers):
+    def layer_activation(action):
+        if action in ("TriLayerLower","TriLayerUpper"):
+            layer=1 if action=="TriLayerLower" else 2
+            return {"layer":layer,"builtin_tri":layers>3} if layer<layers else None
+        if isinstance(action,dict) and set(action)=={"LayerOn"}:
+            layer=action["LayerOn"]
+            if type(layer) is int and 0<=layer<layers:
+                return {"layer":layer,"builtin_tri":False}
+        return None
+    def plain_key(action):
+        return isinstance(action,dict) and (set(action)=={"Key"} or set(action)=={"KeyWithModifier"})
+    def hid_hint(action):
+        if not isinstance(action,dict) or set(action)!={"Key"}:
+            return None
+        key=action["Key"]
+        hid=key.get("Hid") if isinstance(key,dict) and set(key)=={"Hid"} else None
+        return hid if isinstance(hid,str) and re.fullmatch(r"[A-Za-z0-9_]{1,40}",hid) else None
+
+    if value=="Transparent":
+        return {"kind":"transparent"}
+    if value=="No":
+        return {"kind":"no"}
+    if not isinstance(value,dict) or len(value)!=1:
+        return {"kind":"unknown"}
+    kind,action=next(iter(value.items()))
+    if kind=="Single":
+        activation=layer_activation(action)
+        if activation:
+            return {"kind":"single","activation":activation,"target_gesture":"hold"}
+        if plain_key(action):
+            return {"kind":"single","target_gesture":"press_release"}
+        return {"kind":"unsupported"}
+    if kind=="Tap":
+        return {"kind":"tap","target_gesture":"tap"} if plain_key(action) else {"kind":"unsupported"}
+    if kind=="TapHold" and isinstance(action,list) and len(action)==3 and type(action[2]) is int and 0<=action[2]<=255:
+        tap,hold,_=action
+        projected={"kind":"tap_hold","tap_hid":hid_hint(tap),"hold_hid":hid_hint(hold)}
+        activation=layer_activation(hold)
+        if activation:
+            projected["activation"]=activation
+        return projected
+    # Toggle, one-shot, sticky, Morse, arbitrary combos/forks and raw
+    # modifiers are not edges of the conservative momentary-layer graph.
+    return {"kind":"unsupported"}
+
+
+def route_model(value, keymap, keys, rows, cols, layers):
+    default=value.get("default_layer")
+    actions=keymap.get("actions")
+    if type(default) is not int or not 0<=default<layers or not isinstance(actions,list) or len(actions)!=rows*cols*layers:
+        return None
+    return {"schema":1,"default_layer":default,"kinds":[
+        [route_key_kind(actions[(layer*rows+k["row"])*cols+k["col"]],layers) for k in keys]
+        for layer in range(layers)]}
+
+# Deliberately expose only default physical key geometry, read-only binding
+# labels and capability counts, never raw device_info/serial/lock coordinates,
+# arbitrary raw actions, matrix bitmap, macro payloads, or edit session.
+def layout_snapshot(value, config):
+    def require(ok, message):
+        if not ok:
+            raise ValueError(message)
+    def label(v, limit=512):
+        require(isinstance(v,str) and 1 <= len(v) <= limit and v.isprintable(), "Invalid layout label")
+        return v
+    def integer(v, lo, hi):
+        require(type(v) is int and lo <= v <= hi, "Invalid layout integer")
+        return v
+    def number(v):
+        require(type(v) in (int,float) and -10000 <= v <= 10000 and math.isfinite(v), "Invalid layout geometry")
+        return v
+    def rect(v):
+        require(isinstance(v,dict), "Invalid rectangle")
+        result={k:number(v.get(k)) for k in ("x","y","w","h")}
+        require(result["w"]>0 and result["h"]>0,"Invalid rectangle size")
+        return result
+    require(isinstance(value,dict) and value.get("owner_identity")==config["owner_identity"] and value.get("device")==config["device"], "Selected layout owner identity mismatch")
+    require(value.get("connected") is True and value.get("error") is None and value.get("transport") in ("usb","ble"), "Selected layout unavailable")
+    generation=integer(value.get("session_generation"),0,2**64-1)
+    info=value.get("device_info")
+    require(isinstance(info,dict) and info.get("serial_number")==config["owner_identity"] and info.get("product_name")==config["device"],"Live layout firmware identity mismatch")
+    raw=value.get("capabilities")
+    require(isinstance(raw,dict),"Missing device capabilities")
+    caps={}
+    for k,limit in (("num_rows",255),("num_cols",255),("num_layers",255),("num_encoders",255),("max_combos",255),
+                    ("max_combo_keys",255),("max_macros",255),("macro_space_size",65535),("max_morses",255),
+                    ("max_patterns_per_key",255),("max_forks",255),("num_split_peripherals",255),
+                    ("num_ble_profiles",255),("max_connections",255),("max_payload_size",65535),("max_bulk_keys",255),("max_bulk_items",255)):
+        caps[k]=integer(raw.get(k),0,limit)
+    for k in ("macros_writable","storage_enabled","lighting_enabled","is_split","ble_enabled","bulk_transfer_supported"):
+        require(type(raw.get(k)) is bool,"Invalid device capability")
+        caps[k]=raw[k]
+    d=raw.get("dongle_profile")
+    caps["dongle_profile"]=None if d is None else integer(d,0,255)
+    rows,cols,layers=(caps[k] for k in ("num_rows","num_cols","num_layers"))
+    require(0 < rows*cols*layers <= 16384,"Unsupported keymap dimensions")
+    keymap=value.get("keymap")
+    require(isinstance(keymap,dict) and all(type(keymap.get(k)) is int and keymap[k]==v for k,v in (("rows",rows),("cols",cols),("layers",layers))),"Keymap dimensions disagree")
+    names,labels=keymap.get("layer_names"),keymap.get("labels")
+    require(isinstance(names,list) and len(names)==layers and isinstance(labels,list) and len(labels)==rows*cols*layers,"Incomplete keymap")
+    names=[label(n,128) for n in names]
+    # Only physical positions contribute labels; unused cells are ignored.
+    layout=value.get("layout")
+    require(isinstance(layout,dict) and isinstance(layout.get("variants"),list) and 0<len(layout["variants"])<=255,"No default physical layout; refuse to guess positions")
+    dv=integer(layout.get("default_variant"),0,len(layout["variants"])-1)
+    variant=layout["variants"][dv]
+    require(isinstance(variant,dict) and isinstance(variant.get("keys"),list) and 0<len(variant["keys"])<=rows*cols,"Invalid physical key list")
+    keys=[];seen=set()
+    for raw_key in variant["keys"]:
+        require(isinstance(raw_key,dict),"Invalid physical key")
+        row=integer(raw_key.get("row"),0,rows-1);col=integer(raw_key.get("col"),0,cols-1)
+        require((row,col) not in seen,"Duplicate physical key coordinate")
+        seen.add((row,col))
+        key={"row":row,"col":col,"rect":rect(raw_key.get("rect")),"r":number(raw_key.get("r",0))}
+        key["rect2"]=None if raw_key.get("rect2") is None else rect(raw_key["rect2"])
+        keys.append(key)
+    keys.sort(key=lambda k:(k["row"],k["col"]))
+    # Each layer's labels follow precisely the order of the returned physical keys.
+    bindings=[[label(labels[(layer*rows+k["row"])*cols+k["col"]]) for k in keys] for layer in range(layers)]
+    lock=value.get("lock")
+    require(isinstance(lock,dict) and type(lock.get("locked")) is bool and type(lock.get("unlocking")) is bool,"Invalid lock status")
+    return {"schema":1,"profile_id":PROFILE,"device":label(config["device"],128),"connected":True,"transport":value["transport"],
+            "session_generation":generation,"layout":{"variant_name":label(variant.get("name"),128),"default_variant":dv,"keys":keys},
+            "keymap":{"rows":rows,"cols":cols,"layers":layers,"layer_names":names,"binding_labels":bindings},
+            "capabilities":caps,"lock":{"locked":lock["locked"],"unlocking":lock["unlocking"]},"access":"read-only","binding_labels_are_display_only":True,
+            "route_model":route_model(value,keymap,keys,rows,cols,layers)}
+
+
+def enrolled_layout_value(profile):
+    if not profile:
+        raise ValueError("Explicit profile required")
+    config=find_selected(profile)
+    if all_configs().get(profile)!=config:
+        raise ValueError("Selected enrollment changed")
+    # inspect_layout is bounded at 30s and the owner reply at 45s;
+    # permit that existing timeout without taking a second direct transport.
+    value=peer_json("layout",timeout=50)
+    if all_configs().get(profile)!=config:
+        raise ValueError("Selected enrollment changed")
+    return value,config
+
+
+def enrolled_layout(profile):
+    value,config=enrolled_layout_value(profile)
+    result=layout_snapshot(value,config)
+    line=json.dumps(result,separators=(",",":"),allow_nan=False)
+    if len(line.encode("utf-8"))>1024*1024:
+        raise ValueError("Layout exceeds bounded output")
+    print(line,flush=True)
+
+
+def inventory_projector():
+    # The unified CLI already checks current managed package/owner/module.
+    # A direct owner invocation also verifies the exact module bytes without
+    # importing through an ambient PYTHONPATH or writing bytecode.
+    def owned_bytes(name):
+        fd=os.open(HERE/name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+        with os.fdopen(fd,"rb") as f:
+            info=os.fstat(f.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o022 or info.st_size>65536:
+                raise ValueError("Unsafe inventory package file")
+            data=f.read(65537)
+            if len(data)>65536:
+                raise ValueError("Oversized inventory package file")
+            return data
+    dirinfo=HERE.lstat()
+    if not stat.S_ISDIR(dirinfo.st_mode) or dirinfo.st_uid!=os.getuid() or dirinfo.st_mode&0o022:
+        raise ValueError("Unsafe inventory package directory")
+    entries={}
+    for line in owned_bytes("SHA256SUMS").decode("ascii").splitlines():
+        match=re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9._@-]+)",line)
+        if match is None or match[2] in entries:
+            raise ValueError("Invalid inventory checksum manifest")
+        entries[match[2]]=match[1]
+    source=owned_bytes("keymap_inventory.py")
+    if entries.get("keymap_inventory.py")!=hashlib.sha256(source).hexdigest():
+        raise ValueError("Inventory helper checksum mismatch")
+    module=types.ModuleType("tmk_inventory_verified")
+    exec(compile(source,str(HERE/"keymap_inventory.py"),"exec"),module.__dict__)
+    return module.project_inventory
+
+
+def inventory_snapshot(value,config,project):
+    # Reuse the exact same owner identity, capabilities, keymap dimensions,
+    # actual default layout and physical-position validation used by layout.
+    # The raw typed key actions remain inside this local owner helper.
+    view=layout_snapshot(value,config)
+    caps=view["capabilities"];km=view["keymap"]
+    result=project(value["keymap"].get("actions"),view["layout"]["keys"],km["rows"],km["cols"],
+                   km["layers"],caps["max_macros"],caps["macro_space_size"])
+    result.update({k:view[k] for k in ("profile_id","device","transport","session_generation","access")})
+    result["identity_verified"]=True
+    return result
+
+
+def enrolled_inventory(profile):
+    # The projector is verified before accessing even the enrolled snapshot.
+    project=inventory_projector()
+    value,config=enrolled_layout_value(profile)
+    result=inventory_snapshot(value,config,project)
+    if all_configs().get(profile)!=config:
+        raise ValueError("Selected enrollment changed")
+    line=json.dumps(result,separators=(",",":"),allow_nan=False)
+    if len(line.encode("utf-8"))>1024*1024:
+        raise ValueError("Inventory exceeds bounded output")
+    print(line,flush=True)
+
+
+# Reviewed PR38 compiled layout postcard evidence, pinned to the exact six
+# original firmware UF2s. Do not modify the immutable published catalog to add
+# these later-extracted digests. The test fixture cross-checks all identities,
+# dimensions and asset SHA256s against that source catalog.
+FIRMWARE_LAYOUT_SOURCE="9ca386e2621d68d08f4c95d253207379e59290c4"
+FIRMWARE_LAYOUT_RUN=52408585852
+# model_id: (protocol product, rows, columns, layers, physical keys, UF2 SHA, postcard SHA)
+FIRMWARE_LAYOUTS={
+    "shortblock":("shortblock",4,12,12,42,"d3ed8d305cfd0865eca3b1ac934ada484911ddfb208d1cd5841805b2837b7a78","6815e6bf86b1dee1805ce657eb1de99bd779e9aa02b09521f6b18e7aa49d4957"),
+    "portajohn":("portajohn",4,12,12,42,"1cabcd248de559cbbd9076e08debdcfc6aafe0d93638f2d094ddf4dd2172a4d3","6815e6bf86b1dee1805ce657eb1de99bd779e9aa02b09521f6b18e7aa49d4957"),
+    "ironhorse":("ironhorse",4,12,12,42,"0e0d68cc8df52a602ee01ef6cf0feeb221382f7dc2512b4923630e9e9b0433a2","70535726d904199cddecc85a2e1de3dba7fd67537efb608c7dc8ced30206f451"),
+    "wyatt-macro15":("wyatt-macro15",3,5,5,15,"bae49a5fc2c7c11c15ff21d8e0104cd36572d2202f7b86ca4c17e4f445541b4a","32934e1ea6936455655d2050ee828365b943978bff9c6bda7c23d00f2bc0d232"),
+    "tmk-sam":("tmk-sam",4,6,1,21,"ef0d350655736d2add74cd1e5346119729d784398bd256ca9f145f479f136068","6dc694416b5d876d626952ef58f4ecf9c032e1b07464288688ef97938710d703"),
+    "experimental":("42block-RMK",4,12,12,42,"84994dc849de753ef47fd566b0a9c1c80942c6b68b653d80e27d6e9ad191012e","6815e6bf86b1dee1805ce657eb1de99bd779e9aa02b09521f6b18e7aa49d4957"),
+}
+
+
+def canonical_firmware_layout(layout,model_id):
+    # Exact bounded pinned RMK postcard subset from PR38: one default variant,
+    # <128 physical keys, no encoders. Preserve original key order, pivot,
+    # secondary rectangle and f32 bits. Do not hash the sanitized/sorted UI
+    # layout, which intentionally drops some of that information.
+    if model_id not in FIRMWARE_LAYOUTS:
+        raise ValueError("Unknown reviewed firmware model")
+    _,rows,cols,_,positions,_,_=FIRMWARE_LAYOUTS[model_id]
+    def require(ok):
+        if not ok:
+            raise ValueError("Unexpected compiled physical layout")
+    def fields(value,names):
+        require(isinstance(value,dict) and set(value)==set(names))
+    def uint(value,limit):
+        require(type(value) is int and 0<=value<limit)
+        return value
+    def scalar(value,positive=False):
+        require(type(value) in (int,float))
+        try:
+            bits=struct.pack("<f",value)
+            f32=struct.unpack("<f",bits)[0]
+        except (OverflowError,struct.error):
+            raise ValueError("Invalid compiled layout numeric field") from None
+        require(math.isfinite(f32) and (not positive or f32>0))
+        return bits
+    def rect(value):
+        fields(value,("x","y","w","h"))
+        return b"".join(scalar(value[k],k in ("w","h")) for k in ("x","y","w","h"))
+    fields(layout,("default_variant","variants"))
+    require(type(layout["default_variant"]) is int and layout["default_variant"]==0
+            and isinstance(layout["variants"],list) and len(layout["variants"])==1)
+    variant=layout["variants"][0]
+    fields(variant,("name","keys","encoders"))
+    require(variant["name"]=="default" and variant["encoders"]==[]
+            and isinstance(variant["keys"],list) and len(variant["keys"])==positions<128)
+    out=bytearray([0,1,7])+b"default"+bytes([positions])
+    seen=set()
+    for key in variant["keys"]:
+        fields(key,("row","col","rect","r","rect2","pivot"))
+        row=uint(key["row"],rows);col=uint(key["col"],cols)
+        require((row,col) not in seen);seen.add((row,col))
+        out.extend((row,col));out.extend(rect(key["rect"]));out.extend(scalar(key["r"]))
+        secondary=key["rect2"]
+        out.append(0 if secondary is None else 1)
+        if secondary is not None:
+            out.extend(rect(secondary))
+        pivot=key["pivot"]
+        out.append(0 if pivot is None else 1)
+        if pivot is not None:
+            fields(pivot,("deg","px","py"))
+            for field in ("deg","px","py"):
+                out.extend(scalar(pivot[field]))
+    out.append(0) # empty encoder vector
+    return bytes(out)
+
+
+def firmware_model_snapshot(value,config,model_id,profile,expected_generation):
+    if model_id not in FIRMWARE_LAYOUTS:
+        raise ValueError("Unknown reviewed firmware model")
+    product,rows,cols,layers,positions,uf2_sha,layout_sha=FIRMWARE_LAYOUTS[model_id]
+    serial=config.get("owner_identity")
+    if (config.get("device")!=product or not isinstance(serial,str) or len(serial)>32
+        or not serial.startswith("rynk:") or len(serial)<=5 or serial[5:].lower()=="rmk"
+        or not all(33<=ord(c)<=126 for c in serial)):
+        raise ValueError("Explicit enrolled model identity unavailable")
+    if (not isinstance(value,dict) or value.get("owner_identity")!=serial or value.get("device")!=product
+        or value.get("connected") is not True or "error" not in value or value.get("error") is not None
+        or value.get("transport")!="usb"):
+        raise ValueError("Selected enrolled USB identity unavailable")
+    generation=value.get("session_generation")
+    if (type(expected_generation) is not int or not 0<=expected_generation<=2**64-1
+        or type(generation) is not int or generation!=expected_generation):
+        raise ValueError("Selected session generation changed or unavailable")
+    info=value.get("device_info")
+    if not isinstance(info,dict) or info.get("product_name")!=product or info.get("serial_number")!=serial:
+        raise ValueError("Selected protocol identity mismatch")
+    caps=value.get("capabilities")
+    matrix=value.get("keymap")
+    if (not isinstance(caps,dict) or not isinstance(matrix,dict)
+        or any(type(caps.get(k)) is not int or caps[k]!=n for k,n in
+               (("num_rows",rows),("num_cols",cols),("num_layers",layers),("num_encoders",0)))
+        or any(type(matrix.get(k)) is not int or matrix[k]!=n for k,n in
+               (("rows",rows),("cols",cols),("layers",layers)))
+        or any(not isinstance(matrix.get(k),list) or len(matrix[k])!=rows*cols*layers for k in ("actions","labels"))):
+        raise ValueError("Selected firmware dimensions mismatch")
+    observed=hashlib.sha256(canonical_firmware_layout(value.get("layout"),model_id)).hexdigest()
+    if observed!=layout_sha:
+        raise ValueError("Compiled physical geometry mismatch")
+    # No serial, actions, labels, bootloader relation, or edit state returned.
+    # A positive comparison is model evidence only, not proof of exact binary,
+    # wiring, stored keymap, physical keys or bootloader-to-runtime identity.
+    return {"schema":1,"operation":"verify-firmware","profile_id":profile,"model_id":model_id,
+            "product":product,"transport":"usb","session_generation":generation,
+            "source_revision":FIRMWARE_LAYOUT_SOURCE,"workflow_run_id":FIRMWARE_LAYOUT_RUN,
+            "expected_uf2_sha256":uf2_sha,"layout_postcard_sha256":observed,
+            "dimensions":{"rows":rows,"columns":cols,"layers":layers,"positions":positions},
+            "identity_verified":True,"compiled_layout_matches":True,
+            "exact_binary_verified":False,"stored_keymap_verified":False,
+            "bootloader_runtime_identity_verified":False,"physical_compatibility":"unverified",
+            "write_attempted":False,"flash_authorized":False}
+
+
+def enrolled_firmware_verify(profile,model_id,expected_generation):
+    validate_profile(profile)
+    if model_id not in FIRMWARE_LAYOUTS:
+        raise ValueError("Unknown reviewed firmware model")
+    if type(expected_generation) is not int or not 0<=expected_generation<=2**64-1:
+        raise ValueError("Fresh explicit owner generation required")
+    config=find_selected(profile)
+    if config.get("device")!=FIRMWARE_LAYOUTS[model_id][0] or all_configs().get(profile)!=config:
+        raise ValueError("Select exact enrolled model; no automatic selection")
+    # Existing read-only owner, same verified peer, one layout request only.
+    # No direct USB discovery/open, owner start/restart, unlock or setter.
+    value=peer_json("layout",timeout=50)
+    if all_configs().get(profile)!=config:
+        raise ValueError("Selected enrollment changed")
+    return firmware_model_snapshot(value,config,model_id,profile,expected_generation)
+
+
+def firmware_verify_refusal(profile,model_id):
+    return {"schema":1,"operation":"verify-firmware","profile_id":profile,"model_id":model_id,
+            "status":"refused","error_code":"EXACT_ENROLLED_USB_MODEL_UNVERIFIED",
+            "identity_verified":False,"compiled_layout_matches":False,
+            "exact_binary_verified":False,"stored_keymap_verified":False,
+            "bootloader_runtime_identity_verified":False,"physical_compatibility":"unverified",
+            "write_attempted":False,"flash_authorized":False}
+
+
+PLAN_CODES={
+    "INVALID_POSITION","GUARD_LIMIT","GUARD_INCOMPLETE","GUARD_TIMEOUT","GUARD_UNAVAILABLE","EXPECTED_OLD_MISMATCH",
+    "STORAGE_UNAVAILABLE","NOT_PHYSICAL_POSITION","FRESH_LOCK_REQUIRED","PROTECTED_POSITION","UNSUPPORTED_ACTION",
+    "UNCHANGED_ACTION","COMBO_REFERENCE","FORK_REFERENCE","GUARD_REJECTED"
+}
+
+
+def ordinary_name(value):
+    # Mirror only the narrow ordinary HID spelling surface. The Rust guard
+    # independently decodes the pinned typed HID before checking eligibility.
+    if isinstance(value,str) and (re.fullmatch(r"[A-Z]|Kc[0-9]|F(?:[1-9]|1[0-2])",value) or value in {
+        "Enter","Escape","Backspace","Tab","Space","Minus","Equal","LeftBracket","RightBracket","Backslash",
+        "Semicolon","Quote","Grave","Comma","Dot","Slash","Insert","Home","PageUp","Delete","End","PageDown","Right","Left","Down","Up"
+    }):
+        return value
+    raise ValueError("Unsupported ordinary HID spelling")
+
+
+def plan_snapshot(value,config,position,expected,new):
+    if not isinstance(value,dict) or value.get("owner_identity")!=config["owner_identity"] or value.get("device")!=config["device"] or value.get("transport")!="usb":
+        raise ValueError("Selected enrolled USB identity unverified")
+    generation=value.get("session_generation")
+    if type(generation) is not int or not 0<=generation<=2**64-1:
+        raise ValueError("Invalid plan session generation")
+    if value.get("stage")!="plan" or value.get("write_attempted") is not False or value.get("apply_authorized") is not False or type(value.get("ok")) is not bool or value.get("eligible") is not value["ok"]:
+        raise ValueError("Malformed non-mutating plan response")
+    if any(k in value for k in ("token","challenge","edit_session","capture_id","preview_request_id")):
+        raise ValueError("Unexpected mutating preview data")
+    result={"schema":1,"profile_id":PROFILE,"device":config["device"],"session_generation":generation,
+            "transport":"usb","identity_verified":True,"ok":value["ok"],"stage":"plan","eligible":value["ok"],
+            "position":position,"expected_old":expected,"replacement":new,"write_attempted":False,"apply_authorized":False}
+    if value["ok"]:
+        old_action={"Single":{"Key":{"Hid":expected}}}
+        new_action={"Single":{"Key":{"Hid":new}}}
+        if value.get("position")!=position or value.get("old_action")!=old_action or value.get("new_action")!=new_action or value.get("physical_confirmation_required") is not True or value.get("requires_manual_bound_owner") is not True:
+            raise ValueError("Changed or malformed plan diff")
+        result.update(physical_confirmation_required=True,requires_manual_bound_owner=True)
+    else:
+        if value.get("error_code") not in PLAN_CODES:
+            raise ValueError("Unknown guard outcome")
+        result["error_code"]=value["error_code"]
+    return result
+
+
+def enrolled_plan(profile,layer,row,col,expected,new):
+    if not profile or any(type(v) is not int or not 0<=v<=255 for v in (layer,row,col)):
+        raise ValueError("Explicit profile and exact matrix coordinates required")
+    ordinary_name(expected);ordinary_name(new)
+    config=find_selected(profile)
+    if all_configs().get(profile)!=config:
+        raise ValueError("Selected enrollment changed")
+    value=peer_json(f"plan-key {layer} {row} {col} {expected} {new}",timeout=50)
+    if all_configs().get(profile)!=config:
+        raise ValueError("Selected enrollment changed")
+    return plan_snapshot(value,config,{"layer":layer,"row":row,"col":col},expected,new)
+
 def main():
     parser = argparse.ArgumentParser(description="Explicit physical board enrollment for the read-only TMK owner")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -857,6 +1275,19 @@ def main():
     telemetry_parser=sub.add_parser("telemetry",help="Read one explicit enrolled owner telemetry stream; no direct claim")
     telemetry_parser.add_argument("--profile",required=True)
     telemetry_parser.add_argument("--watch",action="store_true")
+    layout_parser=sub.add_parser("layout",help="Read exact enrolled owner physical layout; no direct claim")
+    layout_parser.add_argument("--profile",required=True)
+    inventory_parser=sub.add_parser("inventory",help="Read selected physical inventory, typed refs only; no macro contents")
+    inventory_parser.add_argument("--profile",type=validate_profile,required=True)
+    verify_parser=sub.add_parser("verify-firmware",help="Verify explicit enrolled USB model dimensions and exact compiled physical layout; read-only")
+    verify_parser.add_argument("--profile",type=validate_profile,required=True)
+    verify_parser.add_argument("--model",choices=tuple(FIRMWARE_LAYOUTS),required=True)
+    verify_parser.add_argument("--expected-generation",type=int,required=True,
+                               help="Fresh exact session generation from the explicitly selected live USB owner")
+    plan_parser=sub.add_parser("config-plan",help="Read-only single ordinary key eligibility; no apply or unlock")
+    plan_parser.add_argument("--profile",required=True)
+    for coord in ("layer","row","col"):plan_parser.add_argument("--"+coord,type=int,required=True)
+    plan_parser.add_argument("--expect",required=True);plan_parser.add_argument("--set",dest="new_name",required=True)
     pin = sub.add_parser("pin", help="Pin an explicitly enrolled board in Waybar")
     pin.add_argument("--profile", required=True)
     for name in ("waybar", "open-pinned"):
@@ -889,6 +1320,18 @@ def main():
             return 0
         if args.command == "telemetry":
             telemetry(args.profile,args.watch)
+            return 0
+        if args.command == "layout":
+            enrolled_layout(args.profile)
+            return 0
+        if args.command == "inventory":
+            enrolled_inventory(args.profile)
+            return 0
+        if args.command == "verify-firmware":
+            print(json.dumps(enrolled_firmware_verify(args.profile,args.model,args.expected_generation),separators=(",",":"),allow_nan=False),flush=True)
+            return 0
+        if args.command == "config-plan":
+            print(json.dumps(enrolled_plan(args.profile,args.layer,args.row,args.col,args.expect,args.new_name),separators=(",",":"),allow_nan=False))
             return 0
         if args.command == "waybar":
             pinned_waybar(args.profile)
@@ -966,7 +1409,14 @@ def main():
         elif args.command == "waybar":
             print(json.dumps({"text":"○ RMK · offline","tooltip":"Pinned board unavailable; check the desktop owner. After upgrading, explicitly restart the selected owner.","class":"disconnected"}), flush=True)
             return 1
-        elif args.command == "telemetry":
+        elif args.command == "verify-firmware":
+            print(json.dumps(firmware_verify_refusal(args.profile,args.model),separators=(",",":"),allow_nan=False),flush=True)
+            return 1
+        elif args.command == "config-plan":
+            print(json.dumps({"schema":1,"profile_id":args.profile,"identity_verified":False,"ok":False,"stage":"plan",
+                              "eligible":False,"error_code":"OWNER_UNAVAILABLE_OR_NOT_USB","write_attempted":False,"apply_authorized":False}),flush=True)
+            return 0
+        elif args.command in ("telemetry","layout","inventory"):
             print("Selected TMK owner unavailable; no fallback or device claim.",file=sys.stderr)
             return 1
         elif args.command == "open-pinned":

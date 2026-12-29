@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unified TMK CLI draft: no raw device claims, no keylogging, no auto-unlock."""
-import argparse, hashlib, json, os, pathlib, re, stat, subprocess, sys, time, urllib.request
+import argparse, hashlib, json, os, pathlib, re, stat, subprocess, sys, time, types, urllib.request
+from collections import deque
 
 HERE=pathlib.Path(__file__).resolve().parent
 OWNER=HERE/"tmk-rmk-owner"
@@ -26,10 +27,10 @@ def checked_version(v):
 def write_json(value):
     print(json.dumps(value,separators=(",",":"),allow_nan=False),flush=True)
 
-def small_json(argv):
+def small_json(argv, timeout=15):
     # Helper commands have bounded local output by construction. Never launch
     # a second transport or execute arguments through a shell.
-    result=subprocess.run([str(x)for x in argv],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=15,check=False)
+    result=subprocess.run([str(x)for x in argv],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=timeout,check=False)
     need(result.returncode==0 and len(result.stdout)<=MAX,"Local TMK helper unavailable")
     data=json.loads(result.stdout);need(isinstance(data,dict),"Malformed local helper response")
     return data
@@ -174,7 +175,7 @@ def checked_local_file(path, ceiling):
         data=f.read(ceiling+1);need(len(data)<=ceiling,"Managed file exceeds size limit")
         return data
 
-def checked_local_installer():
+def checked_local_release():
     # Resolve only our current installer-owned release; a copied/stale CLI
     # cannot issue management commands against another installation.
     home=pathlib.Path.home()
@@ -199,6 +200,10 @@ def checked_local_installer():
         m=re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9._@-]+)",line)
         need(m is not None and m[2]not in entries,"Malformed installed checksum manifest")
         entries[m[2]]=m[1]
+    return version,entries
+
+def checked_local_installer():
+    version,entries=checked_local_release()
     script=checked_local_file(HERE/"install.sh",1024*1024)
     need(entries.get("install.sh")==hashlib.sha256(script).hexdigest(),"Local installer checksum mismatch")
     # Supply these exact already-read verified bytes to /bin/bash. No PATH
@@ -225,147 +230,740 @@ def run_management(a):
         args=["--uninstall","--non-interactive"]
     return subprocess.run(["/bin/bash","-s","--","--expected-current",current,*args],input=script,check=False).returncode
 
+
+def read_layout(pid):
+    # Match owner inspect_layout's bounded 30s request. The helper verifies
+    # enrollment+SO_PEERCRED, then redacts the selected exact snapshot.
+    d=small_json([OWNER,"layout","--profile",pid],timeout=60)
+    need(type(d.get("schema")) is int and d.get("schema")==1 and d.get("profile_id")==pid and d.get("connected") is True and d.get("access")=="read-only","Wrong or unavailable layout")
+    fields={"schema","profile_id","device","connected","transport","session_generation","layout","keymap","capabilities","lock","access","binding_labels_are_display_only"}
+    need(fields<=set(d)<=fields|{"route_model"},"Unexpected layout fields")
+    need(d.get("binding_labels_are_display_only") is True and type(d.get("session_generation")) is int,"Malformed layout generation or labels")
+    l,k=d.get("layout"),d.get("keymap")
+    need(isinstance(l,dict) and isinstance(k,dict) and isinstance(d.get("capabilities"),dict) and isinstance(d.get("lock"),dict),"Malformed layout fields")
+    keys,names,bindings=l.get("keys"),k.get("layer_names"),k.get("binding_labels")
+    need(isinstance(keys,list) and keys and isinstance(names,list) and isinstance(bindings,list) and len(names)==len(bindings)==k.get("layers"),"Incomplete physical bindings")
+    need(all(isinstance(row,list) and len(row)==len(keys) and all(isinstance(x,str) for x in row) for row in bindings),"Malformed physical binding labels")
+    return d
+
+
+def inspect_layout(d):
+    return {k:d[k] for k in ("schema","profile_id","device","connected","transport","session_generation","capabilities","lock","access")}|{
+        "physical_key_count":len(d["layout"]["keys"]),
+        "default_variant":d["layout"]["default_variant"],
+        "variant_name":d["layout"]["variant_name"],
+        "layer_names":d["keymap"]["layer_names"],
+        "operations":{"layout_read":True,"binding_search":True,"live_write":False,"flash":False,"raw_key_events":False},
+        "default_layer":(d.get("route_model") or {}).get("default_layer"),"binding_path_model_available":isinstance(d.get("route_model"),dict)}
+
+
+def find_bindings(d,query,layer,row,col,limit):
+    keys=d["layout"]["keys"];km=d["keymap"];names=km["layer_names"]
+    q=query.casefold() if query is not None else None
+    need(query is None or (query.strip() and len(query)<=128 and query.isprintable()),"Search query must be printable and at most 128 characters")
+    need(any(v is not None for v in (query,layer,row,col)),"Use a literal query or an exact coordinate/layer filter")
+    if layer is None:
+        layers=range(len(names))
+    elif re.fullmatch(r"[0-9]+",layer):
+        n=int(layer);need(n<len(names),"Layer index outside layout");layers=[n]
+    else:
+        layers=[i for i,s in enumerate(names) if s.casefold()==layer.casefold()]
+        need(len(layers)==1,"Layer name not found or ambiguous")
+    need(row is None or 0<=row<km["rows"],"Row outside layout")
+    need(col is None or 0<=col<km["cols"],"Column outside layout")
+    matches=[]
+    total=0
+    for i in layers:
+        for n,key in enumerate(keys):
+            if (row is not None and key["row"]!=row) or (col is not None and key["col"]!=col):
+                continue
+            label=km["binding_labels"][i][n]
+            if q is not None and q not in label.casefold():
+                continue
+            total+=1
+            if len(matches)<limit:
+                matches.append({"layer":i,"layer_name":names[i],"row":key["row"],"col":key["col"],"label":label,"rect":key["rect"],"r":key["r"],"rect2":key["rect2"]})
+    return {"schema":1,"profile_id":d["profile_id"],"device":d["device"],"session_generation":d["session_generation"],
+            "search_semantics":"literal case-insensitive display-label substring; exact layer/row/column filters; not action execution",
+            "total":total,"truncated":total>len(matches),"matches":matches}
+
+
+
+# This is a deliberately bounded *candidate* route to a physical binding,
+# not firmware emulation or proof that a sequence will work on hardware.
+# Pinned firmware resolves highest active/default layer; only its explicit
+# Transparent falls through. Built-in TriLayerLower/Upper update fixed 1+2->3
+# on their own events. Configurable tri-layer, combos, forks, timing profiles,
+# toggles, one-shot, Morse and actual held state are not read/modelled.
+MAX_PATH_DEPTH=4
+MAX_PATH_STATES=1024
+MAX_PATH_RESOLUTIONS=65536
+PATH_LIMITATIONS=[
+    "Assumes actual reported default layer is the only starting layer; release keys and exit toggled/one-shot layers first.",
+    "Candidate only: exact tap-hold timing/flow-tap, combos/forks, sticky/morse/macros, toggle/one-shot transitions and configured tri-layer are not modelled.",
+    "Explicit built-in TriLayerLower/Upper only: layers 1 and 2 held with the special action event activate layer 3; ordinary LayerOn 1+2 alone is not assumed to do so.",
+    "No live keyboard state or keypress capture; paths were not physically tested. Unknown/not found does not mean impossible."
+]
+
+
+def add_access_paths(d,result,query):
+    model=d.get("route_model")
+    keys=d["layout"]["keys"];km=d["keymap"];layers=km["layers"]
+    matches=result["matches"]
+    pos={(k["row"],k["col"]):i for i,k in enumerate(keys)}
+    found={}
+    meta={"schema":1,"physically_verified":False,"limitations":PATH_LIMITATIONS,"max_hold_depth":MAX_PATH_DEPTH,
+          "state_limit":MAX_PATH_STATES,"resolution_limit":MAX_PATH_RESOLUTIONS,"searched_states":0,"resolutions":0,"bounded":False}
+    result["path_model"]=meta
+    if not isinstance(model,dict) or model.get("schema")!=1 or type(model.get("default_layer")) is not int or not 0<=model["default_layer"]<layers:
+        meta.update(status="unavailable",reason="Current owner did not report stable actual default layer and typed action projection")
+        for m in matches:m["access_path"]={"status":"unknown","reason":meta["reason"]}
+        return
+    kinds=model.get("kinds")
+    if not isinstance(kinds,list) or len(kinds)!=layers or any(not isinstance(row,list) or len(row)!=len(keys) or any(not isinstance(a,dict) for a in row) for row in kinds):
+        meta.update(status="unavailable",reason="Invalid typed action projection")
+        for m in matches:m["access_path"]={"status":"unknown","reason":meta["reason"]}
+        return
+    default=model["default_layer"]
+    meta.update(status="candidate_model",default_layer=default,default_layer_name=km["layer_names"][default])
+    wanted={(m["layer"],pos[(m["row"],m["col"])]) for m in matches}
+
+    def effective(active,n):
+        for layer in sorted(active,reverse=True):
+            action=kinds[layer][n]
+            if action.get("kind")=="transparent":
+                continue
+            return layer,action
+        return None,None
+
+    def target_gesture(action):
+        if action.get("kind")=="tap_hold":
+            q=query.casefold() if query else None
+            tap,hold=action.get("tap_hid"),action.get("hold_hid")
+            tap_match=isinstance(tap,str) and q==tap.casefold()
+            hold_match=isinstance(hold,str) and q==hold.casefold()
+            if tap_match and not hold_match:return "tap"
+            if hold_match and not tap_match:return "hold_wait_for_resolution"
+            return "tap_or_hold_unknown"
+        return action.get("target_gesture") if action.get("target_gesture") in ("tap","hold","press_release") else "unsupported_target_action"
+
+    def describe(layer,n):
+        key=keys[n]
+        return {"row":key["row"],"col":key["col"],"layer":layer,"layer_name":km["layer_names"][layer],
+                "label":km["binding_labels"][layer][n],"rect":key["rect"],"r":key["r"],"rect2":key["rect2"]}
+
+    # held tuples capture the physical key, activation layer and resolved
+    # source layer at press. We never reuse a held physical position.
+    # The graph records a separate built-in FN(3) bit; generic tri-layer
+    # config isn't available over Rynk and cannot be assumed.
+    queue=deque([((),False)])
+    seen={(frozenset(),False)}
+    while queue and wanted-found.keys():
+        held,fn=queue.popleft();meta["searched_states"]+=1
+        held_positions={entry[0] for entry in held}
+        held_layers={entry[1] for entry in held}
+        active=held_layers|{default}|({3} if fn else set())
+        for n in range(len(keys)):
+            if meta["resolutions"]>=MAX_PATH_RESOLUTIONS:
+                meta["bounded"]=True;break
+            if n in held_positions:continue
+            meta["resolutions"]+=1
+            source,action=effective(active,n)
+            if action is None:continue
+            if (source,n) in wanted and (source,n) not in found and action.get("kind") not in ("no","unknown"):
+                steps=[]
+                for hn,hl,hs,tri,kind in held:
+                    step={"gesture":"hold_wait_for_layer" if kind=="tap_hold" else "hold","activates_layer":hl,
+                          "builtin_tri":tri,"key":describe(hs,hn)}
+                    steps.append(step)
+                gesture=target_gesture(action)
+                steps.append({"gesture":gesture,"key":describe(source,n),"complete_target_before_setup_release":True})
+                for hn,hl,hs,tri,kind in reversed(held):
+                    steps.append({"gesture":"release","key":describe(hs,hn)})
+                found[source,n]={"status":"unknown_target_gesture" if gesture in ("unsupported_target_action","tap_or_hold_unknown") else "candidate",
+                                  "physically_verified":False,"start_layer":default,
+                                  "active_layers_at_binding":sorted(active),"steps":steps}
+            activation=action.get("activation")
+            if not isinstance(activation,dict):continue
+            target,tri=activation.get("layer"),activation.get("builtin_tri")
+            kind=action.get("kind")
+            if kind not in ("single","tap_hold") or type(target) is not int or not 0<=target<layers or type(tri) is not bool:
+                continue
+            if tri and (layers<=3 or target not in (1,2)):continue
+            # Holding an already-held layer is redundant except a special
+            # built-in action can change layer 3 when both inputs are held.
+            new_layers=held_layers|{target}
+            new_fn=(1 in new_layers and 2 in new_layers) if tri else fn
+            if target in held_layers and new_fn==fn:continue
+            if len(held)>=MAX_PATH_DEPTH or len(seen)>=MAX_PATH_STATES:
+                meta["bounded"]=True;continue
+            entry=(n,target,source,tri,kind)
+            new=held+(entry,)
+            signature=(frozenset(new),new_fn)
+            if signature not in seen:
+                seen.add(signature);queue.append((new,new_fn))
+        if meta["resolutions"]>=MAX_PATH_RESOLUTIONS:break
+    for m in matches:
+        key=(m["layer"],pos[(m["row"],m["col"])])
+        m["access_path"]=found.get(key,{"status":"not_found_within_model","physically_verified":False,
+                                      "reason":"No simple momentary hold path found; unmodelled behavior or search bounds may provide another route."})
+
+def search_text(v):
+    if not 1<=len(v)<=128 or not v.strip() or not v.isprintable():
+        raise argparse.ArgumentTypeError("Use printable text up to 128 characters")
+    return v
+
+
+def bounded_index(v):
+    if not re.fullmatch(r"[0-9]{1,3}",v) or int(v)>255:
+        raise argparse.ArgumentTypeError("Use an integer 0–255")
+    return int(v)
+
+
+def result_limit(v):
+    if not re.fullmatch(r"[0-9]{1,3}",v) or not 1<=int(v)<=500:
+        raise argparse.ArgumentTypeError("Use a result limit 1–500")
+    return int(v)
+
+
+
+def ordinary_hid_name(value):
+    if isinstance(value,str) and (re.fullmatch(r"[A-Z]|Kc[0-9]|F(?:[1-9]|1[0-2])",value) or value in {
+        "Enter","Escape","Backspace","Tab","Space","Minus","Equal","LeftBracket","RightBracket","Backslash",
+        "Semicolon","Quote","Grave","Comma","Dot","Slash","Insert","Home","PageUp","Delete","End","PageDown","Right","Left","Down","Up"
+    }):
+        return value
+    raise argparse.ArgumentTypeError("Use an allowed ordinary HID name (A–Z, Kc0–Kc9, F1–F12, Enter etc.); no modifiers or system controls")
+
+
+def config_plan(a):
+    position={"layer":a.layer,"row":a.row,"col":a.col}
+    out={"schema":1,"profile_id":a.profile,"stage":"plan","position":position,"expected_old":a.expect,"replacement":a.new_name,
+         "write_attempted":False,"apply_authorized":False,"ok":False,"eligible":False,"identity_verified":False}
+    safe_codes={"INVALID_POSITION","GUARD_LIMIT","GUARD_INCOMPLETE","GUARD_TIMEOUT","GUARD_UNAVAILABLE","EXPECTED_OLD_MISMATCH",
+        "STORAGE_UNAVAILABLE","NOT_PHYSICAL_POSITION","FRESH_LOCK_REQUIRED","PROTECTED_POSITION","UNSUPPORTED_ACTION",
+        "UNCHANGED_ACTION","COMBO_REFERENCE","FORK_REFERENCE","GUARD_REJECTED","OWNER_UNAVAILABLE_OR_NOT_USB"}
+    try:
+        d=small_json([OWNER,"config-plan","--profile",a.profile,"--layer",a.layer,"--row",a.row,"--col",a.col,
+                      "--expect",a.expect,"--set",a.new_name],timeout=60)
+        need(type(d.get("schema")) is int and d["schema"]==1 and d.get("profile_id")==a.profile and d.get("stage")=="plan","Untrusted plan response")
+        need(type(d.get("ok")) is bool and d.get("eligible") is d["ok"] and type(d.get("identity_verified")) is bool
+             and d.get("write_attempted") is False and d.get("apply_authorized") is False,"Malformed plan response")
+        need(not any(k in d for k in ("token","challenge","owner_identity","edit_session","capture_id","preview_request_id")),"Unexpected plan authority data")
+        if d["identity_verified"]:
+            generation=d.get("session_generation")
+            need(type(generation) is int and 0<=generation<=2**64-1 and d.get("transport")=="usb" and clean_text(d.get("device")) is not None,
+                 "Unverified plan identity")
+            need(d.get("position")==position and d.get("expected_old")==a.expect and d.get("replacement")==a.new_name,"Plan diff changed")
+            out.update(identity_verified=True,device=d["device"],session_generation=generation,transport="usb")
+        if d["ok"]:
+            need(d["identity_verified"] and d.get("physical_confirmation_required") is True and d.get("requires_manual_bound_owner") is True,"Malformed plan eligibility")
+            out.update(ok=True,eligible=True,physical_confirmation_required=True,requires_manual_bound_owner=True)
+        else:
+            need(d.get("error_code") in safe_codes,"Unknown guard outcome")
+            out["error_code"]=d["error_code"]
+    except (ValueError,OSError,subprocess.SubprocessError,TypeError,KeyError):
+        # Never return a partially validated identity or a misleading diff as
+        # eligible. No raw backend error strings or confirmation token.
+        out={"schema":1,"profile_id":a.profile,"stage":"plan","position":position,"expected_old":a.expect,"replacement":a.new_name,
+             "write_attempted":False,"apply_authorized":False,"ok":False,"eligible":False,"identity_verified":False,
+             "error_code":"PLAN_UNAVAILABLE_OR_MALFORMED"}
+    return out
+
+# Firmware helpers are checksum-listed package siblings, never PATH commands.
+# Checks detect damaged/missing installed files; they are not a signature or
+# security boundary against another process running as the same desktop user.
+FIRMWARE_FILES={
+    "tmk-firmware":128*1024,"firmware_evidence.py":128*1024,
+    "catalog-source.json":65536,"firmware-release-request.json":4096,
+    "FIRMWARE-PREFLIGHT.md":65536,
+}
+BOOTLOADER_FILES={"tmk-bootloaders":128*1024,"BOOTLOADER-DISCOVERY.md":65536}
+
+
+def checked_firmware_helpers(files):
+    st=HERE.lstat()
+    need(stat.S_ISDIR(st.st_mode) and st.st_uid==os.getuid() and not st.st_mode&0o022,
+         "Unsafe firmware helper directory")
+    entries={}
+    for line in checked_local_file(HERE/"SHA256SUMS",65536).decode("ascii").splitlines():
+        m=re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9._@-]+)",line)
+        need(m is not None and m[2] not in entries,"Malformed installed checksum manifest")
+        entries[m[2]]=m[1]
+    for name,limit in files.items():
+        data=checked_local_file(HERE/name,limit)
+        need(entries.get(name)==hashlib.sha256(data).hexdigest(),"Firmware helper checksum mismatch")
+
+
+def firmware_available(files):
+    try:
+        checked_firmware_helpers(files)
+        return True
+    except (OSError,ValueError):
+        return False
+
+
+def firmware_refusal(operation,code):
+    return {"schema":1,"operation":operation,"status":"refused","error_code":code,
+            "device_writes":False,"network_used":False}
+
+
+def run_firmware(a):
+    operation=a.firmware_command
+    try:
+        if operation=="bootloaders":
+            checked_firmware_helpers(BOOTLOADER_FILES)
+            helper=HERE/"tmk-bootloaders"
+            args=["--json"]
+        else:
+            checked_firmware_helpers(FIRMWARE_FILES)
+            helper=HERE/"tmk-firmware"
+            args=[operation]
+            if operation in ("model","verify"):
+                args.append(a.model)
+            if operation in ("verify","boot-info"):
+                args.append(str(a.file.absolute()))
+            if operation=="verify-release":
+                args.extend((str(a.manifest.absolute()),str(a.checksums.absolute())))
+        # No shell, user-provided executable, direct Rynk fallback, automatic
+        # scan or unbounded wait. Ignore Python env and user site packages.
+        result=subprocess.run([sys.executable,"-E","-s","-S","-B",str(helper),*args],
+                              stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL,timeout=15,check=False)
+        need(result.returncode in (0,1) and len(result.stdout)<=MAX,"Firmware helper response unavailable")
+        value=json.loads(result.stdout)
+        need(isinstance(value,dict) and type(value.get("schema")) is int and value["schema"]==1
+             and value.get("operation")==operation and value.get("device_writes") is False
+             and value.get("network_used") is False and value.get("flash_authorized",False) is False
+             and value.get("physical_keyboard_model") is None,"Malformed firmware response")
+        if result.returncode==0:
+            need(value.get("status")!="refused","Unexpected firmware refusal")
+            if operation=="bootloaders":
+                candidates=value.get("candidates")
+                need(value.get("read_only") is True and isinstance(candidates,list) and len(candidates)<=64
+                     and isinstance(value.get("warnings"),list),"Malformed bootloader discovery")
+                # Exact redacted helper schema; a regression must not return
+                # raw serials/paths or infer a physical keyboard/model.
+                fields={"candidate_id","mount_id","mount_major","mount_minor","usb_bus","usb_device",
+                        "usb_vid","usb_pid","mount_writable","board_id","bootloader_version",
+                        "boot_controller_model","softdevice_version","untrusted_metadata_redacted",
+                        "mount_identity_verified","usb_identity_verified","physical_keyboard_model",
+                        "physical_compatibility","flash_authorized"}
+                need(all(isinstance(row,dict) and set(row)==fields and row["flash_authorized"] is False
+                         and row["physical_keyboard_model"] is None and row["physical_compatibility"]=="unverified"
+                         and row["mount_identity_verified"] is True and row["usb_identity_verified"] is True
+                         and row["untrusted_metadata_redacted"] is True for row in candidates),
+                     "Bootloader response cannot authorize or identify a keyboard")
+            else:
+                data=value.get("result")
+                need(isinstance(data,dict),"Missing firmware result")
+                need(data.get("flash_authorized",False) is False and data.get("physical_keyboard_model") is None,
+                     "Firmware evidence cannot authorize or identify a keyboard")
+                if operation=="verify":
+                    need(data.get("model_id")==a.model and data.get("exact_asset_verified") is True
+                         and data.get("structure_verified") is True and data.get("flash_authorized") is False
+                         and data.get("physical_compatibility")=="unverified","Malformed local firmware verification")
+                elif operation=="boot-info":
+                    need(data.get("flash_authorized") is False and data.get("physical_compatibility")=="unverified"
+                         and "physical_keyboard_model" in data and data["physical_keyboard_model"] is None
+                         and data.get("live_mount_verified") is False and data.get("usb_identity_verified") is False,
+                         "Boot text metadata is not a live USB identity")
+                elif operation in ("catalog","model"):
+                    models=data.get("entries") if operation=="catalog" else [data]
+                    need(isinstance(models,list) and len(models)==(6 if operation=="catalog" else 1)
+                         and all(isinstance(row,dict) and isinstance(row.get("id"),str)
+                                 and row.get("physical_qualification")=="unverified"
+                                 and row.get("physical_model_selection")=="manual-required"
+                                 and row.get("flash_authorized",False) is False
+                                 and row.get("physical_keyboard_model") is None
+                                 and isinstance(row.get("test_status"),dict)
+                                 and row["test_status"].get("qualified_for_production") is False
+                                 for row in models)
+                         and len({row["id"] for row in models})==len(models)
+                         and (operation!="model" or data["id"]==a.model),"Firmware catalog cannot imply physical qualification")
+                else:
+                    need(data.get("exact_local_release_metadata_verified") is True
+                         and data.get("current_remote_availability_verified") is False,"Malformed local release verification")
+        else:
+            need(value.get("status")=="refused","Malformed firmware refusal")
+            # Refusal reason is fixed; do not relay raw local paths or
+            # controller-supplied text from a future helper regression.
+            write_json(firmware_refusal(operation,"FIRMWARE_CHECK_REFUSED"))
+            return 1
+        write_json(value)
+        return 0
+    except subprocess.TimeoutExpired:
+        write_json(firmware_refusal(operation,"FIRMWARE_HELPER_TIMEOUT"))
+    except (OSError,ValueError,subprocess.SubprocessError):
+        write_json(firmware_refusal(operation,"FIRMWARE_HELPER_UNAVAILABLE_OR_INVALID"))
+    return 1
+
+
+def checked_skill_source():
+    version,entries=checked_local_release()
+    files={}
+    for name,limit in (("tmk",MAX),("skill_install.py",65536),("SKILL-INSTALL.md",65536)):
+        data=checked_local_file(HERE/name,limit)
+        need(entries.get(name)==hashlib.sha256(data).hexdigest(),"Managed skill package checksum mismatch")
+        files[name]=data
+    return version,entries["tmk"],files["skill_install.py"]
+
+
+def skill_available():
+    try:
+        checked_skill_source()
+        return True
+    except (OSError,ValueError):
+        return False
+
+
+def run_skill_install(a):
+    try:
+        version,cli_sha,source=checked_skill_source()
+    except (OSError,ValueError):
+        write_json({"schema":"tmk.skill.install.v1","status":"refused","error_code":"SKILL_PACKAGE_UNAVAILABLE","changed":False})
+        return 1
+    # Load exact checksum-reviewed bytes, never a caller-selected module.
+    module=types.ModuleType("tmk_skill_install_verified")
+    exec(compile(source,str(HERE/"skill_install.py"),"exec"),module.__dict__)
+    try:
+        result=module.install_skill(home=pathlib.Path.home(),destination=a.dest,
+            content=AGENT_SKILL.encode("utf-8"),source_version=version,
+            source_cli_sha256=cli_sha,confirm=a.confirm)
+    except module.SkillInstallError as e:
+        # Confirm can fail after mkdir/publication; no false no-write claim.
+        write_json({"schema":"tmk.skill.install.v1","status":"refused","error_code":e.code,
+                    "message":str(e),"changed":False if a.confirm is None else None})
+        return 1
+    write_json(result)
+    return 0
+
+
+INVENTORY_FILES={"tmk":MAX,"tmk-rmk-owner":MAX,"keymap_inventory.py":65536,"KEYMAP-INVENTORY.md":65536}
+
+
+def check_owner_capability_package(files):
+    _,entries=checked_local_release()
+    for name,limit in files.items():
+        data=checked_local_file(HERE/name,limit)
+        need(entries.get(name)==hashlib.sha256(data).hexdigest(),"Owner capability package checksum mismatch")
+
+
+def owner_capability_available(files):
+    try:
+        check_owner_capability_package(files)
+        return True
+    except (OSError,ValueError):
+        return False
+
+
+INVENTORY_LIMITATIONS=[
+    "Counts are exact only for explicit KeyAction::No and Transparent on the reported physical positions; No does not mean a layer is free.",
+    "References are direct syntactic bindings, not proof of activation or execution. Built-in tri-layer, Morse, combos, forks, encoder and touch mappings can add references outside this projection.",
+    "Firmware-declared macro capacity is not occupancy, remaining bytes, or a writable-slot guarantee. No macro contents were requested.",
+]
+INVENTORY_LAYER_ACTIONS={"LayerOn","LayerOnWithModifier","LayerOff","LayerToggle","DefaultLayer","LayerToggleOnly","OneShotLayer","PersistentDefaultLayer"}
+
+
+def validate_inventory(d,pid):
+    def integer(x,lo,hi):
+        return type(x) is int and lo<=x<=hi
+    fields={"schema","scope","compiled_layer_count","physical_key_count_per_layer","layers","macro_capacity",
+            "directly_referenced_layers","free_layers","limitations","profile_id","device","transport","session_generation",
+            "identity_verified","access"}
+    need(set(d)==fields and type(d["schema"]) is int and d["schema"]==1 and d["profile_id"]==pid
+         and d["scope"]=="physical_keymap_only" and d["identity_verified"] is True and d["access"]=="read-only"
+         and d["transport"] in ("usb","ble") and clean_text(d["device"]) is not None
+         and integer(d["session_generation"],0,2**64-1),"Unverified inventory owner")
+    layers,count=d["compiled_layer_count"],d["physical_key_count_per_layer"]
+    need(integer(layers,1,255) and integer(count,1,16384) and layers*count<=16384
+         and isinstance(d["layers"],list) and len(d["layers"])==layers and d["free_layers"] is None
+         and d["limitations"]==INVENTORY_LIMITATIONS,"Malformed inventory dimensions")
+    mc=d["macro_capacity"]
+    need(isinstance(mc,dict) and set(mc)=={"declared_slots","declared_space_bytes","occupancy","remaining_bytes","contents_read","directly_referenced_slots"}
+         and integer(mc["declared_slots"],0,255) and integer(mc["declared_space_bytes"],0,65535)
+         and mc["occupancy"] is None and mc["remaining_bytes"] is None and mc["contents_read"] is False,"Malformed macro capacity")
+    direct={"layer":set(),"macro":set()}
+    for i,row in enumerate(d["layers"]):
+        need(isinstance(row,dict) and set(row)=={"layer","physical_key_count","counts","unresolved_indirect_bindings","builtin_tri_layer_actions","invalid_references","direct_references"}
+             and integer(row["layer"],i,i) and integer(row["physical_key_count"],count,count),"Malformed physical layer")
+        counts=row["counts"]
+        need(isinstance(counts,dict) and set(counts)=={"no","transparent","assigned","unknown"}
+             and all(integer(v,0,count) for v in counts.values()) and sum(counts.values())==count,"Malformed layer counts")
+        need(integer(row["unresolved_indirect_bindings"],0,count) and integer(row["builtin_tri_layer_actions"],0,count*2)
+             and integer(row["invalid_references"],0,count*2) and isinstance(row["direct_references"],list)
+             and len(row["direct_references"])<=2*count,"Malformed direct references")
+        occurrences=0;seen=set()
+        for ref in row["direct_references"]:
+            need(isinstance(ref,dict) and set(ref)=={"target","action","index","role","occurrences"},"Malformed direct reference")
+            target,name,index,role,n=(ref[k] for k in ("target","action","index","role","occurrences"))
+            need(target in ("layer","macro") and (name in INVENTORY_LAYER_ACTIONS if target=="layer" else name=="TriggerMacro")
+                 and role in ("Single","Tap","TapHold.tap","TapHold.hold","Sticky")
+                 and integer(index,0,(layers if target=="layer" else mc["declared_slots"])-1)
+                 and integer(n,1,count*2),"Malformed typed reference")
+            key=(target,name,index,role)
+            need(key not in seen,"Duplicate direct reference")
+            seen.add(key);direct[target].add(index);occurrences+=n
+        need(occurrences+row["invalid_references"]+row["builtin_tri_layer_actions"]<=2*counts["assigned"],"Too many direct action references")
+    for got,kind in ((d["directly_referenced_layers"],"layer"),(mc["directly_referenced_slots"],"macro")):
+        need(isinstance(got,list) and all(type(i) is int for i in got) and got==sorted(direct[kind]),"Inconsistent direct reference summary")
+    return d
+
+
+def inventory_snapshot(pid):
+    check_owner_capability_package(INVENTORY_FILES)
+    return validate_inventory(small_json([OWNER,"inventory","--profile",pid],timeout=60),pid)
+
+
+VERIFY_DEVICE_FILES={"tmk":MAX,"tmk-rmk-owner":MAX}
+VERIFY_DEVICE_MODELS={"shortblock":"shortblock","portajohn":"portajohn","ironhorse":"ironhorse",
+                      "wyatt-macro15":"wyatt-macro15","tmk-sam":"tmk-sam","experimental":"42block-RMK"}
+
+
+def checked_generation(v):
+    if not re.fullmatch(r"[0-9]{1,20}",v) or int(v)>2**64-1:
+        raise argparse.ArgumentTypeError("Use exact unsigned 64-bit generation from a fresh selected USB status")
+    return int(v)
+
+
+def verify_device_receipt(d,pid,model,generation):
+    fields={"schema","operation","profile_id","model_id","product","transport","session_generation",
+            "source_revision","workflow_run_id","expected_uf2_sha256","layout_postcard_sha256","dimensions",
+            "identity_verified","compiled_layout_matches","exact_binary_verified","stored_keymap_verified",
+            "bootloader_runtime_identity_verified","physical_compatibility","write_attempted","flash_authorized"}
+    need(set(d)==fields and type(d["schema"]) is int and d["schema"]==1 and d["operation"]=="verify-firmware"
+         and d["profile_id"]==pid and d["model_id"]==model and d["product"]==VERIFY_DEVICE_MODELS[model]
+         and d["transport"]=="usb" and type(d["session_generation"]) is int and d["session_generation"]==generation,
+         "Wrong or unverified firmware owner receipt")
+    need(d["identity_verified"] is True and d["compiled_layout_matches"] is True
+         and all(d[k] is False for k in ("exact_binary_verified","stored_keymap_verified","bootloader_runtime_identity_verified","write_attempted","flash_authorized"))
+         and d["physical_compatibility"]=="unverified","Unexpected firmware verification authority")
+    need(d["source_revision"]=="9ca386e2621d68d08f4c95d253207379e59290c4"
+         and type(d["workflow_run_id"]) is int and d["workflow_run_id"]==52408585852
+         and all(isinstance(d[k],str) and re.fullmatch(r"[0-9a-f]{64}",d[k]) for k in ("expected_uf2_sha256","layout_postcard_sha256")),
+         "Unreviewed firmware evidence")
+    dims=d["dimensions"]
+    need(isinstance(dims,dict) and set(dims)=={"rows","columns","layers","positions"}
+         and all(type(v) is int and 1<=v<=255 for v in dims.values())
+         and dims["positions"]<=dims["rows"]*dims["columns"],"Malformed firmware dimensions")
+    return {**d,"operation":"verify-device","network_used":False}
+
+
+def run_verify_device(a):
+    try:
+        check_owner_capability_package(VERIFY_DEVICE_FILES)
+        d=small_json([OWNER,"verify-firmware","--profile",a.profile,"--model",a.model,
+                      "--expected-generation",a.expected_generation],timeout=60)
+        write_json(verify_device_receipt(d,a.profile,a.model,a.expected_generation));return 0
+    except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError):
+        write_json({"schema":1,"operation":"verify-device","profile_id":a.profile,"model_id":a.model,
+                    "status":"refused","error_code":"EXACT_ENROLLED_USB_MODEL_UNVERIFIED",
+                    "identity_verified":False,"compiled_layout_matches":False,"exact_binary_verified":False,
+                    "stored_keymap_verified":False,"bootloader_runtime_identity_verified":False,
+                    "physical_compatibility":"unverified","write_attempted":False,"flash_authorized":False,"network_used":False})
+        return 1
+
+
+def native_schema():
+    # Actual implemented operations only, not the larger agent API proposal.
+    operations=[
+        ("version",["tmk","--version-json"],"read","package"),
+        ("schema",["tmk","schema","--json"],"read","package"),
+        ("skill.reference",["tmk","--skill"],"read","package"),
+        ("skill.show",["tmk","skill","show"],"read","package"),
+        ("devices",["tmk","devices","--json"],"read","registry"),
+        ("status",["tmk","status","--profile","ID","--json"],"read","enrolled-profile"),
+        ("inspect",["tmk","inspect","--profile","ID","--json"],"read","enrolled-profile"),
+        ("layout.get",["tmk","layout","get","--profile","ID","--json"],"sensitive-read","enrolled-profile"),
+        ("find",["tmk","find","--profile","ID","--query","TEXT","--json"],"sensitive-read","enrolled-profile"),
+        ("config.plan",["tmk","config","plan","--profile","ID","--layer","L","--row","R","--col","C","--expect","OLD_HID","--set","NEW_HID","--json"],"read-guard-check","enrolled-usb-profile"),
+        ("events",["tmk","events","--profile","ID"],"read-status-stream","enrolled-profile"),
+        ("tui",["tmk","tui","--profile","ID"],"local-ui","enrolled-profile"),
+        ("gui",["tmk","gui","--profile","ID"],"local-ui","enrolled-profile"),
+        ("update.check",["tmk","update","--check","--json"],"read-public-index","package"),
+        ("upgrade",["tmk","upgrade","--version","VERSION"],"explicit-confirmation","package"),
+        ("uninstall",["tmk","uninstall"],"explicit-confirmation","package")
+    ]
+    optional={"gui":["--x11"],"find":["--layer INDEX_OR_NAME","--row INDEX","--col INDEX","--limit COUNT","--paths"]}
+    unavailable=[]
+    skill_operations=[
+        ("skill.install.plan",["tmk","skill","install","--dest","ABSOLUTE_DIR","--plan","--json"],"read-local-path","explicit-home-skill-directory"),
+        ("skill.install.confirm",["tmk","skill","install","--dest","ABSOLUTE_DIR","--confirm","DIGEST","--json"],"explicit-confirmation","same-reviewed-home-skill-directory"),
+    ]
+    if skill_available():operations.extend(skill_operations)
+    else:unavailable.extend(row[0] for row in skill_operations)
+    if owner_capability_available(INVENTORY_FILES):
+        operations.append(("inventory",["tmk","inventory","--profile","ID","--json"],"sensitive-read","enrolled-profile"))
+    else:unavailable.append("inventory")
+    if owner_capability_available(VERIFY_DEVICE_FILES):
+        operations.append(("firmware.verify-device",["tmk","firmware","verify-device","MODEL","--profile","ID","--expected-generation","GENERATION","--json"],"sensitive-read","enrolled-usb-profile"))
+    else:unavailable.append("firmware.verify-device")
+    firmware_operations=[
+        ("firmware.catalog",["tmk","firmware","catalog","--json"],"read","package"),
+        ("firmware.model",["tmk","firmware","model","ID","--json"],"read","package"),
+        ("firmware.verify",["tmk","firmware","verify","ID","FILE","--json"],"read-local-file","explicit-file"),
+        ("firmware.verify-release",["tmk","firmware","verify-release","MANIFEST","SUMS","--json"],"read-local-file","explicit-files"),
+        ("firmware.boot-info",["tmk","firmware","boot-info","INFO_UF2.TXT","--json"],"read-local-file","explicit-file"),
+    ]
+    bootloader_operations=[
+        ("firmware.bootloaders",["tmk","firmware","bootloaders","--json"],"read-metadata","mounted-usb-bootloader"),
+    ]
+    for files,group in ((FIRMWARE_FILES,firmware_operations),(BOOTLOADER_FILES,bootloader_operations)):
+        if firmware_available(files):
+            operations.extend(group)
+        else:
+            unavailable.extend(row[0] for row in group)
+    return {"schema":"tmk.agent.command-registry.v1","wire_protocol":"0.3","platform":"linux","operations":[
+        {"id":i,"argv":a,"access":mode,"scope":scope,"optional_flags":optional.get(i,[])} for i,a,mode,scope in operations],
+        "unimplemented":["setup.enroll","config.write","macro.edit","layer.create","full_action_route","flash","mcp","raw_key_events"],
+        "unavailable":unavailable,
+        "note":"Board-specific capabilities require inspect. Firmware operations require verified packaged helpers. Skill installation requires an exact checksum-verified current package and explicit reviewed destination. No second device claim, direct fallback or hardware writes."}
+
+
+AGENT_SKILL="""---
+name: tmk-agent
+description: Inspect local TMK RMK keyboards through native CLI discovery, status, capabilities, layout and binding search.
+---
+# TMK agent skill — read-only slice v1
+
+1. Run `tmk --version-json` and `tmk schema --json`; only the machine command registry is authoritative.
+2. Run `tmk devices --json`; ask the user to select an exact enrolled profile if ambiguous. Do not select by name alone or change the pin. Read `tmk status --profile ID --json` and `tmk inspect --profile ID --json` for live support. Offline/null telemetry is not live.
+3. Use `tmk layout get --profile ID --json` locally to inspect the default physical key geometry and per-layer binding labels. Labels correspond to physical keys in returned order, not unused matrix cells. These are display labels, not wire actions. Do not expose the user's layout or private data externally.
+4. When present in the runtime registry, `tmk inventory --profile ID --json` returns typed physical No/Transparent/assigned/unknown counts and direct layer/macro-slot references. It does not read macro contents, establish occupancy, free slots/layers or actual execution. Keep this configuration summary local.\n\nUse `tmk find --profile ID --query Enter --json` for literal case-insensitive label matches; optional exact `--layer INDEX_OR_NAME`, `--row INDEX`, `--col INDEX`, `--limit COUNT`. Inspect additional filters if truncated. Add --paths to show bounded candidate routes from the actual reported default layer using typed momentary layer holds and explicit built-in tri-layer. Paths are conditional, not physically verified. No semantic chord resolution or key execution.
+5. `tmk events --profile ID` is best-effort observed firmware status (layer, WPM, battery, connection etc.), not a complete event log and never raw key logging. The current firmware does not push per-key events; WPM is not a key-use count. Do not infer or create a key heat map. Monitor transport and actual output may differ. Do not attempt matrix capture.
+6. For an ordinary key diff on the exact enrolled USB owner, use `tmk config plan --profile ID --layer L --row R --col C --expect OLD_HID --set NEW_HID --json`. Supply exact expected old and new ordinary HID values, not parsed display labels. This reuses the guarded eligibility check but creates no token, does not arm a physical unlock, and never changes the keyboard. Show the exact diff and eligibility or fixed rejection code. Config writes, macro/layer creation, explicit enrollment, full action/combo route solving, flashing and MCP are not implemented in this slice. Never bypass native guards by clicking, calling direct Rynk, opening another transport, simulating physical unlock or running a raw write; explain the unsupported feature. User authorization and physical confirmation will still be needed when write operations land.
+7. Package upgrades/uninstall require explicit operation-specific user authorization and the reviewed managed installer. Do not automatically run --yes, replace unrelated files, restart owners or stop another client's session.
+8. When firmware operations are present in the runtime schema, use `tmk firmware catalog --json` and `tmk firmware model ID --json` to review exact pinned experimental firmware. Ask the user to choose the exact physical model manually; controller, bootloader, and similar product names do not identify wiring. `tmk firmware verify ID FILE --json` checks an explicitly selected local UF2; `verify-release MANIFEST SUMS` checks explicit local release metadata; `boot-info INFO_UF2.TXT` checks metadata text only. None download or flash.
+9. When `firmware.verify-device` is present in the runtime registry, review the fresh exact selected USB profile and generation via `tmk status --profile ID --json` and ask for the intended reviewed model. `tmk firmware verify-device MODEL --profile ID --expected-generation GENERATION --json` compares exact enrolled identity and compiled physical geometry to reviewed source. It does not prove exact flashed binary, stored keymap, wiring or bootloader-to-runtime identity. No transfer/flash authorization, no automatic model selection.\n\n10. Only when the user asks to discover a bootloader, run `tmk firmware bootloaders --json`. Candidate IDs describe an already-mounted recognized USB mass-storage bootloader at one transient observation. They do not identify the physical keyboard model or authorize a transfer; never select automatically, mount/unmount, open another device or use discovery as a flash token. No firmware transfer, reset, or physical writes are supported. If a helper is unavailable, report that; do not fall back to direct USB/Rynk or arbitrary shell commands.
+
+`tmk skill show` has no filesystem side effect. When skill.install.plan and skill.install.confirm are in the runtime registry, ask the user to choose their own absolute home skill directory ending in tmk-agent (e.g. $HOME/.config/opencode/skills/tmk-agent with an existing parent). Use `tmk skill install --dest ABSOLUTE_DIR --plan --json`, show exact destination, source/content hashes and action, obtain explicit user approval, then repeat with `--confirm DIGEST` instead of --plan. No auto-selection, overwrite, network, service, MCP or agent settings changes. A digest does not replace human consent. If unavailable, only provide readable skill text for manual review.
+"""
+
+def command_parsers(parser,prefix=()):
+    for action in parser._actions:
+        if not isinstance(action,argparse._SubParsersAction):continue
+        for name,child in action.choices.items():
+            path=prefix+(name,)
+            yield path,child
+            yield from command_parsers(child,path)
+
+
 def parse(argv):
-    p=argparse.ArgumentParser(
-        prog="tmk",
-        description="Native keyboard workbench and read-only tools for one explicit TMK owner per board.",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=("EXAMPLES\n"
-                "  tmk gui\n"
-                "  tmk devices --json\n"
-                "  tmk status --profile default --json\n"
-                "  tmk events --profile board-a1b2c3d4e5f6\n\n"
-                "Use `tmk help COMMAND` or `tmk COMMAND --help` for details.\n"
-                "Use `tmk --skill` for the agent-oriented runtime contract.\n"
-                "Documentation: https://github.com/WaylonWalker/rmk-config-42block/tree/main/tools/rmk-install"),
-    )
-    p.add_argument("--version",action="store_true",help="Show the installed native app version")
-    p.add_argument("--version-json",action="store_true",help="Show installed version and manifest metadata as JSON")
-    p.add_argument("--skill",action="store_true",help="Print the current CLI skill and safe agent workflow as Markdown")
+    p=argparse.ArgumentParser(prog="tmk",description="TMK keyboard workbench and local owner tools. Device commands use one exact enrolled owner and do not open a second transport.")
+    p.add_argument("--skill",action="store_true",help="Print the agent workflow and complete help generated from this installed CLI")
+    p.add_argument("--version",action="store_true");p.add_argument("--version-json",action="store_true")
     sub=p.add_subparsers(dest="command")
-    commands={}
+    g=sub.add_parser("gui");g.add_argument("--profile",type=profile);g.add_argument("--x11",action="store_true",help="Explicit X11/XWayland compatibility launch")
+    d=sub.add_parser("devices",help="List explicitly enrolled boards");d.add_argument("--json",action="store_true")
+    sc=sub.add_parser("schema",help="List actual CLI operations");sc.add_argument("--json",action="store_true")
+    sk=sub.add_parser("skill",help="Read or explicitly install the bundled native agent skill");ss=sk.add_subparsers(dest="skill_command",required=True);ss.add_parser("show",help="Print the packaged native agent skill",description="Print the packaged skill text without filesystem or device access")
+    si=ss.add_parser("install",help="Plan or confirm one reviewed local skill file",description="Write only the packaged skill file to one explicit home directory after a separate reviewed plan");si.add_argument("--dest",required=True,type=pathlib.Path);sg=si.add_mutually_exclusive_group(required=True);sg.add_argument("--plan",action="store_true");sg.add_argument("--confirm");si.add_argument("--json",action="store_true")
+    inv=sub.add_parser("inventory",help="Read typed physical layer/macro-reference counts; no macro contents");inv.add_argument("--profile",type=profile,required=True);inv.add_argument("--json",action="store_true")
+    ins=sub.add_parser("inspect",help="Read exact owner layout capabilities");ins.add_argument("--profile",type=profile,required=True);ins.add_argument("--json",action="store_true")
+    lay=sub.add_parser("layout",help="Read exact owner default physical layout");ls=lay.add_subparsers(dest="layout_command",required=True);lg=ls.add_parser("get",help="Read physical key geometry and display-only bindings",description="Read one exact enrolled owner's default physical layout; no keymap write or second device connection");lg.add_argument("--profile",type=profile,required=True);lg.add_argument("--json",action="store_true")
+    f=sub.add_parser("find",help="Literal display-label search over physical positions");f.add_argument("--profile",type=profile,required=True);f.add_argument("--query",type=search_text);f.add_argument("--layer",type=search_text);f.add_argument("--row",type=bounded_index);f.add_argument("--col",type=bounded_index);f.add_argument("--limit",type=result_limit,default=100);f.add_argument("--paths",action="store_true",help="Candidate physical hold paths from observed default layer; not a guarantee");f.add_argument("--json",action="store_true")
+    fw=sub.add_parser("firmware",help="Read-only firmware catalog, local verification and explicit bootloader discovery")
+    fs=fw.add_subparsers(dest="firmware_command",required=True)
+    for name,help_text in (
+        ("catalog","Print exact reviewed firmware model catalog"),
+        ("model","Print one manually selected model"),
+        ("verify","Verify explicit local UF2 against exact selected model"),
+        ("verify-release","Verify exact local release manifest and checksums"),
+        ("boot-info","Review explicit INFO_UF2.TXT metadata only"),
+        ("verify-device","Compare selected enrolled USB model and compiled layout; no flash"),
+        ("bootloaders","Discover already-mounted recognized bootloader metadata; never claim or flash"),
+    ):
+        fwp=fs.add_parser(name,help=help_text,description=help_text)
+        fwp.add_argument("--json",action="store_true",help="JSON output (default)")
+        if name in ("model","verify"):fwp.add_argument("model",type=search_text)
+        if name in ("verify","boot-info"):fwp.add_argument("file",type=pathlib.Path)
+        if name=="verify-device":
+            fwp.add_argument("model",choices=sorted(VERIFY_DEVICE_MODELS))
+            fwp.add_argument("--profile",type=profile,required=True)
+            fwp.add_argument("--expected-generation",type=checked_generation,required=True)
+        if name=="verify-release":
+            fwp.add_argument("manifest",type=pathlib.Path);fwp.add_argument("checksums",type=pathlib.Path)
+    cfg=sub.add_parser("config",help="Read-only guarded configuration plan")
+    cs=cfg.add_subparsers(dest="config_command",required=True)
+    cp=cs.add_parser("plan",help="Check one ordinary key diff without token, unlock or write");cp.add_argument("--profile",type=profile,required=True)
+    for coord in ("layer","row","col"):cp.add_argument("--"+coord,type=bounded_index,required=True)
+    cp.add_argument("--expect",type=ordinary_hid_name,required=True);cp.add_argument("--set",dest="new_name",type=ordinary_hid_name,required=True);cp.add_argument("--json",action="store_true")
+    for name,description in (("status","Read one exact enrolled owner status snapshot"),
+                             ("tui","Watch one exact owner's status in the terminal; Ctrl-C closes only this subscriber"),
+                             ("events","Stream best-effort observed owner status changes as JSONL; not a complete event log")):
+        t=sub.add_parser(name,help=description,description=description);t.add_argument("--profile",required=True,type=profile)
+        if name=="status":t.add_argument("--json",action="store_true",help="Explicit machine-readable snapshot (default)")
+    u=sub.add_parser("update",help="Check latest stable TMK tools release; no changes");u.add_argument("--check",required=True,action="store_true");u.add_argument("--json",action="store_true")
+    u=sub.add_parser("upgrade",help="Upgrade to an explicit exact verified release");u.add_argument("--version",dest="target_version",required=True,type=checked_version);u.add_argument("--yes",action="store_true")
+    u=sub.add_parser("uninstall",help="Remove installer-owned launchers/services only");u.add_argument("--yes",action="store_true")
+    hp=sub.add_parser("help",help="Show help for a command")
+    hp.add_argument("topic",nargs="*",help="Top-level or nested command name")
 
-    def add(name, help_text, description, examples):
-        result=sub.add_parser(name,help=help_text,description=description,
-            formatter_class=argparse.RawDescriptionHelpFormatter,
-            epilog="EXAMPLES\n"+"\n".join("  "+example for example in examples))
-        commands[name]=result
-        return result
-
-    g=add("gui","Open the native keyboard workbench","Launch the installed native desktop app. This command does not enroll, start, stop, or reconfigure an owner.",["tmk gui","tmk gui --profile default","tmk gui --x11 --profile board-a1b2c3d4e5f6"])
-    g.add_argument("--profile",type=profile,help="Select one exact enrolled board profile ID")
-    g.add_argument("--x11",action="store_true",help="Explicit X11/XWayland compatibility launch")
-
-    d=add("devices","List explicitly enrolled boards","List the exact profile IDs that can be selected by status, events, tui, or gui. Serial numbers and paired Bluetooth IDs are not printed.",["tmk devices","tmk devices --json | jq '.profiles[] | {profile_id,alias,active,pinned}'"])
-    d.add_argument("--json",action="store_true",help="Emit one schema-versioned JSON object")
-
-    s=add("status","Read one current status snapshot","Read one snapshot from the exact managed owner. JSON is the stable output contract; unknown telemetry is null, and identity secrets are omitted.",["tmk status --profile default --json"])
-    s.add_argument("--profile",required=True,type=profile,help="Exact ID from `tmk devices` (default or board-<12 lowercase hex>)")
-    s.add_argument("--json",action="store_true",help="Explicit machine-readable snapshot (default)")
-
-    t=add("tui","View live reported status in a terminal","Open an interactive terminal status view. Ctrl-C closes only this subscriber; it does not stop the selected owner.",["tmk tui --profile default"])
-    t.add_argument("--profile",required=True,type=profile,help="Exact ID from `tmk devices`")
-
-    e=add("events","Stream observed status changes as JSONL","Stream a snapshot, observed field changes, owner-session changes, then a terminal stream_end record if the owner goes away. This is best-effort status telemetry, not a complete event log.",["tmk events --profile default","tmk events --profile default | jq -c 'select(.event == \"change\")'"])
-    e.add_argument("--profile",required=True,type=profile,help="Exact ID from `tmk devices`")
-
-    u=add("update","Check the latest stable tools release; no changes","Query only the fixed public release index. This does not download, install, or restart anything.",["tmk update --check","tmk update --check --json"])
-    u.add_argument("--check",required=True,action="store_true",help="Check the fixed TMK tools release index")
-    u.add_argument("--json",action="store_true",help="Emit one schema-versioned JSON object")
-
-    u=add("upgrade","Upgrade to an exact verified tools release","Upgrade the installed TMK tools to a strictly newer stable version. Requires explicit user authorization; never changes firmware or enrollment data.",["tmk upgrade --version v0.3.2"])
-    u.add_argument("--version",dest="target_version",required=True,type=checked_version,help="Exact stable vMAJOR.MINOR.PATCH release")
-    u.add_argument("--yes",action="store_true",help="Skip the typed confirmation only when the user explicitly authorized this upgrade")
-
-    u=add("uninstall","Remove only installer-owned launchers and services","Remove installer-owned TMK launchers, current link, and managed service integration. Private enrollment, backups, and release cache are retained.",["tmk uninstall"])
-    u.add_argument("--yes",action="store_true",help="Skip the typed confirmation only when the user explicitly authorized uninstall")
-
-    h=add("help","Show help for a command","Show the full top-level help or the full help for one command.",["tmk help","tmk help status"])
-    h.add_argument("topic",nargs="?",help="Command name, for example `status` or `events`")
-    p._tmk_command_parsers=commands
+    examples={
+        ("gui",):"tmk gui\n  tmk gui --profile default",
+        ("devices",):"tmk devices\n  tmk devices --json",
+        ("schema",):"tmk schema --json",
+        ("skill",):"tmk skill show\n  tmk skill install --dest /home/me/.config/opencode/skills/tmk-agent --plan --json",
+        ("skill","show"):"tmk skill show",
+        ("skill","install"):"tmk skill install --dest /home/me/.config/opencode/skills/tmk-agent --plan --json",
+        ("inventory",):"tmk inventory --profile default --json",
+        ("inspect",):"tmk inspect --profile default --json",
+        ("layout",):"tmk layout get --profile default --json",
+        ("layout","get"):"tmk layout get --profile default --json",
+        ("find",):"tmk find --profile default --query Enter --json\n  tmk find --profile default --layer 1 --row 2 --paths --json",
+        ("firmware",):"tmk firmware catalog --json\n  tmk firmware verify tmk-sam /path/to/firmware.uf2 --json",
+        ("firmware","catalog"):"tmk firmware catalog --json",
+        ("firmware","model"):"tmk firmware model tmk-sam --json",
+        ("firmware","verify"):"tmk firmware verify tmk-sam /path/to/firmware.uf2 --json",
+        ("firmware","verify-release"):"tmk firmware verify-release /path/manifest.json /path/SHA256SUMS --json",
+        ("firmware","boot-info"):"tmk firmware boot-info /path/INFO_UF2.TXT --json",
+        ("firmware","verify-device"):"tmk firmware verify-device tmk-sam --profile default --expected-generation 1 --json",
+        ("firmware","bootloaders"):"tmk firmware bootloaders --json",
+        ("config",):"tmk config plan --profile default --layer 0 --row 0 --col 0 --expect A --set B --json",
+        ("config","plan"):"tmk config plan --profile default --layer 0 --row 0 --col 0 --expect A --set B --json",
+        ("status",):"tmk status --profile default --json",
+        ("tui",):"tmk tui --profile default",
+        ("events",):"tmk events --profile default",
+        ("update",):"tmk update --check --json",
+        ("upgrade",):"tmk upgrade --version v0.3.1",
+        ("uninstall",):"tmk uninstall",
+        ("help",):"tmk help find\n  tmk help firmware verify",
+    }
+    registry={path:child for path,child in command_parsers(p)}
+    for path,example in examples.items():
+        if path in registry:registry[path].epilog="Examples:\n  "+example.replace("\n  ","\n  ")
+    p.epilog="Examples:\n  tmk gui\n  tmk devices --json\n  tmk status --profile default --json\n  tmk schema --json\n  tmk --skill"
+    p._tmk_command_parsers=registry
     a=p.parse_args(argv)
-    if a.version and a.version_json or ((a.version or a.version_json)and (a.command or a.skill)):p.error("Version flags are standalone")
+    if (a.version and a.version_json) or ((a.version or a.version_json)and (a.command or a.skill)):p.error("Version flags are standalone")
     if a.skill and a.command:p.error("--skill is standalone")
     return p,a
 
+
 def skill_text(parser):
-    commands=parser._tmk_command_parsers
-    sections=[
-        "# TMK CLI skill",
-        "",
-        "This document is generated by the installed `tmk --skill` command. Command names, flags, examples, and help text come from this exact installed parser version.",
-        "",
-        "## Start with the installed interface",
-        "",
-        "```sh",
-        "tmk --version-json",
-        "tmk --help",
-        "tmk devices --json",
-        "tmk help status",
-        "```",
-        "",
-        "Use only a profile ID printed by `tmk devices --json`. Do not guess a board, infer a pinned board, or print private serial/Bluetooth identifiers. For a human-readable list, run `tmk devices`.",
-        "",
-        "## Read-only workflows",
-        "",
-        "- Open the native UI with `tmk gui`; select an exact board with `tmk gui --profile ID`.",
-        "- Read current owner state with `tmk status --profile ID --json`.",
-        "- Follow the terminal view with `tmk tui --profile ID`; Ctrl-C closes only this subscriber.",
-        "- Consume machine-readable change records with `tmk events --profile ID`. Handle `snapshot`, `change`, `session`, and terminal `stream_end` records. Exit status 1 means the selected stream ended; do not silently retry against USB/Bluetooth or another profile.",
-        "",
-        "## Guide a person in the desktop app",
-        "",
-        "- `MANAGEMENT · USB LIVE` or `MANAGEMENT · BLUETOOTH LIVE` describes the viewer's owner link. It does not identify where the keyboard sends typed output; show that only when firmware reports it.",
-        "- Read `LIVE ON BOARD` separately from `VIEWING`. `Follow live` follows the device; selecting another layer only previews that layer and sends no change to the keyboard.",
-        "- Search with Ctrl+F by key, action, layer, or matrix coordinate. Up/Down moves through matches, Enter selects a physical key, and Escape clears the selection.",
-        "- The inspector gives the exact layer, row, column, and reported action. Explain the visible edit eligibility reason. A guarded edit is only available for a manual identity-bound USB owner with a fresh locked capture; the dialog still requires its explicit physical confirmation flow.",
-        "- `Layer activity · this session` is approximate time attributed to reported layers while the GUI is open. It clears on a new owner session or app exit. It is not a switch count or key-use history.",
-        "- In first setup, a paired Bluetooth preview is read-only and this session only. Enrollment and automatic USB/Bluetooth follow require selecting the exact same-device identities and an explicit consent action in the GUI.",
-        "- Owner administration is separate: use `tmk-rmk-owner --help` to inspect it. Do not run enrollment, start, stop, disable, pin, restart, or recovery actions unless the user explicitly requested that exact operation.",
-        "",
-        "Status telemetry is local, allowlisted, and best-effort. `observed_unix_ms` is the host observation time, not a firmware event timestamp. The stream can miss rapid intermediate transitions; it is not a complete activity log. The app estimates layer dwell only while open and labels it approximate.",
-        "",
-        "## Privacy and device boundary",
-        "",
-        "- `tmk` reads the explicitly enrolled local owner only. It never opens a second direct keyboard connection or falls back to one.",
-        "- The read-only owner reports status such as live layer, WPM, battery, and transport when firmware provides it. Unknown values stay unknown.",
-        "- This telemetry contains no keypresses, key-down events, key-up events, matrix bitmap, keymap writes, edit-session credentials, serials, or paired Bluetooth IDs.",
-        "- WPM is not a key-use counter. Do not infer per-key use or produce a key heat map from WPM or status changes. The current firmware does not push per-key events; its separate physical matrix snapshot is an explicit unlocked diagnostic, not passive analytics.",
-        "- Never start, stop, enroll, pair, unlock, edit, flash, or change a profile unless the user explicitly asked for that exact operation. This CLI exposes no owner start/stop or enrollment commands.",
-        "- `upgrade` and `uninstall` are management operations: require explicit user authorization. Use `--yes` only when that authorization is explicit. A status request is not authorization to upgrade or uninstall.",
-        "",
-        "## Output and errors",
-        "",
-        "- `status --json`, `devices --json`, and `update --check --json` write one JSON object to stdout.",
-        "- `events` writes one JSON object per line to stdout; do not mix it with human progress text.",
-        "- Errors go to stderr. Exit codes: 0 success, 1 runtime/owner failure, 2 invalid command/arguments, 130 interrupted by Ctrl-C.",
-        "- Offline records must not be treated as the last live state. A session change invalidates data from the previous session.",
-        "",
-        "## Complete current command help",
-        "",
-        "```text",
-        parser.format_help().rstrip(),
-        "```",
-    ]
-    for name in ("gui","devices","status","tui","events","update","upgrade","uninstall","help"):
-        sections.extend(["",f"### `tmk {name} --help`","","```text",commands[name].format_help().rstrip(),"```"])
-    return "\n".join(sections)+"\n"
+    parts=[AGENT_SKILL.rstrip(),"","## Installed command reference","",
+           "Treat `tmk schema --json` as the runtime capability contract. Use only operations listed in `operations`; inspect `unavailable` and `unimplemented` before offering a feature. The registry is local and does not claim a specific board is online.","",
+           "The command help below is generated from this exact installed parser, so command names, options, and examples stay in sync with the runtime CLI.","","### `tmk --help`","","```text",parser.format_help().rstrip(),"```"]
+    for path,child in parser._tmk_command_parsers.items():
+        if path==("help",):continue
+        title=" ".join(path)
+        parts.extend(["",f"### `tmk {title} --help`","","```text",child.format_help().rstrip(),"```"])
+    return "\n".join(parts)+"\n"
 
 def main(argv=None):
     p,a=parse(sys.argv[1:]if argv is None else argv)
     if a.skill:
         sys.stdout.write(skill_text(p));return 0
     if not(a.version or a.version_json or a.command):
-        print("TMK keyboard workbench and read-only owner tools.")
+        print("TMK keyboard workbench and local owner tools.")
         print("\nExamples: tmk gui · tmk devices --json · tmk status --profile default --json")
-        print("\nUse `tmk --help` for all commands, or `tmk --skill` for the agent runtime contract.")
+        print("\nUse `tmk --help` for commands and `tmk --skill` for the current agent contract.")
         return 0
     if a.command=="help":
-        if not a.topic:
-            p.print_help();return 0
-        command=p._tmk_command_parsers.get(a.topic)
-        if command is None:
-            p.error(f"Unknown help topic {a.topic!r}; choose from {', '.join(p._tmk_command_parsers)}")
+        if not a.topic:p.print_help();return 0
+        key=tuple(a.topic)
+        command=p._tmk_command_parsers.get(key)
+        if command is None:p.error(f"Unknown help topic {' '.join(a.topic)!r}")
         command.print_help();return 0
     try:
         if a.version or a.version_json:
@@ -379,6 +977,30 @@ def main(argv=None):
                 for r in rows:print(f"{r['profile_id']}  {r['alias'] or r['device'] or 'Unknown'}  {'active' if r['active'] else 'stopped'}"+("  [pinned]"if r['pinned']else""))
                 if not rows:print("No enrolled board. Open tmk gui to enroll.")
             return 0
+        if a.command=="schema":
+            write_json(native_schema());return 0
+        if a.command=="skill":
+            if a.skill_command=="show":print(AGENT_SKILL,end="");return 0
+            return run_skill_install(a)
+        if a.command=="inventory":
+            try:write_json(inventory_snapshot(a.profile));return 0
+            except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError):
+                write_json({"schema":1,"profile_id":a.profile,"status":"refused","error_code":"INVENTORY_UNAVAILABLE_OR_MALFORMED","device_writes":False});return 1
+        if a.command=="inspect":
+            write_json(inspect_layout(read_layout(a.profile)));return 0
+        if a.command=="layout":
+            write_json(read_layout(a.profile));return 0
+        if a.command=="find":
+            need(any(v is not None for v in (a.query,a.layer,a.row,a.col)),"Use --query or an exact coordinate/layer filter")
+            need(not a.paths or a.limit<=100,"Use --limit 1–100 with --paths")
+            d=read_layout(a.profile);result=find_bindings(d,a.query,a.layer,a.row,a.col,a.limit)
+            if a.paths:add_access_paths(d,result,a.query)
+            write_json(result);return 0
+        if a.command=="config":
+            result=config_plan(a);write_json(result);return 0 if result["eligible"] else 1
+        if a.command=="firmware":
+            if a.firmware_command=="verify-device":return run_verify_device(a)
+            return run_firmware(a)
         if a.command=="status":
             # Drain one-shot generator before presenting success.
             values=list(frames(a.profile,False));need(len(values)==1,"Expected one snapshot")

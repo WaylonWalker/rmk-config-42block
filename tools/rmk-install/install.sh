@@ -323,7 +323,7 @@ printf '%s  %s\n' "$digest" "$work/$archive" | sha256sum -c - >/dev/null || fail
 # Exact file allowlist. Extract content only to private staging files, never
 # extract archive paths, links, permissions or owners into the filesystem.
 files=(rmk-status rmk-desktop tmk-rmk tmk-rmk-owner "$UNIT" "$PROFILE_UNIT" VERSION SOURCE_REVISION GLIBC_MIN README.md HOOKS.md THIRD_PARTY_NOTICES.txt waybar.jsonc waybar.css SHA256SUMS)
-if ((cli_schema)); then files+=(tmk install.sh UNIFIED-CLI.md); fi
+if ((cli_schema)); then files+=(keymap_inventory.py KEYMAP-INVENTORY.md skill_install.py SKILL-INSTALL.md tmk install.sh UNIFIED-CLI.md tmk-firmware firmware_evidence.py catalog-source.json firmware-release-request.json FIRMWARE-PREFLIGHT.md tmk-bootloaders BOOTLOADER-DISCOVERY.md); fi
 tar -tzf "$work/$archive" | LC_ALL=C sort > "$work/actual"
 # The immutable first release predates profile templates. Keep its exact
 # legacy allowlist, but never downgrade a profile-enabled installation to a
@@ -350,7 +350,7 @@ source_rev=$(cat "$stage/SOURCE_REVISION"); min_glibc=$(cat "$stage/GLIBC_MIN")
 [[ $(printf '%s\n%s\n' "$min_glibc" "$glibc_version" | sort -V | head -n1) == "$min_glibc" ]] ||
   fail "Release needs glibc >= $min_glibc; this system has $glibc_version."
 chmod 755 "$stage/rmk-status" "$stage/rmk-desktop" "$stage/tmk-rmk" "$stage/tmk-rmk-owner"
-if ((cli_schema)); then chmod 755 "$stage/tmk"; chmod 644 "$stage/install.sh"; fi
+if ((cli_schema)); then chmod 755 "$stage/tmk" "$stage/tmk-firmware" "$stage/tmk-bootloaders"; chmod 644 "$stage/install.sh"; fi
 for name in rmk-status rmk-desktop; do
   deps=$(ldd "$stage/$name" 2>&1) || fail "Cannot inspect $name runtime libraries: $deps"
   if grep -q 'not found' <<<"$deps"; then printf '%s\n' "$deps" >&2; fail 'Missing native runtime libraries; see documented distro packages.'; fi
@@ -368,6 +368,7 @@ if [[ -e $version_dir || -L $version_dir ]]; then
     [[ -f $version_dir/$name && ! -L $version_dir/$name ]] && cmp -s "$stage/$name" "$version_dir/$name" || fail "Local cached release differs: $name"
   done
   for name in "${managed_names[@]}"; do [[ -x $version_dir/$name ]] || fail 'Cached executable permission missing.'; done
+  if ((cli_schema)); then [[ -x $version_dir/tmk-firmware && -x $version_dir/tmk-bootloaders ]] || fail 'Cached firmware helper permission missing.'; fi
 else
   mv -T -- "$stage" "$version_dir"; stage=
 fi

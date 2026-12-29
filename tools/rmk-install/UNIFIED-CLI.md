@@ -46,3 +46,119 @@ Stable local JSONL can serve scripts, Waybar and any compatible panel. Existing 
 
 ## Evidence
 Local isolated fixture owner subprocess and helper tests, packaged launcher/installer fixture; no live controller or hardware writes. Public version remains v0.3.1.
+
+## Native agent read-only slice (merged CLI source + separate query draft)
+
+This slice extends the shared enrolled-owner path, not the UI or another Rynk connection:
+
+```sh
+tmk schema --json
+tmk skill show
+tmk devices --json
+# Choose the exact profile ID shown above:
+tmk inspect --profile ID --json
+tmk layout get --profile ID --json
+tmk find --profile ID --query Enter --json
+tmk find --profile ID --layer Base --row 0 --json
+```
+
+Schema advertises only implemented operations, plus a clear unimplemented list; it does not claim a specific device is online. Skill show prints packaged CLI-owned source (no filesystem side effect); the user can write it into an explicitly chosen skill directory as SKILL.md. No extra archive schema or downloaded scripts.
+
+Inspect/layout/find require a live exact enrolled Linux owner. The helper verifies MainPID and peer credentials on the same private connection, sends **only** the existing layout request, confirms exact owner and fresh protocol product/serial, checks the enrollment before and after reading, then excludes raw identity, raw typed actions, unused matrix cells, macro content, edit tokens, unlock positions and arbitrary extra fields. Default geometry keys are sorted by row/column. `keymap.binding_labels[layer][key_index]` corresponds to that physical key in `layout.keys`, not the full electrical matrix. Labels are display-only; do not parse as protocol actions. An empty or corrupt physical layout is rejected rather than guessed.
+
+Inspect presents firmware-reported capabilities, not enablement of a write API. Find is literal case-insensitive substring matching within display labels with optional exact layer name/index and row/column filters. At least one filter is required, default result limit 100 (1–500), and total/truncated explicitly reported. Semantic combo or activation route solving is not implemented. Searches remain local, read only, and do not execute keystrokes. Offline/mismatched owner returns a nonzero code; no direct fallback or owner changes. No writes, first-flash, enrollment, macro/layer edits, or MCP are supplied in this slice.
+
+Verification: source-derived 42-key geometry with synthetic bindings, explicitly fake owner and local subprocess. Reject wrong device/serial, changed enrollment, missing layout, invalid dimensions/geometry and duplicate coordinates; verify private fields are excluded, unused cells are never searched, exact filters and result truncation. Package fixture exercises installed schema and skill without hardware. No live keyboard or physical persistence claim.
+
+## Candidate binding paths (read-only)
+```sh
+tmk find --profile ID --query Enter --paths --json
+tmk find --profile ID --layer fkeys --row 0 --col 5 --paths --json
+```
+
+The exact pinned native backend now optionally reads GetDefaultLayer before/after the same live keymap inspection. Only equal valid observations become the path starting index; missing/changing default means paths are unknown (never guess layer zero). The regular layout query remains read-only; older source binaries without this field still provide layout/search but not paths. The owner projects pinned serde KeyAction types into a small safe model; it never exposes whole raw actions or parses debug strings. Static HID hints, when present, describe configured binding halves, not typed events or matrix state.
+
+With `--paths`, each literal search result includes a conditional access path from the captured default. Ordered hold / hold-wait-for-layer / target / reverse release steps carry exact physical row/col, the resolved source layer and key geometry to highlight. The search explores a bounded graph of momentary `Single(LayerOn)` and `TapHold(..., LayerOn, ...)`, respecting highest-active-layer priority and **only** explicit Transparent fallback. Pinned special `TriLayerLower/Upper` actions update the fixed 1+2→3 layer on their event; ordinary LayerOn 1 and 2 alone do not imply that triangle. Configurable tri-layer is not readable via this protocol. For TapHold target gesture we select tap/hold only when a literal exact HID hint identifies one branch; otherwise it remains unknown. If a physical binding is reachable within this model but its target gesture is unsupported or ambiguous, its path status is explicitly unknown_target_gesture, not candidate. Goal is access to the binding, not executing it.
+
+The routes are candidates, never physically verified. They assume the observed default is the only starting layer (no held or toggled layers), and cannot prove timing/flow-tap, combos/forks, toggle/one-shot, sticky/Morse/macro or runtime/configurable tri-layer behavior. Use the physical keyboard to validate; don't synthesize presses. A missing route is explicitly `not_found_within_model`, not global unreachable. Missing live default or action projection returns `unknown`. Limits: 4 held setup keys, 1024 states, 65536 key resolutions, up to 100 returned matches with `--paths`. The response reports search bounds reached. No device writes or GUI changes.
+
+Upstream evidence at the exact RMK pin:
+- [GetDefaultLayer API](https://github.com/rmk-rs/rmk/blob/357ec559547a709292ce95663c8834aefffebd3c/rynk/src/api.rs)
+- [Typed KeyAction](https://github.com/rmk-rs/rmk/blob/357ec559547a709292ce95663c8834aefffebd3c/rmk-types/src/action/key_action.rs)
+- [Layer resolution/cache and tri-layer state](https://github.com/rmk-rs/rmk/blob/357ec559547a709292ce95663c8834aefffebd3c/rmk/src/keymap/mod.rs)
+- [Built-in tri-layer event dispatch](https://github.com/rmk-rs/rmk/blob/357ec559547a709292ce95663c8834aefffebd3c/rmk/src/keyboard.rs)
+- [Morse/flow tap behavior](https://github.com/rmk-rs/rmk/blob/357ec559547a709292ce95663c8834aefffebd3c/rmk/src/keyboard/morse.rs)
+
+Tests cover actual typed projection, nested tap/hold and hold steps, nonzero default, built-in tri-layer with transparent fallback, opaque blocking, ordinary holds not inventing a tri-layer, invalid targets, unavailable default, search bounds and real CLI fake-owner subprocess. Source fixtures are not a physical test.
+
+## Native config plan · one ordinary HID, no token or apply
+```sh
+tmk devices --json
+# Choose the exact physical profile and read its layout; example values only:
+tmk config plan --profile ID --layer 1 --row 2 --col 3 --expect A --set F11 --json
+```
+
+This is a guard **eligibility check only** on the already enrolled and live USB read-only owner. No manual edit owner is started, no service is stopped, no BLE pairing/fallback or second device claim. The owner validates exact product+serial, pinned USB VID/PID and current generation, then reuses the existing guarded-edit read snapshot and validation: exact captured old ordinary HID and requested new ordinary HID, physical default-layout position, storage, fresh locked challenge, challenge-key protection, combo/fork references. Read identity is rechecked after the eligibility assessment. The helper emits a sanitized receipt with the exact proposed diff, opaque selected profile, generation, eligibility or fixed error code; no raw serial, challenge contents, token, or pending edit state. On error the command returns nonzero and still reports a non-mutating refusal.
+
+A positive result **does not authorize applying**: `eligible=true, write_attempted=false, apply_authorized=false`. No unlock poll, lock, setter, raw capture or new apply path. The existing separate manual identity-bound USB guarded viewer is still required for any mutation and has its own fresh capture, explicit user confirmation and physical unlock, readback/relock. A plan is not a write approval or persistent receipt and may become stale; re-read before any later human-authorized action. The normal enrolled owner remains read-only. Already-unlocked, BLE, unavailable hardware, unsupported/complex actions and ambiguous or changed identity fail closed. Do not auto retry or substitute a different keyboard.
+
+Validation uses the same pinned Rust guard; fake EditLink tests count zero unlock polls/setters/relocks for successful and rejected plans. Socket fixture confirms only the read-only plan request on a verified enrolled USB owner; unbound/BLE/edit owners refuse. CLI subprocess/fixture tests cover exact arguments and rejected malformed/tampered receipt. There is no physical hardware claim.
+
+## Native firmware preflight · never a flash authorization
+
+In a future archive containing the checksum-listed firmware helper siblings:
+```sh
+tmk schema --json
+tmk firmware catalog --json
+tmk firmware model tmk-sam --json
+tmk firmware verify tmk-sam /path/to/tmk-sam-rmk.uf2 --json
+tmk firmware verify-release /path/to/manifest.json /path/to/SHA256SUMS --json
+tmk firmware boot-info /path/to/INFO_UF2.TXT --json
+# Only when the user explicitly asks to discover mounted bootloaders:
+tmk firmware bootloaders --json
+```
+
+The runtime registry advertises each firmware group only when its complete,
+regular owner-owned, checksum-listed local sibling set is present. Missing or
+changed firmware helpers are reported in `unavailable` and invocation refuses
+with a machine-readable result. The checksum check detects installed-file
+damage, not a digital signature or malicious modifications by the same local
+user. Dispatch uses the exact local Python helper, explicit arguments, no
+shell, no PATH fallback, no Python user environment, and a 15-second deadline.
+The installed fixtures run catalog/model/local checks and fake bootloader
+metadata subprocess tests; they never scan attached real hardware.
+
+The catalog pins six reviewed experimental firmware records and expected
+immutable release destinations, not current remote availability. The user
+chooses the exact physical keyboard model. Local `verify` checks exact
+UF2 digest and structure; `verify-release` verifies the explicit local
+manifest/checksum bytes and `boot-info` only checks the explicit text file.
+None of these commands download, install, or transfer firmware.
+
+Explicit `bootloaders` discovery uses kernel FAT root mount, USB MSC
+VID/PID, fixed INFO file and open-file mount identity, and rechecks every
+candidate before returning. Untrusted optional controller labels/suffixes,
+raw serials, host paths and arbitrary error details are redacted. A returned
+candidate is one transient mount/USB observation, not physical model
+identification, a selection, wiring verification, or a transfer token.
+No mount/unmount, device claim, reset, erase, owner change or flash command is
+provided. Unsupported or ambiguous devices are refused; do not fall back to
+direct USB, Rynk, or a raw write. See the bundled FIRMWARE-PREFLIGHT and
+BOOTLOADER-DISCOVERY guides. Existing v0.3.1 and earlier releases are unchanged.
+
+### Installing the native agent skill (source-only)
+
+Choose an existing parent directory inside your home (for example, OpenCode's `$HOME/.config/opencode/skills`) explicitly. If the runtime advertises both install operations:
+
+```sh
+tmk skill install --dest "$HOME/.config/opencode/skills/tmk-agent" --plan --json
+# Review exact destination, source/content hashes and action; obtain user approval.
+tmk skill install --dest "$HOME/.config/opencode/skills/tmk-agent" --confirm DIGEST --json
+```
+Only the embedded skill is written, without overwrite, network, or agent settings changes. Existing identical bytes are a no-op. A changed source or destination invalidates the plan. The current managed package, CLI and helper bytes must pass checksum verification. See [SKILL-INSTALL.md](SKILL-INSTALL.md). This is not in the public v0.3.1 package.
+
+### Read-only physical configuration inventory (source-only)
+
+`tmk inventory --profile ID --json` is conditional on the current checksum-covered package. It reuses the selected verified owner's layout read, no new Rynk connection or requests. Exact typed No/Transparent/assigned/unknown counts, direct layer and macro index references, firmware-declared capacity. Does not read macro contents, prove occupancy/remaining capacity, identify a free layer or execute any action. See [KEYMAP-INVENTORY.md](KEYMAP-INVENTORY.md).
+
+`tmk firmware verify-device MODEL --profile ID --expected-generation GENERATION --json` is conditional on the current exact owner package. Choose the physical model explicitly and obtain generation from a fresh live USB status. This verifies reviewed compiled physical geometry on the exact enrolled model, not exact binary, stored keymap, wiring, physical function, or bootloader-to-runtime identity. No flash/transfer; no new device claim.

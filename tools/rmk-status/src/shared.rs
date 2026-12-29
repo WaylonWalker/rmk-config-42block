@@ -21,6 +21,7 @@ const MAX_PEERS: usize = 16;
 const EDIT_REPLY_TIMEOUT:Duration=Duration::from_secs(90);
 enum OwnerRequest {
     Layout(oneshot::Sender<Value>),
+    Plan(edit::Position,rynk::rmk_types::action::KeyAction,rynk::rmk_types::action::KeyAction,oneshot::Sender<Value>),
     Preview(edit::Position,rynk::rmk_types::action::KeyAction,oneshot::Sender<Value>),
     Apply(String,oneshot::Sender<Value>),
     Bound(edit_identity::WireRequest,u32,oneshot::Sender<Value>),
@@ -29,6 +30,7 @@ impl OwnerRequest {
     fn disconnected(self,device:Option<String>,reason:String) {
         match self {
             Self::Layout(reply)=>{let _=reply.send(layout_error(device,reason));},
+            Self::Plan(_,_,_,reply)=>{let _=reply.send(edit::plan_rejected("OWNER_UNAVAILABLE"));},
             Self::Preview(_,_,reply)|Self::Apply(_,reply)=>{let _=reply.send(edit::rejected(reason));}
             Self::Bound(req,_,reply)=>{let _=reply.send(match req.request{edit_identity::Request::Apply(_)=>interrupted_edit(),_=>edit::rejected(reason)});}
         }
@@ -50,6 +52,20 @@ fn parse_socket_edit(command:&str,reply:oneshot::Sender<Value>)->Result<OwnerReq
         ["edit-apply",token] if !token.is_empty()&&token.len()<=64&&token.bytes().all(|b|b.is_ascii_hexdigit()||b==b'-')=>
             Ok(OwnerRequest::Apply((*token).into(),reply)),
         _=>Err("Invalid guarded edit command".into())
+    }
+}
+
+fn parse_socket_plan(command:&str,reply:oneshot::Sender<Value>)->Result<OwnerRequest,()> {
+    let fields:Vec<_>=command.split_whitespace().collect();
+    match fields.as_slice() {
+        ["plan-key",l,r,c,expected,name]=>{
+            let num=|s:&str|s.parse::<u8>().map_err(|_|());
+            let p=edit::Position{layer:num(l)?,row:num(r)?,col:num(c)?};
+            let old=edit::replacement(expected).ok_or(())?;
+            let new=edit::replacement(name).ok_or(())?;
+            Ok(OwnerRequest::Plan(p,old,new,reply))
+        },
+        _=>Err(())
     }
 }
 struct ActiveEdit<'a>(&'a AtomicBool);
@@ -206,6 +222,31 @@ async fn serve_peer_command(mut stream:UnixStream,mut state:watch::Receiver<Stat
             };
             write_json(&mut stream,answer).await
         }
+
+        command if command.starts_with("plan-key ")=>{
+            let snapshot=state.borrow().clone();
+            // Agent eligibility checking is restricted to the already
+            // enrolled read-only USB owner; never the bound/edit owner.
+            if !snapshot.connected||allow_edits||snapshot.edit_session.is_some()||
+                snapshot.transport!=Some("usb")||snapshot.owner_identity.is_none(){
+                return write_json(&mut stream,edit::plan_rejected("ENROLLED_USB_OWNER_REQUIRED")).await
+            }
+            let (tx,rx)=oneshot::channel();
+            let req=match parse_socket_plan(command,tx) {
+                Ok(req)=>req,Err(())=>return write_json(&mut stream,edit::plan_rejected("INVALID_REQUEST")).await
+            };
+            if layouts.try_send(req).is_err(){
+                return write_json(&mut stream,edit::plan_rejected("OWNER_BUSY")).await
+            }
+            let mut byte=[0u8;1];
+            let answer=tokio::select!{
+                result=tokio::time::timeout(LAYOUT_REPLY_TIMEOUT,rx)=>match result {
+                    Ok(Ok(v))=>v,_=>edit::plan_rejected("OWNER_UNAVAILABLE")
+                },
+                _=stream.read(&mut byte)=>return Ok(())
+            };
+            write_json(&mut stream,answer).await
+        }
         "stop" => {
             if editing.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_err() {
                 return write_json(&mut stream,json!({"stopped":false,"error":"Guarded edit in progress or owner already stopping; wait for readback/relock"})).await
@@ -315,6 +356,32 @@ async fn broker_session<D:RynkDevice>(device:D,transport:&'static str,labels:&[S
                                 answer["owner_identity"]=json!(e.serial);
                                 answer["session_generation"]=json!(generation);
                             }
+                            let _=reply.send(answer);
+                        },
+
+                        Some(OwnerRequest::Plan(p,old,new,reply))=>{
+                            if reply.is_closed(){continue}
+                            let Some(e)=enrollment.filter(|_|!allow_edits&&transport=="usb") else {
+                                let _=reply.send(edit::plan_rejected("ENROLLED_USB_OWNER_REQUIRED"));continue
+                            };
+                            let work=async{
+                                let first=required(client.get_device_info()).await?;
+                                e.verify(first.product_name.as_str(),first.serial_number.as_str())?;
+                                if first.vendor_id!=0x4c4b||first.product_id!=0x4643{
+                                    return Err("Unexpected guarded firmware identity".to_owned())
+                                }
+                                let mut result=edit::read_only_plan(&client,p,old,new).await;
+                                let after=required(client.get_device_info()).await?;
+                                e.verify(after.product_name.as_str(),after.serial_number.as_str())?;
+                                if after.vendor_id!=0x4c4b||after.product_id!=0x4643{
+                                    return Err("Unexpected guarded firmware identity".to_owned())
+                                }
+                                result["device"]=json!(&e.product);result["owner_identity"]=json!(&e.serial);
+                                result["session_generation"]=json!(generation);result["transport"]=json!(transport);
+                                Ok::<Value,String>(result)
+                            };
+                            let answer=during_topics(&client,labels,state,&mut status,work).await
+                                .unwrap_or_else(|_|edit::plan_rejected("IDENTITY_OR_LINK_UNVERIFIED"));
                             let _=reply.send(answer);
                         },
                         Some(OwnerRequest::Preview(p,new,reply))=>{
@@ -484,6 +551,45 @@ pub(super) async fn client(opt:&Options)->Result<(),String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn read_only_plan_only_queues_exact_usb_enrolled_request() {
+        let (_state,rx)=watch::channel(Status{connected:true,device:Some("shortblock".into()),
+            transport:Some("usb"),owner_identity:Some("rynk:fixture".into()),session_generation:Some(7),..Status::default()});
+        let (tx,mut requests)=mpsc::channel(4);let (stop,_)=mpsc::channel(1);
+        let (mut a,b)=UnixStream::pair().unwrap();
+        let peer=tokio::spawn(serve_peer(b,rx,tx,stop,false,Arc::new(AtomicBool::new(false))));
+        a.write_all(b"plan-key 1 2 3 A F11\n").await.unwrap();
+        let OwnerRequest::Plan(p,old,new,reply)=requests.recv().await.unwrap()else{panic!("expected read-only plan")};
+        assert_eq!(json!(p),json!({"layer":1,"row":2,"col":3}));
+        assert_eq!(json!(old),json!({"Single":{"Key":{"Hid":"A"}}}));
+        assert_eq!(json!(new),json!({"Single":{"Key":{"Hid":"F11"}}}));
+        reply.send(edit::plan_rejected("GUARD_UNAVAILABLE")).unwrap();
+        let mut line=String::new();BufReader::new(a).read_line(&mut line).await.unwrap();
+        let answer:Value=serde_json::from_str(&line).unwrap();
+        assert_eq!(answer["write_attempted"],false);assert_eq!(answer["apply_authorized"],false);
+        assert!(answer.get("token").is_none());peer.await.unwrap().unwrap();
+        for bad in ["plan-key 1 2 999 A B","plan-key 1 2 3 LCtrl B","plan-key 1 2 3 A KbPower","plan-key 1 2 3 A B extra"] {
+            assert!(parse_socket_plan(bad,oneshot::channel().0).is_err());
+        }
+    }
+    #[tokio::test]
+    async fn read_only_plan_refuses_non_usb_unenrolled_or_edit_owner() {
+        for (transport,identity,allow_edits) in [(Some("ble"),Some("rynk:fixture"),false),
+            (Some("usb"),None,false),(Some("usb"),Some("rynk:fixture"),true)] {
+            let (_state,rx)=watch::channel(Status{connected:true,device:Some("shortblock".into()),
+                transport,owner_identity:identity.map(str::to_owned),..Status::default()});
+            let (tx,mut requests)=mpsc::channel(4);let (stop,_)=mpsc::channel(1);
+            let (mut a,b)=UnixStream::pair().unwrap();
+            let peer=tokio::spawn(serve_peer(b,rx,tx,stop,allow_edits,Arc::new(AtomicBool::new(false))));
+            a.write_all(b"plan-key 1 2 3 A B\n").await.unwrap();
+            let mut line=String::new();BufReader::new(a).read_line(&mut line).await.unwrap();
+            let answer:Value=serde_json::from_str(&line).unwrap();
+            assert_eq!(answer["error_code"],"ENROLLED_USB_OWNER_REQUIRED");
+            assert!(requests.try_recv().is_err());peer.await.unwrap().unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn pinned_waybar_envelope_preserves_private_identity_and_existing_format(){
         let (state,rx)=watch::channel(Status{connected:false,device:Some("shortblock".into()),owner_identity:Some("rynk:fixture".into()),..Status::default()});

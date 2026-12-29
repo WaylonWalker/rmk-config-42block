@@ -65,8 +65,7 @@ Read-only by default. Auto prefers USB; BLE uses already-connected devices.\n\
 --stop          Stop that local owner process; no keyboard command is sent\n\
 --allow-key-edits   Explicit owner opt-in for guarded ordinary-HID edits\n\
 --bound-edit-serial SERIAL   Manual USB-only identity-bound versioned edit owner; rejects legacy unbound commands\n\
---edit-preview L R C HID   Socket-only read/preview (e.g. 1 2 3 F11)\n\
---edit-apply TOKEN   Socket-only confirmation; then hold physical challenge keys\n\
+--edit-preview / --edit-apply   Legacy unbound commands; identity-bound owner refuses them; use the matching guarded viewer\n\
 --paired-ble-id JSON   Selected paired BLE OS identity for one read-only layout or serial-pinned watch\n\
 --expected-serial SERIAL --expected-product PRODUCT   Required for paired BLE watch; no automatic reconnect or enrollment\n\
 --list          Discover available devices without opening/configuring them\n\
@@ -502,8 +501,14 @@ async fn inspect_layout(client: &Client, transport: &str, labels: &[String], enr
         if total == 0 || total > 16_384 || caps.max_bulk_keys == 0 || !caps.bulk_transfer_supported {
             return Err("Unsupported keymap dimensions or bulk-read capability".into());
         }
+        // Read the actual default layer, not the highest currently active
+        // layer. A failed or changed read leaves route guidance unavailable,
+        // without fabricating layer 0 or changing an existing keymap.
+        let default_before=tokio::time::timeout(Duration::from_secs(2),client.get_default_layer()).await.ok().and_then(Result::ok);
         let layout = client.get_layout().await.map_err(|e| e.to_string())?;
         let actions = client.read_all_keymap().await.map_err(|e| e.to_string())?;
+        let default_after=tokio::time::timeout(Duration::from_secs(2),client.get_default_layer()).await.ok().and_then(Result::ok);
+        let default_layer=default_before.filter(|v| Some(*v)==default_after && *v<caps.num_layers);
         let names: Vec<String> = (0..caps.num_layers).map(|layer| {
             if known_product(info.product_name.as_str()) {
                 labels.get(layer as usize).cloned().unwrap_or_else(||format!("L{layer}"))
@@ -512,7 +517,7 @@ async fn inspect_layout(client: &Client, transport: &str, labels: &[String], enr
         let keymap = keymap_json(caps.num_rows,caps.num_cols,caps.num_layers,&actions,&names)?;
         Ok(json!({
             "connected":true,"device":info.product_name.as_str(),"transport":transport,"error":null,
-            "layout":layout,"keymap":keymap,"lock":lock,"device_info":info,"capabilities":caps
+            "layout":layout,"keymap":keymap,"lock":lock,"device_info":info,"capabilities":caps,"default_layer":default_layer
         }))
     };
     tokio::time::timeout(INSPECT_TIMEOUT,work).await
