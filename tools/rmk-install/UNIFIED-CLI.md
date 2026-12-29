@@ -89,3 +89,45 @@ This is a guard **eligibility check only** on the already enrolled and live USB 
 A positive result **does not authorize applying**: `eligible=true, write_attempted=false, apply_authorized=false`. No unlock poll, lock, setter, raw capture or new apply path. The existing separate manual identity-bound USB guarded viewer is still required for any mutation and has its own fresh capture, explicit user confirmation and physical unlock, readback/relock. A plan is not a write approval or persistent receipt and may become stale; re-read before any later human-authorized action. The normal enrolled owner remains read-only. Already-unlocked, BLE, unavailable hardware, unsupported/complex actions and ambiguous or changed identity fail closed. Do not auto retry or substitute a different keyboard.
 
 Validation uses the same pinned Rust guard; fake EditLink tests count zero unlock polls/setters/relocks for successful and rejected plans. Socket fixture confirms only the read-only plan request on a verified enrolled USB owner; unbound/BLE/edit owners refuse. CLI subprocess/fixture tests cover exact arguments and rejected malformed/tampered receipt. There is no physical hardware claim.
+
+## Native firmware preflight · never a flash authorization
+
+In a future archive containing the checksum-listed firmware helper siblings:
+```sh
+tmk schema --json
+tmk firmware catalog --json
+tmk firmware model tmk-sam --json
+tmk firmware verify tmk-sam /path/to/tmk-sam-rmk.uf2 --json
+tmk firmware verify-release /path/to/manifest.json /path/to/SHA256SUMS --json
+tmk firmware boot-info /path/to/INFO_UF2.TXT --json
+# Only when the user explicitly asks to discover mounted bootloaders:
+tmk firmware bootloaders --json
+```
+
+The runtime registry advertises each firmware group only when its complete,
+regular owner-owned, checksum-listed local sibling set is present. Missing or
+changed firmware helpers are reported in `unavailable` and invocation refuses
+with a machine-readable result. The checksum check detects installed-file
+damage, not a digital signature or malicious modifications by the same local
+user. Dispatch uses the exact local Python helper, explicit arguments, no
+shell, no PATH fallback, no Python user environment, and a 15-second deadline.
+The installed fixtures run catalog/model/local checks and fake bootloader
+metadata subprocess tests; they never scan attached real hardware.
+
+The catalog pins six reviewed experimental firmware records and expected
+immutable release destinations, not current remote availability. The user
+chooses the exact physical keyboard model. Local `verify` checks exact
+UF2 digest and structure; `verify-release` verifies the explicit local
+manifest/checksum bytes and `boot-info` only checks the explicit text file.
+None of these commands download, install, or transfer firmware.
+
+Explicit `bootloaders` discovery uses kernel FAT root mount, USB MSC
+VID/PID, fixed INFO file and open-file mount identity, and rechecks every
+candidate before returning. Untrusted optional controller labels/suffixes,
+raw serials, host paths and arbitrary error details are redacted. A returned
+candidate is one transient mount/USB observation, not physical model
+identification, a selection, wiring verification, or a transfer token.
+No mount/unmount, device claim, reset, erase, owner change or flash command is
+provided. Unsupported or ambiguous devices are refused; do not fall back to
+direct USB, Rynk, or a raw write. See the bundled FIRMWARE-PREFLIGHT and
+BOOTLOADER-DISCOVERY guides. Existing v0.3.1 and earlier releases are unchanged.

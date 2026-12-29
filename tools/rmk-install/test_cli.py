@@ -1,5 +1,6 @@
 """Source-only tests: actual local subprocess fixture, no real Rynk device."""
-import importlib.machinery,importlib.util,pathlib,tempfile,unittest,json,subprocess,sys,os,contextlib,io
+import importlib.machinery,importlib.util,pathlib,tempfile,unittest,json,subprocess,sys,os,contextlib,io,hashlib
+from unittest.mock import patch
 P=pathlib.Path(__file__).resolve().parent
 def load(name,path):
  l=importlib.machinery.SourceFileLoader(name,str(path));s=importlib.util.spec_from_loader(name,l);m=importlib.util.module_from_spec(s);l.exec_module(m);return m
@@ -299,5 +300,106 @@ class Unit(unittest.TestCase):
    self.assertNotIn("secret-token",r.stdout)
    self.assertIn("config.plan",[p["id"] for p in json.loads(run("schema","--json").stdout)["operations"]])
    self.assertIn("config.write",json.loads(run("schema","--json").stdout)["unimplemented"])
+
+ def make_firmware_fixture(self,td):
+  catalog=P.parent/"firmware-catalog"
+  sources={
+   "tmk-firmware":catalog/"preflight.py",
+   "firmware_evidence.py":catalog/"firmware_evidence.py",
+   "catalog-source.json":catalog/"catalog-source.json",
+   "firmware-release-request.json":catalog/"release-requests/tmk-firmware-2026.12.28.1.json",
+   "FIRMWARE-PREFLIGHT.md":catalog/"PREFLIGHT.md",
+   "BOOTLOADER-DISCOVERY.md":P/"BOOTLOADER-DISCOVERY.md",
+  }
+  for name,src in sources.items():(td/name).write_bytes(src.read_bytes())
+  # Bootloader process is a fake native helper. No CI test scans actual media.
+  candidate={"candidate_id":"mount-11-usb-1-7","mount_id":11,"mount_major":8,"mount_minor":1,
+             "usb_bus":1,"usb_device":7,"usb_vid":"239a","usb_pid":"00b3","mount_writable":True,
+             "board_id":"nRF52840-nicenano","bootloader_version":"0.9.2","boot_controller_model":"nice!nano",
+             "softdevice_version":"S140 6.1.1","untrusted_metadata_redacted":True,
+             "mount_identity_verified":True,"usb_identity_verified":True,
+             "physical_keyboard_model":None,"physical_compatibility":"unverified","flash_authorized":False}
+  reply={"schema":1,"operation":"bootloaders","read_only":True,"device_writes":False,
+         "network_used":False,"warnings":[],"candidates":[candidate]}
+  (td/"tmk-bootloaders").write_text("import json,sys\nassert sys.argv[1:]==['--json']\nprint(json.dumps("+repr(reply)+"))\n")
+  names=list(sources)+["tmk-bootloaders"]
+  (td/"SHA256SUMS").write_text("".join(hashlib.sha256((td/name).read_bytes()).hexdigest()+"  "+name+"\n" for name in names))
+
+ def test_firmware_router_real_subprocess_fixture_and_capabilities(self):
+  with tempfile.TemporaryDirectory() as temp:
+   td=pathlib.Path(temp);(td/"tmk").write_bytes((P/"tmk").read_bytes())
+   def run(*a):return subprocess.run([sys.executable,str(td/"tmk"),*a],capture_output=True,text=True)
+   def schema():return json.loads(run("schema","--json").stdout)
+   absent=schema()
+   self.assertNotIn("firmware.catalog",[o["id"] for o in absent["operations"]])
+   self.assertIn("firmware.bootloaders",absent["unavailable"])
+   self.assertEqual(json.loads(run("firmware","catalog").stdout)["error_code"],"FIRMWARE_HELPER_UNAVAILABLE_OR_INVALID")
+   self.make_firmware_fixture(td)
+   available=schema()
+   ids={o["id"] for o in available["operations"]}
+   self.assertTrue({"firmware.catalog","firmware.model","firmware.verify","firmware.verify-release","firmware.boot-info","firmware.bootloaders"}<=ids)
+   self.assertIn("flash",available["unimplemented"])
+   r=run("firmware","catalog","--json");self.assertEqual(r.returncode,0,r.stderr)
+   self.assertEqual(len(json.loads(r.stdout)["result"]["entries"]),6)
+   r=run("firmware","model","tmk-sam","--json");self.assertEqual(r.returncode,0,r.stderr)
+   self.assertEqual(json.loads(r.stdout)["result"]["layout"]["intended_positions"],21)
+   r=run("firmware","model","wyatt-macro18");self.assertEqual(r.returncode,1)
+   self.assertEqual(json.loads(r.stdout)["status"],"refused")
+   bad=td/"bad file.uf2";bad.write_bytes(b"wrong")
+   r=run("firmware","verify","tmk-sam",str(bad),"--json");self.assertEqual(r.returncode,1)
+   source=json.loads((td/"catalog-source.json").read_text())
+   base="https://github.com/"+source["source_repository"]+"/releases/download/"+source["proposed_release_tag"]
+   manifest=dict(source,publication_status="published-experimental",release_asset_base=base)
+   manifest["entries"]=[dict(e,download_url=base+"/"+e["uf2"]["asset"]) for e in source["entries"]]
+   raw=(json.dumps(manifest,indent=2)+"\n").encode()
+   release=td/"manifest.json";release.write_bytes(raw)
+   hashes={e["uf2"]["asset"]:e["uf2"]["sha256"] for e in source["entries"]};hashes["manifest.json"]=hashlib.sha256(raw).hexdigest()
+   sums=td/"release-sums";sums.write_text("".join(f"{h}  {n}\n" for n,h in sorted(hashes.items())))
+   r=run("firmware","verify-release",str(release),str(sums),"--json");self.assertEqual(r.returncode,0,r.stderr)
+   self.assertTrue(json.loads(r.stdout)["result"]["exact_local_release_metadata_verified"])
+   sums.write_text("wrong")
+   self.assertEqual(run("firmware","verify-release",str(release),str(sums)).returncode,1)
+   info=td/"INFO_UF2.TXT";info.write_text("UF2 Bootloader 0.9.2 test\nBoard-ID: nRF52840-nicenano\n")
+   r=run("firmware","boot-info",str(info));self.assertEqual(r.returncode,0,r.stderr)
+   self.assertFalse(json.loads(r.stdout)["result"]["flash_authorized"])
+   r=run("firmware","bootloaders","--json");self.assertEqual(r.returncode,0,r.stderr)
+   candidate=json.loads(r.stdout)["candidates"][0]
+   self.assertEqual(candidate["candidate_id"],"mount-11-usb-1-7")
+   self.assertIsNone(candidate["physical_keyboard_model"]);self.assertFalse(candidate["flash_authorized"])
+   self.assertNotEqual(run("firmware","flash","tmk-sam").returncode,0)
+   self.assertNotEqual(run("firmware","bootloaders",str(info)).returncode,0)
+   # Tampering with one helper disables that group, not unrelated verified
+   # operations. No execution of the tampered component occurs.
+   helper=td/"tmk-firmware";helper.write_text("raise RuntimeError('must-not-run')\n")
+   ids={o["id"] for o in schema()["operations"]}
+   self.assertNotIn("firmware.catalog",ids);self.assertIn("firmware.bootloaders",ids)
+   r=run("firmware","catalog");self.assertEqual(r.returncode,1)
+   self.assertNotIn("must-not-run",r.stdout+r.stderr)
+   self.assertEqual(json.loads(r.stdout)["error_code"],"FIRMWARE_HELPER_UNAVAILABLE_OR_INVALID")
+   self.assertFalse((td/"__pycache__").exists())
+
+ def test_firmware_helper_timeout_and_malformed_fail_closed(self):
+  with tempfile.TemporaryDirectory() as temp:
+   td=pathlib.Path(temp);self.make_firmware_fixture(td)
+   args=cli.parse(["firmware","bootloaders"])[1]
+   with patch.object(cli,"HERE",td), patch.object(cli.subprocess,"run",side_effect=subprocess.TimeoutExpired("private",15)):
+    out=io.StringIO()
+    with contextlib.redirect_stdout(out):self.assertEqual(cli.run_firmware(args),1)
+    self.assertEqual(json.loads(out.getvalue())["error_code"],"FIRMWARE_HELPER_TIMEOUT")
+    self.assertNotIn("private",out.getvalue())
+   bad_candidate={"flash_authorized":True,"physical_keyboard_model":"guessed","physical_compatibility":"verified",
+                  "mount_identity_verified":True,"usb_identity_verified":True}
+   for reply in (
+     {"schema":1,"operation":"bootloaders","device_writes":True,"network_used":False},
+     {"schema":1,"operation":"bootloaders","device_writes":False,"network_used":False,
+      "read_only":True,"warnings":[],"candidates":[bad_candidate]},
+   ):
+    fake=subprocess.CompletedProcess([],0,json.dumps(reply).encode())
+    with patch.object(cli,"HERE",td), patch.object(cli.subprocess,"run",return_value=fake):
+     out=io.StringIO()
+     with contextlib.redirect_stdout(out):self.assertEqual(cli.run_firmware(args),1)
+     self.assertFalse(json.loads(out.getvalue())["device_writes"])
+     self.assertEqual(json.loads(out.getvalue())["error_code"],"FIRMWARE_HELPER_UNAVAILABLE_OR_INVALID")
+     self.assertNotIn("guessed",out.getvalue())
 
 if __name__=="__main__":unittest.main()
