@@ -372,10 +372,12 @@ def add_access_paths(d,result,query):
                     step={"gesture":"hold_wait_for_layer" if kind=="tap_hold" else "hold","activates_layer":hl,
                           "builtin_tri":tri,"key":describe(hs,hn)}
                     steps.append(step)
-                steps.append({"gesture":target_gesture(action),"key":describe(source,n),"complete_target_before_setup_release":True})
+                gesture=target_gesture(action)
+                steps.append({"gesture":gesture,"key":describe(source,n),"complete_target_before_setup_release":True})
                 for hn,hl,hs,tri,kind in reversed(held):
                     steps.append({"gesture":"release","key":describe(hs,hn)})
-                found[source,n]={"status":"candidate","physically_verified":False,"start_layer":default,
+                found[source,n]={"status":"unknown_target_gesture" if gesture in ("unsupported_target_action","tap_or_hold_unknown") else "candidate",
+                                  "physically_verified":False,"start_layer":default,
                                   "active_layers_at_binding":sorted(active),"steps":steps}
             activation=action.get("activation")
             if not isinstance(activation,dict):continue
