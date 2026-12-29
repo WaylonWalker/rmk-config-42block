@@ -13,6 +13,30 @@ The CLI is the reference machine interface. GUI, CLI and optional local stdio MC
 | Guarded single ordinary key edit | Existing explicit identity-bound USB edit owner; only limited ordinary HID actions, exact layout coordinate, old/new typed actions, physical unlock and readback/relock. Not BLE editing, no automatic takeover; no physical persistence evidence. |
 | First flash | Draft [35](https://github.com/WaylonWalker/rmk-config-42block/pull/35) uses opt-in beta feature and test sinks; [37](https://github.com/WaylonWalker/rmk-config-42block/pull/37) serial-bound read-only USB, [38](https://github.com/WaylonWalker/rmk-config-42block/pull/38) compiled-geometry postverify. No physical write proven; no release or automatic transfer authorization. Public prerelease catalog tmk-firmware-2026.12.28.1 is a separate exact six-target artifact, not proof of bootloader compatibility. |
 
+## Current USB edit boundary and output mapping (source evidence)
+A disabled "Edit this key" in the normal read-only shared viewer is intentional. Do not tell users simply to hold W+P in a read-only session; nothing arms the challenge. The exact main source docs describe the matching source-built backend on a verified spare board. Confirm and explicitly stop any managed owner for this same board first; no automatic owner restart/takeover. The experimental path is:
+
+```sh
+SOCKET="$XDG_RUNTIME_DIR/tmk-rmk/edit.sock"
+rmk-status --serve --socket "$SOCKET" --allow-key-edits --exact-device --transport usb \
+  --device 'EXACT_PRODUCT' --bound-edit-serial 'rynk:EXACT_SERIAL'
+# Matching existing native viewer (optional):
+rmk-desktop --socket "$SOCKET"
+# Only use coordinates from that owner's actual live layout:
+rmk-status --socket "$SOCKET" --edit-preview L R C F11
+# User approves the exact returned old/new diff:
+rmk-status --socket "$SOCKET" --edit-apply TOKEN_FROM_PREVIEW
+```
+
+Here L/R/C and identities are placeholders, not runnable examples. The preview is read-only; the token is single-use and expires in 60 seconds. Apply arms a bounded physical challenge (~150ms poll, 20s window), with actual firmware coordinates governing. W+P on 42block/Shortblock/PortaJohn, reversed raw positions for Ironhorse; Esc+F for Wyatt15/SAM. The user physically holds the two keys on the intended keyboard. The endpoint reads back exact typed action and relocks; only existing ordinary HID bindings are eligible. If already unlocked, identity mismatch, missing challenge, dependency conflict or write uncertainty, fail closed. No hardware persistence validation claimed. See [status docs](https://github.com/WaylonWalker/rmk-config-42block/blob/d7a0717bfff73904c3dfb551c770d289aa94e0fa/tools/rmk-status/README.md) and [desktop docs](https://github.com/WaylonWalker/rmk-config-42block/blob/d7a0717bfff73904c3dfb551c770d289aa94e0fa/tools/rmk-desktop/README.md).
+
+The exact [migration map](https://github.com/WaylonWalker/rmk-config-42block/blob/d7a0717bfff73904c3dfb551c770d289aa94e0fa/migration.json) and [keyboard.toml](https://github.com/WaylonWalker/rmk-config-42block/blob/d7a0717bfff73904c3dfb551c770d289aa94e0fa/keyboard.toml) establish the 42-key baseline fkeys layer 8; user live edits may differ. Hold default T or Y (both LT(8,...)). Matrix positions below apply to regular 42-key transform, not reversed Ironhorse:
+- (0,3) `BT_SEL 8` → User8 = BLE profile **8**, not output control. User0–User9 select their zero-based profiles.
+- (0,5) `OUT_USB` → User13 toggles preferred USB/BLE rather than explicitly choosing USB.
+- (1,5) `OUT_BLE` → No; explicit BLE selector not present.
+- (1,0) `BT_CLR` → User12; (2,0) `BT_CLR_ALL` → No. Do not silently clear bonds or storage.
+The CLI should display current active output and preferred output separately from its own monitor transport. There is no separate output-selection Rynk endpoint in the pinned command table. PR46 adds explicit Linux `tmk-rmk --x11 [--profile ID|--socket PATH]` compatibility launch only, leaving native default and owner unchanged; integration with unified launcher is a separate source task.
+
 ## Proposed user/agent commands
 Notation here is design, **not** available commands except where listed above. Do not invoke until advertised at runtime by `tmk schema --json`. Each operation has the same name in schema and MCP, supports noninteractive JSON and never implicitly chooses hardware. Read-only default.
 
