@@ -1,0 +1,7 @@
+# Read-only keymap inventory projection (source-only)
+
+This isolated module receives a verified owner's already-read typed serde `KeyAction` matrix and default physical key positions. It does not open a socket, query a device, fetch macro contents, read keypresses, or change settings. It is not yet exposed by the command registry.
+
+Counts per layer distinguish exact outer `No`, `Transparent`, assigned known composite shape, and unknown action shape. A composite containing `Action::No` is still assigned as a distinct typed composite. Unused matrix positions are excluded. Direct bounded layer/macro references retain only enum role, target type/index and occurrence count, not raw actions, modifiers, key names or macro text. `Morse`, built-in tri-layer and invalid references have separate flags; combos, forks, encoder/touch mappings and deeper references are not read or resolved. Macro capacity is the firmware-declared maximum slot/space value only. Occupancy, free bytes, free layers and actual execution are unknown; no `free` claims.
+
+Source evidence: pinned RMK [KeyAction](https://github.com/rmk-rs/rmk/blob/357ec559547a709292ce95663c8834aefffebd3c/rmk-types/src/action/key_action.rs) and [Action](https://github.com/rmk-rs/rmk/blob/357ec559547a709292ce95663c8834aefffebd3c/rmk-types/src/action/mod.rs). Run `python3 -B tools/rmk-install/test_keymap_inventory.py` for six isolated fixtures. A later owner integration should reuse the exact verified snapshot, never parse display labels, and expose schema/availability only once tested.
