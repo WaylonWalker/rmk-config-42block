@@ -148,11 +148,16 @@ jobs:
               if ! kill -0 "$child" 2>/dev/null && ! kill -0 "$monitor" 2>/dev/null; then break; fi
               sleep .1
             done
-            ! kill -0 "$child" 2>/dev/null
-            ! kill -0 "$monitor" 2>/dev/null
+            if kill -0 "$child" 2>/dev/null || kill -0 "$monitor" 2>/dev/null; then
+              echo "Explicit disconnect did not cancel both synthetic backend processes" >&2
+              exit 1
+            fi
+            echo "Both synthetic layout and monitor processes canceled"
             sleep .7
             import -window "$win" desktop-dist/responsive-after.png
-            convert desktop-dist/responsive-after.png -resize 200% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null | grep -qi "Reconnect to owner"
+            convert desktop-dist/responsive-after.png -resize 200% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null > desktop-dist/responsive-after-ocr.txt
+            grep -qi "OFFLINE" desktop-dist/responsive-after-ocr.txt
+            grep -qi "Reconnect to your configured local owner" desktop-dist/responsive-after-ocr.txt
             kill -0 "$app"
           ' _ "$bin" "$temp" "$locator"
           printf '%s\n' 'Native synthetic telemetry and slow backend only; explicit disconnect cancels pending layout and monitor without touching hardware.' > desktop-dist/responsiveness.txt
