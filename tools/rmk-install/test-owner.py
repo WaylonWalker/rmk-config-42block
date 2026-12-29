@@ -147,6 +147,45 @@ class Fixture(unittest.TestCase):
         self.assertFalse(owner.CONFIG.exists())
         self.assertFalse(any(any(x in call for x in ("start","stop","enable","disable","restart")) for call in self.calls))
 
+    def test_recovery_rolls_back_if_kernel_binding_appears_during_rename(self):
+        self.main_pid = 0
+        self.make_socket()
+        path = Path(owner.SOCKET)
+        old = path.lstat().st_ino
+        token = self.cli("inspect-stale")["socket_recovery"]["token"]
+        original = owner.rename_noreplace
+        moved = False
+        def rename(fd, src, dst):
+            nonlocal moved
+            original(fd, src, dst)
+            moved = src == "status.sock"
+        with patch.object(owner, "rename_noreplace", side_effect=rename), patch.object(owner, "kernel_has_socket", side_effect=lambda _: moved):
+            result = self.cli("recover-stale", "--expected-inode", token)
+        self.assertEqual(result["socket_recovery"]["state"], "unsafe")
+        self.assertEqual(path.lstat().st_ino, old)
+        self.assertFalse(list(path.parent.glob("status.sock.stale-*")))
+
+    def test_recovery_refuses_relative_bound_nonlistening_socket(self):
+        self.main_pid = 0
+        runtime = Path(owner.RUNTIME)
+        runtime.mkdir(mode=0o700)
+        parent = runtime / "tmk-rmk"
+        parent.mkdir(mode=0o700)
+        cwd = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+            try:
+                os.chdir(parent)
+                stream.bind("status.sock")
+                os.chmod("status.sock", 0o600)
+            finally:
+                os.fchdir(cwd)
+                os.close(cwd)
+            path = Path(owner.SOCKET)
+            token = owner.inode_token(path.lstat())
+            self.assertEqual(self.cli("inspect-stale")["socket_recovery"]["state"], "live")
+            self.assertEqual(self.cli("recover-stale", "--expected-inode", token)["socket_recovery"]["state"], "unsafe")
+            self.assertTrue(path.is_socket())
+
     def test_recovery_refuses_live_bound_and_foreign_paths(self):
         self.main_pid = 0
         stream = self.make_socket(bound=True)

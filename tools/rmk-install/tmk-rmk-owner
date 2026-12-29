@@ -631,7 +631,30 @@ def kernel_has_socket(path):
     lines = data.splitlines()
     if not lines or not lines[0].startswith("Num"):
         raise ValueError("Cannot verify kernel Unix socket table")
-    return any(len(fields) == 8 and fields[7] == path for fields in (line.split(maxsplit=7) for line in lines[1:]))
+    # /proc may display the spelling passed to bind(), not the absolute
+    # path. Conservatively refuse any same-basename filesystem entry
+    # (including relative and directory aliases). For other absolute names
+    # check VFS identity too, e.g. an alias created by a hard link.
+    try:
+        expected = os.stat(path, follow_symlinks=False)
+    except FileNotFoundError:
+        expected = None
+    for fields in (line.split(maxsplit=7) for line in lines[1:]):
+        if len(fields) != 8:
+            continue
+        candidate = fields[7]
+        if candidate.startswith("@"):
+            continue
+        if candidate == path or os.path.basename(candidate) == os.path.basename(path):
+            return True
+        if expected is not None and os.path.isabs(candidate):
+            try:
+                live = os.stat(candidate)
+            except OSError:
+                continue
+            if (live.st_dev, live.st_ino) == (expected.st_dev, expected.st_ino):
+                return True
+    return False
 
 
 def probe_stale(fd, parent):
@@ -641,7 +664,7 @@ def probe_stale(fd, parent):
         return {"state": "absent", "reason": "Default owner socket is absent. Retry enrollment."}
     token = inode_token(info)
     if kernel_has_socket(SOCKET):
-        return {"state": "live", "reason": "An owner still has this socket bound. No command or file change was made."}
+        return {"state": "live", "reason": "An owner may still have this socket bound (including an ambiguous path alias). No command or file change was made."}
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
             stream.settimeout(0.5)
@@ -718,6 +741,19 @@ def recover_stale(token):
                 except OSError:
                     raise ValueError("Archive identity changed; retained separate socket for inspection, no owner started")
                 raise ValueError("Archive identity changed; restored original path, no owner started")
+            # A manual same-user process is outside the registry lock. Check
+            # the kernel again after the rename and restore only into a free
+            # original path if a bound endpoint appeared during the move.
+            try:
+                raced = kernel_has_socket(SOCKET)
+            except (OSError, ValueError):
+                raced = True
+            if raced:
+                try:
+                    rename_noreplace(fd, archive, "status.sock")
+                except OSError:
+                    raise ValueError("Socket state changed during archive; retained separate backup, no owner started")
+                raise ValueError("Socket state changed during archive; restored original path, no owner started")
             return {"state": "archived", "archive": str(parent / archive),
                     "reason": "Moved the reviewed stale socket aside. No owner was stopped or started. Scan and enroll again."}
 
