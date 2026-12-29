@@ -245,4 +245,59 @@ class Unit(unittest.TestCase):
    self.assertNotIn("rynk:private",r.stdout);self.assertNotIn('"actions"',r.stdout)
    raw.pop("default_layer");self.assertIsNone(owner.layout_snapshot(raw,CFG)["route_model"])
 
+
+ def plan_reply(self):
+  return {"ok":True,"stage":"plan","eligible":True,"write_attempted":False,"apply_authorized":False,
+          "position":{"layer":1,"row":2,"col":3},"old_action":{"Single":{"Key":{"Hid":"A"}}},"new_action":{"Single":{"Key":{"Hid":"F11"}}},
+          "physical_confirmation_required":True,"requires_manual_bound_owner":True,"owner_identity":"rynk:private",
+          "device":"shortblock","transport":"usb","session_generation":7}
+ def test_config_plan_sanitized_exact_diff_and_refusals(self):
+  p={"layer":1,"row":2,"col":3};raw=self.plan_reply()
+  v=owner.plan_snapshot(raw,CFG,p,"A","F11")
+  self.assertTrue(v["eligible"]);self.assertFalse(v["apply_authorized"]);self.assertFalse(v["write_attempted"])
+  for forbidden in ("rynk:private","owner_identity","old_action","new_action","token","challenge"):
+   self.assertNotIn(forbidden,json.dumps(v))
+  denied={"ok":False,"stage":"plan","eligible":False,"write_attempted":False,"apply_authorized":False,
+          "error_code":"COMBO_REFERENCE","owner_identity":"rynk:private","device":"shortblock","transport":"usb","session_generation":7}
+  self.assertEqual(owner.plan_snapshot(denied,CFG,p,"A","F11")["error_code"],"COMBO_REFERENCE")
+  for bad in ({**raw,"owner_identity":"rynk:other"},{**raw,"transport":"ble"},{**raw,"position":{"layer":1,"row":2,"col":4}},
+              {**raw,"old_action":{"Single":{"Key":{"Hid":"B"}}}},{**raw,"token":"never-expose"},
+              {**raw,"apply_authorized":True},{**raw,"write_attempted":True},{**denied,"error_code":"unexpected private detail"}):
+   with self.assertRaises(ValueError):owner.plan_snapshot(bad,CFG,p,"A","F11")
+  for name in ("LCtrl","KbPower","No","A B","F13"):
+   with self.assertRaises(ValueError):owner.ordinary_name(name)
+ def test_enrolled_plan_single_request_and_registry_change(self):
+  old=(owner.find_selected,owner.peer_json,owner.all_configs)
+  try:
+   owner.find_selected=lambda p:CFG;owner.all_configs=lambda:{"default":CFG}
+   calls=[]
+   def peer(command,timeout):
+    calls.append((command,timeout));return self.plan_reply()
+   owner.peer_json=peer
+   v=owner.enrolled_plan("default",1,2,3,"A","F11");self.assertTrue(v["eligible"])
+   self.assertEqual(calls,[("plan-key 1 2 3 A F11",50)])
+   checks=iter([{"default":CFG},{"default":{**CFG,"owner_identity":"changed"}}]);owner.all_configs=lambda:next(checks)
+   with self.assertRaises(ValueError):owner.enrolled_plan("default",1,2,3,"A","F11")
+   with self.assertRaises(ValueError):owner.enrolled_plan("default",1,2,3,"A","KbPower")
+  finally:owner.find_selected,owner.peer_json,owner.all_configs=old
+ def test_config_plan_real_cli_subprocess_no_apply_surface(self):
+  with tempfile.TemporaryDirectory() as td:
+   td=pathlib.Path(td);(td/"tmk").write_bytes((P/"tmk").read_bytes())
+   helper=td/"tmk-rmk-owner";capture=owner.plan_snapshot(self.plan_reply(),CFG,{"layer":1,"row":2,"col":3},"A","F11")
+   expected=["config-plan","--profile","default","--layer","1","--row","2","--col","3","--expect","A","--set","F11"]
+   helper.write_text("#!/usr/bin/env python3\nimport sys,json\nif sys.argv[1:]=="+repr(expected)+":print(json.dumps("+repr(capture)+"))\nelse:sys.exit(9)\n")
+   helper.chmod(0o700)
+   def run(*a):return subprocess.run([sys.executable,str(td/"tmk"),*a],capture_output=True,text=True)
+   args=["config","plan","--profile","default","--layer","1","--row","2","--col","3","--expect","A","--set","F11","--json"]
+   r=run(*args);self.assertEqual(r.returncode,0,r.stderr);v=json.loads(r.stdout);self.assertTrue(v["eligible"]);self.assertFalse(v["apply_authorized"])
+   self.assertNotIn("token",r.stdout);self.assertNotIn("rynk:private",r.stdout)
+   self.assertNotEqual(run("config","apply").returncode,0)
+   self.assertNotEqual(run("config","plan","--profile","default","--layer","1","--row","2","--col","3","--expect","A","--set","KbPower").returncode,0)
+   helper.write_text("#!/usr/bin/env python3\nimport json\nprint(json.dumps("+repr({**capture,"token":"secret-token"})+"))\n")
+   r=run(*args);self.assertEqual(r.returncode,1,r.stderr);v=json.loads(r.stdout)
+   self.assertFalse(v["eligible"]);self.assertFalse(v["identity_verified"]);self.assertEqual(v["error_code"],"PLAN_UNAVAILABLE_OR_MALFORMED")
+   self.assertNotIn("secret-token",r.stdout)
+   self.assertIn("config.plan",[p["id"] for p in json.loads(run("schema","--json").stdout)["operations"]])
+   self.assertIn("config.write",json.loads(run("schema","--json").stdout)["unimplemented"])
+
 if __name__=="__main__":unittest.main()

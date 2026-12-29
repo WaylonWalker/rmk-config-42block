@@ -124,6 +124,48 @@ impl EditLink for Client {
     }
 }
 
+
+pub(super) fn plan_rejected(code:&str)->Value {
+    json!({"ok":false,"stage":"plan","eligible":false,"error_code":code,
+        "write_attempted":false,"apply_authorized":false})
+}
+
+// A read-only eligibility check: reuse exactly the existing guarded-edit
+// snapshot and validation. Do NOT create Preview/token/pending state, arm
+// physical unlock, invoke the setter, or call lock. A positive receipt is
+// only a candidate diff for human review, not permission to apply it.
+pub(super) async fn read_only_plan<L:EditLink>(link:&L,p:Position,expected:KeyAction,new:KeyAction)->Value {
+    let g=match link.guard(p).await {
+        Ok(g)=>g,
+        Err(reason)=>return plan_rejected(match reason.as_str(){
+            "Key coordinate out of range"=>"INVALID_POSITION",
+            "Fork count exceeds inspection bound"=>"GUARD_LIMIT",
+            "Incomplete combo snapshot"=>"GUARD_INCOMPLETE",
+            "Edit guard read timed out"=>"GUARD_TIMEOUT",
+            _=>"GUARD_UNAVAILABLE"
+        })
+    };
+    if !exact(g.old,expected){return plan_rejected("EXPECTED_OLD_MISMATCH")}
+    if let Err(reason)=validate(p,new,&g) {
+        // Stable non-sensitive codes only. Never forward transport errors or
+        // combo/fork/challenge contents to the agent.
+        return plan_rejected(match reason.as_str(){
+            "Persistent storage is not enabled"=>"STORAGE_UNAVAILABLE",
+            "Selected matrix coordinate is not a key in the device's default physical layout"=>"NOT_PHYSICAL_POSITION",
+            "A fresh locked physical challenge is required; no editing on an insecure or already-unlocked session"=>"FRESH_LOCK_REQUIRED",
+            "Physical unlock challenge keys are protected on every layer"=>"PROTECTED_POSITION",
+            "Only ordinary single HID key replacements are supported"=>"UNSUPPORTED_ACTION",
+            "Old and new action are identical"=>"UNCHANGED_ACTION",
+            "Old or replacement action is referenced by a combo; edit refused"=>"COMBO_REFERENCE",
+            "Old or replacement action triggers a fork; edit refused"=>"FORK_REFERENCE",
+            _=>"GUARD_REJECTED"
+        })
+    }
+    json!({"ok":true,"stage":"plan","eligible":true,"position":p,
+        "old_action":g.old,"new_action":new,"write_attempted":false,"apply_authorized":false,
+        "physical_confirmation_required":true,"requires_manual_bound_owner":true})
+}
+
 pub(super) async fn preview<L:EditLink>(link:&L,p:Position,new:KeyAction)->Result<(Preview,Value),String> {
     let g=link.guard(p).await?;
     validate(p,new,&g)?;
@@ -263,6 +305,27 @@ mod tests {
         g=fixture();g.lock=lock_status(false);assert!(validate(POS,hid("B"),&g).is_err());
         g=fixture();g.physical=false;assert!(validate(POS,hid("B"),&g).is_err());
         g=fixture();g.storage=false;assert!(validate(POS,hid("B"),&g).is_err());
+    }
+
+    #[tokio::test]
+    async fn read_only_plan_reuses_guard_without_token_unlock_or_mutation() {
+        let f=Fake::new();
+        let v=read_only_plan(&f,POS,hid("A"),hid("F11")).await;
+        assert_eq!(v["ok"],true);assert_eq!(v["stage"],"plan");assert_eq!(v["eligible"],true);
+        assert_eq!(v["old_action"],serde_json::to_value(hid("A")).unwrap());
+        assert_eq!(v["new_action"],serde_json::to_value(hid("F11")).unwrap());
+        assert_eq!(v["write_attempted"],false);assert_eq!(v["apply_authorized"],false);
+        assert!(v.get("token").is_none()&&v.get("challenge").is_none());
+        assert_eq!(f.polls.get(),0);assert_eq!(f.writes.get(),0);assert_eq!(f.locks.get(),0);
+        assert_eq!(read_only_plan(&f,POS,hid("C"),hid("B")).await["error_code"],"EXPECTED_OLD_MISMATCH");
+        assert_eq!(read_only_plan(&f,Position{layer:0,row:0,col:2},hid("A"),hid("B")).await["error_code"],"PROTECTED_POSITION");
+        assert_eq!(read_only_plan(&f,POS,hid("A"),hid("A")).await["error_code"],"UNCHANGED_ACTION");
+        f.locked.set(false);
+        assert_eq!(read_only_plan(&f,POS,hid("A"),hid("B")).await["error_code"],"FRESH_LOCK_REQUIRED");
+        assert_eq!(f.polls.get(),0);assert_eq!(f.writes.get(),0);assert_eq!(f.locks.get(),0);
+        let mut f=Fake::new();f.g.combos.push(Combo::new([hid("B"),hid("C")],hid("D"),Some(0)));
+        assert_eq!(read_only_plan(&f,POS,hid("A"),hid("B")).await["error_code"],"COMBO_REFERENCE");
+        assert_eq!(f.polls.get(),0);assert_eq!(f.writes.get(),0);
     }
     #[tokio::test]
     async fn one_write_requires_preview_and_physical_challenge_then_relocks() {

@@ -193,57 +193,19 @@ remains unchanged.
 For Waybar, use an explicit absolute path in the custom module exec, e.g.
 `$HOME/.local/bin/rmk-status --socket "$XDG_RUNTIME_DIR/tmk-rmk/status.sock" --watch --waybar`.
 
-## Experimental guarded single-key edits (explicit owner opt-in)
+## Experimental guarded single-key edits (manual identity-bound USB)
 
-**Default is still read-only.** Do not use this until testing on a spare board.
-Start one owner with the extra explicit flag; close other editors first.
+**Default is read-only.** The normal enrolled owner does not edit. The experimental manual edit owner requires the exact independently verified USB product/serial and matching native viewer on a known spare board; explicitly stop only the existing owner of that exact board before starting a separate manual edit owner. Do not automatically change services or use a daily driver.
 
-```sh
-rmk-status --serve --socket "$SOCKET" --transport usb --device shortblock --exact-device --allow-key-edits
-# Use real, observed matrix coordinates from --layout; example only:
-rmk-status --socket "$SOCKET" --edit-preview 1 2 3 F11
-# Read the returned position, old_action, new_action, physical challenge and token.
-# Only if you agree with precisely that change:
-rmk-status --socket "$SOCKET" --edit-apply TOKEN_FROM_PREVIEW
-```
+The supported guarded path is the matching native desktop viewer with the manual identity-bound USB owner (see [desktop setup](../rmk-desktop/README.md#experimental-guarded-single-key-editor-linux-usb-source-build)). Source uses the trusted versioned bound JSON envelope, exact USB VID/PID/product/serial, socket and peer identity, session instance/generation and fresh capture ID. The identity-bound owner explicitly **refuses legacy plain edit-preview/edit-apply commands**; these older flags are not a supported agent editing interface. Do not use them as a workaround.
 
-A successful preview creates one 60-second, single-use confirmation token
-bound to the current owner Rynk session, exact coordinate, observed old and
-proposed new typed actions, and actual firmware challenge coordinates.
-Preview is read-only and does not arm the unlock. The apply command is the
-explicit confirmation. After revalidation, press and hold all physical challenge
-keys simultaneously (usually W+P on this family, but the actual reported
-coordinates govern). Polling is bounded (~150 ms, 20 s window) and never
-performed until the apply command. No insecure/already-unlocked or missing
-challenge is accepted. Cancel before the set request by closing the client;
-after it starts, owner finishes readback/relock even if the client disconnects.
-Local stop is refused while an apply is in progress.
+The viewer's successful preview creates one 60-second, single-use token bound to the exact session, capture, request, physical position and typed old/new actions. After the user checks the exact diff and explicitly approves, apply revalidates the fresh lock, challenge and old/new values before the user holds the actual two physical challenge coordinates on the selected device. Unlock polling (~150 ms, 20 s bound) only occurs after approval. Insecure, already-unlocked, changed and missing challenges are refused. No raw matrix/key capture, simulated keypresses, automatic service change or blind retry.
 
-Only existing ordinary single HID keys and a small allowlist of replacement
-HID keys (letters, top-row digits as Kc0–Kc9, ordinary punctuation, navigation,
-F1–F12, Space, Tab, Enter, Escape, Backspace, Delete) are supported. Physical
-unlock positions, layer/macro/boot/other complex actions, combo-referenced
-old/new actions (including outputs), and fork trigger references are refused.
-The actual default physical layout and storage capability are checked.
-One write only is attempted; exact serialized readback and explicit relock
-follow. A storage error or timeout can have changed RAM even without
-acknowledged flash persistence. The response then marks persistence
-indeterminate and shows the readback if available. Never automatically retry:
-reconnect and read the current key first. An interrupted apply with an unknown
-write state is reported as indeterminate as well. A successful response means
-the firmware acknowledged the write and the same session read it back; it is
-not a physical reboot/power-loss persistence test.
+Only existing ordinary single HID keys and a narrow replacement allowlist are supported (A–Z, Kc0–Kc9, F1–F12, ordinary punctuation/navigation, Space, Tab, Enter, Escape, Backspace, Delete). Physical unlock keys, layer/macro/boot and other complex actions, combo-referenced old/new actions (including outputs), and fork trigger references are refused. The default physical layout and storage capability are checked.
 
-Use `ok`, `write_attempted`, `persistence`, `readback_action`, and
-`lock_verified` from the JSON result. To undo an acknowledged ordinary-key
-change, explicitly preview the exact old ordinary HID again and repeat the
-same physical confirmation; there is no blind undo. Existing status
-subscribers keep receiving live topics; inspection and writes are serialized
-through one owner. This is not a global lock against other physical
-transport sessions. No bulk key writes, bond management, bootloader, reset,
-storage clearing, raw matrix or key capture. This CLI is a backend experiment,
-not a desktop edit UI.
+At most one setter is attempted, exact serialized readback and explicit relock follow. Storage fault, timeout, mismatched readback or interrupted write may be indeterminate, not proof of a safe rollback. The owner reconnects when uncertainty or relock failure requires it; freshly inspect the same board before a new explicit review. Acknowledged same-session readback is not a physical reboot/power-loss persistence test. No bulk writes, bond management or storage clearing.
 
+For a read-only agent check before any manual owner or user approval of a write, see the source unified CLI `tmk config plan`. It uses the existing guard on an exact enrolled USB read-only owner but only returns an eligibility/diff receipt. It creates no token, arms no unlock, calls no setter/relock and exposes no apply route.
 
 ## Enrolled USB ↔ BLE owner (read-only)
 

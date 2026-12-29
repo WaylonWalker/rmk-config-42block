@@ -991,6 +991,63 @@ def enrolled_layout(profile):
         raise ValueError("Layout exceeds bounded output")
     print(line,flush=True)
 
+
+PLAN_CODES={
+    "INVALID_POSITION","GUARD_LIMIT","GUARD_INCOMPLETE","GUARD_TIMEOUT","GUARD_UNAVAILABLE","EXPECTED_OLD_MISMATCH",
+    "STORAGE_UNAVAILABLE","NOT_PHYSICAL_POSITION","FRESH_LOCK_REQUIRED","PROTECTED_POSITION","UNSUPPORTED_ACTION",
+    "UNCHANGED_ACTION","COMBO_REFERENCE","FORK_REFERENCE","GUARD_REJECTED"
+}
+
+
+def ordinary_name(value):
+    # Mirror only the narrow ordinary HID spelling surface. The Rust guard
+    # independently decodes the pinned typed HID before checking eligibility.
+    if isinstance(value,str) and (re.fullmatch(r"[A-Z]|Kc[0-9]|F(?:[1-9]|1[0-2])",value) or value in {
+        "Enter","Escape","Backspace","Tab","Space","Minus","Equal","LeftBracket","RightBracket","Backslash",
+        "Semicolon","Quote","Grave","Comma","Dot","Slash","Insert","Home","PageUp","Delete","End","PageDown","Right","Left","Down","Up"
+    }):
+        return value
+    raise ValueError("Unsupported ordinary HID spelling")
+
+
+def plan_snapshot(value,config,position,expected,new):
+    if not isinstance(value,dict) or value.get("owner_identity")!=config["owner_identity"] or value.get("device")!=config["device"] or value.get("transport")!="usb":
+        raise ValueError("Selected enrolled USB identity unverified")
+    generation=value.get("session_generation")
+    if type(generation) is not int or not 0<=generation<=2**64-1:
+        raise ValueError("Invalid plan session generation")
+    if value.get("stage")!="plan" or value.get("write_attempted") is not False or value.get("apply_authorized") is not False or type(value.get("ok")) is not bool or value.get("eligible") is not value["ok"]:
+        raise ValueError("Malformed non-mutating plan response")
+    if any(k in value for k in ("token","challenge","edit_session","capture_id","preview_request_id")):
+        raise ValueError("Unexpected mutating preview data")
+    result={"schema":1,"profile_id":PROFILE,"device":config["device"],"session_generation":generation,
+            "transport":"usb","identity_verified":True,"ok":value["ok"],"stage":"plan","eligible":value["ok"],
+            "position":position,"expected_old":expected,"replacement":new,"write_attempted":False,"apply_authorized":False}
+    if value["ok"]:
+        old_action={"Single":{"Key":{"Hid":expected}}}
+        new_action={"Single":{"Key":{"Hid":new}}}
+        if value.get("position")!=position or value.get("old_action")!=old_action or value.get("new_action")!=new_action or value.get("physical_confirmation_required") is not True or value.get("requires_manual_bound_owner") is not True:
+            raise ValueError("Changed or malformed plan diff")
+        result.update(physical_confirmation_required=True,requires_manual_bound_owner=True)
+    else:
+        if value.get("error_code") not in PLAN_CODES:
+            raise ValueError("Unknown guard outcome")
+        result["error_code"]=value["error_code"]
+    return result
+
+
+def enrolled_plan(profile,layer,row,col,expected,new):
+    if not profile or any(type(v) is not int or not 0<=v<=255 for v in (layer,row,col)):
+        raise ValueError("Explicit profile and exact matrix coordinates required")
+    ordinary_name(expected);ordinary_name(new)
+    config=find_selected(profile)
+    if all_configs().get(profile)!=config:
+        raise ValueError("Selected enrollment changed")
+    value=peer_json(f"plan-key {layer} {row} {col} {expected} {new}",timeout=50)
+    if all_configs().get(profile)!=config:
+        raise ValueError("Selected enrollment changed")
+    return plan_snapshot(value,config,{"layer":layer,"row":row,"col":col},expected,new)
+
 def main():
     parser = argparse.ArgumentParser(description="Explicit physical board enrollment for the read-only TMK owner")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1011,6 +1068,10 @@ def main():
     telemetry_parser.add_argument("--watch",action="store_true")
     layout_parser=sub.add_parser("layout",help="Read exact enrolled owner physical layout; no direct claim")
     layout_parser.add_argument("--profile",required=True)
+    plan_parser=sub.add_parser("config-plan",help="Read-only single ordinary key eligibility; no apply or unlock")
+    plan_parser.add_argument("--profile",required=True)
+    for coord in ("layer","row","col"):plan_parser.add_argument("--"+coord,type=int,required=True)
+    plan_parser.add_argument("--expect",required=True);plan_parser.add_argument("--set",dest="new_name",required=True)
     pin = sub.add_parser("pin", help="Pin an explicitly enrolled board in Waybar")
     pin.add_argument("--profile", required=True)
     for name in ("waybar", "open-pinned"):
@@ -1046,6 +1107,9 @@ def main():
             return 0
         if args.command == "layout":
             enrolled_layout(args.profile)
+            return 0
+        if args.command == "config-plan":
+            print(json.dumps(enrolled_plan(args.profile,args.layer,args.row,args.col,args.expect,args.new_name),separators=(",",":"),allow_nan=False))
             return 0
         if args.command == "waybar":
             pinned_waybar(args.profile)
@@ -1123,6 +1187,10 @@ def main():
         elif args.command == "waybar":
             print(json.dumps({"text":"○ RMK · offline","tooltip":"Pinned board unavailable; check the desktop owner. After upgrading, explicitly restart the selected owner.","class":"disconnected"}), flush=True)
             return 1
+        elif args.command == "config-plan":
+            print(json.dumps({"schema":1,"profile_id":args.profile,"identity_verified":False,"ok":False,"stage":"plan",
+                              "eligible":False,"error_code":"OWNER_UNAVAILABLE_OR_NOT_USB","write_attempted":False,"apply_authorized":False}),flush=True)
+            return 0
         elif args.command in ("telemetry","layout"):
             print("Selected TMK owner unavailable; no fallback or device claim.",file=sys.stderr)
             return 1

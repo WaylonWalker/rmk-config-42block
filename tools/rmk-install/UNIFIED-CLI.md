@@ -76,3 +76,16 @@ Upstream evidence at the exact RMK pin:
 - [Morse/flow tap behavior](https://github.com/rmk-rs/rmk/blob/357ec559547a709292ce95663c8834aefffebd3c/rmk/src/keyboard/morse.rs)
 
 Tests cover actual typed projection, nested tap/hold and hold steps, nonzero default, built-in tri-layer with transparent fallback, opaque blocking, ordinary holds not inventing a tri-layer, invalid targets, unavailable default, search bounds and real CLI fake-owner subprocess. Source fixtures are not a physical test.
+
+## Native config plan · one ordinary HID, no token or apply
+```sh
+tmk devices --json
+# Choose the exact physical profile and read its layout; example values only:
+tmk config plan --profile ID --layer 1 --row 2 --col 3 --expect A --set F11 --json
+```
+
+This is a guard **eligibility check only** on the already enrolled and live USB read-only owner. No manual edit owner is started, no service is stopped, no BLE pairing/fallback or second device claim. The owner validates exact product+serial, pinned USB VID/PID and current generation, then reuses the existing guarded-edit read snapshot and validation: exact captured old ordinary HID and requested new ordinary HID, physical default-layout position, storage, fresh locked challenge, challenge-key protection, combo/fork references. Read identity is rechecked after the eligibility assessment. The helper emits a sanitized receipt with the exact proposed diff, opaque selected profile, generation, eligibility or fixed error code; no raw serial, challenge contents, token, or pending edit state. On error the command returns nonzero and still reports a non-mutating refusal.
+
+A positive result **does not authorize applying**: `eligible=true, write_attempted=false, apply_authorized=false`. No unlock poll, lock, setter, raw capture or new apply path. The existing separate manual identity-bound USB guarded viewer is still required for any mutation and has its own fresh capture, explicit user confirmation and physical unlock, readback/relock. A plan is not a write approval or persistent receipt and may become stale; re-read before any later human-authorized action. The normal enrolled owner remains read-only. Already-unlocked, BLE, unavailable hardware, unsupported/complex actions and ambiguous or changed identity fail closed. Do not auto retry or substitute a different keyboard.
+
+Validation uses the same pinned Rust guard; fake EditLink tests count zero unlock polls/setters/relocks for successful and rejected plans. Socket fixture confirms only the read-only plan request on a verified enrolled USB owner; unbound/BLE/edit owners refuse. CLI subprocess/fixture tests cover exact arguments and rejected malformed/tampered receipt. There is no physical hardware claim.
