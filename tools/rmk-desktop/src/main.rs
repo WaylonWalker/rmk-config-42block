@@ -2470,12 +2470,31 @@ mod tests {
         let executable=path.clone();
         let child=thread::spawn(move ||worker(executable,requests,events,other,Arc::new(AtomicU64::new(7))));
         tx.send(Request::Connect(1,Target::Direct(Device{name:"fixture".into(),transport:"usb".into(),usb_serial:Some("rynk:fixture".into()),..Device::default()}))).unwrap();
-        match rx.recv_timeout(Duration::from_secs(5)).unwrap(){Event::Layout(1,Ok(_))=>{},Event::Layout(_,Err(e))=>panic!("fixture layout: {e}"),_=>panic!("unexpected fixture event")};
+        let observed=rx.recv_timeout(Duration::from_secs(5)).expect("fixture layout within 5s");
+        assert!(matches!(&observed,Event::Layout(1,Ok(r)) if r.direct_serial.as_deref()==Some("rynk:fixture")),"unexpected fixture layout: {}",event_description(&observed));
         let observed=rx.recv_timeout(Duration::from_secs(5)).expect("fixture status within 5s");
         assert!(matches!(&observed,Event::Status(1,Status{profile:Some(0),..})),"unexpected fixture event: {}",event_description(&observed));
         let start=Instant::now(); epoch.store(2,Ordering::Release); tx.send(Request::Shutdown).unwrap();
         child.join().unwrap();
         assert!(start.elapsed()<Duration::from_secs(3));
+    }
+    #[cfg(all(unix,not(target_os = "linux")))]
+    #[test]
+    fn direct_ble_worker_learns_actual_tuple_before_watch(){
+        let fixture=TestBackend::new("direct-ble.sh");
+        let path=fixture.path.clone();
+        let log=PathBuf::from(format!("{}.log",path.display()));
+        let (tx,requests)=mpsc::channel();let (events,rx)=mpsc::channel();
+        let epoch=Arc::new(AtomicU64::new(1));let other=Arc::clone(&epoch);
+        let child=thread::spawn(move||worker(path,requests,events,other,Arc::new(AtomicU64::new(0))));
+        let device=Device{name:"fixture_2".into(),transport:"ble".into(),ble_id:Some("fixture-os-id".into()),..Default::default()};
+        tx.send(Request::Connect(1,Target::Direct(device))).unwrap();
+        let layout=rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(&layout,Event::Layout(1,Ok(r)) if r.direct_serial.as_deref()==Some("rynk:actual")),"{}",event_description(&layout));
+        let status=rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(&status,Event::Status(1,s) if s.direct_serial.as_deref()==Some("rynk:actual")),"{}",event_description(&status));
+        epoch.store(2,Ordering::Release);tx.send(Request::Shutdown).unwrap();child.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&log).unwrap(),"--transport ble --device fixture_2 --exact-device --direct-ble-id fixture-os-id --layout\n--transport ble --device fixture_2 --exact-device --direct-ble-id fixture-os-id --direct-expected-serial rynk:actual --direct-expected-product fixture --watch\n");
     }
     #[cfg(target_os = "linux")]
     #[test]
