@@ -2,6 +2,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 python3 -B "$here/test_cli.py"
+python3 -B "$here/test-bootloader-discovery.py"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 source_sha=1111111111111111111111111111111111111111
 export HOME="$work/home with space" XDG_DATA_HOME="$work/home with space/data" XDG_CONFIG_HOME="$work/home with space/config" XDG_RUNTIME_DIR="$work/runtime"
@@ -158,6 +159,9 @@ test -f "$root/current/install.sh" && test -f "$root/current/UNIFIED-CLI.md"
 # Offline firmware helper ships only the pure verifier and exact immutable metadata.
 # No global alias or CI download/publication utility is installed.
 test -x "$root/current/tmk-firmware"
+test -x "$root/current/tmk-bootloaders"
+test ! -e "$bin/tmk-bootloaders" && test ! -L "$bin/tmk-bootloaders"
+"$root/current/tmk-bootloaders" --help | grep -F "already-mounted Linux USB MSC"
 test ! -e "$bin/tmk-firmware" && test ! -L "$bin/tmk-firmware"
 test ! -e "$root/current/verify_catalog.py" && test ! -e "$root/current/publication.py"
 (cd "$root/current" && sha256sum -c SHA256SUMS >/dev/null)
