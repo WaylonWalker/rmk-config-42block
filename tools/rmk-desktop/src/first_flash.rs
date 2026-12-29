@@ -26,7 +26,7 @@ pub const FIRMWARE:[Firmware;6]=[
     Firmware{model:"Porta John",product:"portajohn",file:"portajohn-rmk.uf2",artifact:18096634575,sha256:"1cabcd248de559cbbd9076e08debdcfc6aafe0d93638f2d094ddf4dd2172a4d3",blocks:1617,rows:4,cols:12,positions:42},
     Firmware{model:"Ironhorse (standalone, no View)",product:"ironhorse",file:"ironhorse-rmk.uf2",artifact:18097447384,sha256:"0e0d68cc8df52a602ee01ef6cf0feeb221382f7dc2512b4923630e9e9b0433a2",blocks:1615,rows:4,cols:12,positions:42},
     Firmware{model:"Wyatt 3×5 / 15 keys",product:"wyatt-macro15",file:"wyatt-macro15-rmk.uf2",artifact:18096473623,sha256:"bae49a5fc2c7c11c15ff21d8e0104cd36572d2202f7b86ca4c17e4f445541b4a",blocks:1518,rows:3,cols:5,positions:15},
-    Firmware{model:"TMK SAM / 21 intended positions",product:"tmk-sam",file:"tmk-sam-rmk.uf2",artifact:18097197225,sha256:"ef0d350655736d2add74cd1e5346119729d784398bd256ca9f145f479f136068",blocks:1519,rows:4,cols:6,positions:21},
+    Firmware{model:"TMK SAM Rev 1",product:"tmk-sam",file:"tmk-sam-rmk.uf2",artifact:18097197225,sha256:"ef0d350655736d2add74cd1e5346119729d784398bd256ca9f145f479f136068",blocks:1519,rows:4,cols:6,positions:21},
     Firmware{model:"Experimental 42block",product:"42block-RMK",file:"42block-rmk.uf2",artifact:18095719082,sha256:"84994dc849de753ef47fd566b0a9c1c80942c6b68b653d80e27d6e9ad191012e",blocks:1617,rows:4,cols:12,positions:42},
 ];
 

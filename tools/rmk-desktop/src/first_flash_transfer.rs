@@ -20,6 +20,29 @@ trait Sink{
     fn sync(&mut self)->Result<(),String>;
 }
 
+#[cfg(feature="first-flash-beta")]
+struct ApprovedSpare{
+    product:&'static str, board:&'static str, bootloader:&'static str,
+    boot_model:Option<&'static str>, softdevice:Option<&'static str>,
+    usb_parent:&'static str, usb_bus:u32, usb_device:u32, usb_serial:Option<&'static str>,
+    mount_id:u64, major:u32, minor:u32, recovery_sha256:&'static str, evidence_sha256:&'static str,
+}
+// Deliberately empty until the owner provides exact spare bootloader INFO +
+// physical USB/mount session, documented flash map and known-good recovery,
+// and an independent review approves that one test profile. Friendly label,
+// Board-ID or generic clone compatibility is never sufficient.
+#[cfg(feature="first-flash-beta")]
+const APPROVED_SPARES:&[ApprovedSpare]=&[];
+#[cfg(feature="first-flash-beta")]
+pub fn approved_spare(model:Firmware,volume:&Volume)->bool{
+    let digest=|s:&str|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit());
+    APPROVED_SPARES.iter().any(|a|
+        a.product==model.product&&a.board==volume.info.board&&a.bootloader==volume.info.bootloader&&
+        a.boot_model==volume.info.model.as_deref()&&a.softdevice==volume.info.softdevice.as_deref()&&
+        volume.usb.parent.to_str()==Some(a.usb_parent)&&a.usb_bus==volume.usb.bus&&a.usb_device==volume.usb.device&&
+        a.usb_serial==volume.usb.serial.as_deref()&&a.mount_id==volume.mount.id&&a.major==volume.mount.major&&a.minor==volume.mount.minor&&
+        digest(a.recovery_sha256)&&digest(a.evidence_sha256))
+}
 /// Frozen exact model/volume and owned, validated bytes. Consuming this value
 /// on confirmation prevents repeating the same plan or reopening its path.
 pub struct Plan{model:Firmware,volume:Volume,bytes:Vec<u8>}
@@ -47,6 +70,7 @@ impl Plan{
     }
     #[cfg(feature="first-flash-beta")]
     pub fn execute_mounted(self,phrase:&str,physical_confirmed:bool)->Outcome{
+        if !approved_spare(self.model,&self.volume){return Outcome::NotStarted("This exact physical spare/test profile has not been independently approved".into())}
         self.execute(phrase,physical_confirmed,&mut MountedSink::default())
     }
 }
@@ -70,6 +94,13 @@ fn copy_once(volume:&Volume,product:&str,bytes:&[u8],sink:&mut impl Sink)->Outco
     Outcome::CopiedAwaitingVerification{acknowledged:written,product:product.into()}
 }
 
+#[cfg(any(test,feature="first-flash-beta"))]
+fn create_at(dir:&std::fs::File)->std::io::Result<std::fs::File>{
+    use std::os::fd::{AsRawFd,FromRawFd};
+    let fd=unsafe{libc::openat(dir.as_raw_fd(),c"TMK-FIRMWARE.UF2".as_ptr(),
+        libc::O_WRONLY|libc::O_CREAT|libc::O_EXCL|libc::O_NOFOLLOW|libc::O_CLOEXEC|libc::O_NONBLOCK,0o600)};
+    if fd<0{Err(std::io::Error::last_os_error())}else{Ok(unsafe{std::fs::File::from_raw_fd(fd)})}
+}
 #[cfg(feature="first-flash-beta")]
 #[derive(Default)]
 struct MountedSink{dir:Option<std::fs::File>,file:Option<std::fs::File>}
@@ -79,23 +110,18 @@ impl Sink for MountedSink{
         self.dir=Some(first_flash::pin_transfer_volume(expected)?);Ok(())
     }
     fn create_exclusive(&mut self,expected:&Volume)->Result<(),CreateFailure>{
-        use std::os::fd::{AsRawFd,FromRawFd};
         let before=|reason:String|CreateFailure{before_transfer:true,reason};
         let uncertain=|reason:String|CreateFailure{before_transfer:false,reason};
         let dir=self.dir.as_ref().ok_or_else(||before("No pinned mount".into()))?;
         first_flash::recheck_transfer_volume(dir,expected).map_err(before)?;
         // Fixed literal relative to the pinned directory, not a path from
         // the UI. O_EXCL refuses existing regular files and symlinks.
-        let fd=unsafe{libc::openat(dir.as_raw_fd(),c"TMK-FIRMWARE.UF2".as_ptr(),
-            libc::O_WRONLY|libc::O_CREAT|libc::O_EXCL|libc::O_NOFOLLOW|libc::O_CLOEXEC|libc::O_NONBLOCK,0o600)};
-        if fd<0{
-            let e=std::io::Error::last_os_error();
+        let file=match create_at(dir){Ok(f)=>f,Err(e)=>{
             return match e.raw_os_error(){
                 Some(libc::EEXIST)|Some(libc::EROFS)|Some(libc::EACCES)|Some(libc::EPERM)=>Err(before(format!("Cannot exclusively create {DESTINATION}: {e}. No file overwritten."))),
                 _=>Err(uncertain(format!("Create result uncertain: {e}. Do not retry automatically."))),
             }
-        }
-        let file=unsafe{std::fs::File::from_raw_fd(fd)};
+        }};
         first_flash::verify_created_file(&file,expected).map_err(uncertain)?;
         self.file=Some(file);Ok(())
     }
@@ -136,6 +162,25 @@ mod tests{
             let n=bytes.len().min(max).min(3);self.data.extend_from_slice(&bytes[..n]);Ok(n)
         }
         fn sync(&mut self)->Result<(),String>{self.syncs+=1;if self.sync_fails{Err("Reboot before sync".into())}else{Ok(())}}
+    }
+    #[test]fn os_exclusive_nofollow_pinned_dir_in_temp_fixture_only(){
+        use std::{fs,io::Write};
+        let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root=std::env::temp_dir().join(format!("tmk-transfer-openat-{}-{nonce}",std::process::id()));
+        fs::create_dir(&root).unwrap();let selected=root.join("selected");fs::create_dir(&selected).unwrap();
+        let dir=fs::File::open(&selected).unwrap();
+        fs::write(selected.join(DESTINATION),b"existing").unwrap();
+        assert!(create_at(&dir).is_err());assert_eq!(fs::read(selected.join(DESTINATION)).unwrap(),b"existing");
+        fs::remove_file(selected.join(DESTINATION)).unwrap();
+        let target=root.join("target");fs::write(&target,b"unrelated").unwrap();
+        std::os::unix::fs::symlink(&target,selected.join(DESTINATION)).unwrap();
+        assert!(create_at(&dir).is_err());assert_eq!(fs::read(&target).unwrap(),b"unrelated");
+        fs::remove_file(selected.join(DESTINATION)).unwrap();
+        let old=root.join("original");fs::rename(&selected,&old).unwrap();fs::create_dir(&selected).unwrap();
+        let mut f=create_at(&dir).unwrap();f.write_all(b"fixture-only").unwrap();drop(f);
+        assert_eq!(fs::read(old.join(DESTINATION)).unwrap(),b"fixture-only");
+        assert!(!selected.join(DESTINATION).exists());
+        drop(dir);fs::remove_dir_all(root).unwrap();
     }
     #[test]fn wrong_volume_or_changed_identity_refuse_before_create(){
         let a=volume(1);let b=volume(2);let data=b"fixture";

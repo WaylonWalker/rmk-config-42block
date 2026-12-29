@@ -1496,6 +1496,10 @@ fn metric(ui: &mut egui::Ui, title: &str, value: String) {
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain();
+        #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+        if self.first_flash.transfer_active()&&ctx.input(|i|i.viewport().close_requested()){
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
         #[cfg(target_os="linux")]
         let mut open_edit=None;
         #[cfg(target_os="linux")]

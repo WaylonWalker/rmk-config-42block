@@ -61,6 +61,8 @@ impl Dialog{
         #[cfg(feature="first-flash-beta")] self.poll_transfer(ctx);
     }
     #[cfg(feature="first-flash-beta")]
+    pub fn transfer_active(&self)->bool{self.pending_transfer.is_some()}
+    #[cfg(feature="first-flash-beta")]
     fn invalidate_plan(&mut self){self.plan=None;self.confirmation.clear();self.physical_confirmed=false;}
     #[cfg(feature="first-flash-beta")]
     fn prepare_transfer(&mut self){
@@ -113,6 +115,11 @@ impl Dialog{
             let phrase=plan.phrase();let model=plan.model();let bytes=plan.bytes();
             ui.label(RichText::new(format!("{} → {}",model.model,plan.volume().mount.path.display())).strong());
             ui.label(format!("{bytes} exact reviewed bytes · destination {DESTINATION} · no overwrite"));
+            if !crate::first_flash_transfer::approved_spare(model,plan.volume()){
+                ui.label(RichText::new("Physical transfer locked: this exact spare controller/session has not been independently approved.").color(Color32::LIGHT_RED));
+                ui.label("Capture its bootloader INFO and exact USB identity; review flash map and known-good recovery before the first physical test.");
+                ui.add_enabled(false,egui::Button::new("Flash disabled — spare review required"));return
+            }
             ui.checkbox(&mut self.physical_confirmed,"I confirm this physical keyboard is the selected model, controller profile is known, and I have recovery access.");
             ui.label(format!("Type {phrase} to authorize a single experimental transfer:"));
             ui.text_edit_singleline(&mut self.confirmation);
@@ -171,6 +178,9 @@ impl Dialog{
                 if let Some(v)=self.volume.and_then(|i|self.discovery.volumes.get(i)){
                     ui.label(format!("USB profile 239A:00B3 · bus {} device {} · {}",v.usb.bus,v.usb.device,if v.mount.writable{"mounted writable (not used)"}else{"mounted read-only"}));
                     if let Some(s)=&v.info.softdevice{ui.label(format!("Reported SoftDevice: {s}"));}
+                    ui.collapsing("Controller details for review",|ui|{
+                        ui.monospace(format!("ID: {}\\nBootloader: {}\\nModel: {}\\nSoftDevice: {}\\nUSB parent: {}\\nBus/device: {}/{}\\nUSB serial: {}\\nMount ID: {} ({}:{})",v.info.board,v.info.bootloader,v.info.model.as_deref().unwrap_or("not reported"),v.info.softdevice.as_deref().unwrap_or("not reported"),v.usb.parent.display(),v.usb.bus,v.usb.device,v.usb.serial.as_deref().unwrap_or("not reported"),v.mount.id,v.mount.major,v.mount.minor));
+                    });
                     ui.label("Matching controller metadata is only a review signal. It does not prove the keyboard model, clone authenticity, or a safe flash map.");
                 }
                 ui.separator();
