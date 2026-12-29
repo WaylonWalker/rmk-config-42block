@@ -133,6 +133,18 @@ class Fixture(unittest.TestCase):
         self.assertIsNone(row["physical_keyboard_model"])
         self.assertNotIn("private", json.dumps(result))
         self.assertFalse(result["device_writes"])
+        self.assertEqual(row["bootloader_version"], "0.9.2")
+        self.assertEqual(row["boot_controller_model"], "nice!nano")
+        self.assertEqual(row["softdevice_version"], "S140 6.1.1")
+        # Controller-controlled label/suffix is not a trusted instruction.
+        untrusted = m.parse_info(INFO.replace(b"test", b"private-prompt").
+                                 replace(b"nice!nano", b"private-controller").
+                                 replace(b"S140 6.1.1", b"private-softdevice"))
+        public = m.public_info(untrusted)
+        self.assertNotIn("private", json.dumps(public))
+        self.assertEqual(public["bootloader_version"], "0.9.2")
+        self.assertIsNone(public["boot_controller_model"])
+        self.assertIsNone(public["softdevice_version"])
 
     def test_mount_or_usb_change_and_duplicate_mount_refused(self):
         own = m.Mount(11, 8, 1, Path("/private/boot"), True)
@@ -143,8 +155,12 @@ class Fixture(unittest.TestCase):
             def __init__(self, mode):
                 self.mode = mode
                 self.reads = 0
+                self.snapshots = 0
 
             def mounts(self):
+                self.snapshots += 1
+                if self.mode == "final-vanished" and self.snapshots >= 3:
+                    return []
                 if self.mode == "duplicate" or (self.mode == "new-duplicate" and self.reads):
                     return [own, other]
                 if self.mode == "remount" and self.reads:
@@ -160,7 +176,7 @@ class Fixture(unittest.TestCase):
                 self.reads += 1
                 return m.parse_info(INFO)
 
-        for mode in ("duplicate", "new-duplicate", "remount", "usb-replaced"):
+        for mode in ("duplicate", "new-duplicate", "remount", "usb-replaced", "final-vanished"):
             p = Fake(mode)
             result = m.scan(p)
             self.assertFalse(result["candidates"], mode)

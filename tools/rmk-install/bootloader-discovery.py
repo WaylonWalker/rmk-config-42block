@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 
@@ -139,6 +140,21 @@ def parse_info(raw):
     return values
 
 
+def public_info(fields):
+    # INFO is controller-provided, not a trusted instruction or a physical
+    # board name. Expose only the narrow expected identity tokens to agents.
+    # Never return vendor suffixes, arbitrary labels or unknown SoftDevice text.
+    version = re.match(r"^([0-9]{1,4}(?:\.[0-9]{1,4}){1,3})(?:\s|$)", fields["bootloader"])
+    softdevice = fields.get("softdevice", "")
+    return {
+        "board_id": BOARD_ID,
+        "bootloader_version": version.group(1) if version else None,
+        "boot_controller_model": "nice!nano" if fields.get("boot_model") == "nice!nano" else None,
+        "softdevice_version": softdevice if re.fullmatch(r"S[0-9]{3} [0-9]{1,4}(?:\.[0-9]{1,4}){1,3}", softdevice) else None,
+        "untrusted_metadata_redacted": True,
+    }
+
+
 class LinuxProbe:
     # Non-default roots exist only for local unit fixture tests. CLI never
     # accepts a root, path, disk, mountpoint or USB identity from the caller.
@@ -231,7 +247,7 @@ def usb_session(usb):
 
 
 def scan(probe):
-    results = []
+    verified = []
     warnings = []
     supported = supported_mounts(probe)
     for mount, usb in supported:
@@ -243,19 +259,31 @@ def scan(probe):
             current = [(current_mount, current_usb) for current_mount, current_usb
                        in supported_mounts(probe) if usb_session(current_usb) == usb_session(usb)]
             need(current == [(mount, usb)], "USB or mount identity changed or became ambiguous")
-            results.append({
+            row = {
                 "candidate_id": f"mount-{mount.mount_id}-usb-{usb.bus}-{usb.device}",
                 "mount_id": mount.mount_id, "mount_major": mount.major, "mount_minor": mount.minor,
                 "usb_bus": usb.bus, "usb_device": usb.device, "usb_vid": VID, "usb_pid": PID,
-                "mount_writable": mount.writable, **fields,
+                "mount_writable": mount.writable, **public_info(fields),
                 "mount_identity_verified": True, "usb_identity_verified": True,
                 "physical_keyboard_model": None, "physical_compatibility": "unverified",
                 "flash_authorized": False,
-            })
+            }
+            verified.append((mount, usb, row))
         except (OSError, ValueError):
             # Do not leak untrusted text, mount paths or the controller serial.
             warnings.append({"mount_id": mount.mount_id,
                              "reason": "Recognized USB profile but metadata or live mount could not be verified"})
+    # Discard an earlier candidate if it vanished while later candidates
+    # were read. Even the final snapshot is transient, never a transfer token.
+    final = supported_mounts(probe) if verified else []
+    results = []
+    for mount, usb, row in verified:
+        current = [(candidate_mount, candidate_usb) for candidate_mount, candidate_usb in final
+                   if usb_session(candidate_usb) == usb_session(usb)]
+        if current == [(mount, usb)]:
+            results.append(row)
+        else:
+            warnings.append({"mount_id": mount.mount_id, "reason": "Candidate changed before final snapshot"})
     return {"schema": 1, "operation": "bootloaders", "candidates": results, "warnings": warnings,
             "read_only": True, "device_writes": False, "network_used": False,
             "note": "Mounted, recognized bootloader candidate only; select physical keyboard model manually. No transfer authorization."}

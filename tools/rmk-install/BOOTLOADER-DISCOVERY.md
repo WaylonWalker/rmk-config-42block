@@ -28,10 +28,11 @@ Other clones or bootloader versions do not gain compatibility by resemblance.
    mount ID and device numbers to match. Open only the fixed INFO file
    relative to that descriptor. Require a regular file on the same mount,
    bound the contents to 4 KiB, and recheck FD metadata before/after.
-4. Re-scan mount and USB identity after reading. Reject duplicates, stale
+4. Re-scan mount and USB identity after reading and before final return. Reject duplicates, stale
    mount IDs, changed USB parent/inode, and ambiguous duplicate mount aliases.
 5. Return JSON schema 1 with transient candidate ID, mount ID/device numbers,
-   USB bus/device, reviewed boot metadata, and explicit unverified physical
+   USB bus/device, narrow parsed bootloader version and recognized controller
+   and SoftDevice tokens (arbitrary INFO labels/suffixes redacted), and explicit unverified physical
    keyboard model/compatibility and `flash_authorized:false`. No user paths,
    raw serials or arbitrary error strings leave the helper.
 
