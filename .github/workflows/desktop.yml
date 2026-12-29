@@ -32,7 +32,7 @@ jobs:
       - name: Native prerequisites
         run: |
           sudo apt-get -o Acquire::Retries=2 update
-          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr
       - name: Test and build native desktop
         working-directory: tools/rmk-desktop
         run: |
@@ -119,6 +119,48 @@ jobs:
           cp tools/rmk-desktop/{Cargo.lock,README.md} desktop-dist/
           cp tools/rmk-status/waybar.jsonc desktop-dist/
           (cd desktop-dist && sha256sum rmk-desktop rmk-status > SHA256SUMS)
+      - name: Native UI responds during slow layout and status flood
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+          locator="$PWD/tools/rmk-desktop/tests/fixtures/click_fixture_text.py"
+          temp=$(mktemp -d)
+          trap 'rm -rf "$temp"' EXIT
+          install -m 755 tools/rmk-desktop/tests/fixtures/responsiveness_backend.py "$temp/rmk-status"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+            "$1" --backend "$2/rmk-status" --socket /tmp/tmk-desktop-responsiveness-fixture.sock > desktop-dist/responsive.log 2>&1 &
+            app=$!
+            trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+            for _ in $(seq 1 50); do test -f "$2/layout.pid" && break; sleep .15; done
+            test -f "$2/layout.pid"
+            test -f "$2/watch.pid"
+            child=$(cat "$2/layout.pid")
+            monitor=$(cat "$2/watch.pid")
+            kill -0 "$child"; kill -0 "$monitor"
+            win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}")
+            test -n "$win"
+            xdotool windowfocus --sync "$win"
+            # This rendered control is clickable while the synthetic layout
+            # has not yet answered, proving UI input/paint remains responsive.
+            timeout 6 python3 "$3" "$win" desktop-dist/responsive-before.png "Disconnect viewer"
+            for _ in $(seq 1 40); do
+              if ! kill -0 "$child" 2>/dev/null && ! kill -0 "$monitor" 2>/dev/null; then break; fi
+              sleep .1
+            done
+            if kill -0 "$child" 2>/dev/null || kill -0 "$monitor" 2>/dev/null; then
+              echo "Explicit disconnect did not cancel both synthetic backend processes" >&2
+              exit 1
+            fi
+            echo "Both synthetic layout and monitor processes canceled"
+            sleep .7
+            import -window "$win" desktop-dist/responsive-after.png
+            convert desktop-dist/responsive-after.png -resize 200% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null > desktop-dist/responsive-after-ocr.txt
+            grep -qi "OFFLINE" desktop-dist/responsive-after-ocr.txt
+            grep -qi "Reconnect to your configured local owner" desktop-dist/responsive-after-ocr.txt
+            kill -0 "$app"
+          ' _ "$bin" "$temp" "$locator"
+          printf '%s\n' 'Native synthetic telemetry and slow backend only; explicit disconnect cancels pending layout and monitor without touching hardware.' > desktop-dist/responsiveness.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
