@@ -75,5 +75,7 @@ changed mount, verification ordering, privacy and fixed errors. When
 `TMK_UF2_FIXTURE_DIR` points to the existing exact firmware-catalog artifacts,
 the added test validates all six real UF2s using the existing verifier and
 fake bootloader; no physical controller. This is added only to the catalog
-dry-run workflow (no native-package or firmware compilation triggered by the
-new files). Package/CLI exposure remains a separate review.
+dry-run workflow; no firmware source or native-package code changed. The
+existing general firmware CI path filter also ran incidentally and passed at
+the reviewed implementation revision 837d6ed1. Package/CLI exposure remains
+a separate review.
