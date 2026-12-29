@@ -14,16 +14,16 @@ int main(int argc,char **argv) { for (int i=1;i<argc;i++) puts(argv[i]); return 
 C
 cc -O2 "$work/fake.c" -o "$work/fixture"
 printf 'Fixture-only notices, not release attribution.\n' > "$work/notices.txt"
-bash "$here/package-release.sh" v0.3.0 "$source_sha" "$work/fixture" "$work/fixture" "$work/v0.3.0" "$work/notices.txt"
 bash "$here/package-release.sh" v0.3.1 "$source_sha" "$work/fixture" "$work/fixture" "$work/v0.3.1" "$work/notices.txt"
+bash "$here/package-release.sh" v0.3.2 "$source_sha" "$work/fixture" "$work/fixture" "$work/v0.3.2" "$work/notices.txt"
 install_it(){ bash "$here/install.sh" --non-interactive "$@"; }
-install_it --from-dir "$work/v0.3.0" --dry-run
+install_it --from-dir "$work/v0.3.1" --dry-run
 test ! -e "$HOME/.local/bin"
-install_it --from-dir "$work/v0.3.0"
+install_it --from-dir "$work/v0.3.1"
 root="$XDG_DATA_HOME/ticklemykeys/rmk"; bin="$HOME/.local/bin"
-test "$(readlink "$root/current")" = releases/v0.3.0
+test "$(readlink "$root/current")" = releases/v0.3.1
 test "$(readlink "$bin/rmk-status")" = "$root/current/rmk-status"
-test "$("$bin/tmk-rmk" --version)" = v0.3.0
+test "$("$bin/tmk-rmk" --version)" = v0.3.1
 test -x "$bin/tmk-rmk-owner" && test -f "$XDG_CONFIG_HOME/systemd/user/tmk-rmk-owner.service"
 test ! -e "$XDG_CONFIG_HOME/systemd/user/default.target.wants/tmk-rmk-owner.service"
 test -f "$root/current/tmk-rmk-owner@.service"
@@ -34,7 +34,7 @@ cp "$root/current/tmk-rmk-owner@.service" "$XDG_CONFIG_HOME/systemd/user/tmk-rmk
 if install_it --uninstall; then echo 'Unverified profile uninstall accepted' >&2; exit 1; fi
 test -L "$bin/rmk-status" && test -f "$XDG_CONFIG_HOME/systemd/user/tmk-rmk-owner@.service"
 rm "$XDG_CONFIG_HOME/systemd/user/tmk-rmk-owner@.service"
-"$bin/tmk-rmk" --version-json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["version"]=="v0.3.0" and d["hook_schema"]==1 and len(d["archive_sha256"])==64'
+"$bin/tmk-rmk" --version-json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["version"]=="v0.3.1" and d["hook_schema"]==1 and len(d["archive_sha256"])==64'
 "$bin/tmk-rmk" | grep -Fx -- '--backend'
 TMK_RMK_SOCKET="$work/nonexistent-explicit.sock" "$bin/tmk-rmk" | grep -Fx -- "$work/nonexistent-explicit.sock"
 # A default existing socket cannot bypass helper enrollment in the default launcher.
@@ -53,10 +53,35 @@ else:
         assert "--socket" not in out.splitlines() and "--backend" in out.splitlines()
 PY
 grep -F 'Exec="' "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
+desktop="$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
+grep -Fx 'Name=TMK · Tickle My Keys (RMK Workbench)' "$desktop"
+grep -Fx 'Keywords=TMK;Tickle My Keys;RMK;Keyboard;' "$desktop"
+# Simulate the byte-exact launcher written by released v0.3.0 and earlier.
+# Unlike a user-edited entry, it should migrate without backup consent.
+sed -e 's/^Name=TMK · Tickle My Keys (RMK Workbench)$/Name=Tickle My Keys · RMK Workbench/' -e '/^Keywords=TMK;/d' "$desktop" > "$work/legacy-desktop"
+cp "$work/legacy-desktop" "$desktop"
+mkdir "$work/legacy-failpath"
+cat > "$work/legacy-failpath/mv" <<'MV'
+#!/usr/bin/env bash
+last="${@: -1}"
+if [[ $last == */applications/com.ticklemykeys.rmk.desktop && ! -e "$TMK_LEGACY_FAIL_MARK" ]]; then
+  /usr/bin/mv "$@" || exit $?
+  : > "$TMK_LEGACY_FAIL_MARK"; exit 1
+fi
+exec /usr/bin/mv "$@"
+MV
+chmod +x "$work/legacy-failpath/mv"
+if PATH="$work/legacy-failpath:$PATH" TMK_LEGACY_FAIL_MARK="$work/legacy-failed" install_it --from-dir "$work/v0.3.1"; then echo 'Injected managed launcher migration failure accepted' >&2; exit 1; fi
+test -f "$work/legacy-failed"; cmp "$desktop" "$work/legacy-desktop"
+test "$(readlink "$root/current")" = releases/v0.3.1
+test ! -e "$root/.install-lock"
+install_it --from-dir "$work/v0.3.1"
+grep -Fx 'Name=TMK · Tickle My Keys (RMK Workbench)' "$desktop"
+grep -Fx 'Keywords=TMK;Tickle My Keys;RMK;Keyboard;' "$desktop"
 if command -v desktop-file-validate >/dev/null; then desktop-file-validate "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"; fi
 
 # Same verified version is idempotent; upgrade switches current.
-install_it --from-dir "$work/v0.3.0"
+install_it --from-dir "$work/v0.3.1"
 # Failure after backup and current switch restores old current and both original files.
 rm "$bin/rmk-status"; printf 'manual fixture\n' > "$bin/rmk-status"
 printf 'user edit before upgrade\n' >> "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
@@ -69,35 +94,35 @@ fi
 exec /usr/bin/mv "$@"
 MV
 chmod +x "$work/failpath/mv"
-if PATH="$work/failpath:$PATH" TMK_FAIL_MARK="$work/failed" install_it --yes --version v0.3.1 --from-dir "$work/v0.3.1"; then echo 'Injected install failure accepted' >&2; exit 1; fi
-test -f "$work/failed"; test "$(readlink "$root/current")" = releases/v0.3.0
+if PATH="$work/failpath:$PATH" TMK_FAIL_MARK="$work/failed" install_it --yes --version v0.3.2 --from-dir "$work/v0.3.2"; then echo 'Injected install failure accepted' >&2; exit 1; fi
+test -f "$work/failed"; test "$(readlink "$root/current")" = releases/v0.3.1
 grep -Fx 'manual fixture' "$bin/rmk-status"
 grep -Fx 'user edit before upgrade' "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
 test ! -e "$root/.install-lock"
 # Retry must obtain explicit permission; then upgrade.
-install_it --yes --version v0.3.1 --from-dir "$work/v0.3.1"
-test "$("$bin/tmk-rmk" --version)" = v0.3.1
-test -d "$root/releases/v0.3.0"
+install_it --yes --version v0.3.2 --from-dir "$work/v0.3.2"
+test "$("$bin/tmk-rmk" --version)" = v0.3.2
+test -d "$root/releases/v0.3.1"
 mkdir "$root/.install-lock"
-if install_it --from-dir "$work/v0.3.0"; then echo 'Concurrent install accepted' >&2; exit 1; fi
+if install_it --from-dir "$work/v0.3.1"; then echo 'Concurrent install accepted' >&2; exit 1; fi
 if install_it --uninstall; then echo 'Concurrent uninstall accepted' >&2; exit 1; fi
 rmdir "$root/.install-lock"
-test "$("$bin/tmk-rmk" --version)" = v0.3.1
+test "$("$bin/tmk-rmk" --version)" = v0.3.2
 
 # Refuse a damaged archive before changing current.
-bad="$work/bad"; mkdir "$bad"; cp "$work/v0.3.0/"*.tar.gz* "$bad/"
-printf 'tampered' >> "$bad/rmk-tools-v0.3.0-linux-x86_64.tar.gz"
+bad="$work/bad"; mkdir "$bad"; cp "$work/v0.3.1/"*.tar.gz* "$bad/"
+printf 'tampered' >> "$bad/rmk-tools-v0.3.1-linux-x86_64.tar.gz"
 if install_it --from-dir "$bad"; then echo 'Damaged archive accepted' >&2; exit 1; fi
-test "$("$bin/tmk-rmk" --version)" = v0.3.1
+test "$("$bin/tmk-rmk" --version)" = v0.3.2
 
 # Even a valid outer checksum cannot authorize unexpected/symlink tar entries.
 mal="$work/mal"; mkdir "$mal" "$mal/stage"
-tar -xzf "$work/v0.3.0/rmk-tools-v0.3.0-linux-x86_64.tar.gz" -C "$mal/stage"
+tar -xzf "$work/v0.3.1/rmk-tools-v0.3.1-linux-x86_64.tar.gz" -C "$mal/stage"
 rm "$mal/stage/README.md"; ln -s /etc/passwd "$mal/stage/README.md"
-(cd "$mal/stage" && tar -czf "$mal/rmk-tools-v0.3.0-linux-x86_64.tar.gz" *)
-(cd "$mal" && sha256sum rmk-tools-v0.3.0-linux-x86_64.tar.gz > rmk-tools-v0.3.0-linux-x86_64.tar.gz.sha256)
+(cd "$mal/stage" && tar -czf "$mal/rmk-tools-v0.3.1-linux-x86_64.tar.gz" *)
+(cd "$mal" && sha256sum rmk-tools-v0.3.1-linux-x86_64.tar.gz > rmk-tools-v0.3.1-linux-x86_64.tar.gz.sha256)
 if install_it --from-dir "$mal"; then echo 'Symlink archive accepted' >&2; exit 1; fi
-test "$("$bin/tmk-rmk" --version)" = v0.3.1
+test "$("$bin/tmk-rmk" --version)" = v0.3.2
 
 # Effective systemd unit verification must precede any uninstall action.
 mkdir "$work/shadow-systemctl"; cat > "$work/shadow-systemctl/systemctl" <<'CTL'
@@ -127,14 +152,14 @@ install_it --uninstall
 grep -Fx 'my own command' "$bin/rmk-status"
 grep -Fx 'my desktop file' "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
 test ! -e "$bin/rmk-desktop" && test ! -L "$bin/rmk-desktop"
-test ! -L "$root/current"; test -d "$root/releases/v0.3.1"
+test ! -L "$root/current"; test -d "$root/releases/v0.3.2"
 
 # First install over previous manual binaries needs affirmative consent; backup
 # survives an explicit --yes installation.
-if install_it --from-dir "$work/v0.3.0"; then echo 'Unapproved replacement accepted' >&2; exit 1; fi
+if install_it --from-dir "$work/v0.3.1"; then echo 'Unapproved replacement accepted' >&2; exit 1; fi
 grep -Fx 'my own command' "$bin/rmk-status"
-install_it --yes --from-dir "$work/v0.3.0"
-test "$("$bin/tmk-rmk" --version)" = v0.3.0
+install_it --yes --from-dir "$work/v0.3.1"
+test "$("$bin/tmk-rmk" --version)" = v0.3.1
 grep -hFx 'my own command' "$root"/backup.*/rmk-status
 install_it --uninstall
 test ! -L "$bin/rmk-status" && test ! -e "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
@@ -142,9 +167,9 @@ test ! -e "$XDG_CONFIG_HOME/systemd/user/tmk-rmk-owner.service"
 # Symlink-managed root and reserved Desktop Exec characters are refused.
 mkdir -p "$work/symlink-data/ticklemykeys" "$work/untouched"
 ln -s "$work/untouched" "$work/symlink-data/ticklemykeys/rmk"
-if XDG_DATA_HOME="$work/symlink-data" install_it --from-dir "$work/v0.3.0"; then echo 'Symlink root accepted' >&2; exit 1; fi
+if XDG_DATA_HOME="$work/symlink-data" install_it --from-dir "$work/v0.3.1"; then echo 'Symlink root accepted' >&2; exit 1; fi
 test -z "$(ls -A "$work/untouched")"
-if HOME="$work/home%reserved" install_it --dry-run --from-dir "$work/v0.3.0"; then echo 'Reserved path accepted' >&2; exit 1; fi
+if HOME="$work/home%reserved" install_it --dry-run --from-dir "$work/v0.3.1"; then echo 'Reserved path accepted' >&2; exit 1; fi
 
 # Unsupported platform has no install side effects.
 mkdir "$work/fakepath"; cat > "$work/fakepath/uname" <<'UNAME'
@@ -152,6 +177,6 @@ mkdir "$work/fakepath"; cat > "$work/fakepath/uname" <<'UNAME'
 case "$1" in -s) echo Darwin;; -m) echo arm64;; esac
 UNAME
 chmod +x "$work/fakepath/uname"
-if PATH="$work/fakepath:$PATH" install_it --dry-run --from-dir "$work/v0.3.0"; then echo 'Unsupported platform accepted' >&2; exit 1; fi
+if PATH="$work/fakepath:$PATH" install_it --dry-run --from-dir "$work/v0.3.1"; then echo 'Unsupported platform accepted' >&2; exit 1; fi
 bash "$here/install.sh" --print-udev-rule | grep -F 'ATTR{idVendor}=="4c4b"'
 echo 'PASS: exact release install/upgrade/rollback link, SHA checks, archive refusal, owner-only launcher removal, backup consent, unsupported platform.'
