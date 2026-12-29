@@ -156,4 +156,88 @@ class Unit(unittest.TestCase):
    r=run("find","--profile","board-aaaaaaaaaaaa","--row","0");self.assertNotEqual(r.returncode,0)
    for line in calls.read_text().splitlines():self.assertIn(line,("['layout', '--profile', 'default']","['layout', '--profile', 'board-aaaaaaaaaaaa']"))
 
+
+ def route_fixture(self,grid,default):
+  layers=len(grid);cols=len(grid[0])
+  keys=[{"row":0,"col":c,"rect":{"x":c,"y":0,"w":1,"h":1},"r":0,"rect2":None} for c in range(cols)]
+  model={"schema":1,"default_layer":default,"kinds":[[owner.route_key_kind(a,layers) for a in row] for row in grid]}
+  labels=[[json.dumps(a,separators=(",",":")) for a in row] for row in grid]
+  return {"profile_id":"default","device":"shortblock","session_generation":4,"layout":{"keys":keys},
+          "keymap":{"rows":1,"cols":cols,"layers":layers,"layer_names":[f"L{i}" for i in range(layers)],"binding_labels":labels},"route_model":model}
+ def path_to(self,d,layer,col,query=None):
+  result=cli.find_bindings(d,query,str(layer),0,col,10)
+  self.assertEqual(result["total"],1)
+  cli.add_access_paths(d,result,query)
+  return result["matches"][0]["access_path"],result["path_model"]
+ def test_typed_layer_path_taphold_nested_and_actual_default(self):
+  grid=[
+   [{"TapHold":[{"Key":{"Hid":"T"}},{"LayerOn":1},0]},"No","No"],
+   ["No",{"Single":{"LayerOn":2}},"No"],
+   ["No","No",{"Single":{"Key":{"Hid":"Enter"}}}]
+  ]
+  d=self.route_fixture(grid,0)
+  route,meta=self.path_to(d,2,2,"Enter")
+  self.assertEqual(route["status"],"candidate")
+  self.assertEqual([s["gesture"] for s in route["steps"]],["hold_wait_for_layer","hold","press_release","release","release"])
+  self.assertEqual([s["key"]["col"] for s in route["steps"]],[0,1,2,1,0])
+  self.assertFalse(route["physically_verified"]);self.assertEqual(meta["default_layer"],0)
+  route,meta=self.path_to(self.route_fixture(grid,1),2,2,"Enter")
+  self.assertEqual([s["key"]["col"] for s in route["steps"]],[1,2,1]);self.assertEqual(meta["default_layer"],1)
+  direct,_=self.path_to(d,0,0,"T")
+  self.assertEqual(direct["steps"][0]["gesture"],"tap")
+ def test_builtin_tri_layer_and_transparent_fallthrough(self):
+  grid=[
+   [{"Single":"TriLayerLower"},{"Single":"TriLayerUpper"},"No"],
+   ["No","Transparent","No"],
+   ["No","No","No"],
+   ["No","No",{"Single":{"Key":{"Hid":"F11"}}}]
+  ]
+  route,meta=self.path_to(self.route_fixture(grid,0),3,2,"F11")
+  self.assertEqual(route["status"],"candidate")
+  self.assertEqual([s["key"]["col"] for s in route["steps"]],[0,1,2,1,0])
+  self.assertEqual(route["active_layers_at_binding"],[0,1,2,3])
+  grid[1][1]="No"
+  route,_=self.path_to(self.route_fixture(grid,0),3,2,"F11")
+  self.assertEqual(route["status"],"not_found_within_model")
+  grid[0][0]={"Single":{"LayerOn":1}};grid[0][1]={"Single":{"LayerOn":2}}
+  grid[1][1]="Transparent"
+  route,_=self.path_to(self.route_fixture(grid,0),3,2,"F11")
+  self.assertEqual(route["status"],"not_found_within_model") # no invented configured triangle
+ def test_route_unknown_default_and_bounded_unreachable(self):
+  grid=[["No"]*6 for _ in range(6)]
+  for l in range(5):grid[l][l]={"Single":{"LayerOn":l+1}}
+  grid[5][5]={"Single":{"Key":{"Hid":"E"}}}
+  d=self.route_fixture(grid,0);path,meta=self.path_to(d,5,5)
+  self.assertEqual(path["status"],"not_found_within_model");self.assertTrue(meta["bounded"])
+  d["route_model"]=None;path,meta=self.path_to(d,5,5)
+  self.assertEqual(path["status"],"unknown");self.assertEqual(meta["status"],"unavailable")
+  self.assertEqual(owner.route_key_kind({"Single":{"LayerOn":999}},3)["kind"],"unsupported")
+  self.assertEqual(owner.route_key_kind({"Single":"TriLayerLower"},3)["activation"],{"layer":1,"builtin_tri":False})
+  self.assertEqual(owner.route_key_kind({"Single":"TriLayerUpper"},2)["kind"],"unsupported")
+  self.assertEqual(owner.route_key_kind({"Morse":0},6)["kind"],"unsupported")
+ def test_route_projection_from_enrolled_snapshot_and_subprocess(self):
+  raw=self.layout_sample();raw["default_layer"]=0
+  keys=raw["layout"]["variants"][0]["keys"];km=raw["keymap"];cols=km["cols"]
+  km["actions"]=["No"]*len(km["actions"])
+  k0,k1=keys[0],keys[1]
+  km["actions"][k0["row"]*cols+k0["col"]]={"TapHold":[{"Key":{"Hid":"T"}},{"LayerOn":1},0]}
+  km["actions"][(km["rows"]+k1["row"])*cols+k1["col"]]={"Single":{"Key":{"Hid":"Enter"}}}
+  km["labels"][k0["row"]*cols+k0["col"]]="TapHold fixture"
+  km["labels"][(km["rows"]+k1["row"])*cols+k1["col"]]="Single Enter"
+  safe=owner.layout_snapshot(raw,CFG)
+  self.assertEqual(safe["route_model"]["default_layer"],0)
+  self.assertEqual(safe["route_model"]["kinds"][0][0]["activation"]["layer"],1)
+  self.assertNotIn("rynk:private",json.dumps(safe));self.assertNotIn('"actions"',json.dumps(safe))
+  with tempfile.TemporaryDirectory() as td:
+   td=pathlib.Path(td);(td/"tmk").write_bytes((P/"tmk").read_bytes())
+   helper=td/"tmk-rmk-owner"
+   helper.write_text("#!/usr/bin/env python3\nimport sys,json\nif sys.argv[1:]==['layout','--profile','default']:print(json.dumps("+repr(safe)+"))\nelse:sys.exit(9)\n");helper.chmod(0o700)
+   args=[sys.executable,str(td/"tmk"),"find","--profile","default","--layer","1","--row",str(k1["row"]),"--col",str(k1["col"]),"--query","Enter","--paths","--json"]
+   r=subprocess.run(args,capture_output=True,text=True)
+   self.assertEqual(r.returncode,0,r.stderr);result=json.loads(r.stdout)
+   self.assertEqual(result["matches"][0]["access_path"]["status"],"candidate")
+   self.assertEqual(result["matches"][0]["access_path"]["steps"][0]["gesture"],"hold_wait_for_layer")
+   self.assertNotIn("rynk:private",r.stdout);self.assertNotIn('"actions"',r.stdout)
+   raw.pop("default_layer");self.assertIsNone(owner.layout_snapshot(raw,CFG)["route_model"])
+
 if __name__=="__main__":unittest.main()
