@@ -1,7 +1,7 @@
 {
   "schema": "tmk.agent.command-manifest.proposal.v1",
   "status": "source-design-only",
-  "baseline": "6239b57c3e012b8aecd15f2e112545ae16359bf0",
+  "baseline": "6086d42488c2a54651cfd7c1e1c651f5626c1501",
   "wire": {
     "version": "0.3",
     "commit": "357ec559547a709292ce95663c8834aefffebd3c"
@@ -63,9 +63,9 @@
       "argv": [
         "tmk",
         "status",
-        "--json",
         "--profile",
-        "ID"
+        "ID",
+        "--json"
       ],
       "state": "merged-source-48-unreleased",
       "access": "read",
@@ -287,7 +287,7 @@
         "--profile",
         "ID",
         "--query",
-        "QUERY",
+        "TEXT",
         "--json"
       ],
       "state": "merged-source-51-unreleased",
@@ -384,7 +384,7 @@
       "state": "proposed",
       "access": "read",
       "scope": "physical choice and exact catalog artifact",
-      "output": "verified bytes, model, recovery proof, exact destination"
+      "output": "proposed future transfer-authorizing plan, distinct from read-only firmware.first-flash-plan; recovery and transfer not available"
     },
     {
       "id": "flash.apply",
@@ -634,10 +634,29 @@
         "NEW_ACTION",
         "--json"
       ],
-      "state": "integration-draft-conditional-unreleased",
+      "state": "merged-source-64-conditional-unreleased",
       "access": "read-guard-check",
       "scope": "enrolled-usb-profile",
       "output": "single existing compiled layer binding eligibility; no route/indirect proof, token, unlock, layer allocation or apply"
+    },
+    {
+      "id": "firmware.first-flash-plan",
+      "argv": [
+        "tmk",
+        "firmware",
+        "first-flash-plan",
+        "MODEL",
+        "FILE",
+        "--candidate",
+        "ID",
+        "--observed-snapshot",
+        "SNAPSHOT",
+        "--json"
+      ],
+      "access": "read-guard-check",
+      "scope": "explicit-file-and-mounted-usb-bootloader",
+      "state": "merged-source-66-conditional-unreleased",
+      "output": "read-only reviewed candidate snapshot and exact local UF2 evidence, re-observed candidate; no physical model inference, bootloader/runtime continuity, recovery proof, flash token, hardware transfer or write"
     }
   ],
   "wire_constraints": {
@@ -674,7 +693,10 @@
     "skill_install": "https://github.com/WaylonWalker/rmk-config-42block/pull/57",
     "inventory_core": "https://github.com/WaylonWalker/rmk-config-42block/pull/58",
     "firmware_verify_owner": "https://github.com/WaylonWalker/rmk-config-42block/pull/59",
-    "layer_plan_core": "https://github.com/WaylonWalker/rmk-config-42block/pull/62"
+    "layer_plan_core": "https://github.com/WaylonWalker/rmk-config-42block/pull/62",
+    "inventory_router": "https://github.com/WaylonWalker/rmk-config-42block/pull/61",
+    "layer_plan_router": "https://github.com/WaylonWalker/rmk-config-42block/pull/64",
+    "first_flash_plan_router": "https://github.com/WaylonWalker/rmk-config-42block/pull/66"
   },
   "guarded_edit": {
     "state": "existing-source-manual-bound-gui-only",
