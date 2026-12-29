@@ -82,4 +82,78 @@ class Unit(unittest.TestCase):
    r=run("events");self.assertEqual(r.returncode,2)
    r=run("upgrade","--version","v0.4.0","--yes");self.assertEqual(r.returncode,1);self.assertIn("tmk:",r.stderr)
    r=run("uninstall","--yes");self.assertEqual(r.returncode,1);self.assertIn("tmk:",r.stderr)
+
+ def layout_sample(self):
+  geometry=json.loads((P.parent/"rmk-desktop/tests/fixtures/42-source-layout.json").read_text())
+  keys=geometry["variants"][0]["keys"];rows,cols,layers=4,12,2
+  labels=["UNUSED_PRIVATE_FIXTURE"]*(rows*cols*layers)
+  for layer in range(layers):
+   for key in keys:
+    labels[(layer*rows+key["row"])*cols+key["col"]]="Single(Key(Hid(Enter)))" if key is keys[0] else "Single(Key(Hid(A)))"
+  caps={k:0 for k in ("num_encoders","max_combos","max_combo_keys","max_macros","macro_space_size","max_morses","max_patterns_per_key","max_forks","num_split_peripherals","num_ble_profiles","max_connections","max_payload_size","max_bulk_keys","max_bulk_items")}
+  caps.update(num_rows=rows,num_cols=cols,num_layers=layers,macros_writable=False,storage_enabled=True,lighting_enabled=False,is_split=False,ble_enabled=True,bulk_transfer_supported=True,dongle_profile=None)
+  return {**sample(),"layout":geometry,"keymap":{"rows":rows,"cols":cols,"layers":layers,"layer_names":["Base","Symbols"],"labels":labels,"actions":["SECRET_ACTION_NOT_EXPOSED"]*len(labels)},"device_info":{"product_name":"shortblock","serial_number":"rynk:private"},"capabilities":caps,"lock":{"locked":True,"unlocking":False,"key_positions":[[0,2],[0,10]]}}
+ def test_layout_redacted_source_geometry_and_literal_find(self):
+  raw=self.layout_sample();d=owner.layout_snapshot(raw,CFG)
+  blob=json.dumps(d)
+  for secret in ("rynk:private","NOT_EXPOSED","SECRET_ACTION_NOT_EXPOSED","UNUSED_PRIVATE_FIXTURE","key_positions","owner_identity","edit_session"):
+   self.assertNotIn(secret,blob)
+  self.assertEqual(len(d["layout"]["keys"]),42);self.assertEqual(len(d["keymap"]["binding_labels"][0]),42)
+  self.assertEqual(cli.inspect_layout(d)["physical_key_count"],42)
+  found=cli.find_bindings(d,"enter",None,None,None,100);self.assertEqual(found["total"],2)
+  first=cli.find_bindings(d,"enter","symbols",0,0,1);self.assertEqual(first["matches"][0]["layer"],1)
+  truncated=cli.find_bindings(d,"hid(a)",None,None,None,1);self.assertEqual(truncated["total"],82);self.assertTrue(truncated["truncated"])
+  with self.assertRaises(ValueError):cli.find_bindings(d,"enter","bogus",None,None,10)
+  with self.assertRaises(ValueError):cli.find_bindings(d,None,None,None,None,10)
+ def test_layout_refuses_wrong_or_malformed_data(self):
+  import copy
+  raw=self.layout_sample()
+  for bad in (
+   {**raw,"owner_identity":"rynk:other"},
+   {**raw,"device_info":{**raw["device_info"],"serial_number":"rynk:other"}},
+   {**raw,"session_generation":None},
+   {**raw,"connected":False},
+   {**raw,"keymap":{**raw["keymap"],"labels":[]}},
+   {**raw,"layout":{"variants":[],"default_variant":0}},
+   {**raw,"capabilities":{**raw["capabilities"],"num_rows":True}},
+  ):
+   with self.assertRaises(ValueError):owner.layout_snapshot(bad,CFG)
+  bad=copy.deepcopy(raw);bad["layout"]["variants"][0]["keys"].append(bad["layout"]["variants"][0]["keys"][0])
+  with self.assertRaises(ValueError):owner.layout_snapshot(bad,CFG)
+  bad=copy.deepcopy(raw);bad["layout"]["variants"][0]["keys"][0]["rect"]["x"]=float("nan")
+  with self.assertRaises(ValueError):owner.layout_snapshot(bad,CFG)
+ def test_enrolled_layout_exact_single_command_and_rechecked_registry(self):
+  old=(owner.find_selected,owner.peer_json,owner.all_configs)
+  try:
+   owner.find_selected=lambda p:CFG
+   owner.all_configs=lambda:{"default":CFG}
+   requests=[]
+   def reply(command,timeout):
+    requests.append((command,timeout))
+    return self.layout_sample()
+   owner.peer_json=reply;out=io.StringIO()
+   with contextlib.redirect_stdout(out):owner.enrolled_layout("default")
+   self.assertEqual(requests,[("layout",50)])
+   self.assertEqual(json.loads(out.getvalue())["profile_id"],"default")
+   checks=iter([{"default":CFG},{"default":{**CFG,"owner_identity":"changed"}}]);owner.all_configs=lambda:next(checks)
+   with self.assertRaises(ValueError):owner.enrolled_layout("default")
+  finally:owner.find_selected,owner.peer_json,owner.all_configs=old
+ def test_agent_cli_real_subprocess_read_only_fixture(self):
+  with tempfile.TemporaryDirectory() as td:
+   td=pathlib.Path(td);(td/"tmk").write_bytes((P/"tmk").read_bytes())
+   helper=td/"tmk-rmk-owner";capture=owner.layout_snapshot(self.layout_sample(),CFG);calls=td/"calls"
+   helper.write_text("#!/usr/bin/env python3\nimport sys,json,pathlib\nwith pathlib.Path("+repr(str(calls))+").open('a') as f:f.write(repr(sys.argv[1:])+'\\n')\nif sys.argv[1:]==['layout','--profile','default']:print(json.dumps("+repr(capture)+"))\nelse:sys.exit(9)\n")
+   helper.chmod(0o700)
+   def run(*a):return subprocess.run([sys.executable,str(td/"tmk"),*a],capture_output=True,text=True)
+   r=run("schema","--json");self.assertEqual(r.returncode,0,r.stderr);schema=json.loads(r.stdout)
+   self.assertIn("flash",schema["unimplemented"]);self.assertIn("layout.get",[o["id"] for o in schema["operations"]])
+   self.assertEqual(len(schema["operations"]),len(set(o["id"] for o in schema["operations"])))
+   r=run("skill","show");self.assertEqual(r.returncode,0,r.stderr);self.assertTrue(r.stdout.startswith("---\nname: tmk-agent\n"))
+   r=run("inspect","--profile","default","--json");self.assertEqual(r.returncode,0,r.stderr);self.assertEqual(json.loads(r.stdout)["physical_key_count"],42)
+   r=run("layout","get","--profile","default","--json");self.assertEqual(r.returncode,0,r.stderr);self.assertNotIn("rynk:private",r.stdout)
+   r=run("find","--profile","default","--query","Enter","--layer","0","--json");self.assertEqual(r.returncode,0,r.stderr);self.assertEqual(json.loads(r.stdout)["total"],1)
+   r=run("find","--profile","default");self.assertNotEqual(r.returncode,0)
+   r=run("find","--profile","board-aaaaaaaaaaaa","--row","0");self.assertNotEqual(r.returncode,0)
+   for line in calls.read_text().splitlines():self.assertIn(line,("['layout', '--profile', 'default']","['layout', '--profile', 'board-aaaaaaaaaaaa']"))
+
 if __name__=="__main__":unittest.main()
