@@ -1,6 +1,6 @@
 # Tickle My Keys · native RMK tools
 
-**v0.3.0 experimental candidate:** guided first setup and a temporary read-only Bluetooth viewer, independent enrolled boards and pinned Waybar. Native builds, isolated installer/upgrade tests and simulated transport/identity tests are not physical hardware validation. Release/tag/site publication requires a separate reviewed release action. Do not treat the source branch or a CI artifact as a public release.
+**v0.3.1 experimental candidate:** addresses the Linux Bluetooth host/runtime bridge panic, makes TMK discoverable by launcher search, and retains guided first setup and a temporary read-only Bluetooth viewer, independent enrolled boards and pinned Waybar. Native builds, isolated installer/upgrade tests and simulated transport/identity tests are not physical hardware validation. Release/tag/site publication requires a separate reviewed release action. Do not treat the source branch or a CI artifact as a public release.
 
 Linux x86-64, glibc, Wayland or X11. A native keyboard workbench and Waybar-ready
 status tool for the experimental RMK firmware. No browser or firmware reflash
@@ -35,7 +35,7 @@ switches one current symlink; a failed installation rolls back prior launchers a
 
 ## Launch and connect
 
-Open **Tickle My Keys · RMK Workbench** from your desktop application menu, or:
+Search **TMK** or open **TMK · Tickle My Keys (RMK Workbench)** from your desktop application menu, or:
 
 ```sh
 ~/.local/bin/tmk-rmk

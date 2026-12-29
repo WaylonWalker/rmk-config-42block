@@ -154,6 +154,8 @@ jobs:
           "$HOME/.local/bin/tmk-rmk-owner" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["configured"] and not d["active"]'
           test -f "$XDG_CONFIG_HOME/systemd/user/tmk-rmk-owner.service"
           test ! -e "$XDG_CONFIG_HOME/systemd/user/default.target.wants/tmk-rmk-owner.service"
+          grep -Fx 'Name=TMK · Tickle My Keys (RMK Workbench)' "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
+          grep -Fx 'Keywords=TMK;Tickle My Keys;RMK;Keyboard;' "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
           desktop-file-validate "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
           mkdir -p release-proof
           env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" \
@@ -167,7 +169,9 @@ jobs:
           # that the candidate upgrades without rewriting legacy enrollment.
           bash tools/rmk-install/verify-legacy-upgrade.sh "$PWD/release-dist" "$version" "$temp"
           # Actual v0.2 public release: retain all enrolled profiles, pin and service state.
-          bash tools/rmk-install/verify-v02-upgrade.sh "$PWD/release-dist" "$version" "$temp"
+          bash tools/rmk-install/verify-v02-upgrade.sh "$PWD/release-dist" "$version" "$temp" v0.2.0
+          # Latest public v0.3: prove launcher migration and preserve all profiles.
+          bash tools/rmk-install/verify-v02-upgrade.sh "$PWD/release-dist" "$version" "$temp/v03" v0.3.0
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -2,7 +2,7 @@
 # Tickle My Keys native RMK tools installer. Public release assets only.
 set -euo pipefail
 umask 077
-VERSION_DEFAULT=v0.3.0
+VERSION_DEFAULT=v0.3.1
 REPO=WaylonWalker/rmk-config-42block
 UNIT=tmk-rmk-owner.service
 PROFILE_UNIT=tmk-rmk-owner@.service
@@ -12,10 +12,10 @@ managed_marker='# Managed by the ticklemykeys RMK installer'
 usage() {
   cat <<'HELP'
 Install TMK RMK Tools (Linux x86_64, glibc; user-level, no sudo).
-  bash install.sh [--version v0.3.0] [--yes] [--non-interactive] [--dry-run]
+  bash install.sh [--version v0.3.1] [--yes] [--non-interactive] [--dry-run]
   bash install.sh --uninstall
   bash install.sh --print-udev-rule
---version           Exact release, defaults to v0.3.0.
+--version           Exact release, defaults to v0.3.1.
 --yes               Explicitly allow backing up/replacing unmanaged same-name files.
 --non-interactive   Refuse unmanaged-file replacement without --yes.
 --from-dir DIR      Use an explicitly supplied local release archive + checksum.
@@ -86,9 +86,16 @@ secure_dir(){
 }
 owned_link(){ [[ -L $1 ]] && [[ $(readlink -- "$1") == "$root/current/$2" ]]; }
 desktop_content(){
+  printf '%s\n[Desktop Entry]\nType=Application\nName=TMK · Tickle My Keys (RMK Workbench)\nComment=Native keyboard management\nKeywords=TMK;Tickle My Keys;RMK;Keyboard;\nExec="%s/tmk-rmk"\nTerminal=false\nCategories=Settings;\n' "$managed_marker" "$bin"
+}
+# Earlier reviewed installers wrote this exact managed entry. Accept only its
+# complete byte-identical form, never a partially matching/user-edited entry.
+legacy_desktop_content(){
   printf '%s\n[Desktop Entry]\nType=Application\nName=Tickle My Keys · RMK Workbench\nComment=Native keyboard management\nExec="%s/tmk-rmk"\nTerminal=false\nCategories=Settings;\n' "$managed_marker" "$bin"
 }
-owned_desktop(){ [[ -f $desktop && ! -L $desktop ]] && cmp -s "$desktop" <(desktop_content); }
+current_desktop(){ [[ -f $desktop && ! -L $desktop ]] && cmp -s "$desktop" <(desktop_content); }
+legacy_desktop(){ [[ -f $desktop && ! -L $desktop ]] && cmp -s "$desktop" <(legacy_desktop_content); }
+owned_desktop(){ current_desktop || legacy_desktop; }
 owned_unit(){ [[ -f $unit_path && ! -L $unit_path && -f $root/current/$UNIT ]] && cmp -s "$unit_path" "$root/current/$UNIT"; }
 systemd_user_available(){ command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; }
 
@@ -113,7 +120,10 @@ cleanup(){
     for name in "${new_links[@]}"; do
       if owned_link "$bin/$name" "$name"; then rm -- "$bin/$name"; fi
     done
-    if ((desktop_written)) && owned_desktop; then rm -- "$desktop"; fi
+    if ((desktop_written)) && current_desktop; then rm -- "$desktop"; fi
+    if [[ -n $work && -f $work/previous-desktop && ! -L $work/previous-desktop && ! -e $desktop && ! -L $desktop ]] && cmp -s "$work/previous-desktop" <(legacy_desktop_content); then
+      mv -- "$work/previous-desktop" "$desktop"
+    fi
     if ((unit_written)) && [[ -f $unit_path && ! -L $unit_path ]] && cmp -s "$unit_path" "$version_dir/$UNIT"; then rm -- "$unit_path"; fi
     if [[ -n $work && -f $work/previous-unit && ! -e $unit_path && ! -L $unit_path ]]; then
       mv -- "$work/previous-unit" "$unit_path"
@@ -343,6 +353,10 @@ fi
 # the current symlink have successfully switched.
 transaction=1
 if owned_unit; then cp -p -- "$unit_path" "$work/previous-unit"; fi
+if legacy_desktop; then
+  cp -pP -- "$desktop" "$work/previous-desktop"
+  [[ -f $work/previous-desktop && ! -L $work/previous-desktop ]] && cmp -s "$work/previous-desktop" <(legacy_desktop_content) && legacy_desktop || fail 'Legacy desktop entry changed during snapshot.'
+fi
 if ((${#unmanaged[@]})); then
   backup=$(mktemp -d "$root/backup.XXXXXX")
   for path in "${unmanaged[@]}"; do
@@ -358,8 +372,10 @@ link_tmp=$(mktemp -d "$root/.current.XXXXXX")
 ln -s "releases/$version" "$link_tmp/link"
 current_touched=1
 mv -Tf -- "$link_tmp/link" "$root/current"; rmdir "$link_tmp"; link_tmp=
-if ! owned_desktop; then
-  [[ ! -e $desktop && ! -L $desktop ]] || fail 'Desktop entry changed during installation.'
+if ! current_desktop; then
+  if [[ -e $desktop || -L $desktop ]]; then
+    [[ -f $work/previous-desktop && ! -L $work/previous-desktop && ! -L $desktop ]] && cmp -s "$work/previous-desktop" "$desktop" || fail 'Desktop entry changed during installation.'
+  fi
   desktop_tmp=$(mktemp "$apps/.tmk-rmk.XXXXXX"); desktop_content > "$desktop_tmp"
   chmod 644 "$desktop_tmp"; desktop_written=1
   mv -Tf -- "$desktop_tmp" "$desktop"; desktop_tmp=
@@ -373,7 +389,7 @@ if ! owned_unit; then
 fi
 transaction=0
 if [[ -n $backup ]]; then printf 'Previous unmanaged files backed up at %s\n' "$backup"; fi
-printf 'Installed TMK RMK Tools %s.\nLaunch: %s/tmk-rmk (or open Tickle My Keys · RMK Workbench in your application menu).\n' "$version" "$bin"
+printf 'Installed TMK RMK Tools %s.\nLaunch: %s/tmk-rmk (or open TMK · Tickle My Keys (RMK Workbench) in your application menu).\n' "$version" "$bin"
 printf 'Read-only by default. First launch can guide explicit physical board enrollment; the owner service is installed but never enabled automatically.\n'
 printf 'Waybar and agent hooks: %s/current/{waybar.jsonc,waybar.css,HOOKS.md}\n' "$root"
 printf 'Optional USB permissions: rerun install.sh --print-udev-rule.\n'
