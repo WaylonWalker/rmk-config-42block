@@ -176,6 +176,21 @@ Board-ID: nRF52840-nicenano
 ' > "$work/INFO_UF2.TXT"
 "$root/current/tmk-firmware" boot-info "$work/INFO_UF2.TXT" | python3 -c 'import json,sys; v=json.load(sys.stdin)["result"]; assert v["matches_reviewed_info_profile"] and not v["flash_authorized"] and not v["live_mount_verified"]'
 test ! -e "$root/current/__pycache__"
+# Unified routed firmware commands from actual future package; no real scan.
+"$bin/tmk" schema --json | python3 -c 'import json,sys; s=json.load(sys.stdin); ids={o["id"] for o in s["operations"]}; assert {"firmware.catalog","firmware.model","firmware.verify","firmware.bootloaders"}<=ids and "flash" in s["unimplemented"]'
+"$bin/tmk" firmware catalog --json | python3 -c 'import json,sys; v=json.load(sys.stdin); assert len(v["result"]["entries"])==6 and not v["network_used"]'
+"$bin/tmk" firmware model tmk-sam --json | python3 -c 'import json,sys; v=json.load(sys.stdin)["result"]; assert v["layout"]["intended_positions"]==21 and v["physical_qualification"]=="unverified"'
+if "$bin/tmk" firmware verify tmk-sam "$work/bad.uf2" --json; then echo "Invalid firmware accepted through router" >&2; exit 1; fi
+"$bin/tmk" firmware boot-info "$work/INFO_UF2.TXT" --json | python3 -c 'import json,sys; assert not json.load(sys.stdin)["result"]["flash_authorized"]'
+"$bin/tmk" firmware bootloaders --help | grep -F "JSON output"
+if "$bin/tmk" firmware flash tmk-sam; then echo "Unexpected flash surface" >&2; exit 1; fi
+cp "$root/current/tmk-firmware" "$work/real-firmware-helper"
+printf '\n# tampered helper\n' >> "$root/current/tmk-firmware"
+"$bin/tmk" schema --json | python3 -c 'import json,sys; s=json.load(sys.stdin); ids={o["id"] for o in s["operations"]}; assert "firmware.catalog" not in ids and "firmware.bootloaders" in ids and "firmware.catalog" in s["unavailable"]'
+if "$bin/tmk" firmware catalog; then echo "Tampered firmware helper accepted" >&2; exit 1; fi
+cp "$work/real-firmware-helper" "$root/current/tmk-firmware"
+test ! -e "$root/current/__pycache__"
+
 
 # A stale/replaced running CLI cannot mutate the currently active release.
 if install_it --expected-current v0.3.1 --uninstall; then echo 'Stale management lease accepted' >&2; exit 1; fi

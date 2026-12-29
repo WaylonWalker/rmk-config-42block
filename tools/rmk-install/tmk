@@ -466,6 +466,89 @@ def config_plan(a):
              "error_code":"PLAN_UNAVAILABLE_OR_MALFORMED"}
     return out
 
+# Firmware helpers are checksum-listed package siblings, never PATH commands.
+# Checks detect damaged/missing installed files; they are not a signature or
+# security boundary against another process running as the same desktop user.
+FIRMWARE_FILES={
+    "tmk-firmware":128*1024,"firmware_evidence.py":128*1024,
+    "catalog-source.json":65536,"firmware-release-request.json":4096,
+    "FIRMWARE-PREFLIGHT.md":65536,
+}
+BOOTLOADER_FILES={"tmk-bootloaders":128*1024,"BOOTLOADER-DISCOVERY.md":65536}
+
+
+def checked_firmware_helpers(files):
+    st=HERE.lstat()
+    need(stat.S_ISDIR(st.st_mode) and st.st_uid==os.getuid() and not st.st_mode&0o022,
+         "Unsafe firmware helper directory")
+    entries={}
+    for line in checked_local_file(HERE/"SHA256SUMS",65536).decode("ascii").splitlines():
+        m=re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9._@-]+)",line)
+        need(m is not None and m[2] not in entries,"Malformed installed checksum manifest")
+        entries[m[2]]=m[1]
+    for name,limit in files.items():
+        data=checked_local_file(HERE/name,limit)
+        need(entries.get(name)==hashlib.sha256(data).hexdigest(),"Firmware helper checksum mismatch")
+
+
+def firmware_available(files):
+    try:
+        checked_firmware_helpers(files)
+        return True
+    except (OSError,ValueError):
+        return False
+
+
+def firmware_refusal(operation,code):
+    return {"schema":1,"operation":operation,"status":"refused","error_code":code,
+            "device_writes":False,"network_used":False}
+
+
+def run_firmware(a):
+    operation=a.firmware_command
+    try:
+        if operation=="bootloaders":
+            checked_firmware_helpers(BOOTLOADER_FILES)
+            helper=HERE/"tmk-bootloaders"
+            args=["--json"]
+        else:
+            checked_firmware_helpers(FIRMWARE_FILES)
+            helper=HERE/"tmk-firmware"
+            args=[operation]
+            if operation in ("model","verify"):
+                args.append(a.model)
+            if operation in ("verify","boot-info"):
+                args.append(str(a.file.absolute()))
+            if operation=="verify-release":
+                args.extend((str(a.manifest.absolute()),str(a.checksums.absolute())))
+        # No shell, user-provided executable, direct Rynk fallback, automatic
+        # scan or unbounded wait. Ignore Python env and user site packages.
+        result=subprocess.run([sys.executable,"-E","-s","-S","-B",str(helper),*args],
+                              stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL,timeout=15,check=False)
+        need(result.returncode in (0,1) and len(result.stdout)<=MAX,"Firmware helper response unavailable")
+        value=json.loads(result.stdout)
+        need(isinstance(value,dict) and type(value.get("schema")) is int and value["schema"]==1
+             and value.get("operation")==operation and value.get("device_writes") is False
+             and value.get("network_used") is False,"Malformed firmware response")
+        if result.returncode==0:
+            need(value.get("status")!="refused","Unexpected firmware refusal")
+            if operation=="bootloaders":
+                need(value.get("read_only") is True and isinstance(value.get("candidates"),list)
+                     and isinstance(value.get("warnings"),list),"Malformed bootloader discovery")
+            else:
+                need(isinstance(value.get("result"),dict),"Missing firmware result")
+        else:
+            need(value.get("status")=="refused","Malformed firmware refusal")
+        write_json(value)
+        return result.returncode
+    except subprocess.TimeoutExpired:
+        write_json(firmware_refusal(operation,"FIRMWARE_HELPER_TIMEOUT"))
+    except (OSError,ValueError,subprocess.SubprocessError):
+        write_json(firmware_refusal(operation,"FIRMWARE_HELPER_UNAVAILABLE_OR_INVALID"))
+    return 1
+
+
 def native_schema():
     # Actual implemented operations only, not the larger agent API proposal.
     operations=[
@@ -486,10 +569,27 @@ def native_schema():
         ("uninstall",["tmk","uninstall"],"explicit-confirmation","package")
     ]
     optional={"gui":["--x11"],"find":["--layer INDEX_OR_NAME","--row INDEX","--col INDEX","--limit COUNT","--paths"]}
+    unavailable=[]
+    firmware_operations=[
+        ("firmware.catalog",["tmk","firmware","catalog","--json"],"read","package"),
+        ("firmware.model",["tmk","firmware","model","ID","--json"],"read","package"),
+        ("firmware.verify",["tmk","firmware","verify","ID","FILE","--json"],"read-local-file","explicit-file"),
+        ("firmware.verify-release",["tmk","firmware","verify-release","MANIFEST","SUMS","--json"],"read-local-file","explicit-files"),
+        ("firmware.boot-info",["tmk","firmware","boot-info","INFO_UF2.TXT","--json"],"read-local-file","explicit-file"),
+    ]
+    bootloader_operations=[
+        ("firmware.bootloaders",["tmk","firmware","bootloaders","--json"],"read-metadata","mounted-usb-bootloader"),
+    ]
+    for files,group in ((FIRMWARE_FILES,firmware_operations),(BOOTLOADER_FILES,bootloader_operations)):
+        if firmware_available(files):
+            operations.extend(group)
+        else:
+            unavailable.extend(row[0] for row in group)
     return {"schema":"tmk.agent.command-registry.v1","wire_protocol":"0.3","platform":"linux","operations":[
         {"id":i,"argv":a,"access":mode,"scope":scope,"optional_flags":optional.get(i,[])} for i,a,mode,scope in operations],
         "unimplemented":["setup.enroll","config.write","macro.edit","layer.create","full_action_route","flash","mcp","skill.install","raw_key_events"],
-        "note":"Board-specific capabilities require inspect. No second device claim, direct fallback or hardware writes."}
+        "unavailable":unavailable,
+        "note":"Board-specific capabilities require inspect. Firmware operations require verified packaged helpers. No second device claim, direct fallback or hardware writes."}
 
 
 AGENT_SKILL="""---
@@ -505,6 +605,8 @@ description: Inspect local TMK RMK keyboards through native CLI discovery, statu
 5. `tmk events --profile ID` is observed firmware status (layer, WPM, battery, connection etc.), never raw key logging. Monitor transport and actual output may differ. Do not attempt matrix capture.
 6. For an ordinary key diff on the exact enrolled USB owner, use `tmk config plan --profile ID --layer L --row R --col C --expect OLD_HID --set NEW_HID --json`. Supply exact expected old and new ordinary HID values, not parsed display labels. This reuses the guarded eligibility check but creates no token, does not arm a physical unlock, and never changes the keyboard. Show the exact diff and eligibility or fixed rejection code. Config writes, macro/layer creation, explicit enrollment, full action/combo route solving, flashing and MCP are not implemented in this slice. Never bypass native guards by clicking, calling direct Rynk, opening another transport, simulating physical unlock or running a raw write; explain the unsupported feature. User authorization and physical confirmation will still be needed when write operations land.
 7. Package upgrades/uninstall require explicit operation-specific user authorization and the reviewed managed installer. Do not automatically run --yes, replace unrelated files, restart owners or stop another client's session.
+8. When firmware operations are present in the runtime schema, use `tmk firmware catalog --json` and `tmk firmware model ID --json` to review exact pinned experimental firmware. Ask the user to choose the exact physical model manually; controller, bootloader, and similar product names do not identify wiring. `tmk firmware verify ID FILE --json` checks an explicitly selected local UF2; `verify-release MANIFEST SUMS` checks explicit local release metadata; `boot-info INFO_UF2.TXT` checks metadata text only. None download or flash.
+9. Only when the user asks to discover a bootloader, run `tmk firmware bootloaders --json`. Candidate IDs describe an already-mounted recognized USB mass-storage bootloader at one transient observation. They do not identify the physical keyboard model or authorize a transfer; never select automatically, mount/unmount, open another device or use discovery as a flash token. No firmware transfer, reset, or physical writes are supported. If a helper is unavailable, report that; do not fall back to direct USB/Rynk or arbitrary shell commands.
 
 To install this skill manually, have the user select their own agent skill directory and write this output as SKILL.md (after reviewing it). `tmk skill show` has no filesystem side effect. Do not use a remote installer or change agent settings without permission.
 """
@@ -520,6 +622,22 @@ def parse(argv):
     ins=sub.add_parser("inspect",help="Read exact owner layout capabilities");ins.add_argument("--profile",type=profile,required=True);ins.add_argument("--json",action="store_true")
     lay=sub.add_parser("layout",help="Read exact owner default physical layout");ls=lay.add_subparsers(dest="layout_command",required=True);lg=ls.add_parser("get");lg.add_argument("--profile",type=profile,required=True);lg.add_argument("--json",action="store_true")
     f=sub.add_parser("find",help="Literal display-label search over physical positions");f.add_argument("--profile",type=profile,required=True);f.add_argument("--query",type=search_text);f.add_argument("--layer",type=search_text);f.add_argument("--row",type=bounded_index);f.add_argument("--col",type=bounded_index);f.add_argument("--limit",type=result_limit,default=100);f.add_argument("--paths",action="store_true",help="Candidate physical hold paths from observed default layer; not a guarantee");f.add_argument("--json",action="store_true")
+    fw=sub.add_parser("firmware",help="Read-only firmware catalog, local verification and explicit bootloader discovery")
+    fs=fw.add_subparsers(dest="firmware_command",required=True)
+    for name,help_text in (
+        ("catalog","Print exact reviewed firmware model catalog"),
+        ("model","Print one manually selected model"),
+        ("verify","Verify explicit local UF2 against exact selected model"),
+        ("verify-release","Verify exact local release manifest and checksums"),
+        ("boot-info","Review explicit INFO_UF2.TXT metadata only"),
+        ("bootloaders","Discover already-mounted recognized bootloader metadata; never claim or flash"),
+    ):
+        fwp=fs.add_parser(name,help=help_text)
+        fwp.add_argument("--json",action="store_true",help="JSON output (default)")
+        if name in ("model","verify"):fwp.add_argument("model",type=search_text)
+        if name in ("verify","boot-info"):fwp.add_argument("file",type=pathlib.Path)
+        if name=="verify-release":
+            fwp.add_argument("manifest",type=pathlib.Path);fwp.add_argument("checksums",type=pathlib.Path)
     cfg=sub.add_parser("config",help="Read-only guarded configuration plan")
     cs=cfg.add_subparsers(dest="config_command",required=True)
     cp=cs.add_parser("plan",help="Check one ordinary key diff without token, unlock or write");cp.add_argument("--profile",type=profile,required=True)
@@ -566,6 +684,8 @@ def main(argv=None):
             write_json(result);return 0
         if a.command=="config":
             result=config_plan(a);write_json(result);return 0 if result["eligible"] else 1
+        if a.command=="firmware":
+            return run_firmware(a)
         if a.command=="status":
             # Drain one-shot generator before presenting success.
             values=list(frames(a.profile,False));need(len(values)==1,"Expected one snapshot")
