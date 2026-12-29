@@ -1,7 +1,7 @@
 {
   "schema": "tmk.agent.command-manifest.proposal.v1",
   "status": "source-design-only",
-  "baseline": "ac3dea325194db2ed8979d3c469dd8f78f72bb50",
+  "baseline": "eddd06169db0852b63076a738d98996c31a2f372",
   "wire": {
     "version": "0.3",
     "commit": "357ec559547a709292ce95663c8834aefffebd3c"
@@ -142,7 +142,7 @@
         "schema",
         "--json"
       ],
-      "state": "draft-49-readonly-fixture-tested",
+      "state": "merged-source-49-unreleased",
       "access": "read",
       "scope": "package",
       "output": "versioned runtime command registry, JSON schema and capabilities"
@@ -154,7 +154,7 @@
         "skill",
         "show"
       ],
-      "state": "draft-49-readonly-fixture-tested",
+      "state": "merged-source-49-unreleased",
       "access": "read",
       "scope": "package",
       "output": "verified bundled skill Markdown"
@@ -199,7 +199,7 @@
         "ID",
         "--json"
       ],
-      "state": "draft-49-readonly-fixture-tested",
+      "state": "merged-source-49-unreleased",
       "access": "read",
       "scope": "exact-enrolled-profile",
       "output": "wire and device-specific supported limits"
@@ -257,7 +257,7 @@
         "ID",
         "--json"
       ],
-      "state": "draft-49-readonly-fixture-tested",
+      "state": "merged-source-49-unreleased",
       "access": "read",
       "scope": "exact-enrolled-profile",
       "output": "physical geometry, positions and current keymap"
@@ -288,10 +288,21 @@
         "QUERY",
         "--json"
       ],
-      "state": "draft-49-readonly-fixture-tested",
+      "state": "merged-source-49-unreleased",
       "access": "read",
       "scope": "exact-enrolled-profile",
-      "output": "search matches, coordinates, layers"
+      "output": "search matches, coordinates, layers",
+      "optional": [
+        "--layer INDEX_OR_NAME",
+        "--row INDEX",
+        "--col INDEX",
+        "--limit COUNT"
+      ],
+      "path_guidance_draft": {
+        "state": "draft-51-fixture-tested-native-ci-pending",
+        "flag": "--paths",
+        "meaning": "bounded candidate momentary layer access, not full route verification"
+      }
     },
     {
       "id": "binding.route",
@@ -500,6 +511,7 @@
     "packaging": "https://github.com/WaylonWalker/rmk-config-42block/pull/41",
     "compat": "https://github.com/WaylonWalker/rmk-config-42block/pull/46",
     "integrated": "https://github.com/WaylonWalker/rmk-config-42block/pull/48",
-    "native_query": "https://github.com/WaylonWalker/rmk-config-42block/pull/49"
+    "native_query": "https://github.com/WaylonWalker/rmk-config-42block/pull/49",
+    "native_paths": "https://github.com/WaylonWalker/rmk-config-42block/pull/51"
   }
 }
