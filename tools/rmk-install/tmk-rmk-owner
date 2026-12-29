@@ -1076,7 +1076,8 @@ def firmware_model_snapshot(value,config,model_id,profile,expected_generation):
         or not all(33<=ord(c)<=126 for c in serial)):
         raise ValueError("Explicit enrolled model identity unavailable")
     if (not isinstance(value,dict) or value.get("owner_identity")!=serial or value.get("device")!=product
-        or value.get("connected") is not True or value.get("error") is not None or value.get("transport")!="usb"):
+        or value.get("connected") is not True or "error" not in value or value.get("error") is not None
+        or value.get("transport")!="usb"):
         raise ValueError("Selected enrolled USB identity unavailable")
     generation=value.get("session_generation")
     if (type(expected_generation) is not int or not 0<=expected_generation<=2**64-1

@@ -562,12 +562,21 @@ class FirmwareVerifyFixture(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 owner.firmware_model_snapshot({**raw,**change},cfg,"shortblock","default",17)
+        incomplete=copy.deepcopy(raw);incomplete.pop("error")
+        with self.assertRaises(ValueError):
+            owner.firmware_model_snapshot(incomplete,cfg,"shortblock","default",17)
         for mutate in (
             lambda l:l["variants"][0]["keys"].reverse(),
             lambda l:l["variants"][0]["keys"][0].pop("pivot"),
             lambda l:l["variants"][0]["keys"][0].__setitem__("unexpected",0),
             lambda l:l["variants"][0]["keys"][0]["rect"].__setitem__("x",123.0),
             lambda l:l["variants"][0]["keys"][0]["rect"].__setitem__("w",0.0),
+            lambda l:l["variants"][0]["keys"][0]["rect"].__setitem__("x","1.0"),
+            lambda l:l["variants"][0]["keys"][0]["rect"].__setitem__("x",True),
+            lambda l:l["variants"][0]["keys"][0]["rect"].__setitem__("x",float("nan")),
+            lambda l:l["variants"][0]["keys"][0]["rect"].__setitem__("x",float("inf")),
+            lambda l:l["variants"][0]["keys"][0]["rect"].__setitem__("x",1e100),
+            lambda l:l["variants"][0]["keys"].__setitem__(1,copy.deepcopy(l["variants"][0]["keys"][0])),
             lambda l:l["variants"][0]["keys"][0].__setitem__("pivot",{"deg":1.0,"px":0.0,"py":0.0}),
             lambda l:l["variants"][0]["keys"][0].__setitem__("rect2",{"x":0.0,"y":0.0,"w":1.0,"h":1.0}),
             lambda l:l["variants"][0]["keys"].append(copy.deepcopy(l["variants"][0]["keys"][0])),
