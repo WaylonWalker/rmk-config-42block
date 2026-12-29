@@ -10,6 +10,8 @@ mod first_flash;
 mod first_flash_dialog;
 #[cfg(all(target_os="linux",any(test,feature="first-flash-beta")))]
 mod first_flash_transfer;
+#[cfg(all(target_os="linux",any(test,feature="first-flash-beta")))]
+mod first_flash_postverify;
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Shape, Stroke, Vec2};
 use serde::Deserialize;
 use std::{
@@ -303,7 +305,7 @@ fn capture(backend: &PathBuf, args: &[&str], timeout: Duration, epoch: &AtomicU6
 fn capture_guarded(backend:&PathBuf,args:&[&str],timeout:Duration,epoch:&AtomicU64,generation:u64,refresh:Option<(&AtomicU64,u64)>)->Result<String,String>{
     let current=||epoch.load(Ordering::Acquire)==generation && refresh.is_none_or(|(latest,id)|latest.load(Ordering::Acquire)==id);
     if !current(){return Err("Request cancelled".into())}
-    let ephemeral=args.contains(&"--paired-ble-id");
+    let ephemeral=args.contains(&"--paired-ble-id")||args.contains(&"--inspect-usb-serial");
     let mut child = Command::new(backend).args(args)
         .stdin(if ephemeral{Stdio::piped()}else{Stdio::null()}).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().map_err(|e| format!("Cannot start rmk-status: {e}"))?;
@@ -580,6 +582,7 @@ impl Desktop {
         let worker_epoch = Arc::clone(&epoch);
         let latest_refresh=Arc::new(AtomicU64::new(0));
         let worker_refresh=Arc::clone(&latest_refresh);
+        #[cfg(all(target_os="linux",feature="first-flash-beta"))] let flash_backend=backend.clone();
         let worker = Some(thread::spawn(move || worker(backend, requests, events, worker_epoch,worker_refresh)));
         let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), errors: Vec::new(),
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
@@ -596,6 +599,7 @@ impl Desktop {
             #[cfg(target_os="linux")]
             editor_highlight:None,
         };
+        #[cfg(all(target_os="linux",feature="first-flash-beta"))] this.first_flash.set_backend(flash_backend);
         if this.socket.is_some(){this.connect_shared();}
         else if this.helper.is_some(){this.owner_action(OwnerAction::List);}
         else if this.launch_profile.is_some(){this.errors.push("A profile requires the installed TMK owner helper; no direct connection attempted".into());}
@@ -1740,7 +1744,8 @@ impl eframe::App for Desktop {
         #[cfg(target_os="linux")] {
             if let Some(pos)=open_edit {self.open_editor(pos);}
             self.show_editor(ctx);
-            self.first_flash.show(ctx);
+            let flash_available=self.socket.is_none()&&!self.monitoring&&!self.busy;
+            self.first_flash.show(ctx,flash_available);
         }
     }
 }
