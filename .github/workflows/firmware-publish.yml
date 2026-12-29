@@ -1,0 +1,86 @@
+name: One-shot publish reviewed experimental firmware
+on:
+  pull_request:
+    paths:
+      - 'tools/firmware-catalog/release-requests/tmk-firmware-2026.12.28.1.json'
+      - 'tools/firmware-catalog/publication.py'
+      - '.github/workflows/firmware-publish.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'tools/firmware-catalog/release-requests/tmk-firmware-2026.12.28.1.json'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: tmk-firmware-publication-2026.12.28.1
+  cancel-in-progress: false
+env:
+  APPROVED_MAIN_REVISION: 4f18bceaebf10ffed9a5d22086ba05aedf393213
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.gate.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check explicit introduction at exact reviewed base
+        id: gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          mode=$(python -B tools/firmware-catalog/publication.py gate)
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+  stage:
+    if: needs.gate.outputs.mode == 'review' || needs.gate.outputs.mode == 'publish'
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify exact archived firmware and prepare candidate, no publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python -B tools/firmware-catalog/verify_catalog.py --fetch-ci --output catalog-stage
+          python -B tools/firmware-catalog/publication.py prepare --staged catalog-stage --output firmware-release-candidate
+          (cd firmware-release-candidate && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-firmware-release-candidate
+          path: firmware-release-candidate/
+          if-no-files-found: error
+          retention-days: 7
+  publish:
+    if: needs.gate.outputs.mode == 'publish'
+    needs: [gate, stage]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-firmware-release-candidate
+          path: firmware-release-candidate
+      - name: Verify private draft assets before public release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -B tools/firmware-catalog/publication.py publish --candidate firmware-release-candidate
