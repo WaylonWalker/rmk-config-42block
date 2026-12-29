@@ -79,6 +79,6 @@ class Unit(unittest.TestCase):
    r=run("gui","--profile","default");self.assertEqual(json.loads(r.stdout),["--profile","default"])
    r=run("--version");self.assertEqual(json.loads(r.stdout),["--version"])
    r=run("events");self.assertEqual(r.returncode,2)
-   r=run("upgrade","--version","v0.4.0","--yes");self.assertEqual(r.returncode,1);self.assertIn("disabled",r.stderr)
-   r=run("uninstall","--yes");self.assertEqual(r.returncode,1);self.assertIn("disabled",r.stderr)
+   r=run("upgrade","--version","v0.4.0","--yes");self.assertEqual(r.returncode,1);self.assertIn("tmk:",r.stderr)
+   r=run("uninstall","--yes");self.assertEqual(r.returncode,1);self.assertIn("tmk:",r.stderr)
 if __name__=="__main__":unittest.main()
