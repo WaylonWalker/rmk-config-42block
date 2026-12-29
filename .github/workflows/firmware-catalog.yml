@@ -1,0 +1,36 @@
+name: Verify firmware catalog (dry run only)
+on:
+  pull_request:
+    paths:
+      - 'tools/firmware-catalog/**'
+      - '.github/workflows/firmware-catalog.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify exact prior green run and prepare candidate locally
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -B tools/firmware-catalog/verify_catalog.py --fetch-ci --output catalog-dry-run
+      - name: Verify candidate checksums
+        working-directory: catalog-dry-run
+        run: sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-catalog-dry-run-receipt
+          path: |
+            catalog-dry-run/manifest.json
+            catalog-dry-run/SHA256SUMS
+            catalog-dry-run/verification.json
+          if-no-files-found: error
