@@ -270,7 +270,7 @@ async fn bound_session<D:RynkDevice>(device:D,transport:&'static str,independent
                     if reply.send(answer).is_err(){bound.invalidate();}
                     if reconnect{return Err("Bound apply uncertain or lock unverified; reconnecting read-only state".into())}
                 },
-                Some(OwnerRequest::Plan(_,_,_,reply))=>{let _=reply.send(edit::plan_rejected("ENROLLED_USB_OWNER_REQUIRED"));},
+                Some(OwnerRequest::Plan(_,_,_,_,reply))=>{let _=reply.send(edit::plan_rejected("ENROLLED_USB_OWNER_REQUIRED"));},
                 Some(OwnerRequest::Preview(_,_,reply)|OwnerRequest::Apply(_,reply))=>{
                     bound.invalidate();let _=reply.send(edit::rejected("Legacy unbound edit refused"));
                 },
@@ -325,7 +325,7 @@ pub(super) async fn serve(opt:&Options)->Result<(),String>{
 pub(crate) async fn rejected_noise_never_enqueues() {
     let (_state,rx)=watch::channel(Status{connected:true,..Status::default()});
     let (tx,mut requests)=mpsc::channel(4);let (stop,_)=mpsc::channel(1);
-    for command in ["edit-preview 1 2 3 B\n","edit-apply abc-1\n","plan-key 1 2 3 A B\n","{bad json}\n","{\"version\":2}\n"] {
+    for command in ["edit-preview 1 2 3 B\n","edit-apply abc-1\n","plan-key 1 2 3 A B\n","plan-layer-key 1 2 3 No Transparent\n","{bad json}\n","{\"version\":2}\n"] {
         let (mut a,b)=UnixStream::pair().unwrap();
         let peer=tokio::spawn(bound_peer(b,1000,rx.clone(),tx.clone(),stop.clone(),Arc::new(AtomicBool::new(false))));
         a.write_all(command.as_bytes()).await.unwrap();
@@ -345,13 +345,15 @@ mod tests {
         let (_state,rx)=watch::channel(Status{connected:true,device:Some("shortblock".into()),transport:Some("usb"),
             owner_identity:Some("rynk:fixture".into()),session_generation:Some(1),edit_session:Some(session),..Status::default()});
         let (tx,mut requests)=mpsc::channel(4);let (stop,_)=mpsc::channel(1);
+        for command in ["plan-key 1 2 3 A B\n","plan-layer-key 1 2 3 No Transparent\n"] {
         let (mut a,b)=UnixStream::pair().unwrap();
-        let peer=tokio::spawn(bound_peer(b,1000,rx,tx,stop,Arc::new(AtomicBool::new(false))));
-        a.write_all(b"plan-key 1 2 3 A B\n").await.unwrap();
+        let peer=tokio::spawn(bound_peer(b,1000,rx.clone(),tx.clone(),stop.clone(),Arc::new(AtomicBool::new(false))));
+        a.write_all(command.as_bytes()).await.unwrap();
         let mut line=String::new();BufReader::new(a).read_line(&mut line).await.unwrap();
         let answer:Value=serde_json::from_str(&line).unwrap();
         assert_eq!(answer["error_code"],"ENROLLED_USB_OWNER_REQUIRED");
         assert!(requests.try_recv().is_err());peer.await.unwrap().unwrap();
+        }
     }
 
     #[tokio::test]
