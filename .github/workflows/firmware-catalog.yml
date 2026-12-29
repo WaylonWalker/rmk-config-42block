@@ -23,6 +23,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python -B tools/firmware-catalog/verify_catalog.py --fetch-ci --output catalog-dry-run
+      - name: Verify native offline firmware preflight against all six exact CI UF2s
+        env:
+          TMK_UF2_FIXTURE_DIR: catalog-dry-run
+        run: python -B tools/firmware-catalog/test_preflight.py
       - name: Verify candidate checksums
         working-directory: catalog-dry-run
         run: sha256sum -c SHA256SUMS
