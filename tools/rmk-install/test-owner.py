@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Isolated owner-helper tests. No real systemctl, socket, device or write."""
+"""Isolated owner-helper tests. Disposable temporary sockets and fake systemctl only; no user devices or services."""
 import contextlib
 import importlib.machinery
 import importlib.util
 import io
 import json
 import os
+import socket
 from pathlib import Path
 import subprocess
 import struct
@@ -82,7 +83,7 @@ class Fixture(unittest.TestCase):
         self.assertEqual(args[:2], ["systemctl", "--user"])
         cmd = args[2]
         if cmd == "show":
-            return subprocess.CompletedProcess(args, 0, f"FragmentPath={self.fragment or owner.UNIT_PATH}\nDropInPaths={self.dropins}\nMainPID={self.main_pid}\n", "")
+            return subprocess.CompletedProcess(args, 0, f"FragmentPath={self.fragment or owner.UNIT_PATH}\nDropInPaths={self.dropins}\nMainPID={self.main_pid}\nLoadState=loaded\nActiveState={'active' if self.active else 'inactive'}\nUnitFileState={'enabled' if self.enabled else 'disabled'}\n", "")
         if cmd == "is-active":
             return subprocess.CompletedProcess(args, 0 if self.active else 3, "", "")
         if cmd == "is-enabled":
@@ -110,6 +111,81 @@ class Fixture(unittest.TestCase):
             rc = owner.main()
         self.assertEqual(rc, 0)
         return json.loads(stdout.getvalue())
+
+    def make_socket(self, listening=False, bound=False):
+        runtime = Path(owner.RUNTIME)
+        runtime.mkdir(mode=0o700, exist_ok=True)
+        parent = runtime / "tmk-rmk"
+        parent.mkdir(mode=0o700, exist_ok=True)
+        stream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        stream.bind(owner.SOCKET)
+        os.chmod(owner.SOCKET, 0o600)
+        if listening:
+            stream.listen(1)
+        if listening or bound:
+            self.addCleanup(stream.close)
+            return stream
+        stream.close()
+        return None
+
+    def test_first_setup_stale_socket_inspect_then_explicit_archive(self):
+        self.main_pid = 0
+        self.make_socket()
+        path = Path(owner.SOCKET)
+        original = path.lstat()
+        inspected = self.cli("inspect-stale")
+        self.assertEqual(inspected["socket_recovery"]["state"], "stale", inspected)
+        token = inspected["socket_recovery"]["token"]
+        self.assertTrue(path.exists())
+        self.assertFalse(owner.CONFIG.exists())
+        self.assertEqual(path.lstat().st_ino, original.st_ino)
+        recovered = self.cli("recover-stale", "--expected-inode", token)
+        self.assertEqual(recovered["socket_recovery"]["state"], "archived", recovered)
+        archived = Path(recovered["socket_recovery"]["archive"])
+        self.assertFalse(path.exists())
+        self.assertEqual(archived.lstat().st_ino, original.st_ino)
+        self.assertFalse(owner.CONFIG.exists())
+        self.assertFalse(any(any(x in call for x in ("start","stop","enable","disable","restart")) for call in self.calls))
+
+    def test_recovery_refuses_live_bound_and_foreign_paths(self):
+        self.main_pid = 0
+        stream = self.make_socket(bound=True)
+        path = Path(owner.SOCKET)
+        self.assertEqual(self.cli("inspect-stale")["socket_recovery"]["state"], "live")
+        self.assertEqual(self.cli("recover-stale", "--expected-inode", owner.inode_token(path.lstat()))["socket_recovery"]["state"], "unsafe")
+        self.assertTrue(path.exists())
+        stream.close()
+        path.unlink()
+        target = path.parent / "foreign"
+        target.write_text("foreign")
+        path.symlink_to(target)
+        self.assertEqual(self.cli("inspect-stale")["socket_recovery"]["state"], "unsafe")
+        self.assertEqual(target.read_text(), "foreign")
+        path.unlink()
+        path.write_text("regular")
+        self.assertEqual(self.cli("inspect-stale")["socket_recovery"]["state"], "unsafe")
+        self.assertEqual(path.read_text(), "regular")
+
+    def test_recovery_rechecks_inode_service_and_registry_before_archive(self):
+        self.main_pid = 0
+        self.make_socket()
+        path = Path(owner.SOCKET)
+        token = self.cli("inspect-stale")["socket_recovery"]["token"]
+        path.unlink()
+        self.make_socket()
+        self.assertEqual(self.cli("recover-stale", "--expected-inode", token)["socket_recovery"]["state"], "unsafe")
+        self.assertTrue(path.exists())
+        token = self.cli("inspect-stale")["socket_recovery"]["token"]
+        self.active = True
+        self.assertEqual(self.cli("recover-stale", "--expected-inode", token)["socket_recovery"]["state"], "unsafe")
+        self.active = False
+        self.enabled = True
+        self.assertEqual(self.cli("recover-stale", "--expected-inode", token)["socket_recovery"]["state"], "unsafe")
+        self.enabled = False
+        self.cli("enroll", "--device", DEVICE, "--follow-serial", SERIAL, "--ble-id", BLE)
+        self.assertTrue(owner.CONFIG.exists())
+        self.assertEqual(self.cli("recover-stale", "--expected-inode", token)["socket_recovery"]["state"], "unsafe")
+        self.assertTrue(path.exists())
 
     def test_explicit_enrollment_and_readonly_service(self):
         before = self.cli("status")

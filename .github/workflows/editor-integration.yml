@@ -132,6 +132,40 @@ jobs:
             kill -0 "$app"
           ' _ "$bin" "$temp" "$locator"
           (cd editor-integration-dist && sha256sum *.png > SHA256SUMS)
+      - name: Native explicit stale owner recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          temp=$(mktemp -d)
+          trap 'rm -rf "$temp"' EXIT
+          install -m 755 tools/rmk-desktop/tests/fixtures/recovery_backend.py "$temp/rmk-status"
+          ln -s rmk-status "$temp/tmk-rmk-owner"
+          bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+          locator="$PWD/tools/rmk-desktop/tests/fixtures/click_fixture_text.py"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+            "$1" --backend "$2/rmk-status" >editor-integration-dist/recovery.log 2>&1 &
+            app=$!
+            trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+            for i in $(seq 1 50); do grep -qx status "$2/recovery-events.txt" 2>/dev/null && break; sleep .2; done
+            sleep 2
+            win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}")
+            test -n "$win"
+            xdotool windowfocus --sync "$win"
+            python3 "$3" "$win" editor-integration-dist/recovery-before.png "Check owner socket"
+            sleep 1
+            grep -qx inspect "$2/recovery-events.txt"
+            ! grep -qx archive "$2/recovery-events.txt"
+            python3 "$3" "$win" editor-integration-dist/recovery-review.png "Move stale socket aside"
+            sleep 2
+            import -window "$win" editor-integration-dist/recovery-archived.png
+            test "$(grep -cx inspect "$2/recovery-events.txt")" = 1
+            test "$(grep -cx archive "$2/recovery-events.txt")" = 1
+            grep -qx scan "$2/recovery-events.txt"
+            ! grep -q unexpected "$2/recovery-events.txt"
+            cp "$2/recovery-events.txt" editor-integration-dist/
+            kill -0 "$app"
+          ' _ "$bin" "$temp" "$locator"
+          (cd editor-integration-dist && sha256sum *.png > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         if: always()
         with:
