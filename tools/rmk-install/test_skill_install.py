@@ -1,5 +1,6 @@
 """Isolated fixture tests for the local skill installer. No actual agent settings."""
 import hashlib
+import errno
 import os
 import stat
 from pathlib import Path
@@ -174,6 +175,13 @@ class SkillInstallTests(unittest.TestCase):
         self.assertEqual((self.dest / "SKILL.md").read_bytes(), CONTENT)
         self.assertEqual({p.name for p in self.dest.iterdir()}, {"SKILL.md"})
         self.assertEqual(self.run_install()["status"], "already_installed")
+
+    def test_unsupported_hard_link_fails_closed_without_fallback(self):
+        plan = self.run_install()
+        with mock.patch.object(skill.os, "link", side_effect=OSError(errno.EOPNOTSUPP, "fixture filesystem lacks links")):
+            self.assert_code("INSTALL_REFUSED", confirm=plan["confirm_digest"])
+        self.assertFalse((self.dest / "SKILL.md").exists())
+        self.assertEqual(list(self.dest.iterdir()), [])
 
     def test_invalid_embedded_content_or_package_proof(self):
         self.assert_code("INVALID_SKILL", content=b"not the TMK skill")
