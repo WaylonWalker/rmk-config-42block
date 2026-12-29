@@ -6,6 +6,13 @@ case "${1:-}" in
   --version) [[ $# == 1 ]] || exit 2; cat "$dir/VERSION"; exit 0;;
   --version-json) [[ $# == 1 ]] || exit 2; cat "$dir/manifest.json"; exit 0;;
 esac
+# Explicit compatibility launch; native Wayland remains the default.
+if [[ ${1:-} == --x11 ]]; then
+  [[ -n ${DISPLAY:-} ]] || { printf '%s\n' 'X11/XWayland is not available (DISPLAY is unset).' >&2; exit 2; }
+  shift
+  unset WAYLAND_DISPLAY WAYLAND_SOCKET
+  export XDG_SESSION_TYPE=x11
+fi
 if (($#)); then exec "$dir/rmk-desktop" --backend "$dir/rmk-status" "$@"; fi
 if [[ -n ${TMK_RMK_SOCKET:-} ]]; then
   exec "$dir/rmk-desktop" --backend "$dir/rmk-status" --socket "$TMK_RMK_SOCKET"

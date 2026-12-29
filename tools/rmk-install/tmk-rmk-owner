@@ -758,6 +758,87 @@ def recover_stale(token):
                     "reason": "Moved the reviewed stale socket aside. No owner was stopped or started. Scan and enroll again."}
 
 
+# A subscriber is scoped to one explicit enrolled board. This uses the same
+# managed MainPID/SO_PEERCRED verified stream as Waybar, not a new Rynk link.
+# Return only safe telemetry fields; serials, BLE IDs, edit state, raw matrix
+# and error strings never leave this helper through the new CLI route.
+def telemetry_snapshot(value, config):
+    if not isinstance(value, dict) or value.get("owner_identity") != config["owner_identity"] or value.get("device") != config["device"]:
+        raise ValueError("Selected owner identity mismatch")
+    if type(value.get("connected")) is not bool:
+        raise ValueError("Malformed telemetry connection state")
+    out = {"schema": 1, "profile_id": PROFILE, "device": config["device"], "connected": value["connected"]}
+    for key, ceiling in (("session_generation", 2**64-1), ("layer",255), ("battery_percent",100),
+                         ("profile",255), ("connected_profiles",255), ("bonded_profiles",255), ("wpm",65535)):
+        v = value.get(key)
+        if v is not None and (type(v) is not int or not 0 <= v <= ceiling):
+            raise ValueError("Malformed telemetry number")
+        out[key] = v
+    if out["connected"] and out["session_generation"] is None:
+        raise ValueError("Missing connected owner generation")
+    for key in ("transport","active_transport","preferred_transport"):
+        v = value.get(key)
+        if v is not None and v not in ("usb","ble"):
+            raise ValueError("Malformed telemetry transport")
+        out[key]=v
+    v=value.get("charge_state")
+    if v is not None and v not in ("charging","discharging","unknown"):
+        raise ValueError("Malformed charge state")
+    out["charge_state"]=v
+    v=value.get("sleeping")
+    if v is not None and type(v) is not bool:
+        raise ValueError("Malformed sleep state")
+    out["sleeping"]=v
+    v=value.get("layer_name")
+    if v is not None and (not isinstance(v,str) or not 1<=len(v)<=128 or not v.isprintable()):
+        raise ValueError("Malformed layer name")
+    out["layer_name"]=v
+    v=value.get("leds")
+    if v is not None:
+        if not isinstance(v,dict) or any(type(v.get(k)) is not bool for k in ("caps_lock","num_lock","scroll_lock")):
+            raise ValueError("Malformed LED status")
+        v={k:v[k] for k in ("caps_lock","num_lock","scroll_lock")}
+    out["leds"]=v
+    out["error_present"]=value.get("error") is not None
+    # A disconnected frame cannot display stale live board telemetry.
+    if not out["connected"]:
+        for k in ("transport","layer","layer_name","battery_percent","charge_state","profile","connected_profiles","bonded_profiles","active_transport","preferred_transport","wpm","sleeping","leds"):
+            out[k]=None
+    return out
+
+
+def telemetry(profile, watch):
+    if not profile:
+        raise ValueError("Explicit profile required")
+    config=find_selected(profile)
+    with managed_socket() as stream:
+        stream.sendall(b"watch\n" if watch else b"status\n")
+        stream.settimeout(1)
+        pending=b""
+        deadline=time.monotonic()+4
+        while True:
+            if all_configs().get(profile)!=config:
+                raise ValueError("Selected enrollment changed")
+            try:
+                chunk=stream.recv(65536)
+            except socket.timeout:
+                if not watch and time.monotonic()>=deadline:
+                    raise ValueError("Selected owner snapshot timed out")
+                continue
+            if all_configs().get(profile)!=config:
+                raise ValueError("Selected enrollment changed")
+            if not chunk:
+                raise ValueError("Selected owner telemetry ended")
+            pending+=chunk
+            if len(pending)>1024*1024:
+                raise ValueError("Oversized telemetry frame")
+            while b"\n" in pending:
+                line,pending=pending.split(b"\n",1)
+                value=telemetry_snapshot(json.loads(line),config)
+                print(json.dumps(value,separators=(",",":"),allow_nan=False),flush=True)
+                if not watch:
+                    return
+
 def main():
     parser = argparse.ArgumentParser(description="Explicit physical board enrollment for the read-only TMK owner")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -773,6 +854,9 @@ def main():
     sub.add_parser("inspect-stale", help="Inspect the first-setup default socket without changes")
     recovery = sub.add_parser("recover-stale", help="Explicitly archive only the reviewed stale default socket")
     recovery.add_argument("--expected-inode", required=True)
+    telemetry_parser=sub.add_parser("telemetry",help="Read one explicit enrolled owner telemetry stream; no direct claim")
+    telemetry_parser.add_argument("--profile",required=True)
+    telemetry_parser.add_argument("--watch",action="store_true")
     pin = sub.add_parser("pin", help="Pin an explicitly enrolled board in Waybar")
     pin.add_argument("--profile", required=True)
     for name in ("waybar", "open-pinned"):
@@ -802,6 +886,9 @@ def main():
         if args.command == "pin":
             set_pin(PROFILE)
             print(json.dumps(list_profiles()))
+            return 0
+        if args.command == "telemetry":
+            telemetry(args.profile,args.watch)
             return 0
         if args.command == "waybar":
             pinned_waybar(args.profile)
@@ -878,6 +965,9 @@ def main():
             row=status(str(e));row["socket_recovery"]={"state":"unsafe","reason":str(e)};print(json.dumps(row))
         elif args.command == "waybar":
             print(json.dumps({"text":"○ RMK · offline","tooltip":"Pinned board unavailable; check the desktop owner. After upgrading, explicitly restart the selected owner.","class":"disconnected"}), flush=True)
+            return 1
+        elif args.command == "telemetry":
+            print("Selected TMK owner unavailable; no fallback or device claim.",file=sys.stderr)
             return 1
         elif args.command == "open-pinned":
             print("Select an enrolled pinned board in the TMK desktop.", file=sys.stderr)

@@ -7,7 +7,7 @@ REPO=WaylonWalker/rmk-config-42block
 UNIT=tmk-rmk-owner.service
 PROFILE_UNIT=tmk-rmk-owner@.service
 version=$VERSION_DEFAULT
-yes=0 noninteractive=0 dryrun=0 uninstall=0 from_dir=
+yes=0 noninteractive=0 dryrun=0 uninstall=0 from_dir= expected_current=
 managed_marker='# Managed by the ticklemykeys RMK installer'
 usage() {
   cat <<'HELP'
@@ -18,6 +18,7 @@ Install TMK RMK Tools (Linux x86_64, glibc; user-level, no sudo).
 --version           Exact release, defaults to v0.3.1.
 --yes               Explicitly allow backing up/replacing unmanaged same-name files.
 --non-interactive   Refuse unmanaged-file replacement without --yes.
+--expected-current Exact current version lease for local CLI management.
 --from-dir DIR      Use an explicitly supplied local release archive + checksum.
 --dry-run           Print the pinned plan without downloading or writing.
 --uninstall         Remove installer-owned launchers/service/current link; retain
@@ -42,6 +43,7 @@ while (($#)); do
     --version) (($#>=2)) || fail "--version needs vMAJOR.MINOR.PATCH"; version=$2; shift;;
     --yes) yes=1;;
     --non-interactive) noninteractive=1;;
+    --expected-current) (($#>=2)) || fail "--expected-current needs vMAJOR.MINOR.PATCH"; expected_current=$2; shift;;
     --from-dir) (($#>=2)) || fail "--from-dir needs a directory"; from_dir=$2; shift;;
     --dry-run) dryrun=1;;
     --uninstall) uninstall=1;;
@@ -50,6 +52,7 @@ while (($#)); do
   shift
 done
 [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'Version must be a stable vMAJOR.MINOR.PATCH.'
+[[ -z $expected_current || $expected_current =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'Expected current must be exact stable version.'
 (( EUID != 0 )) || fail 'Run as your normal desktop user, not root or sudo.'
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || fail 'Only Linux x86_64 is released. macOS, Windows, ARM and other platforms are unsupported.'
 command -v realpath >/dev/null || fail 'Missing required command: realpath'
@@ -72,6 +75,14 @@ unit_path=$units/$UNIT
 profile_unit_path=$units/$PROFILE_UNIT
 version_dir=$root/releases/$version
 managed_names=(rmk-status rmk-desktop tmk-rmk tmk-rmk-owner)
+# Legacy immutable archives predate the unified CLI. Do not infer a schema
+# from attacker-controlled archive membership. A new exact version must
+# carry both tmk and the reviewed local installer.
+case "$version" in
+  v0.1.0|v0.2.0|v0.3.0|v0.3.1) cli_schema=0 ;;
+  *) cli_schema=1 ;;
+esac
+if ((uninstall || cli_schema)); then managed_names+=(tmk); fi
 release_tag=tmk-tools-$version
 archive=rmk-tools-$version-linux-x86_64.tar.gz
 base=https://github.com/$REPO/releases/download/$release_tag
@@ -153,6 +164,12 @@ acquire_lock(){
   lock_dir=$root/.install-lock
   (umask 077; mkdir -- "$lock_dir") || fail "Another install/uninstall may be running. Inspect the lock (do not blindly remove): $lock_dir"
   lock_held=1
+  # The CLI's preflight read is only advisory; the current version lease
+  # is checked under this same installer lock before mutation/download.
+  if [[ -n $expected_current ]]; then
+    [[ -L $root/current && $(readlink -- "$root/current") == "releases/$expected_current" ]] ||
+      fail 'Current tools version changed since CLI confirmation; recheck and approve again.'
+  fi
 }
 
 if ((uninstall)); then
@@ -266,6 +283,9 @@ fi
 
 # Inspect all existing launchers before downloading or changing any launcher.
 unmanaged=()
+if ((!cli_schema)) && owned_link "$bin/tmk" tmk; then
+  fail 'Uninstall unified CLI tools explicitly before installing a legacy archive.'
+fi
 for name in "${managed_names[@]}"; do
   path=$bin/$name
   if [[ -e $path || -L $path ]]; then
@@ -303,6 +323,7 @@ printf '%s  %s\n' "$digest" "$work/$archive" | sha256sum -c - >/dev/null || fail
 # Exact file allowlist. Extract content only to private staging files, never
 # extract archive paths, links, permissions or owners into the filesystem.
 files=(rmk-status rmk-desktop tmk-rmk tmk-rmk-owner "$UNIT" "$PROFILE_UNIT" VERSION SOURCE_REVISION GLIBC_MIN README.md HOOKS.md THIRD_PARTY_NOTICES.txt waybar.jsonc waybar.css SHA256SUMS)
+if ((cli_schema)); then files+=(tmk install.sh UNIFIED-CLI.md); fi
 tar -tzf "$work/$archive" | LC_ALL=C sort > "$work/actual"
 # The immutable first release predates profile templates. Keep its exact
 # legacy allowlist, but never downgrade a profile-enabled installation to a
@@ -329,6 +350,7 @@ source_rev=$(cat "$stage/SOURCE_REVISION"); min_glibc=$(cat "$stage/GLIBC_MIN")
 [[ $(printf '%s\n%s\n' "$min_glibc" "$glibc_version" | sort -V | head -n1) == "$min_glibc" ]] ||
   fail "Release needs glibc >= $min_glibc; this system has $glibc_version."
 chmod 755 "$stage/rmk-status" "$stage/rmk-desktop" "$stage/tmk-rmk" "$stage/tmk-rmk-owner"
+if ((cli_schema)); then chmod 755 "$stage/tmk"; chmod 644 "$stage/install.sh"; fi
 for name in rmk-status rmk-desktop; do
   deps=$(ldd "$stage/$name" 2>&1) || fail "Cannot inspect $name runtime libraries: $deps"
   if grep -q 'not found' <<<"$deps"; then printf '%s\n' "$deps" >&2; fail 'Missing native runtime libraries; see documented distro packages.'; fi

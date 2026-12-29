@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+python3 -B "$here/test_cli.py"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 source_sha=1111111111111111111111111111111111111111
 export HOME="$work/home with space" XDG_DATA_HOME="$work/home with space/data" XDG_CONFIG_HOME="$work/home with space/config" XDG_RUNTIME_DIR="$work/runtime"
@@ -10,7 +11,8 @@ export PATH="$work/no-service:$PATH"
 # Actual small native executable fixture; performs no I/O beyond printing args.
 cat > "$work/fake.c" <<'C'
 #include <stdio.h>
-int main(int argc,char **argv) { for (int i=1;i<argc;i++) puts(argv[i]); return 0; }
+#include <stdlib.h>
+int main(int argc,char **argv) { for (int i=1;i<argc;i++) puts(argv[i]); if (getenv("TMK_TEST_DISPLAY")) { const char *keys[]={"DISPLAY","WAYLAND_DISPLAY","WAYLAND_SOCKET","XDG_SESSION_TYPE"}; for (int i=0;i<4;i++) printf("%s=%s\n",keys[i],getenv(keys[i])?getenv(keys[i]):"<unset>"); } return 0; }
 C
 cc -O2 "$work/fake.c" -o "$work/fixture"
 printf 'Fixture-only notices, not release attribution.\n' > "$work/notices.txt"
@@ -23,6 +25,7 @@ install_it --from-dir "$work/v0.3.1"
 root="$XDG_DATA_HOME/ticklemykeys/rmk"; bin="$HOME/.local/bin"
 test "$(readlink "$root/current")" = releases/v0.3.1
 test "$(readlink "$bin/rmk-status")" = "$root/current/rmk-status"
+test ! -e "$bin/tmk" && test ! -L "$bin/tmk"
 test "$("$bin/tmk-rmk" --version)" = v0.3.1
 test -x "$bin/tmk-rmk-owner" && test -f "$XDG_CONFIG_HOME/systemd/user/tmk-rmk-owner.service"
 test ! -e "$XDG_CONFIG_HOME/systemd/user/default.target.wants/tmk-rmk-owner.service"
@@ -37,6 +40,23 @@ rm "$XDG_CONFIG_HOME/systemd/user/tmk-rmk-owner@.service"
 "$bin/tmk-rmk" --version-json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["version"]=="v0.3.1" and d["hook_schema"]==1 and len(d["archive_sha256"])==64'
 "$bin/tmk-rmk" | grep -Fx -- '--backend'
 TMK_RMK_SOCKET="$work/nonexistent-explicit.sock" "$bin/tmk-rmk" | grep -Fx -- "$work/nonexistent-explicit.sock"
+# Explicit compatibility mode changes only the launched process environment;
+# version queries and the default helper/selection path are unchanged.
+export TMK_TEST_DISPLAY=1 DISPLAY=:42 WAYLAND_DISPLAY=wayland-test WAYLAND_SOCKET=21 XDG_SESSION_TYPE=wayland
+native=$("$bin/tmk-rmk")
+grep -Fx 'WAYLAND_DISPLAY=wayland-test' <<<"$native"
+grep -Fx 'WAYLAND_SOCKET=21' <<<"$native"
+grep -Fx 'XDG_SESSION_TYPE=wayland' <<<"$native"
+compat=$("$bin/tmk-rmk" --x11 --profile board-0123456789ab)
+grep -Fx 'DISPLAY=:42' <<<"$compat"
+grep -Fx 'WAYLAND_DISPLAY=<unset>' <<<"$compat"
+grep -Fx 'WAYLAND_SOCKET=<unset>' <<<"$compat"
+grep -Fx 'XDG_SESSION_TYPE=x11' <<<"$compat"
+grep -Fx -- '--profile' <<<"$compat"
+grep -Fx -- 'board-0123456789ab' <<<"$compat"
+test "$WAYLAND_DISPLAY" = wayland-test
+if env -u DISPLAY "$bin/tmk-rmk" --x11; then echo 'Missing DISPLAY accepted' >&2; exit 1; fi
+unset TMK_TEST_DISPLAY DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XDG_SESSION_TYPE
 # A default existing socket cannot bypass helper enrollment in the default launcher.
 python3 - "$XDG_RUNTIME_DIR" "$bin/tmk-rmk" <<'PY'
 import os, pathlib, socket, subprocess, sys
@@ -100,6 +120,15 @@ if command -v desktop-file-validate >/dev/null; then desktop-file-validate "$XDG
 
 # Same verified version is idempotent; upgrade switches current.
 install_it --from-dir "$work/v0.3.1"
+# An unrelated tmk command in PATH is never overwritten by ordinary upgrade.
+printf 'user tmk command\n' > "$bin/tmk"
+if install_it --version v0.3.2 --from-dir "$work/v0.3.2"; then echo 'Unapproved tmk collision accepted' >&2; exit 1; fi
+grep -Fx 'user tmk command' "$bin/tmk"
+test "$(readlink "$root/current")" = releases/v0.3.1
+rm "$bin/tmk"; ln -s "$work/nonexistent-foreign" "$bin/tmk"
+if install_it --version v0.3.2 --from-dir "$work/v0.3.2"; then echo 'Unapproved foreign tmk symlink accepted' >&2; exit 1; fi
+test "$(readlink "$bin/tmk")" = "$work/nonexistent-foreign"
+rm "$bin/tmk"
 # Failure after backup and current switch restores old current and both original files.
 rm "$bin/rmk-status"; printf 'manual fixture\n' > "$bin/rmk-status"
 printf 'user edit before upgrade\n' >> "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
@@ -121,6 +150,20 @@ test ! -e "$root/.install-lock"
 install_it --yes --version v0.3.2 --from-dir "$work/v0.3.2"
 test "$("$bin/tmk-rmk" --version)" = v0.3.2
 test -d "$root/releases/v0.3.1"
+test "$(readlink "$bin/tmk")" = "$root/current/tmk"
+test "$("$bin/tmk" --version)" = v0.3.2
+test -f "$root/current/install.sh" && test -f "$root/current/UNIFIED-CLI.md"
+# A stale/replaced running CLI cannot mutate the currently active release.
+if install_it --expected-current v0.3.1 --uninstall; then echo 'Stale management lease accepted' >&2; exit 1; fi
+test "$(readlink "$root/current")" = releases/v0.3.2
+# Local installer integrity check must precede any management action.
+cp "$root/current/install.sh" "$work/real-local-installer"
+printf '\n# tampered\n' >> "$root/current/install.sh"
+if "$bin/tmk" uninstall --yes; then echo 'Tampered local installer accepted' >&2; exit 1; fi
+test -L "$bin/tmk"; test "$(readlink "$root/current")" = releases/v0.3.2
+cp "$work/real-local-installer" "$root/current/install.sh"
+# Same-new version failure before any network request.
+if "$bin/tmk" upgrade --version v0.3.2 --yes; then echo 'Same-release upgrade accepted' >&2; exit 1; fi
 mkdir "$root/.install-lock"
 if install_it --from-dir "$work/v0.3.1"; then echo 'Concurrent install accepted' >&2; exit 1; fi
 if install_it --uninstall; then echo 'Concurrent uninstall accepted' >&2; exit 1; fi
@@ -128,18 +171,18 @@ rmdir "$root/.install-lock"
 test "$("$bin/tmk-rmk" --version)" = v0.3.2
 
 # Refuse a damaged archive before changing current.
-bad="$work/bad"; mkdir "$bad"; cp "$work/v0.3.1/"*.tar.gz* "$bad/"
-printf 'tampered' >> "$bad/rmk-tools-v0.3.1-linux-x86_64.tar.gz"
-if install_it --from-dir "$bad"; then echo 'Damaged archive accepted' >&2; exit 1; fi
+bad="$work/bad"; mkdir "$bad"; cp "$work/v0.3.2/"*.tar.gz* "$bad/"
+printf 'tampered' >> "$bad/rmk-tools-v0.3.2-linux-x86_64.tar.gz"
+if install_it --version v0.3.2 --from-dir "$bad"; then echo 'Damaged archive accepted' >&2; exit 1; fi
 test "$("$bin/tmk-rmk" --version)" = v0.3.2
 
 # Even a valid outer checksum cannot authorize unexpected/symlink tar entries.
 mal="$work/mal"; mkdir "$mal" "$mal/stage"
-tar -xzf "$work/v0.3.1/rmk-tools-v0.3.1-linux-x86_64.tar.gz" -C "$mal/stage"
+tar -xzf "$work/v0.3.2/rmk-tools-v0.3.2-linux-x86_64.tar.gz" -C "$mal/stage"
 rm "$mal/stage/README.md"; ln -s /etc/passwd "$mal/stage/README.md"
-(cd "$mal/stage" && tar -czf "$mal/rmk-tools-v0.3.1-linux-x86_64.tar.gz" *)
-(cd "$mal" && sha256sum rmk-tools-v0.3.1-linux-x86_64.tar.gz > rmk-tools-v0.3.1-linux-x86_64.tar.gz.sha256)
-if install_it --from-dir "$mal"; then echo 'Symlink archive accepted' >&2; exit 1; fi
+(cd "$mal/stage" && tar -czf "$mal/rmk-tools-v0.3.2-linux-x86_64.tar.gz" *)
+(cd "$mal" && sha256sum rmk-tools-v0.3.2-linux-x86_64.tar.gz > rmk-tools-v0.3.2-linux-x86_64.tar.gz.sha256)
+if install_it --version v0.3.2 --from-dir "$mal"; then echo 'Symlink archive accepted' >&2; exit 1; fi
 test "$("$bin/tmk-rmk" --version)" = v0.3.2
 
 # Effective systemd unit verification must precede any uninstall action.
@@ -166,7 +209,8 @@ done
 # user-modified files alone.
 rm "$bin/rmk-status"; printf 'my own command\n' > "$bin/rmk-status"
 printf 'my desktop file\n' >> "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
-install_it --uninstall
+"$bin/tmk" uninstall --yes
+test ! -L "$bin/tmk"
 grep -Fx 'my own command' "$bin/rmk-status"
 grep -Fx 'my desktop file' "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
 test ! -e "$bin/rmk-desktop" && test ! -L "$bin/rmk-desktop"
@@ -197,4 +241,68 @@ UNAME
 chmod +x "$work/fakepath/uname"
 if PATH="$work/fakepath:$PATH" install_it --dry-run --from-dir "$work/v0.3.1"; then echo 'Unsupported platform accepted' >&2; exit 1; fi
 bash "$here/install.sh" --print-udev-rule | grep -F 'ATTR{idVendor}=="4c4b"'
+# Real CLI upgrade in separate temporary installation. The only network
+# operation is redirected to an exact isolated fixture on the expected URLs.
+# Verify installed local helper execution, pinned download and lease.
+bash "$here/package-release.sh" v0.3.3 "$source_sha" "$work/fixture" "$work/fixture" "$work/v0.3.3" "$work/notices.txt"
+export HOME="$work/cli-upgrade-home" XDG_DATA_HOME="$work/cli-upgrade-home/data" XDG_CONFIG_HOME="$work/cli-upgrade-home/config" XDG_RUNTIME_DIR="$work/cli-upgrade-runtime"
+mkdir -p "$HOME" "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
+install_it --version v0.3.2 --from-dir "$work/v0.3.2"
+root="$XDG_DATA_HOME/ticklemykeys/rmk"; bin="$HOME/.local/bin"
+mkdir "$work/fixture-curl"
+cat > "$work/fixture-curl/curl" <<'CURL'
+#!/usr/bin/env bash
+set -euo pipefail
+src= dest=
+while (($#)); do
+ case "$1" in
+  https://github.com/WaylonWalker/rmk-config-42block/releases/download/tmk-tools-v0.3.3/rmk-tools-v0.3.3-linux-x86_64.tar.gz|https://github.com/WaylonWalker/rmk-config-42block/releases/download/tmk-tools-v0.3.3/rmk-tools-v0.3.3-linux-x86_64.tar.gz.sha256) src=$1;;
+  -o) shift; dest=$1;;
+  --proto|--proto-redir|--retry|--connect-timeout|--max-time) shift;;
+  --fail|--silent|--show-error|--location|--tlsv1.2) ;;
+  *) echo 'Unexpected curl option/URL' >&2; exit 1;;
+ esac
+ shift
+done
+[[ -n $src && -n $dest ]]
+printf '%s\n' "$src" >> "$TMK_FIXTURE_CURL_LOG"
+cp -- "$TMK_FIXTURE_RELEASE/${src##*/}" "$dest"
+CURL
+chmod +x "$work/fixture-curl/curl"
+# A noninteractive command needs explicit operation consent before touching network.
+if PATH="$work/fixture-curl:$PATH" TMK_FIXTURE_RELEASE="$work/v0.3.3" TMK_FIXTURE_CURL_LOG="$work/curl-log" "$bin/tmk" upgrade --version v0.3.3 </dev/null; then echo 'Unconfirmed CLI upgrade accepted' >&2; exit 1; fi
+test ! -e "$work/curl-log"
+PATH="$work/fixture-curl:$PATH" TMK_FIXTURE_RELEASE="$work/v0.3.3" TMK_FIXTURE_CURL_LOG="$work/curl-log" "$bin/tmk" upgrade --version v0.3.3 --yes
+test "$(wc -l < "$work/curl-log")" = 2
+test "$("$bin/tmk" --version)" = v0.3.3
+test "$(readlink "$root/current")" = releases/v0.3.3
+test "$(readlink "$bin/tmk")" = "$root/current/tmk"
+if "$root/releases/v0.3.2/tmk" uninstall --yes; then echo 'Stale installed CLI accepted' >&2; exit 1; fi
+test "$("$bin/tmk" --version)" = v0.3.3
+mkdir -p "$XDG_CONFIG_HOME/ticklemykeys/rmk"
+printf 'private configuration fixture\n' > "$XDG_CONFIG_HOME/ticklemykeys/rmk/private-fixture"
+if "$bin/tmk" uninstall </dev/null; then echo 'Unconfirmed CLI uninstall accepted' >&2; exit 1; fi
+test -L "$bin/tmk"
+"$bin/tmk" uninstall --yes
+test ! -L "$bin/tmk" && test -d "$root/releases/v0.3.3"
+grep -Fx 'private configuration fixture' "$XDG_CONFIG_HOME/ticklemykeys/rmk/private-fixture"
+# Optional prior immutable public archive fixture, independently pinned;
+# CI may supply it from the exact reviewed release without changing any tag.
+if [[ -n ${TMK_TEST_PUBLISHED_V031_DIR:-} ]]; then
+  old_archive="$TMK_TEST_PUBLISHED_V031_DIR/rmk-tools-v0.3.1-linux-x86_64.tar.gz"
+  printf '%s  %s\n' 08533ca1350350d439b076b5300e5e027e7af9564356baa41342d5dd716dba2d "$old_archive" | sha256sum -c -
+  export HOME="$work/actual-old-home" XDG_DATA_HOME="$work/actual-old-home/data" XDG_CONFIG_HOME="$work/actual-old-home/config" XDG_RUNTIME_DIR="$work/actual-old-runtime"
+  mkdir -p "$HOME" "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
+  install_it --version v0.3.1 --from-dir "$TMK_TEST_PUBLISHED_V031_DIR"
+  root="$XDG_DATA_HOME/ticklemykeys/rmk"; bin="$HOME/.local/bin"
+  test "$("$bin/tmk-rmk" --version)" = v0.3.1
+  test "$(cat "$root/current/SOURCE_REVISION")" = 58328cb9d99c7648f2beafedc2e7a8a392dd0548
+  test ! -e "$bin/tmk" && test ! -L "$bin/tmk"
+  install_it --version v0.3.2 --from-dir "$work/v0.3.2"
+  test "$("$bin/tmk" --version)" = v0.3.2
+  test -d "$root/releases/v0.3.1"
+  "$bin/tmk" uninstall --yes
+  test ! -L "$bin/tmk" && test -d "$root/releases/v0.3.1"
+  echo 'PASS: exact immutable public v0.3.1 upgrade fixture'
+fi
 echo 'PASS: exact release install/upgrade/rollback link, SHA checks, archive refusal, owner-only launcher removal, backup consent, unsupported platform.'
