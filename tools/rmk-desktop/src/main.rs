@@ -62,6 +62,54 @@ struct Discovery {
     #[serde(default)]
     errors: Vec<String>,
 }
+#[derive(Clone, Debug, Deserialize)]
+struct AgentCapability {
+    id: String,
+    #[serde(default)]
+    argv: Vec<String>,
+    #[serde(default)]
+    access: String,
+    #[serde(default)]
+    scope: String,
+    #[serde(default)]
+    optional_flags: Vec<String>,
+}
+#[derive(Clone, Debug, Deserialize)]
+struct AgentSchema {
+    schema: String,
+    #[serde(default)]
+    wire_protocol: String,
+    #[serde(default)]
+    operations: Vec<AgentCapability>,
+    #[serde(default)]
+    unavailable: Vec<String>,
+    #[serde(default)]
+    unimplemented: Vec<String>,
+    #[serde(default)]
+    note: String,
+}
+fn load_agent_schema() -> Option<AgentSchema> {
+    let mut candidates = Vec::new();
+    if let Some(path) = std::env::var_os("TMK_CLI") { candidates.push(PathBuf::from(path)); }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() { candidates.push(parent.join("tmk")); }
+    }
+    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../rmk-install/tmk"));
+    for path in candidates {
+        if !path.is_file() { continue; }
+        let Ok(output) = Command::new(&path).arg("schema").arg("--json")
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).output() else { continue; };
+        if !output.status.success() || output.stdout.len() > 128 * 1024 { continue; }
+        let Ok(schema) = serde_json::from_slice::<AgentSchema>(&output.stdout) else { continue; };
+        if schema.schema != "tmk.agent.command-registry.v1" || schema.operations.is_empty()
+            || schema.operations.len() > 128 || schema.operations.iter().any(|op|op.id.is_empty() || op.argv.is_empty())
+        { continue; }
+        let mut ids = std::collections::HashSet::new();
+        if schema.operations.iter().any(|op|!ids.insert(op.id.as_str())) { continue; }
+        return Some(schema);
+    }
+    None
+}
 #[derive(Clone,Default,Debug,Deserialize)]
 struct OwnerState{
     configured:bool,
@@ -558,6 +606,7 @@ struct Desktop {
     pending_refresh:Option<u64>,
     status: Option<Status>,
     layer_usage: analytics::LayerUsage,
+    agent_schema: Option<AgentSchema>,
     layout: Option<LayoutReply>,
     layout_error: Option<String>,
     layout_stale: bool,
@@ -588,7 +637,7 @@ impl Desktop {
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
-            status: None, layer_usage: analytics::LayerUsage::default(), layout: None, layout_error: None, layout_stale: false, busy: false,
+            status: None, layer_usage: analytics::LayerUsage::default(), agent_schema: load_agent_schema(), layout: None, layout_error: None, layout_stale: false, busy: false,
             monitoring: false, variant: 0, preview_layer: None, search: SearchState::default(), selected_key: None,
             #[cfg(target_os="linux")]
             editor:editor_dialog::Dialog::default(),
@@ -1193,6 +1242,9 @@ fn compact(s: &str) -> String {
         format!("{}…", s.chars().take(9).collect::<String>())
     }
 }
+fn text_width(ui: &egui::Ui, text: &str, font: FontId) -> f32 {
+    ui.fonts(|fonts| fonts.layout_no_wrap(text.to_owned(), font, Color32::WHITE).size().x)
+}
 /// A rendered keycap glyph beside the inspector text, echoing the selected cap.
 fn inspector_cap(ui: &mut egui::Ui, face: &str) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(56., 56.), egui::Sense::hover());
@@ -1552,7 +1604,8 @@ fn search_view(ui:&mut egui::Ui,state:&mut SearchState,is_compact:bool)->Option<
                 ui.add_space(4.);
                 // Virtualize every result, not only the first N keys.
                 let results_height=if is_compact { 52. } else { 118. };
-                let mut area=egui::ScrollArea::vertical().id_salt("search-results").max_height(results_height);
+                let mut area=egui::ScrollArea::vertical().id_salt("search-results")
+                    .max_height(results_height).min_scrolled_height(results_height);
                 if next||prev {
                     if let Some(row)=rows.iter().position(|&(i,heading)|i==state.cursor&&!heading) {
                         area=area.vertical_scroll_offset((row.saturating_sub(2) as f32)*(24.+ui.spacing().item_spacing.y));
@@ -1644,6 +1697,49 @@ impl Desktop {
                 }
                 ui.label(RichText::new("Approximate status-sample time, not a count of layer switches. Per-key heat maps need a key-event source; this viewer does not capture or store key presses.")
                     .font(FontId::proportional(12.)).color(MUTED));
+            });
+    }
+    fn agent_capabilities(&self, ui: &mut egui::Ui) {
+        let title = self.agent_schema.as_ref()
+            .map(|schema| format!("Agent tools · {} advertised", schema.operations.len()))
+            .unwrap_or_else(|| "Agent tools · CLI schema unavailable".into());
+        egui::CollapsingHeader::new(RichText::new(title).font(bench::mono_bold(12.)).color(bench::DIM))
+            .id_salt("agent-capabilities")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.add_space(4.);
+                if let Some(schema) = &self.agent_schema {
+                    ui.label(RichText::new(format!("Runtime contract · tmk schema --json · {} · wire {}",
+                        schema.schema, schema.wire_protocol)).font(bench::mono(11.)).color(ACCENT));
+                    ui.label(RichText::new("Only the installed CLI registry determines which agent operations are available. This list describes package support, not a live device or permission to write.")
+                        .font(FontId::proportional(12.)).color(MUTED));
+                    ui.add_space(4.);
+                    for operation in &schema.operations {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(&operation.id).font(bench::mono_bold(11.)).color(ACCENT));
+                            ui.label(RichText::new(operation.argv.join(" ")).font(bench::mono(11.)).color(INK));
+                            ui.label(RichText::new(format!("{} · {}", operation.access, operation.scope)).font(bench::mono(10.)).color(MUTED));
+                            if !operation.optional_flags.is_empty() {
+                                ui.label(RichText::new(format!("optional {}", operation.optional_flags.join(" "))).font(bench::mono(10.)).color(bench::FAINT));
+                            }
+                        });
+                    }
+                    if !schema.unavailable.is_empty() {
+                        ui.add_space(4.);
+                        ui.label(RichText::new(format!("Unavailable in this package: {}", schema.unavailable.join(" · ")))
+                            .font(bench::mono(10.)).color(bench::FAINT));
+                    }
+                    if !schema.unimplemented.is_empty() {
+                        ui.label(RichText::new(format!("Not implemented: {}", schema.unimplemented.join(" · ")))
+                            .font(bench::mono(10.)).color(bench::FAINT));
+                    }
+                    if !schema.note.is_empty() {
+                        ui.label(RichText::new(&schema.note).font(FontId::proportional(11.)).color(MUTED));
+                    }
+                } else {
+                    ui.label(RichText::new("No sibling `tmk` command returned a valid `tmk.agent.command-registry.v1` document. Agent operations are not guessed.")
+                        .font(FontId::proportional(12.)).color(MUTED));
+                }
             });
     }
 
@@ -1893,10 +1989,31 @@ impl eframe::App for Desktop {
                         ui.spacing_mut().item_spacing = Vec2::new(2., 4.);
                         ui.spacing_mut().button_padding = Vec2::new(5., 3.);
                         centered_work_area(ui, 1100.0, |ui| {
-                            ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), ui.spacing().interact_size.y),
-                                egui::Layout::left_to_right(egui::Align::Center)
-                                    .with_main_align(egui::Align::Center)
-                                    .with_main_wrap(true), |ui| {
+                            let spacing=ui.spacing().item_spacing.x;
+                            let padding=ui.spacing().button_padding.x*2.0;
+                            let mut widths=Vec::new();
+                            if layout.variants.len()>1 {
+                                widths.extend(layout.variants.iter().map(|variant|text_width(ui,&variant.name,FontId::proportional(12.))+padding));
+                                widths.push(8.0);
+                            } else if let Some(variant)=layout.variants.first() {
+                                widths.push(text_width(ui,&variant.name,bench::mono(10.)));
+                                widths.push(8.0);
+                            }
+                            if let Some(keymap)=&reply.keymap {
+                                widths.push(text_width(ui,"Follow live",bench::mono(11.))+padding);
+                                let active=live.and_then(|s|s.layer).unwrap_or(0);
+                                for i in 0..keymap.layers.min(256) {
+                                    let title=keymap.layer_names.get(i).map(String::as_str).filter(|s|!s.is_empty()).unwrap_or("");
+                                    let title=if title.is_empty(){i.to_string()}else{title.to_owned()};
+                                    let text=format!("{}{title}",if i==active{"• "}else{""});
+                                    let font=if self.preview_layer==Some(i){bench::mono_bold(11.)}else{bench::mono(11.)};
+                                    widths.push(text_width(ui,&text,font)+padding);
+                                }
+                            }
+                            let group_width=widths.iter().sum::<f32>()+spacing*(widths.len().saturating_sub(1) as f32);
+                            let side=((ui.available_width()-group_width)*0.5).max(0.0);
+                            ui.horizontal_wrapped(|ui| {
+                            ui.add_space(side);
                             if layout.variants.len() > 1 {
                                 for (i, variant) in layout.variants.iter().enumerate() {
                                     if ui.selectable_label(self.variant == i, RichText::new(&variant.name).font(FontId::proportional(12.))).clicked() { self.variant = i; self.selected_key=None; }
@@ -1924,6 +2041,20 @@ impl eframe::App for Desktop {
                         ui.spacing_mut().item_spacing = prev_spacing;
                         ui.spacing_mut().button_padding = prev_pad;
                         ui.add_space(6.);
+                        if let (Some(viewing),Some(keymap))=(self.preview_layer,reply.keymap.as_ref()) {
+                            let live_layer=live.and_then(|s|s.layer);
+                            let live_name=live_layer.map(|layer|layer_title(keymap,layer)).unwrap_or_else(||"not reported".into());
+                            egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32,bench::ETCH_SOFT))
+                                .inner_margin(egui::Margin::symmetric(10,5)).corner_radius(4).show(ui,|ui|{
+                                    ui.horizontal_wrapped(|ui|{
+                                        ui.label(RichText::new("PREVIEW ONLY").font(bench::mono_bold(10.)).color(ACCENT));
+                                        ui.label(RichText::new(format!("Viewing L{viewing} {} · live on board {} · nothing is sent to the keyboard.",
+                                            layer_title(keymap,viewing),live_layer.map(|layer|format!("L{layer} {live_name}")).unwrap_or_else(||"unknown".into())))
+                                            .font(FontId::proportional(11.)).color(MUTED));
+                                    });
+                                });
+                            ui.add_space(6.);
+                        }
                         if let Some(v) = layout.variants.get(self.variant) {
                             let layer=self.preview_layer.or_else(||live.and_then(|s|s.layer)).unwrap_or(0);
                             let selected=self.selected_key.filter(|(l,_,_)|*l==layer).map(|(_,r,c)|(r,c));
@@ -1955,7 +2086,7 @@ impl eframe::App for Desktop {
                                                 };
                                                 #[cfg(not(target_os="linux"))]
                                                 let safety_copy="Read-only preview — this platform does not expose the guarded edit flow.";
-                                                ui.label(RichText::new(safety_copy).font(FontId::proportional(11.)).color(bench::FAINT));
+                                                ui.label(RichText::new(safety_copy).font(FontId::proportional(11.)).color(MUTED));
                                             });
                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                                                 #[cfg(target_os="linux")] {
@@ -1986,6 +2117,8 @@ impl eframe::App for Desktop {
                 for e in &self.errors { ui.label(RichText::new(e).font(FontId::proportional(11.)).color(ERR)); }
                 ui.add_space(12.);
                 self.layer_activity(ui);
+                ui.add_space(4.);
+                self.agent_capabilities(ui);
                 ui.add_space(4.);
                 self.session_details(ui, bound_owner);
                 });
@@ -2045,6 +2178,17 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_agent_tools_load_the_installed_tmk_schema_contract() {
+        let schema=load_agent_schema().expect("source/package tmk CLI should provide its schema");
+        assert_eq!(schema.schema,"tmk.agent.command-registry.v1");
+        let operation=|id:&str|schema.operations.iter().find(|op|op.id==id);
+        assert!(operation("find").is_some_and(|op|op.optional_flags.iter().any(|flag|flag=="--paths")));
+        assert!(operation("config.plan").is_some());
+        for conditional in ["inventory","firmware.catalog","firmware.model","firmware.verify","firmware.verify-device","skill.install.plan","skill.install.confirm"] {
+            assert!(operation(conditional).is_some()||schema.unavailable.iter().any(|id|id==conditional));
+        }
+    }
     // Use a committed immutable executable rather than writing executable
     // scripts concurrently with subprocess spawning. Each test gets its own
     // symlink and sidecar log; no shared mutable fixture or real owner socket.
@@ -2087,7 +2231,7 @@ mod tests {
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
-            status:None,layer_usage:analytics::LayerUsage::default(),layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
+            status:None,layer_usage:analytics::LayerUsage::default(),agent_schema:None,layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
             preview_layer:None,search:SearchState::default(),selected_key:None,
             #[cfg(target_os="linux")]
             editor:editor_dialog::Dialog::default(),

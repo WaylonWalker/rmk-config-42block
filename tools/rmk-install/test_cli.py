@@ -11,6 +11,9 @@ def sample():
  "leds":{"caps_lock":False,"num_lock":False,"scroll_lock":False},"error":None,"edit_session":{"secret":"NOT_EXPOSED"}}
 CFG={"device":"shortblock","owner_identity":"rynk:private","alias":"My board"}
 class Unit(unittest.TestCase):
+ def test_embedded_skill_matches_repository_source(self):
+  source=P.parent.parent/"skills"/"tmk-agent"/"SKILL.md"
+  self.assertEqual(cli.AGENT_SKILL.rstrip()+"\n",source.read_text())
  def test_verify_device_receipt_and_router_fail_closed(self):
   receipt={"schema":1,"operation":"verify-firmware","profile_id":"default","model_id":"shortblock","product":"shortblock","transport":"usb",
            "session_generation":9,"source_revision":"9ca386e2621d68d08f4c95d253207379e59290c4","workflow_run_id":52408585852,
