@@ -70,17 +70,18 @@ impl std::fmt::Display for UsbSelectionError {
         match self {Self::Unavailable(s)|Self::Identity(s)=>f.write_str(s)}
     }
 }
-pub(super) async fn usb(e:&Enrollment)->Result<Option<UsbDevice>,UsbSelectionError> {
+pub(super) async fn usb(e:&Enrollment)->Result<Option<UsbDevice>,UsbSelectionError> { usb_identity(&e.product,&e.serial).await }
+pub(super) async fn usb_identity(product:&str,serial:&str)->Result<Option<UsbDevice>,UsbSelectionError> {
     // Match nusb enumeration handles, not bus/address persisted across unplug.
     // No interfaces are opened here.
     let devices=tokio::time::timeout(DISCOVERY_TIMEOUT,UsbDevice::discover()).await
         .map_err(|_|UsbSelectionError::Unavailable("USB Rynk discovery timed out".into()))?
         .map_err(|e|UsbSelectionError::Unavailable(format!("USB discovery: {e}")))?;
     let descriptors=usb_serials().await.map_err(UsbSelectionError::Unavailable)?;
-    let matches:Vec<_>=devices.into_iter().filter(|d|descriptors.iter().any(|(id,serial)|id==&d.id()&&serial.as_deref()==Some(e.serial.as_str()))).collect();
+    let matches:Vec<_>=devices.into_iter().filter(|d|descriptors.iter().any(|(id,found)|id==&d.id()&&found.as_deref()==Some(serial))).collect();
     let selected=choose_identity(matches,"USB serial").map_err(UsbSelectionError::Identity)?;
-    if selected.as_ref().is_some_and(|d|d.label()!=e.product) {
-        return Err(UsbSelectionError::Identity("Enrolled USB descriptor product mismatch; refusing selection".into()))
+    if selected.as_ref().is_some_and(|d|d.label()!=product) {
+        return Err(UsbSelectionError::Identity("Selected USB descriptor product mismatch; refusing selection".into()))
     }
     Ok(selected)
 }
