@@ -16,7 +16,7 @@ Native runner tests do not prove a physical keyboard connects.
   distribution signing/notarization and real-device Bluetooth permission
   validation are **not complete**. ARM64 remains a source target only; its hosted job was canceled before execution twice at the previous reviewed revision, so do not claim an ARM build or retry it automatically. Do not disable Gatekeeper.
 - Connect USB or pair/connect in the OS Bluetooth settings before opening
-  the device picker. Choose the exact displayed product/transport. The picker requires a unique USB descriptor serial or already-connected OS BLE ID and uses it before every open; a changed or missing identity cannot fall back to a matching name. USB also verifies the Rynk protocol serial.
+  the device picker. Choose the exact displayed product/transport. The picker requires a unique USB descriptor serial or already-connected OS BLE ID and uses it before every open; a changed or missing identity cannot fall back to a matching name. USB also verifies the Rynk protocol serial. For either transport the layout and monitor must report the same actual Rynk product and serial. BLE watch reconnects only when it has the tuple learned from the first verified layout; same OS label/product with a different firmware serial is refused.
   Rynk BLE enumerates already-connected service devices; it does not scan or
   pair on your behalf. macOS CoreBluetooth does not expose pairing status
   through this pinned library, so a missing pairing field means unknown.
@@ -36,7 +36,7 @@ rmk-status --transport usb --device shortblock --exact-device --direct-usb-seria
 rmk-status --transport usb --device shortblock --exact-device --direct-usb-serial rynk:YOUR_SERIAL --layout
 ```
 
-Copy the exact serial from `--list`; for BLE use `--direct-ble-id` with the exact JSON-encoded ID and explicit BLE transport/name. Legacy name-only CLI reads remain available; name-only watch stops rather than reattaching after disconnect. The desktop requires stable identity.
+Copy the exact serial from `--list`; for BLE use `--direct-ble-id` with the exact JSON-encoded ID and explicit BLE transport/name. BLE CLI reconnect additionally requires both `--direct-expected-serial` and `--direct-expected-product` learned from the initial verified layout; without them, a read-only watch stops on disconnect. Legacy name-only CLI reads remain available; name-only watch stops rather than reattaching after disconnect. The desktop requires stable identity.
 
 The CI proof uses native direct USB enumeration and a deliberately nonexistent
 selector, checks read-only offline status/layout/watch, refuses Linux-only

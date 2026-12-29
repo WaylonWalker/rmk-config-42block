@@ -54,6 +54,10 @@ struct Options {
     expected_product:Option<String>,
     #[cfg(not(target_os = "linux"))]
     direct_identity: Option<DirectIdentity>,
+    #[cfg(not(target_os = "linux"))]
+    direct_expected_serial: Option<String>,
+    #[cfg(not(target_os = "linux"))]
+    direct_expected_product: Option<String>,
 }
 #[cfg(not(target_os = "linux"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,6 +98,7 @@ Read-only direct USB or already-connected Bluetooth on Windows/macOS.\n\
 --device NAME   Select a product or BLE profile name\n\
 --exact-device  Match exact advertised name; requires --device and explicit usb/ble transport\n\
 --direct-usb-serial SERIAL / --direct-ble-id JSON   Require exact identity from --list\n\
+--direct-expected-serial SERIAL --direct-expected-product PRODUCT   Pin learned BLE tuple for watch reconnects\n\
 --list          Discover available devices without opening/configuring them\n\
 --layout        Read live physical geometry and complete keymap once (read-only)\n\
 --watch         Emit changed JSON lines; reconnect only with exact stable identity\n\
@@ -102,7 +107,7 @@ Linux-only: shared sockets, owner service, auto-follow, Waybar and guarded edits
 
 fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String> {
     let mut args = args.into_iter();
-    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, exact_device: false, socket: None, serve: false, stop: false, allow_key_edits: false, key_edit: None, follow: None, #[cfg(target_os = "linux")] bound_edit:None,paired_ble_id:None,expected_serial:None,expected_product:None, #[cfg(not(target_os = "linux"))] direct_identity: None };
+    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, exact_device: false, socket: None, serve: false, stop: false, allow_key_edits: false, key_edit: None, follow: None, #[cfg(target_os = "linux")] bound_edit:None,paired_ble_id:None,expected_serial:None,expected_product:None, #[cfg(not(target_os = "linux"))] direct_identity: None, #[cfg(not(target_os = "linux"))] direct_expected_serial:None, #[cfg(not(target_os = "linux"))] direct_expected_product:None };
     let mut follow_serial=None;
     let mut ble_id=None;
     #[cfg(target_os = "linux")]
@@ -176,6 +181,18 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
                 if input.len()>1024 || opt.direct_identity.is_some(){return Err("Invalid or duplicate direct BLE ID".into())}
                 opt.direct_identity=Some(DirectIdentity::BleId(canonical));
             },
+            #[cfg(not(target_os = "linux"))]
+            "--direct-expected-serial" => {
+                let value=args.next().ok_or("Missing expected direct Rynk serial")?;
+                if opt.direct_expected_serial.is_some()||!valid_ephemeral_serial(&value){return Err("Invalid or duplicate expected direct serial".into())}
+                opt.direct_expected_serial=Some(value);
+            },
+            #[cfg(not(target_os = "linux"))]
+            "--direct-expected-product" => {
+                let value=args.next().filter(|p|!p.trim().is_empty()&&p.len()<=128).ok_or("Missing expected direct Rynk product")?;
+                if opt.direct_expected_product.is_some(){return Err("Duplicate expected direct product".into())}
+                opt.direct_expected_product=Some(value);
+            },
             "--serve" => opt.serve = true,
             "--stop" => opt.stop = true,
             "--allow-key-edits" => opt.allow_key_edits = true,
@@ -247,6 +264,13 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
             return Err("Direct identity requires exact device and matching explicit transport, not --list".into());
         }
     }
+    #[cfg(not(target_os = "linux"))]
+    if opt.direct_expected_serial.is_some()||opt.direct_expected_product.is_some() {
+        if !opt.watch||!matches!(&opt.direct_identity,Some(DirectIdentity::BleId(_)))||
+            opt.direct_expected_serial.is_none()||opt.direct_expected_product.is_none(){
+            return Err("Expected direct tuple requires exact BLE ID and watch, both serial and product".into())
+        }
+    }
     Ok(Some(opt))
 }
 
@@ -258,6 +282,21 @@ fn verify_ephemeral_identity(opt:&Options,product:&str,serial:&str)->Result<(),S
         !name_matches(opt.device.as_deref().unwrap_or(""),Some(product),false)||
         opt.expected_serial.as_deref().is_some_and(|s|s!=serial)||opt.expected_product.as_deref().is_some_and(|p|p!=product)){
         return Err("Selected paired Bluetooth returned a different or invalid Rynk identity".into())
+    }
+    Ok(())
+}
+// Every authoritative identity response must match the selected OS handle and
+// the verified physical tuple. A caller cannot turn an OS name into a serial.
+#[cfg(not(target_os = "linux"))]
+fn verify_direct_identity(opt:&Options,transport:&str,product:&str,serial:&str,first:Option<(&str,&str)>)->Result<(),String>{
+    let Some(id)=&opt.direct_identity else{return Ok(())};
+    let advertised=opt.device.as_deref().ok_or("Direct Rynk identity: missing advertised name")?;
+    if !valid_ephemeral_serial(serial)||product.is_empty()||!name_matches(advertised,Some(product),transport=="usb")||
+        matches!(id,DirectIdentity::UsbSerial(expected) if expected!=serial)||
+        opt.direct_expected_serial.as_deref().is_some_and(|value|value!=serial)||
+        opt.direct_expected_product.as_deref().is_some_and(|value|value!=product)||
+        first.is_some_and(|(p,s)|p!=product||s!=serial){
+        return Err("Direct Rynk identity: product or serial changed; select again".into());
     }
     Ok(())
 }
@@ -611,24 +650,23 @@ async fn session<D:RynkDevice>(
         .map_err(|e| format!("{label}: {e}"))?;
     let work = async {
         #[cfg(not(target_os = "linux"))]
-        if let Some(id)=&opt.direct_identity {
+        let first_identity=if opt.direct_identity.is_some(){
             let info=required(client.get_device_info()).await?;
-            let advertised=opt.device.as_deref().ok_or("Missing exact direct name")?;
-            if !name_matches(advertised,Some(info.product_name.as_str()),transport=="usb") {
-                return Err("Rynk product does not match exact selected identity".into());
-            }
-            if let DirectIdentity::UsbSerial(serial)=id {
-                if info.serial_number.as_str()!=serial {return Err("Rynk protocol serial differs from selected USB descriptor".into())}
-            }
-        }
+            verify_direct_identity(opt,transport,info.product_name.as_str(),info.serial_number.as_str(),None)?;
+            Some((info.product_name.to_string(),info.serial_number.to_string()))
+        }else{None};
+        #[cfg(not(target_os = "linux"))]
+        let first_tuple=first_identity.as_ref().map(|(p,s)|(p.as_str(),s.as_str()));
         #[cfg(not(target_os = "linux"))]
         if opt.layout {
-            let layout=inspect_layout(&client,transport,labels,None).await?;
-            let layout={
-                let mut layout=layout;
-                if let Some(id)=&opt.direct_identity {layout["direct_identity"]=json!(id.value());}
-                layout
-            };
+            let mut layout=inspect_layout(&client,transport,labels,None).await?;
+            if let Some(id)=&opt.direct_identity {
+                let product=layout["device_info"]["product_name"].as_str().ok_or("Direct Rynk identity: missing layout product")?.to_owned();
+                let serial=layout["device_info"]["serial_number"].as_str().ok_or("Direct Rynk identity: missing layout serial")?.to_owned();
+                verify_direct_identity(opt,transport,&product,&serial,first_tuple)?;
+                layout["direct_identity"]=json!(id.value());
+                layout["direct_serial"]=json!(serial);
+            }
             println!("{layout}");
             return Ok(());
         }
@@ -663,7 +701,11 @@ async fn session<D:RynkDevice>(
         verify_ephemeral_identity(opt,info.product_name.as_str(),info.serial_number.as_str())?;
         let mut status = Status { connected:true, device:Some(info.product_name.to_string()), transport:Some(transport), direct_serial:opt.paired_ble_id.as_ref().map(|_|info.serial_number.to_string()), ..Status::default() };
         #[cfg(not(target_os = "linux"))]
-        { status.direct_identity=opt.direct_identity.as_ref().map(|id|id.value().to_owned()); }
+        {
+            verify_direct_identity(opt,transport,info.product_name.as_str(),info.serial_number.as_str(),first_tuple)?;
+            status.direct_identity=opt.direct_identity.as_ref().map(|id|id.value().to_owned());
+            status.direct_serial=opt.direct_identity.as_ref().map(|_|info.serial_number.to_string());
+        }
         refresh(&client, &mut status, labels).await?;
         emit(&status,opt,last);
         if !opt.watch { return Ok(()) }
@@ -676,6 +718,11 @@ async fn session<D:RynkDevice>(
                     emit(&status,opt,last);
                 }
                 _ = tick.tick() => {
+                    #[cfg(not(target_os = "linux"))]
+                    if first_tuple.is_some(){
+                        let info=required(client.get_device_info()).await?;
+                        verify_direct_identity(opt,transport,info.product_name.as_str(),info.serial_number.as_str(),first_tuple)?;
+                    }
                     refresh(&client,&mut status,labels).await?;
                     emit(&status,opt,last);
                 }
@@ -727,13 +774,16 @@ async fn run_direct(opt:&Options,labels:&[String]){
             }
             Err(e) => Err(e),
         };
+        #[cfg(not(target_os = "linux"))]
+        let identity_changed=outcome.as_ref().err().is_some_and(|e|e.starts_with("Direct Rynk identity:")||e.contains("Selected BLE advertisement changed"));
         if let Err(e) = outcome {
             if opt.layout { println!("{}", layout_offline(&opt,Some(e))); }
             else { emit(&Status::disconnected(&opt,Some(e)),&opt,&mut last); }
         }
         if !opt.watch || opt.paired_ble_id.is_some() { break }
         #[cfg(not(target_os = "linux"))]
-        if opt.direct_identity.is_none() { break } // no name-only reattachment
+        if identity_changed || opt.direct_identity.is_none() ||
+            (matches!(&opt.direct_identity,Some(DirectIdentity::BleId(_)))&&opt.direct_expected_serial.is_none()) { break } // no name-only or unpinned BLE reattachment
         tokio::time::sleep(RETRY).await;
     }
 }
@@ -919,7 +969,25 @@ mod tests {
             vec!["--direct-usb-serial","rynk:abc","--transport","ble","--device","shortblock","--exact-device"],
             vec!["--direct-usb-serial","rynk:abc","--transport","usb","--device","shortblock"],
             vec!["--direct-ble-id","invalid","--transport","ble","--device","shortblock","--exact-device"],
+            vec!["--direct-expected-serial","rynk:abc","--watch","--transport","ble","--device","shortblock_2","--exact-device"],
+            vec!["--direct-expected-serial","rynk:abc","--direct-expected-product","shortblock","--direct-usb-serial","rynk:abc","--watch","--transport","usb","--device","shortblock","--exact-device"],
         ] { assert!(parse(extra.into_iter().map(str::to_owned)).is_err()); }
+    }
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn direct_authoritative_identity_rejects_changed_serial_and_product(){
+        let mut opt=parse(["--transport","usb","--device","fixture","--exact-device","--direct-usb-serial","rynk:one","--layout"].map(str::to_owned)).unwrap().unwrap();
+        assert!(verify_direct_identity(&opt,"usb","fixture","rynk:one",None).is_ok());
+        assert!(verify_direct_identity(&opt,"usb","fixture","rynk:two",Some(("fixture","rynk:one"))).is_err());
+        opt.direct_identity=Some(DirectIdentity::BleId("fixture-os-id".into()));
+        opt.device=Some("fixture_2".into());
+        assert!(verify_direct_identity(&opt,"ble","fixture","rynk:one",None).is_ok());
+        assert!(verify_direct_identity(&opt,"ble","fixture","rynk:two",Some(("fixture","rynk:one"))).is_err());
+        assert!(verify_direct_identity(&opt,"ble","fixture_2","rynk:one",Some(("fixture","rynk:one"))).is_err());
+        opt.direct_expected_serial=Some("rynk:one".into());opt.direct_expected_product=Some("fixture".into());
+        assert!(verify_direct_identity(&opt,"ble","fixture","rynk:one",None).is_ok());
+        assert!(verify_direct_identity(&opt,"ble","fixture","rynk:two",None).is_err()); // first GET on reconnect
+        assert!(verify_direct_identity(&opt,"ble","fixture","rynk:RMK",None).is_err());
     }
     #[test]
     fn offline_and_invalid_arguments() {

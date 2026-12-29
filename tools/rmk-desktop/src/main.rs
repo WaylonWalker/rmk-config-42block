@@ -92,6 +92,18 @@ struct OwnerRegistry{
     pinned_profile:Option<String>,
     error:Option<String>,
 }
+#[cfg(not(target_os = "linux"))]
+fn direct_layout_tuple(device:&Device,reply:&LayoutReply)->Option<(String,String)> {
+    if !reply.connected||!device.matches_product(reply.device.as_deref(),reply.transport.as_deref())||
+       device.direct_identity().is_none_or(|(_,id)|reply.direct_identity.as_deref()!=Some(id)){return None}
+    let serial=reply.direct_serial.as_deref().filter(|s|valid_owner_serial(s))?;
+    if device.transport=="usb"&&device.usb_serial.as_deref()!=Some(serial){return None}
+    Some((reply.device.clone()?,serial.to_owned()))
+}
+#[cfg(not(target_os = "linux"))]
+fn direct_status_tuple_matches(expected:Option<&(String,String)>,status:&Status)->bool{
+    expected.is_some_and(|(product,serial)|status.device.as_deref()==Some(product.as_str())&&status.direct_serial.as_deref()==Some(serial.as_str()))
+}
 fn valid_profile_id(id:&str)->bool{
     id=="default" || id.strip_prefix("board-").is_some_and(|s|s.len()==12 && s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)))
 }
@@ -452,6 +464,8 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, 
                 // Shared watch starts first; the GUI requests a layout only
                 // after the owner has verified a live session identity.
                 let mut paired_identity=None;
+                #[cfg(not(target_os = "linux"))]
+                let mut direct_ble_tuple=None;
                 if matches!(&target,Target::Direct(_)|Target::PairedBle(_,_)) {
                     let mut args = shared.to_vec();
                     args.push("--layout");
@@ -466,11 +480,25 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, 
                         }
                         paired_identity=valid;
                     }
+                    #[cfg(not(target_os = "linux"))]
+                    if let Target::Direct(d)=&target {
+                        let valid=layout.as_ref().ok().and_then(|r|direct_layout_tuple(d,r));
+                        if valid.is_none(){
+                            let msg=match &layout {Err(e)=>e.clone(),Ok(r)=>r.error.clone().unwrap_or("Direct layout returned no verified Rynk identity".into())};
+                            let _=events.send(Event::InvalidStatus(generation,msg));
+                            let _=events.send(Event::Ended(generation)); continue;
+                        }
+                        if d.transport=="ble"{direct_ble_tuple=valid;}
+                    }
                     let _ = events.send(Event::Layout(generation, layout));
                 }
                 if let Some((serial,product))=paired_identity.as_ref(){
                     if let Target::PairedBle(_,helper)=&target{if let Err(e)=verify_empty_owner(helper,&epoch,generation){let _=events.send(Event::InvalidStatus(generation,e));continue}}
                     shared.extend(["--expected-serial",serial.as_str(),"--expected-product",product.as_str()]);
+                }
+                #[cfg(not(target_os = "linux"))]
+                if let Some((product,serial))=direct_ble_tuple.as_ref(){
+                    shared.extend(["--direct-expected-serial",serial.as_str(),"--direct-expected-product",product.as_str()]);
                 }
                 let result = backend_command(&backend).args(shared).arg("--watch")
                     .stdin(if matches!(&target,Target::PairedBle(_, _)){Stdio::piped()}else{Stdio::null()}).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
@@ -592,6 +620,8 @@ struct Desktop {
     layout_stale: bool,
     busy: bool,
     discovery_ok: bool,
+    #[cfg(not(target_os = "linux"))]
+    direct_verified: Option<(String,String)>, // actual product and Rynk serial from initial layout
     monitoring: bool,
     variant: usize,
     preview_layer: Option<usize>,
@@ -618,7 +648,7 @@ impl Desktop {
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
-            status: None, layout: None, layout_error: None, layout_stale: false, busy: false, discovery_ok: false,
+            status: None, layout: None, layout_error: None, layout_stale: false, busy: false, discovery_ok: false, #[cfg(not(target_os = "linux"))] direct_verified: None,
             monitoring: false, variant: 0, preview_layer: None, search: SearchState::default(), selected_key: None,
             #[cfg(target_os="linux")]
             editor:editor_dialog::Dialog::default(),
@@ -636,6 +666,8 @@ impl Desktop {
     fn reset_session(&mut self) {
         #[cfg(target_os="linux")] {self.editor.observe(None);self.editor_highlight=None;}
         self.ephemeral_ble=false;self.ephemeral_serial=None;
+        #[cfg(not(target_os = "linux"))]
+        {self.direct_verified=None;}
         self.generation += 1;
         self.epoch.store(self.generation, Ordering::Release);
         self.status = None;
@@ -1131,6 +1163,11 @@ impl Desktop {
                 Event::Layout(g, result) if g == self.generation => {
                     match result {
                         Ok(r) if r.connected && self.accept_direct_identity(r.device.as_deref(), r.transport.as_deref(), r.direct_identity.as_deref()) && (!self.ephemeral_ble||r.direct_serial.as_deref().is_some_and(valid_owner_serial)) => {
+                            #[cfg(not(target_os = "linux"))]
+                            {
+                                self.direct_verified=self.selected.as_ref().and_then(|d|direct_layout_tuple(d,&r));
+                                if self.direct_verified.is_none(){self.stop_mismatch("Direct layout has no verified physical identity".into());continue;}
+                            }
                             if self.ephemeral_ble{self.ephemeral_serial=r.direct_serial.clone();}
                             self.variant = r.layout.as_ref().map_or(0, |l| l.default_variant);
                             self.layout = Some(r);
@@ -1154,6 +1191,8 @@ impl Desktop {
                 Event::Status(g,status) if g==self.generation && self.socket.is_some()=>self.apply_shared_status(status),
                 Event::Status(g, status) if g == self.generation => {
                     self.busy = false;
+                    #[cfg(not(target_os = "linux"))]
+                    if status.connected&&!direct_status_tuple_matches(self.direct_verified.as_ref(),&status){self.stop_mismatch("Direct monitor returned a different physical identity; select again".into());continue;}
                     if self.ephemeral_ble && (!status.connected||self.ephemeral_serial.is_none()||status.direct_serial!=self.ephemeral_serial||self.layout.as_ref().and_then(|r|r.device.as_ref())!=status.device.as_ref()){
                         self.stop_mismatch(status.error.unwrap_or("Paired Bluetooth session ended or identity changed; select again".into()));
                     } else if status.connected && !self.accept_direct_identity(status.device.as_deref(), status.transport.as_deref(), status.direct_identity.as_deref()) {
@@ -1954,7 +1993,7 @@ mod tests {
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
-            status:None,layout:None,layout_error:None,layout_stale:false,busy:false,discovery_ok:false,monitoring:true,variant:0,
+            status:None,layout:None,layout_error:None,layout_stale:false,busy:false,discovery_ok:false,#[cfg(not(target_os = "linux"))] direct_verified:None,monitoring:true,variant:0,
             preview_layer:None,search:SearchState::default(),selected_key:None,
             #[cfg(target_os="linux")]
             editor:editor_dialog::Dialog::default(),
@@ -2497,6 +2536,19 @@ mod tests {
         assert!(!viewer.accept_direct_identity(Some("fixture"),Some("usb"),None));
         let ble=Target::Direct(Device{name:"fixture_2".into(),transport:"ble".into(),ble_id:Some("\"os-uuid\"".into()),..Device::default()});
         assert_eq!(ble.backend_args().unwrap().last().copied(),Some("\"os-uuid\""));
+    }
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn direct_layout_and_watch_pin_actual_serial_not_just_os_identity(){
+        let device=Device{name:"fixture_2".into(),transport:"ble".into(),ble_id:Some("os-identity".into()),..Device::default()};
+        let mut reply=LayoutReply{connected:true,device:Some("fixture".into()),transport:Some("ble".into()),direct_identity:Some("os-identity".into()),direct_serial:Some("rynk:one".into()),..Default::default()};
+        let tuple=direct_layout_tuple(&device,&reply).unwrap();
+        let mut status=Status{connected:true,device:Some("fixture".into()),transport:Some("ble".into()),direct_identity:Some("os-identity".into()),direct_serial:Some("rynk:one".into()),..Default::default()};
+        assert!(direct_status_tuple_matches(Some(&tuple),&status));
+        status.direct_serial=Some("rynk:two".into());
+        assert!(!direct_status_tuple_matches(Some(&tuple),&status)); // reconnect with unchanged name and OS label
+        status.direct_serial=None;assert!(!direct_status_tuple_matches(Some(&tuple),&status));
+        reply.direct_identity=Some("wrong-os-id".into());assert!(direct_layout_tuple(&device,&reply).is_none());
     }
     #[test]
     fn authored_42_geometry_fixture_uses_final_centers_and_rotation_once() {
