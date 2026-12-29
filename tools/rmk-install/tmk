@@ -26,10 +26,10 @@ def checked_version(v):
 def write_json(value):
     print(json.dumps(value,separators=(",",":"),allow_nan=False),flush=True)
 
-def small_json(argv):
+def small_json(argv, timeout=15):
     # Helper commands have bounded local output by construction. Never launch
     # a second transport or execute arguments through a shell.
-    result=subprocess.run([str(x)for x in argv],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=15,check=False)
+    result=subprocess.run([str(x)for x in argv],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=timeout,check=False)
     need(result.returncode==0 and len(result.stdout)<=MAX,"Local TMK helper unavailable")
     data=json.loads(result.stdout);need(isinstance(data,dict),"Malformed local helper response")
     return data
@@ -225,12 +225,133 @@ def run_management(a):
         args=["--uninstall","--non-interactive"]
     return subprocess.run(["/bin/bash","-s","--","--expected-current",current,*args],input=script,check=False).returncode
 
+
+def read_layout(pid):
+    # Match owner inspect_layout's bounded 30s request. The helper verifies
+    # enrollment+SO_PEERCRED, then redacts the selected exact snapshot.
+    d=small_json([OWNER,"layout","--profile",pid],timeout=60)
+    need(type(d.get("schema")) is int and d.get("schema")==1 and d.get("profile_id")==pid and d.get("connected") is True and d.get("access")=="read-only","Wrong or unavailable layout")
+    need(set(d)=={"schema","profile_id","device","connected","transport","session_generation","layout","keymap","capabilities","lock","access","binding_labels_are_display_only"},"Unexpected layout fields")
+    need(d.get("binding_labels_are_display_only") is True and type(d.get("session_generation")) is int,"Malformed layout generation or labels")
+    l,k=d.get("layout"),d.get("keymap")
+    need(isinstance(l,dict) and isinstance(k,dict) and isinstance(d.get("capabilities"),dict) and isinstance(d.get("lock"),dict),"Malformed layout fields")
+    keys,names,bindings=l.get("keys"),k.get("layer_names"),k.get("binding_labels")
+    need(isinstance(keys,list) and keys and isinstance(names,list) and isinstance(bindings,list) and len(names)==len(bindings)==k.get("layers"),"Incomplete physical bindings")
+    need(all(isinstance(row,list) and len(row)==len(keys) and all(isinstance(x,str) for x in row) for row in bindings),"Malformed physical binding labels")
+    return d
+
+
+def inspect_layout(d):
+    return {k:d[k] for k in ("schema","profile_id","device","connected","transport","session_generation","capabilities","lock","access")}|{
+        "physical_key_count":len(d["layout"]["keys"]),
+        "default_variant":d["layout"]["default_variant"],
+        "variant_name":d["layout"]["variant_name"],
+        "layer_names":d["keymap"]["layer_names"],
+        "operations":{"layout_read":True,"binding_search":True,"live_write":False,"flash":False,"raw_key_events":False}}
+
+
+def find_bindings(d,query,layer,row,col,limit):
+    keys=d["layout"]["keys"];km=d["keymap"];names=km["layer_names"]
+    q=query.casefold() if query is not None else None
+    need(query is None or (query.strip() and len(query)<=128 and query.isprintable()),"Search query must be printable and at most 128 characters")
+    need(any(v is not None for v in (query,layer,row,col)),"Use a literal query or an exact coordinate/layer filter")
+    if layer is None:
+        layers=range(len(names))
+    elif re.fullmatch(r"[0-9]+",layer):
+        n=int(layer);need(n<len(names),"Layer index outside layout");layers=[n]
+    else:
+        layers=[i for i,s in enumerate(names) if s.casefold()==layer.casefold()]
+        need(len(layers)==1,"Layer name not found or ambiguous")
+    need(row is None or 0<=row<km["rows"],"Row outside layout")
+    need(col is None or 0<=col<km["cols"],"Column outside layout")
+    matches=[]
+    total=0
+    for i in layers:
+        for n,key in enumerate(keys):
+            if (row is not None and key["row"]!=row) or (col is not None and key["col"]!=col):
+                continue
+            label=km["binding_labels"][i][n]
+            if q is not None and q not in label.casefold():
+                continue
+            total+=1
+            if len(matches)<limit:
+                matches.append({"layer":i,"layer_name":names[i],"row":key["row"],"col":key["col"],"label":label,"rect":key["rect"],"r":key["r"],"rect2":key["rect2"]})
+    return {"schema":1,"profile_id":d["profile_id"],"device":d["device"],"session_generation":d["session_generation"],
+            "search_semantics":"literal case-insensitive display-label substring; exact layer/row/column filters; not action execution",
+            "total":total,"truncated":total>len(matches),"matches":matches}
+
+
+def search_text(v):
+    if not 1<=len(v)<=128 or not v.strip() or not v.isprintable():
+        raise argparse.ArgumentTypeError("Use printable text up to 128 characters")
+    return v
+
+
+def bounded_index(v):
+    if not re.fullmatch(r"[0-9]{1,3}",v) or int(v)>255:
+        raise argparse.ArgumentTypeError("Use an integer 0–255")
+    return int(v)
+
+
+def result_limit(v):
+    if not re.fullmatch(r"[0-9]{1,3}",v) or not 1<=int(v)<=500:
+        raise argparse.ArgumentTypeError("Use a result limit 1–500")
+    return int(v)
+
+
+def native_schema():
+    # Actual implemented operations only, not the larger agent API proposal.
+    operations=[
+        ("version",["tmk","--version-json"],"read","package"),
+        ("schema",["tmk","schema","--json"],"read","package"),
+        ("skill.show",["tmk","skill","show"],"read","package"),
+        ("devices",["tmk","devices","--json"],"read","registry"),
+        ("status",["tmk","status","--profile","ID","--json"],"read","enrolled-profile"),
+        ("inspect",["tmk","inspect","--profile","ID","--json"],"read","enrolled-profile"),
+        ("layout.get",["tmk","layout","get","--profile","ID","--json"],"sensitive-read","enrolled-profile"),
+        ("find",["tmk","find","--profile","ID","--query","TEXT","--json"],"sensitive-read","enrolled-profile"),
+        ("events",["tmk","events","--profile","ID"],"read-status-stream","enrolled-profile"),
+        ("tui",["tmk","tui","--profile","ID"],"local-ui","enrolled-profile"),
+        ("gui",["tmk","gui","--profile","ID"],"local-ui","enrolled-profile"),
+        ("update.check",["tmk","update","--check","--json"],"read-public-index","package"),
+        ("upgrade",["tmk","upgrade","--version","VERSION"],"explicit-confirmation","package"),
+        ("uninstall",["tmk","uninstall"],"explicit-confirmation","package")
+    ]
+    optional={"gui":["--x11"],"find":["--layer INDEX_OR_NAME","--row INDEX","--col INDEX","--limit COUNT"]}
+    return {"schema":"tmk.agent.command-registry.v1","wire_protocol":"0.3","platform":"linux","operations":[
+        {"id":i,"argv":a,"access":mode,"scope":scope,"optional_flags":optional.get(i,[])} for i,a,mode,scope in operations],
+        "unimplemented":["setup.enroll","config.write","macro.edit","layer.create","route","flash","mcp","skill.install","raw_key_events"],
+        "note":"Board-specific capabilities require inspect. No second device claim, direct fallback or hardware writes."}
+
+
+AGENT_SKILL="""---
+name: tmk-agent
+description: Inspect local TMK RMK keyboards through native CLI discovery, status, capabilities, layout and binding search.
+---
+# TMK agent skill — read-only slice v1
+
+1. Run `tmk --version-json` and `tmk schema --json`; only the machine command registry is authoritative.
+2. Run `tmk devices --json`; ask the user to select an exact enrolled profile if ambiguous. Do not select by name alone or change the pin. Read `tmk status --profile ID --json` and `tmk inspect --profile ID --json` for live support. Offline/null telemetry is not live.
+3. Use `tmk layout get --profile ID --json` locally to inspect the default physical key geometry and per-layer binding labels. Labels correspond to physical keys in returned order, not unused matrix cells. These are display labels, not wire actions. Do not expose the user's layout or private data externally.
+4. Use `tmk find --profile ID --query Enter --json` for literal case-insensitive label matches; optional exact `--layer INDEX_OR_NAME`, `--row INDEX`, `--col INDEX`, `--limit COUNT`. Inspect additional filters if truncated. This is not semantic chord/route resolution and never executes keys.
+5. `tmk events --profile ID` is observed firmware status (layer, WPM, battery, connection etc.), never raw key logging. Monitor transport and actual output may differ. Do not attempt matrix capture.
+6. Config writes, macro/layer creation, explicit enrollment, route solving, flashing and MCP are not implemented in this slice. Never bypass native guards by clicking, calling direct Rynk, opening another transport, simulating physical unlock or running a raw write; explain the unsupported feature. User authorization and physical confirmation will still be needed when write operations land.
+7. Package upgrades/uninstall require explicit operation-specific user authorization and the reviewed managed installer. Do not automatically run --yes, replace unrelated files, restart owners or stop another client's session.
+
+To install this skill manually, have the user select their own agent skill directory and write this output as SKILL.md (after reviewing it). `tmk skill show` has no filesystem side effect. Do not use a remote installer or change agent settings without permission.
+"""
+
 def parse(argv):
     p=argparse.ArgumentParser(prog="tmk",description="TMK keyboard workbench, one explicit read-only owner per board")
     p.add_argument("--version",action="store_true");p.add_argument("--version-json",action="store_true")
     sub=p.add_subparsers(dest="command")
     g=sub.add_parser("gui");g.add_argument("--profile",type=profile);g.add_argument("--x11",action="store_true",help="Explicit X11/XWayland compatibility launch")
     d=sub.add_parser("devices",help="List explicitly enrolled boards");d.add_argument("--json",action="store_true")
+    sc=sub.add_parser("schema",help="List actual CLI operations");sc.add_argument("--json",action="store_true")
+    sk=sub.add_parser("skill",help="Print bundled, native agent skill");ss=sk.add_subparsers(dest="skill_command",required=True);ss.add_parser("show")
+    ins=sub.add_parser("inspect",help="Read exact owner layout capabilities");ins.add_argument("--profile",type=profile,required=True);ins.add_argument("--json",action="store_true")
+    lay=sub.add_parser("layout",help="Read exact owner default physical layout");ls=lay.add_subparsers(dest="layout_command",required=True);lg=ls.add_parser("get");lg.add_argument("--profile",type=profile,required=True);lg.add_argument("--json",action="store_true")
+    f=sub.add_parser("find",help="Literal display-label search over physical positions");f.add_argument("--profile",type=profile,required=True);f.add_argument("--query",type=search_text);f.add_argument("--layer",type=search_text);f.add_argument("--row",type=bounded_index);f.add_argument("--col",type=bounded_index);f.add_argument("--limit",type=result_limit,default=100);f.add_argument("--json",action="store_true")
     for name in ("status","tui","events"):
         t=sub.add_parser(name);t.add_argument("--profile",required=True,type=profile)
         if name=="status":t.add_argument("--json",action="store_true",help="Explicit machine-readable snapshot (default)")
@@ -256,6 +377,17 @@ def main(argv=None):
                 for r in rows:print(f"{r['profile_id']}  {r['alias'] or r['device'] or 'Unknown'}  {'active' if r['active'] else 'stopped'}"+("  [pinned]"if r['pinned']else""))
                 if not rows:print("No enrolled board. Open tmk gui to enroll.")
             return 0
+        if a.command=="schema":
+            write_json(native_schema());return 0
+        if a.command=="skill":
+            print(AGENT_SKILL,end="");return 0
+        if a.command=="inspect":
+            write_json(inspect_layout(read_layout(a.profile)));return 0
+        if a.command=="layout":
+            write_json(read_layout(a.profile));return 0
+        if a.command=="find":
+            need(any(v is not None for v in (a.query,a.layer,a.row,a.col)),"Use --query or an exact coordinate/layer filter")
+            write_json(find_bindings(read_layout(a.profile),a.query,a.layer,a.row,a.col,a.limit));return 0
         if a.command=="status":
             # Drain one-shot generator before presenting success.
             values=list(frames(a.profile,False));need(len(values)==1,"Expected one snapshot")
