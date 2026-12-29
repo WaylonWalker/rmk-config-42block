@@ -513,5 +513,16 @@
     "integrated": "https://github.com/WaylonWalker/rmk-config-42block/pull/48",
     "native_query": "https://github.com/WaylonWalker/rmk-config-42block/pull/49",
     "native_paths": "https://github.com/WaylonWalker/rmk-config-42block/pull/51"
+  },
+  "guarded_edit": {
+    "state": "existing-source-manual-bound-gui-only",
+    "normal_enrolled_owner": "read-only",
+    "legacy_plain_preview_apply": "refused by identity-bound owner; not a supported agent workflow",
+    "actual_wire": "version 1 typed bound JSON session/capture/request envelope validated by edit_identity.rs and shared/bound.rs; user holds physical challenge, one setter/readback/relock",
+    "native_plan": "proposed read-only guard check only; no token/unlock/apply",
+    "source": [
+      "https://github.com/WaylonWalker/rmk-config-42block/blob/a42964da5c3d1c57f2fcc9e70fe113b1d62194c9/tools/rmk-status/src/edit_identity.rs",
+      "https://github.com/WaylonWalker/rmk-config-42block/blob/a42964da5c3d1c57f2fcc9e70fe113b1d62194c9/tools/rmk-status/src/shared/bound.rs"
+    ]
   }
 }
