@@ -1,5 +1,5 @@
 """Read-only CI manifest/UF2 verification; local staging only, no publication."""
-import argparse, hashlib, json, re, stat, struct, subprocess, tempfile, zipfile
+import argparse, hashlib, json, re, stat, struct, subprocess, tempfile, threading, zipfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
 MODELS={"shortblock","portajohn","ironhorse","wyatt-macro15","tmk-sam","experimental"}
@@ -22,7 +22,9 @@ def read_manifest():
         u=e["uf2"]
         name=("42block" if e["id"]=="experimental" else e["id"])+"-rmk.uf2"
         need(u["asset"]==name and u["member"]=="dist/"+name and valid_sha(u["sha256"]) and valid_sha(e["artifact"]["zip_sha256"]),"exact asset paths and hashes")
-        need(e["download_url"] is None and e["test_status"]["physical_compatibility"]=="unverified" and e["test_status"]["qualified_for_production"] is False,"no compatibility claim")
+        need(u["family_id"]=="0xADA52840" and u["payload_bytes_per_block"]==256 and isinstance(u["blocks"],int) and u["blocks"]>0 and u["size_bytes"]==u["blocks"]*512 and u["start_address"]==START and u["allowed_end_exclusive"]==END and u["end_exclusive"]==START+u["blocks"]*256<=END,"exact declared UF2 family/payload/partition")
+        need(isinstance(e["artifact"]["zip_size_bytes"],int) and 0<e["artifact"]["zip_size_bytes"]<=2_000_000,"bounded exact ZIP size")
+        need(e["download_url"] is None and e["test_status"]["compiled_ci"]=="pass" and e["test_status"]["structure_and_checksum"]=="pass" and e["test_status"]["physical_compatibility"]=="unverified" and e["test_status"]["qualified_for_production"] is False,"no compatibility claim")
     return m
 
 def validate(data,entry):
@@ -38,7 +40,7 @@ def validate(data,entry):
     sp,reset=struct.unpack_from("<II",data,32)
     need(0x20000000<=sp<=0x20040000 and reset&1 and START<=(reset&~1)<u["end_exclusive"],"Cortex M vector table")
 def verify_archive(p,entry,lock_sha):
-    need(p.is_file() and p.stat().st_size<=2_000_000,"archive size")
+    need(p.is_file() and p.stat().st_size==entry["artifact"]["zip_size_bytes"]<=2_000_000,"exact bounded archive size")
     raw=p.read_bytes()
     need(digest(raw)==entry["artifact"]["zip_sha256"],f"{entry['id']} ZIP SHA mismatch")
     with zipfile.ZipFile(p) as z:
@@ -67,8 +69,34 @@ def verify_api(m):
     for e in m["entries"]:
         p=e["artifact"]; job=jobs[p["job_id"]]; artifact=artifacts[p["id"]]; w=artifact["workflow_run"]
         need(job["name"]==p["job_name"] and job["head_sha"]==src and job["status"]=="completed" and job["conclusion"]=="success" and job["run_id"]==n,"exact successful variant job")
-        need(artifact["name"]==p["name"] and artifact["expired"] is False and artifact["digest"]=="sha256:"+p["zip_sha256"] and w["id"]==n and w["head_sha"]==src and w["head_branch"]=="main" and w["repository_id"]==rid and w["head_repository_id"]==rid,"exact immutable candidate archive")
+        need(artifact["name"]==p["name"] and artifact["size_in_bytes"]==p["zip_size_bytes"] and artifact["expired"] is False and artifact["digest"]=="sha256:"+p["zip_sha256"] and w["id"]==n and w["head_sha"]==src and w["head_branch"]=="main" and w["repository_id"]==rid and w["head_repository_id"]==rid,"exact immutable candidate archive")
     return {"source_revision":src,"workflow_run_id":n,"workflow_run_attempt":m["workflow_run_attempt"],"job_ids":sorted(jobs),"artifact_ids":sorted(artifacts),"api_verified":True}
+
+def fetch_archive(entry,path):
+    """Stop a malformed/oversize or hung transfer before it can stage bytes."""
+    artifact=entry["artifact"]; aid=artifact["id"]; expected=artifact["zip_size_bytes"]
+    need(0<expected<=2_000_000,"bounded exact archive download")
+    child=subprocess.Popen(["gh","api",f"repos/{REPO}/actions/artifacts/{aid}/zip"],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+    expired=threading.Event()
+    def abort():
+        expired.set()
+        child.kill()
+    deadline=threading.Timer(90,abort); deadline.daemon=True; deadline.start()
+    received=0
+    try:
+        with path.open("xb") as out:
+            while True:
+                data=child.stdout.read1(64*1024)
+                if not data: break
+                received+=len(data)
+                need(received<=expected,"download exceeded exact pinned ZIP size")
+                out.write(data)
+        need(child.wait(timeout=5)==0 and not expired.is_set() and received==expected,"incomplete/failed artifact download")
+    finally:
+        deadline.cancel()
+        if child.poll() is None: child.kill()
+        child.wait()
+        child.stdout.close()
 
 def stage(m,inputs,output,api_proof):
     need(not output.exists(),"fresh output only")
@@ -97,9 +125,7 @@ def main():
         with tempfile.TemporaryDirectory() as d:
             inp=Path(d)
             for e in m["entries"]:
-                aid=e["artifact"]["id"]
-                with (inp/f"{e['id']}.zip").open("wb") as f:
-                    subprocess.run(["gh","api",f"repos/{REPO}/actions/artifacts/{aid}/zip"],stdout=f,check=True,timeout=90)
+                fetch_archive(e,inp/f"{e['id']}.zip")
             stage(m,inp,a.output,proof)
     else:
         stage(m,a.input,a.output,{"api_verified":False,"source_revision":m["source_sha"],"workflow_run_id":m["workflow_run_id"]})
