@@ -3,6 +3,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 python3 -B "$here/test_cli.py"
 python3 -B "$here/test_skill_install.py"
+python3 -B "$here/test_keymap_inventory.py"
 python3 -B "$here/test-bootloader-discovery.py"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 source_sha=1111111111111111111111111111111111111111
@@ -192,6 +193,21 @@ if "$bin/tmk" firmware catalog; then echo "Tampered firmware helper accepted" >&
 cp "$work/real-firmware-helper" "$root/current/tmk-firmware"
 test ! -e "$root/current/__pycache__"
 
+
+"$bin/tmk" schema --json | python3 -c 'import json,sys; s=json.load(sys.stdin); assert {"inventory","firmware.verify-device"}<={o["id"] for o in s["operations"]}'
+if "$bin/tmk" firmware verify-device tmk-sam --profile default --expected-generation 1 --json; then echo 'Firmware comparison claimed without owner' >&2; exit 1; fi
+if "$bin/tmk" inventory --profile default --json; then echo 'Inventory claimed without owner' >&2; exit 1; fi
+cp "$root/current/keymap_inventory.py" "$work/real-inventory-module"
+printf '\n# tampered inventory\n' >> "$root/current/keymap_inventory.py"
+"$bin/tmk" schema --json | python3 -c 'import json,sys; s=json.load(sys.stdin); assert "inventory" in s["unavailable"]'
+if "$bin/tmk" inventory --profile default --json; then echo 'Tampered inventory module accepted' >&2; exit 1; fi
+cp "$work/real-inventory-module" "$root/current/keymap_inventory.py"
+cp "$root/current/tmk-rmk-owner" "$work/real-inventory-owner"
+printf '\n# tampered owner\n' >> "$root/current/tmk-rmk-owner"
+"$bin/tmk" schema --json | python3 -c 'import json,sys; s=json.load(sys.stdin); assert {"inventory","firmware.verify-device"}<=set(s["unavailable"])'
+if "$bin/tmk" firmware verify-device tmk-sam --profile default --expected-generation 1; then echo "Tampered owner verification accepted" >&2; exit 1; fi
+cp "$work/real-inventory-owner" "$root/current/tmk-rmk-owner"
+test ! -e "$root/current/__pycache__"
 
 # Skill install is explicit, checksum-bound, non-overwriting and side-effect free at plan.
 "$bin/tmk" schema --json | python3 -c 'import json,sys; s=json.load(sys.stdin); ids={o["id"] for o in s["operations"]}; assert {"skill.install.plan","skill.install.confirm"}<=ids'

@@ -323,7 +323,7 @@ printf '%s  %s\n' "$digest" "$work/$archive" | sha256sum -c - >/dev/null || fail
 # Exact file allowlist. Extract content only to private staging files, never
 # extract archive paths, links, permissions or owners into the filesystem.
 files=(rmk-status rmk-desktop tmk-rmk tmk-rmk-owner "$UNIT" "$PROFILE_UNIT" VERSION SOURCE_REVISION GLIBC_MIN README.md HOOKS.md THIRD_PARTY_NOTICES.txt waybar.jsonc waybar.css SHA256SUMS)
-if ((cli_schema)); then files+=(skill_install.py SKILL-INSTALL.md tmk install.sh UNIFIED-CLI.md tmk-firmware firmware_evidence.py catalog-source.json firmware-release-request.json FIRMWARE-PREFLIGHT.md tmk-bootloaders BOOTLOADER-DISCOVERY.md); fi
+if ((cli_schema)); then files+=(keymap_inventory.py KEYMAP-INVENTORY.md skill_install.py SKILL-INSTALL.md tmk install.sh UNIFIED-CLI.md tmk-firmware firmware_evidence.py catalog-source.json firmware-release-request.json FIRMWARE-PREFLIGHT.md tmk-bootloaders BOOTLOADER-DISCOVERY.md); fi
 tar -tzf "$work/$archive" | LC_ALL=C sort > "$work/actual"
 # The immutable first release predates profile templates. Keep its exact
 # legacy allowlist, but never downgrade a profile-enabled installation to a
