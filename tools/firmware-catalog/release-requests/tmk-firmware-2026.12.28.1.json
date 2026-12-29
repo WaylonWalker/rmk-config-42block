@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "release_tag": "tmk-firmware-2026.12.28.1",
+  "approved_main_revision": "4f18bceaebf10ffed9a5d22086ba05aedf393213",
+  "firmware_source_revision": "9ca386e2621d68d08f4c95d253207379e59290c4",
+  "workflow_run_id": 52408585852,
+  "catalog_source_sha256": "6c200d0d8a101879060fba386b21c6f0c66cad4b8b48048f562d960dd334c733",
+  "release_manifest_sha256": "f8c31e0557eee142f33e6c8993106992933286041bc6d0f112ad26fc814f9164",
+  "sha256sums_sha256": "a7a19f956723c30c43ab1e6022b9939684c8c5923d0594c3ea1187189b841c0e"
+}
