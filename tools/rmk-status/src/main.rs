@@ -582,8 +582,24 @@ async fn session<D:RynkDevice>(
     }
 }
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() {
+// bluest 0.7's BlueZ synchronous GATT UUID access bridges to async via
+// tokio::task::block_in_place + Handle::block_on. A current-thread runtime
+// panics on this real BLE path. Two worker threads keep the host bounded
+// while permitting the library's supported blocking bridge.
+fn host_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+}
+fn main() {
+    let runtime = host_runtime().unwrap_or_else(|err| {
+        eprintln!("Cannot start RMK host runtime: {err}");
+        std::process::exit(1);
+    });
+    runtime.block_on(run_main());
+}
+async fn run_main() {
     let opt = match parse(std::env::args().skip(1)) {
         Ok(Some(opt)) => opt,
         Ok(None) => { print!("{HELP}"); return; }
@@ -632,6 +648,25 @@ async fn run_direct(opt:&Options,labels:&[String]){
 mod tests {
     use super::*;
     use rynk::rmk_types::{ble::BleState, connection::UsbState};
+    #[test]
+    fn host_runtime_supports_bluest_sync_uuid_bridge() {
+        // Exact shape of bluest 0.7's ServiceImpl::uuid on Linux:
+        // call block_in_place from inside the same host runtime, then use
+        // its Handle to drive an async operation. The old runtime panics.
+        let rt=host_runtime().expect("host runtime");
+        assert_eq!(rt.handle().runtime_flavor(), tokio::runtime::RuntimeFlavor::MultiThread);
+        rt.block_on(async {
+            async fn bridge() -> u8 {
+                let handle=tokio::runtime::Handle::current();
+                tokio::task::block_in_place(move || handle.block_on(async {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                    42
+                }))
+            }
+            assert_eq!(bridge().await,42); // main direct/session path
+            assert_eq!(tokio::spawn(bridge()).await.unwrap(),42); // owner worker path
+        });
+    }
     #[test]
     fn follow_cli_never_implies_edit_permission_or_unenrolled_auto_owner() {
         let args=|extra:&[&str]| {
