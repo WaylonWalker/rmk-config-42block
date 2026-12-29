@@ -2,6 +2,8 @@
 """Local user service enrollment; read-only auto-follow, no automatic trust."""
 import argparse
 import contextlib
+import ctypes
+import errno
 import fcntl
 import html
 import re
@@ -551,6 +553,211 @@ def list_profiles():
         select_profile(old)
 
 
+# First-enrollment stale default socket recovery. This is not a generic
+# cleanup command. No stop/start, unlink, ownership guess or arbitrary path.
+def recovery_service():
+    if PROFILE != "default" or not owned_service() or not shutil.which("systemctl"):
+        raise ValueError("Cannot verify the exact installed default owner service")
+    if systemctl("show-environment", timeout=3).returncode:
+        raise ValueError("Cannot verify the user service manager")
+    result = systemctl("show", DEFAULT_UNIT, "--property=FragmentPath", "--property=DropInPaths",
+                       "--property=MainPID", "--property=ActiveState", "--property=LoadState",
+                       "--property=UnitFileState", timeout=3)
+    if result.returncode:
+        raise ValueError("Cannot verify default owner service state")
+    props = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+    required = {"FragmentPath", "DropInPaths", "MainPID", "ActiveState", "LoadState", "UnitFileState"}
+    if not required.issubset(props) or props["DropInPaths"] or props["MainPID"] != "0":
+        raise ValueError("Owner service is active, shadowed, or cannot be proved stopped; no change")
+    loaded = props["LoadState"] == "loaded" and props["FragmentPath"] == str(UNIT_PATH)
+    not_loaded = props["LoadState"] == "not-found" and not props["FragmentPath"]
+    if not (loaded or not_loaded) or props["ActiveState"] not in ("inactive", "failed"):
+        raise ValueError("Default owner service is not provably inactive; no change")
+    if props["UnitFileState"] not in ("disabled", "static", ""):
+        raise ValueError("Default owner service has unexpected login enablement; no change")
+    if safe_config() is not None or all_configs():
+        raise ValueError("Existing enrollment detected; first-setup socket recovery is not applicable")
+    return props
+
+
+@contextlib.contextmanager
+def recovery_dir():
+    if PROFILE != "default" or not RUNTIME or not Path(RUNTIME).is_absolute():
+        raise ValueError("First-setup default runtime socket unavailable")
+    runtime = Path(RUNTIME)
+    parent = runtime / "tmk-rmk"
+    if SOCKET != str(parent / "status.sock"):
+        raise ValueError("Unexpected default owner socket path")
+    private_dir(runtime)
+    private_dir(parent)
+    fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        verify_recovery_dir(fd, parent)
+        yield fd, parent
+    finally:
+        os.close(fd)
+
+
+def verify_recovery_dir(fd, parent):
+    info = os.fstat(fd)
+    live = parent.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
+            or (live.st_dev, live.st_ino) != (info.st_dev, info.st_ino)
+            or not stat.S_ISDIR(live.st_mode) or live.st_uid != os.getuid() or live.st_mode & 0o077):
+        raise ValueError("Private owner runtime directory changed; no change")
+
+
+def recovery_inode(fd):
+    try:
+        info = os.stat("status.sock", dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
+        raise ValueError("Default path is not an owner-owned mode 0600 Unix socket; no change")
+    return info
+
+
+def inode_token(info):
+    return f"{info.st_dev}:{info.st_ino}:{info.st_ctime_ns}"
+
+
+def kernel_has_socket(path):
+    # Bound but not yet listening also counts as live. A refused connect alone
+    # is not sufficient evidence that the filesystem socket is stale.
+    with open("/proc/net/unix", "r", encoding="utf-8", errors="strict") as f:
+        data = f.read(4 * 1024 * 1024 + 1)
+    if len(data) > 4 * 1024 * 1024:
+        raise ValueError("Cannot safely inspect kernel Unix socket table")
+    lines = data.splitlines()
+    if not lines or not lines[0].startswith("Num"):
+        raise ValueError("Cannot verify kernel Unix socket table")
+    # /proc may display the spelling passed to bind(), not the absolute
+    # path. Conservatively refuse any same-basename filesystem entry
+    # (including relative and directory aliases). For other absolute names
+    # check VFS identity too, e.g. an alias created by a hard link.
+    try:
+        expected = os.stat(path, follow_symlinks=False)
+    except FileNotFoundError:
+        expected = None
+    for fields in (line.split(maxsplit=7) for line in lines[1:]):
+        if len(fields) != 8:
+            continue
+        candidate = fields[7]
+        if candidate.startswith("@"):
+            continue
+        if candidate == path or os.path.basename(candidate) == os.path.basename(path):
+            return True
+        if expected is not None and os.path.isabs(candidate):
+            try:
+                live = os.stat(candidate)
+            except OSError:
+                continue
+            if (live.st_dev, live.st_ino) == (expected.st_dev, expected.st_ino):
+                return True
+    return False
+
+
+def probe_stale(fd, parent):
+    verify_recovery_dir(fd, parent)
+    info = recovery_inode(fd)
+    if info is None:
+        return {"state": "absent", "reason": "Default owner socket is absent. Retry enrollment."}
+    token = inode_token(info)
+    if kernel_has_socket(SOCKET):
+        return {"state": "live", "reason": "An owner may still have this socket bound (including an ambiguous path alias). No command or file change was made."}
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+            stream.settimeout(0.5)
+            stream.connect(SOCKET)
+            # Connection proves a live endpoint; send no bytes and never stop it.
+            return {"state": "live", "reason": "A process answers the owner socket. Close that owner explicitly; no command sent."}
+    except OSError as e:
+        if e.errno != errno.ECONNREFUSED:
+            raise ValueError("Cannot prove that the owner socket is stale; no change") from e
+    verify_recovery_dir(fd, parent)
+    after = recovery_inode(fd)
+    if after is None or inode_token(after) != token or kernel_has_socket(SOCKET):
+        raise ValueError("Owner socket changed during inspection; no change")
+    return {"state": "stale", "token": token,
+            "reason": "Exact private default socket is unbound, connection refused, service inactive and no enrollment exists.",
+            "socket": SOCKET}
+
+
+def inspect_stale():
+    recovery_service()
+    parent = Path(RUNTIME) / "tmk-rmk" if RUNTIME else None
+    if parent is not None and not parent.exists() and not parent.is_symlink():
+        return {"state": "absent", "reason": "No default runtime socket directory. Retry enrollment."}
+    with recovery_dir() as (fd, parent):
+        result = probe_stale(fd, parent)
+        recovery_service()
+        return result
+
+
+def rename_noreplace(fd, src, dst):
+    # Linux atomic same-directory no-overwrite rename. Fail closed if kernel or
+    # libc cannot provide it, rather than replacing an unrelated archive.
+    libc = ctypes.CDLL(None, use_errno=True)
+    try:
+        rename = libc.renameat2
+    except AttributeError:
+        raise ValueError("Atomic no-replace socket archive is unavailable; no change")
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(fd, os.fsencode(src), fd, os.fsencode(dst), 1) != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err))
+
+
+def recover_stale(token):
+    if not isinstance(token, str) or not re.fullmatch(r"[0-9]+:[0-9]+:[0-9]+", token):
+        raise ValueError("Inspect the exact stale socket before explicitly moving it")
+    with registry_lock():
+        recovery_service()
+        with recovery_dir() as (fd, parent):
+            result = probe_stale(fd, parent)
+            if result.get("state") != "stale" or result.get("token") != token:
+                raise ValueError("Selected stale socket no longer matches review; inspect again")
+            # Recheck service/config while holding the registry lock, then
+            # re-probe exact inode and kernel bound state immediately before
+            # the reversible atomic rename.
+            recovery_service()
+            current = probe_stale(fd, parent)
+            if current.get("state") != "stale" or current.get("token") != token:
+                raise ValueError("Owner socket changed before recovery; no change")
+            info = recovery_inode(fd)
+            verify_recovery_dir(fd, parent)
+            if info is None or inode_token(info) != token or kernel_has_socket(SOCKET):
+                raise ValueError("Owner socket changed before recovery; no change")
+            archive = "status.sock.stale-" + secrets.token_hex(6)
+            rename_noreplace(fd, "status.sock", archive)
+            moved = os.stat(archive, dir_fd=fd, follow_symlinks=False)
+            same = (moved.st_dev, moved.st_ino, moved.st_uid, moved.st_mode) == (info.st_dev, info.st_ino, info.st_uid, info.st_mode)
+            if not same:
+                # A same-user external race is not silently accepted. Restore
+                # only if the original name is free; never overwrite.
+                try:
+                    rename_noreplace(fd, archive, "status.sock")
+                except OSError:
+                    raise ValueError("Archive identity changed; retained separate socket for inspection, no owner started")
+                raise ValueError("Archive identity changed; restored original path, no owner started")
+            # A manual same-user process is outside the registry lock. Check
+            # the kernel again after the rename and restore only into a free
+            # original path if a bound endpoint appeared during the move.
+            try:
+                raced = kernel_has_socket(SOCKET)
+            except (OSError, ValueError):
+                raced = True
+            if raced:
+                try:
+                    rename_noreplace(fd, archive, "status.sock")
+                except OSError:
+                    raise ValueError("Socket state changed during archive; retained separate backup, no owner started")
+                raise ValueError("Socket state changed during archive; restored original path, no owner started")
+            return {"state": "archived", "archive": str(parent / archive),
+                    "reason": "Moved the reviewed stale socket aside. No owner was stopped or started. Scan and enroll again."}
+
+
 def main():
     parser = argparse.ArgumentParser(description="Explicit physical board enrollment for the read-only TMK owner")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -563,6 +770,9 @@ def main():
     restart_parser.add_argument("--expected-serial", required=True)
     restart_parser.add_argument("--expected-socket", required=True)
     sub.add_parser("list", help="List explicitly enrolled board profiles")
+    sub.add_parser("inspect-stale", help="Inspect the first-setup default socket without changes")
+    recovery = sub.add_parser("recover-stale", help="Explicitly archive only the reviewed stale default socket")
+    recovery.add_argument("--expected-inode", required=True)
     pin = sub.add_parser("pin", help="Pin an explicitly enrolled board in Waybar")
     pin.add_argument("--profile", required=True)
     for name in ("waybar", "open-pinned"):
@@ -585,6 +795,10 @@ def main():
         if args.command == "list":
             print(json.dumps(list_profiles()))
             return 0
+        if args.command in ("inspect-stale", "recover-stale"):
+            result = inspect_stale() if args.command == "inspect-stale" else recover_stale(args.expected_inode)
+            row = status(); row["socket_recovery"] = result
+            print(json.dumps(row)); return 0
         if args.command == "pin":
             set_pin(PROFILE)
             print(json.dumps(list_profiles()))
@@ -660,6 +874,8 @@ def main():
             return 1
         if args.command in ("list", "pin"):
             print(json.dumps({"profiles": [], "service_available": False, "default_profile": None, "pinned_profile": None, "error": str(e)}))
+        elif args.command in ("inspect-stale", "recover-stale"):
+            row=status(str(e));row["socket_recovery"]={"state":"unsafe","reason":str(e)};print(json.dumps(row))
         elif args.command == "waybar":
             print(json.dumps({"text":"○ RMK · offline","tooltip":"Pinned board unavailable; check the desktop owner. After upgrading, explicitly restart the selected owner.","class":"disconnected"}), flush=True)
             return 1
