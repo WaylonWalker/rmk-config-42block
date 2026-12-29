@@ -1,8 +1,10 @@
 # Firmware evidence: native read-only preflight
 
-This standalone source-only command module is the first firmware portion of the
-agent-native CLI. It intentionally does not edit the unified package/router
-while that code is being developed elsewhere. It does not download, mount,
+This is the first firmware portion of the agent-native CLI. A future unpublished
+archive (v0.3.2 or newer) bundles the offline helper as a sibling executable
+inside its managed release directory, its pure validator, exact catalog/request
+and this guide. No extra global command is installed. Unified routing is a
+separate addition; already-published v0.3.1 and older archive schemas are unchanged. It does not download, mount,
 unmount, claim a keyboard, unlock, erase, install, transfer, reset, or publish.
 
 ```sh
@@ -44,8 +46,9 @@ are CI-compiled and structurally verified, **not physically qualified**.
   contract only after the serial-bound inspection is separately integrated.
 - Future unified routing should expose `tmk firmware catalog`,
   `tmk firmware model ID`, `tmk firmware verify ID FILE`, and separately
-  communicate local metadata checks versus live USB inspection. Shipping
-  these commands requires a new exact package schema review and CI; no
+  communicate local metadata checks versus live USB inspection. The package
+  draft includes the offline helper and exact manifest/checksum allowlist.
+  Unified routing and any future release remain separate review steps; no
   existing v0.3.1 files or release artifacts are changed here.
 
 Running the regression suite with `TMK_UF2_FIXTURE_DIR=/path/to/exact-artifacts`

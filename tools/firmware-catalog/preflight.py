@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Offline native-friendly firmware evidence. No device claims, writes, downloads, or transfer.
 
 The repository-local catalog and exact one-shot request are reviewed source.
@@ -11,9 +12,12 @@ from pathlib import Path
 import stat
 import sys
 
-from verify_catalog import ROOT, digest, need, read_manifest, validate
+sys.dont_write_bytecode = True
+from firmware_evidence import ROOT, digest, need, read_manifest, validate
 
 MARKER = ROOT / "release-requests/tmk-firmware-2026.12.28.1.json"
+if not MARKER.exists() and not MARKER.is_symlink():
+    MARKER = ROOT / "firmware-release-request.json"
 PINNED_TAG = "tmk-firmware-2026.12.28.1"
 PINNED_REVISION = "9ca386e2621d68d08f4c95d253207379e59290c4"
 PINNED_RUN = 52408585852

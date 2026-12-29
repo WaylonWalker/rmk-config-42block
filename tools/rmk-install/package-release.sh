@@ -41,7 +41,15 @@ case "$version" in
     install -m 755 "$here/tmk" "$work/tmk"
     install -m 644 "$here/install.sh" "$work/install.sh"
     install -m 644 "$here/UNIFIED-CLI.md" "$work/UNIFIED-CLI.md"
-    files+=(tmk install.sh UNIFIED-CLI.md)
+    # Bundled firmware helper is offline-only; do not include CI staging or
+    # publication utilities in the native archive.
+    firmware="$repo/tools/firmware-catalog"
+    install -m 755 "$firmware/preflight.py" "$work/tmk-firmware"
+    install -m 644 "$firmware/firmware_evidence.py" "$work/firmware_evidence.py"
+    install -m 644 "$firmware/catalog-source.json" "$work/catalog-source.json"
+    install -m 644 "$firmware/release-requests/tmk-firmware-2026.12.28.1.json" "$work/firmware-release-request.json"
+    install -m 644 "$firmware/PREFLIGHT.md" "$work/FIRMWARE-PREFLIGHT.md"
+    files+=(tmk install.sh UNIFIED-CLI.md tmk-firmware firmware_evidence.py catalog-source.json firmware-release-request.json FIRMWARE-PREFLIGHT.md)
     ;;
 esac
 (cd "$work" && sha256sum "${files[@]}" > SHA256SUMS)

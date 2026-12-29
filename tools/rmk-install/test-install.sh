@@ -155,6 +155,24 @@ test "$("$bin/tmk" --version)" = v0.3.2
 "$bin/tmk" schema --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert "layout.get" in [x["id"] for x in d["operations"]] and "flash" in d["unimplemented"]'
 "$bin/tmk" skill show | grep -Fx 'name: tmk-agent'
 test -f "$root/current/install.sh" && test -f "$root/current/UNIFIED-CLI.md"
+# Offline firmware helper ships only the pure verifier and exact immutable metadata.
+# No global alias or CI download/publication utility is installed.
+test -x "$root/current/tmk-firmware"
+test ! -e "$bin/tmk-firmware" && test ! -L "$bin/tmk-firmware"
+test ! -e "$root/current/verify_catalog.py" && test ! -e "$root/current/publication.py"
+(cd "$root/current" && sha256sum -c SHA256SUMS >/dev/null)
+"$root/current/tmk-firmware" catalog | python3 -c 'import json,sys; v=json.load(sys.stdin); assert not v["device_writes"] and not v["network_used"] and len(v["result"]["entries"])==6'
+"$root/current/tmk-firmware" model tmk-sam | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["result"]["layout"]["intended_positions"]==21 and v["result"]["physical_qualification"]=="unverified"'
+if "$root/current/tmk-firmware" model wyatt-macro18; then echo "Unknown model accepted" >&2; exit 1; fi
+printf 'not firmware
+' > "$work/bad.uf2"
+if "$root/current/tmk-firmware" verify tmk-sam "$work/bad.uf2"; then echo "Invalid local firmware accepted" >&2; exit 1; fi
+printf 'UF2 Bootloader 0.9.2 test
+Board-ID: nRF52840-nicenano
+' > "$work/INFO_UF2.TXT"
+"$root/current/tmk-firmware" boot-info "$work/INFO_UF2.TXT" | python3 -c 'import json,sys; v=json.load(sys.stdin)["result"]; assert v["matches_reviewed_info_profile"] and not v["flash_authorized"] and not v["live_mount_verified"]'
+test ! -e "$root/current/__pycache__"
+
 # A stale/replaced running CLI cannot mutate the currently active release.
 if install_it --expected-current v0.3.1 --uninstall; then echo 'Stale management lease accepted' >&2; exit 1; fi
 test "$(readlink "$root/current")" = releases/v0.3.2
