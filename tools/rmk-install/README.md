@@ -49,6 +49,15 @@ identity; unplug/reconnect follows that board only. No automatic direct-claim
 fallback. If you deliberately need a manual existing socket, pass
 `tmk-rmk --socket /absolute/path/to/socket` (or set TMK_RMK_SOCKET).
 
+If a Linux Wayland compositor reports repeated native window freezes, try
+`tmk-rmk --x11` as an explicit compatibility launch. It requires an available
+X11/XWayland `DISPLAY`, changes only the viewer process environment, retains
+the same helper/profile/transport selection and does not stop or re-enroll a
+board. Normal launch continues to use the window-system default. The flag can
+be followed by the normal `--profile ID` or `--socket PATH` selection.
+See [locked winit backend selection](https://github.com/rust-windowing/winit/blob/v0.30.13/src/platform_impl/linux/mod.rs).
+
+
 ```sh
 rmk-status --list
 SOCKET="$XDG_RUNTIME_DIR/tmk-rmk/status.sock"

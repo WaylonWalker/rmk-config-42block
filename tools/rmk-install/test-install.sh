@@ -10,7 +10,8 @@ export PATH="$work/no-service:$PATH"
 # Actual small native executable fixture; performs no I/O beyond printing args.
 cat > "$work/fake.c" <<'C'
 #include <stdio.h>
-int main(int argc,char **argv) { for (int i=1;i<argc;i++) puts(argv[i]); return 0; }
+#include <stdlib.h>
+int main(int argc,char **argv) { for (int i=1;i<argc;i++) puts(argv[i]); if (getenv("TMK_TEST_DISPLAY")) { const char *keys[]={"DISPLAY","WAYLAND_DISPLAY","WAYLAND_SOCKET","XDG_SESSION_TYPE"}; for (int i=0;i<4;i++) printf("%s=%s\n",keys[i],getenv(keys[i])?getenv(keys[i]):"<unset>"); } return 0; }
 C
 cc -O2 "$work/fake.c" -o "$work/fixture"
 printf 'Fixture-only notices, not release attribution.\n' > "$work/notices.txt"
@@ -37,6 +38,23 @@ rm "$XDG_CONFIG_HOME/systemd/user/tmk-rmk-owner@.service"
 "$bin/tmk-rmk" --version-json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["version"]=="v0.3.1" and d["hook_schema"]==1 and len(d["archive_sha256"])==64'
 "$bin/tmk-rmk" | grep -Fx -- '--backend'
 TMK_RMK_SOCKET="$work/nonexistent-explicit.sock" "$bin/tmk-rmk" | grep -Fx -- "$work/nonexistent-explicit.sock"
+# Explicit compatibility mode changes only the launched process environment;
+# version queries and the default helper/selection path are unchanged.
+export TMK_TEST_DISPLAY=1 DISPLAY=:42 WAYLAND_DISPLAY=wayland-test WAYLAND_SOCKET=21 XDG_SESSION_TYPE=wayland
+native=$("$bin/tmk-rmk")
+grep -Fx 'WAYLAND_DISPLAY=wayland-test' <<<"$native"
+grep -Fx 'WAYLAND_SOCKET=21' <<<"$native"
+grep -Fx 'XDG_SESSION_TYPE=wayland' <<<"$native"
+compat=$("$bin/tmk-rmk" --x11 --profile board-0123456789ab)
+grep -Fx 'DISPLAY=:42' <<<"$compat"
+grep -Fx 'WAYLAND_DISPLAY=<unset>' <<<"$compat"
+grep -Fx 'WAYLAND_SOCKET=<unset>' <<<"$compat"
+grep -Fx 'XDG_SESSION_TYPE=x11' <<<"$compat"
+grep -Fx -- '--profile' <<<"$compat"
+grep -Fx -- 'board-0123456789ab' <<<"$compat"
+test "$WAYLAND_DISPLAY" = wayland-test
+if env -u DISPLAY "$bin/tmk-rmk" --x11; then echo 'Missing DISPLAY accepted' >&2; exit 1; fi
+unset TMK_TEST_DISPLAY DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XDG_SESSION_TYPE
 # A default existing socket cannot bypass helper enrollment in the default launcher.
 python3 - "$XDG_RUNTIME_DIR" "$bin/tmk-rmk" <<'PY'
 import os, pathlib, socket, subprocess, sys
