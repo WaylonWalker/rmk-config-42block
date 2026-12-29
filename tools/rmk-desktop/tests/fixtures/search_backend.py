@@ -12,7 +12,7 @@ reference_model = os.environ.get("TMK_CASE_OUTLINE_FIXTURE")
 reference_fixture = reference_model in ("portajohn", "sam")
 name = {"portajohn": "portajohn", "sam": "tmk-sam"}.get(reference_model, "CI FIXTURE — NOT HARDWARE")
 status = {"connected": True, "device": name, "transport": "usb", "layer": 0,
-          "layer_name": "CI FIXTURE · NOT HARDWARE" if reference_fixture else "Base", "wpm": 0, "profile": 0}
+          "layer_name": "CI fixture" if reference_fixture else "Base", "wpm": 0, "profile": 0}
 if sys.argv[3] == "--watch":
     print(json.dumps(status), flush=True)
     while True:
@@ -25,7 +25,7 @@ elif sys.argv[3] == "--layout":
     names = ["Base", "Symbols", "Numpad", "Gaming", "Vim", "Switch", "Join",
              "Send", "FKeys", "Media", "Gaming2", "FKeys2"]
     if reference_fixture:
-        names[0] = "CI FIXTURE · NOT HARDWARE"
+        names[0] = "CI fixture"
     actions = ["No"] * (rows * cols * len(names))
     labels = ["No"] * len(actions)
     alphabet = "QWERTYUIOPASDFGHJKLZXCVBNM"

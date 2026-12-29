@@ -1388,8 +1388,16 @@ fn keyboard_view(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, 
         for p in a.iter().chain(b.iter().flatten()) { bounds.extend_with(*p); }
     }
     if let Some(case)=reference{for p in case.points(){bounds.extend_with(p);}}
-    let width = ui.available_width().max(1.0);
-    let scale = ((width - 30.0).max(1.) / bounds.width().max(0.1)).min(52.0);
+    let width = if reference.is_some(){ui.available_width().min(ui.clip_rect().width())}
+        else{ui.available_width()}.max(1.);
+    let mut scale = ((width - 30.0).max(1.) / bounds.width().max(0.1)).min(52.0);
+    if reference.is_some(){
+        // Fit the reference envelope into the visible central viewport,
+        // allowing room for metrics and layer controls above it. Use clip
+        // height, not scroll position; scrolling must not resize keycaps.
+        let canvas=(ui.clip_rect().height()-220.).max(180.);
+        scale=scale.min((canvas-36.).max(1.)/bounds.height().max(0.1));
+    }
     let height = bounds.height() * scale + 36.0;
     let (space, _) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
     if jump {ui.scroll_to_rect(space,Some(egui::Align::Center));}
