@@ -2,27 +2,49 @@
 //! or mounted-volume copy path. Do not infer keyboard model from controller.
 use crate::first_flash::{self,Discovery,Validated,FIRMWARE};
 use eframe::egui::{self,Color32,RichText};
-use std::path::Path;
+use std::{path::Path,sync::mpsc::{self,Receiver,TryRecvError},thread,time::Duration};
 
 #[derive(Default)]
 pub struct Dialog{
     open:bool,models:Option<usize>,discovery:Discovery,volume:Option<usize>,
     path:String,validated:Option<Validated>,error:Option<String>,
+    pending_scan:Option<Receiver<Result<Discovery,String>>>,
+    pending_verify:Option<(usize,String,Receiver<Result<Validated,String>>)>,
 }
 impl Dialog{
     pub fn open(&mut self){self.open=true;self.scan();}
     fn scan(&mut self){
-        self.volume=None;
-        match first_flash::discover(){
-            Ok(d)=>{self.discovery=d;self.error=None},
-            Err(e)=>{self.discovery=Discovery::default();self.error=Some(e)}
-        }
+        if self.pending_scan.is_some(){return}
+        self.volume=None;self.discovery=Discovery::default();self.error=None;
+        let (tx,rx)=mpsc::channel();self.pending_scan=Some(rx);
+        thread::spawn(move||{let _=tx.send(first_flash::discover());});
+    }
+    fn verify(&mut self,index:usize,path:String){
+        if self.pending_verify.is_some(){return}
+        self.validated=None;self.error=None;
+        let (tx,rx)=mpsc::channel();self.pending_verify=Some((index,path.clone(),rx));
+        thread::spawn(move||{let _=tx.send(first_flash::validate_file(Path::new(&path),FIRMWARE[index]));});
+    }
+    fn poll(&mut self,ctx:&egui::Context){
+        if let Some(rx)=self.pending_scan.take(){match rx.try_recv(){
+            Ok(Ok(d))=>self.discovery=d,
+            Ok(Err(e))=>self.error=Some(e),
+            Err(TryRecvError::Empty)=>self.pending_scan=Some(rx),
+            Err(TryRecvError::Disconnected)=>self.error=Some("Bootloader scan worker ended".into()),
+        }}
+        if let Some((index,path,rx))=self.pending_verify.take(){match rx.try_recv(){
+            Ok(result)=>if self.models==Some(index)&&self.path.trim()==path{match result{Ok(v)=>self.validated=Some(v),Err(e)=>self.error=Some(e)}},
+            Err(TryRecvError::Empty)=>self.pending_verify=Some((index,path,rx)),
+            Err(TryRecvError::Disconnected)=>if self.models==Some(index)&&self.path.trim()==path{self.error=Some("Firmware verification worker ended".into())},
+        }}
+        if self.pending_scan.is_some()||self.pending_verify.is_some(){ctx.request_repaint_after(Duration::from_millis(100));}
     }
     pub fn show(&mut self,ctx:&egui::Context){
+        self.poll(ctx);
         if !self.open{return}
         let mut open=self.open;
         egui::Window::new("First firmware / Preview only")
-            .open(&mut open).default_width(640.).resizable(true).vscroll(true)
+            .open(&mut open).default_width(680.).default_height(610.).resizable(true).vscroll(true)
             .show(ctx,|ui|{
                 ui.heading("Set up a new keyboard");
                 ui.label("Read-only preview. No firmware will be written in this version.");
@@ -31,20 +53,23 @@ impl Dialog{
                 ui.label("The controller cannot tell the keyboard’s layout. Select the physical model you own.");
                 for (i,m) in FIRMWARE.iter().enumerate(){
                     let label=format!("{}  ·  {} keys/positions  ·  {}×{} matrix",m.model,m.positions,m.rows,m.cols);
-                    if ui.selectable_label(self.models==Some(i),label).clicked()&&self.models!=Some(i){self.models=Some(i);self.validated=None;self.error=None;}
+                    let before=self.models;
+                    ui.radio_value(&mut self.models,Some(i),label);
+                    if self.models!=before{self.validated=None;self.error=None;}
                 }
                 ui.separator();
                 ui.label(RichText::new("2 / Connect the controller in bootloader mode").strong().size(18.));
                 ui.label("Double-tap the physical reset button; mount the UF2 drive using your operating system.");
-                if ui.button("Scan USB bootloaders").clicked(){self.scan();}
-                if self.discovery.volumes.is_empty(){ui.label("No matching mounted nice!nano bootloader profile found. Unknown controllers are not accepted automatically.");}
+                if ui.add_enabled(self.pending_scan.is_none(),egui::Button::new("Scan USB bootloaders")).clicked(){self.scan();}
+                if self.pending_scan.is_some(){ui.label("Checking mounted USB devices…");}
+                else if self.discovery.volumes.is_empty(){ui.label("No matching mounted nice!nano bootloader profile found. Unknown controllers are not accepted automatically.");}
                 for (i,v) in self.discovery.volumes.iter().enumerate(){
                     let label=format!("{}  ·  {}\n{}",v.mount.path.display(),v.info.board,v.info.bootloader);
                     if ui.selectable_label(self.volume==Some(i),label).clicked(){self.volume=Some(i);}
                 }
                 for w in &self.discovery.warnings{ui.label(RichText::new(w).color(Color32::LIGHT_RED));}
                 if let Some(v)=self.volume.and_then(|i|self.discovery.volumes.get(i)){
-                    ui.label(format!("USB profile 239A:00B3 · {}",if v.mount.writable{"mounted writable (not used)"}else{"mounted read-only"}));
+                    ui.label(format!("USB profile 239A:00B3 · bus {} device {} · {}",v.usb.bus,v.usb.device,if v.mount.writable{"mounted writable (not used)"}else{"mounted read-only"}));
                     if let Some(s)=&v.info.softdevice{ui.label(format!("Reported SoftDevice: {s}"));}
                     ui.label("Matching controller metadata is only a review signal. It does not prove the keyboard model, clone authenticity, or a safe flash map.");
                 }
@@ -58,12 +83,10 @@ impl Dialog{
                 ui.label("Extract the exact UF2 from the reviewed build ZIP. Enter its absolute local path.");
                 let edited=ui.text_edit_singleline(&mut self.path).changed();
                 if edited{self.validated=None;self.error=None;}
-                if ui.add_enabled(self.models.is_some()&&!self.path.trim().is_empty(),egui::Button::new("Verify local UF2")).clicked(){
-                    self.validated=None;self.error=None;
-                    match first_flash::validate_file(Path::new(self.path.trim()),FIRMWARE[self.models.expect("enabled")]){
-                        Ok(v)=>self.validated=Some(v),Err(e)=>self.error=Some(e),
-                    }
+                if ui.add_enabled(self.pending_verify.is_none()&&self.models.is_some()&&!self.path.trim().is_empty(),egui::Button::new("Verify local UF2")).clicked(){
+                    self.verify(self.models.expect("enabled"),self.path.trim().to_owned());
                 }
+                if self.pending_verify.is_some(){ui.label("Checking local firmware…");}
                 if let Some(v)=&self.validated{
                     ui.label(RichText::new(format!("Verified {} · {} bytes",v.model.file,v.bytes)).color(Color32::LIGHT_GREEN).strong());
                     ui.label(RichText::new(&v.sha256).monospace().small());

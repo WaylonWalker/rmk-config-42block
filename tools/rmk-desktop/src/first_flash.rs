@@ -39,8 +39,10 @@ pub struct BootInfo{
     pub board:String,pub bootloader:String,pub model:Option<String>,pub softdevice:Option<String>,
 }
 #[derive(Clone,Debug,PartialEq,Eq)]
+pub struct UsbIdentity{pub parent:PathBuf,pub bus:u32,pub device:u32,pub serial:Option<String>}
+#[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Volume{
-    pub mount:Mount,pub usb_parent:PathBuf,pub info:BootInfo,
+    pub mount:Mount,pub usb:UsbIdentity,pub info:BootInfo,
 }
 #[derive(Default)]
 pub struct Discovery{pub volumes:Vec<Volume>,pub warnings:Vec<String>}
@@ -94,7 +96,7 @@ fn small_system_text(path:&Path)->Result<String,String>{
     String::from_utf8(read_bounded(&mut f,4096)?).map_err(|_|"Invalid system metadata".into())
 }
 fn profile_matches(vid:&str,pid:&str,msc:bool)->bool{msc&&vid.trim().eq_ignore_ascii_case(VID)&&pid.trim().eq_ignore_ascii_case(PID)}
-fn usb_profile(major:u32,minor:u32)->Result<PathBuf,String>{
+fn usb_profile(major:u32,minor:u32)->Result<UsbIdentity,String>{
     let start=fs::canonicalize(format!("/sys/dev/block/{major}:{minor}")).map_err(|e|e.to_string())?;
     if !start.starts_with("/sys/devices"){return Err("Not a physical sysfs device".into())}
     let mut msc=false;
@@ -102,34 +104,52 @@ fn usb_profile(major:u32,minor:u32)->Result<PathBuf,String>{
         if small_system_text(&parent.join("bInterfaceClass")).ok().is_some_and(|s|s.trim().eq_ignore_ascii_case("08")){msc=true;}
         let (Ok(vid),Ok(pid))=(small_system_text(&parent.join("idVendor")),small_system_text(&parent.join("idProduct")))else{continue};
         if !profile_matches(&vid,&pid,msc){return Err("Not the supported USB mass-storage boot profile".into())}
-        return Ok(parent.to_owned())
+        let number=|name:&str|->Result<u32,String>{small_system_text(&parent.join(name))?.trim().parse().map_err(|_|"Invalid USB bus/device descriptor".into())};
+        let (bus,device)=(number("busnum")?,number("devnum")?);
+        let serial=small_system_text(&parent.join("serial")).ok().map(|s|s.trim().to_owned()).filter(|s|!s.is_empty());
+        return Ok(UsbIdentity{parent:parent.to_owned(),bus,device,serial})
     }
     Err("Cannot identify USB mass-storage parent".into())
+}
+fn fd_mount_id(file:&File)->Result<u64,String>{
+    let text=small_system_text(Path::new(&format!("/proc/self/fdinfo/{}",file.as_raw_fd())))?;
+    let ids:Vec<_>=text.lines().filter_map(|s|s.strip_prefix("mnt_id:")).collect();
+    if ids.len()!=1{return Err("Cannot prove mount ID for open file".into())}
+    ids[0].trim().parse().map_err(|_|"Invalid open-file mount ID".into())
 }
 fn read_info(m:&Mount)->Result<BootInfo,String>{
     // Pin a read-only directory FD and open only INFO_UF2.TXT relative to it.
     // No traversal through a user-provided file or symlink.
     let dir=OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY|libc::O_NOFOLLOW|libc::O_CLOEXEC).open(&m.path).map_err(|e|e.to_string())?;
     let dev=libc::makedev(m.major,m.minor) as u64;
-    if dir.metadata().map_err(|e|e.to_string())?.dev()!=dev{return Err("Volume changed during discovery".into())}
+    if dir.metadata().map_err(|e|e.to_string())?.dev()!=dev||fd_mount_id(&dir)?!=m.id{return Err("Volume changed during discovery".into())}
     let fd=unsafe{libc::openat(dir.as_raw_fd(),c"INFO_UF2.TXT".as_ptr(),libc::O_RDONLY|libc::O_NOFOLLOW|libc::O_CLOEXEC|libc::O_NONBLOCK)};
     if fd<0{return Err("Cannot read INFO_UF2.TXT".into())}
     let mut file=unsafe{File::from_raw_fd(fd)};
     let meta=file.metadata().map_err(|e|e.to_string())?;
-    if !meta.is_file()||meta.dev()!=dev{return Err("Bootloader metadata is not a regular file on selected volume".into())}
+    if !meta.is_file()||meta.dev()!=dev||fd_mount_id(&file)?!=m.id{return Err("Bootloader metadata is not a regular file on selected mount".into())}
     let data=read_bounded(&mut file,4096)?;
+    if fd_mount_id(&dir)?!=m.id||fd_mount_id(&file)?!=m.id{return Err("Volume changed during bootloader metadata read".into())}
     parse_info(std::str::from_utf8(&data).map_err(|_|"Invalid bootloader metadata")?)
 }
-pub fn discover()->Result<Discovery,String>{
+fn current_mounts()->Result<Vec<Mount>,String>{
     let mut f=File::open("/proc/self/mountinfo").map_err(|e|e.to_string())?;
     let mounts=read_bounded(&mut f,4*1024*1024)?;
     let text=std::str::from_utf8(&mounts).map_err(|_|"Invalid mount information")?;
+    Ok(parse_mounts(text))
+}
+pub fn discover()->Result<Discovery,String>{
     let mut d=Discovery::default();
-    for mount in parse_mounts(text){
+    for mount in current_mounts()?{
         // Never read files on unrelated volumes just because they have a name.
-        let Ok(usb_parent)=usb_profile(mount.major,mount.minor)else{continue};
+        let Ok(usb)=usb_profile(mount.major,mount.minor)else{continue};
         match read_info(&mount){
-            Ok(info)=>d.volumes.push(Volume{mount,usb_parent,info}),
+            Ok(info)=>{
+                if !current_mounts()?.contains(&mount)||usb_profile(mount.major,mount.minor).ok().as_ref()!=Some(&usb){
+                    d.warnings.push("Boot volume changed during discovery; scan again".into());continue
+                }
+                d.volumes.push(Volume{mount,usb,info});
+            },
             Err(e)=>d.warnings.push(format!("Supported USB boot candidate: {e}")),
         }
     }
@@ -142,12 +162,13 @@ fn structure(bytes:&[u8],model:Firmware)->Result<(),String>{
         let addr=START+i as u32*PAYLOAD as u32;
         if word(b,0)!=0x0A324655||word(b,4)!=0x9E5D5157||word(b,508)!=0x0AB16F30||
             word(b,8)!=0x2000||word(b,12)!=addr||word(b,16)!=PAYLOAD as u32||
-            word(b,20)!=i as u32||word(b,24)!=model.blocks as u32||word(b,28)!=FAMILY||addr+PAYLOAD as u32>END{
+            word(b,20)!=i as u32||word(b,24)!=model.blocks as u32||word(b,28)!=FAMILY||addr+PAYLOAD as u32>END||b[32+PAYLOAD..508].iter().any(|v|*v!=0){
             return Err(format!("Invalid UF2 block {i}: wrong family, range, ordering or flags"))
         }
     }
     let sp=word(bytes,32);let reset=word(bytes,36);
-    if !(0x20000000..=0x20040000).contains(&sp)||reset&1==0||!(START..END).contains(&(reset&!1)){
+    let uploaded_end=START+model.blocks as u32*PAYLOAD as u32;
+    if !(0x20000000..=0x20040000).contains(&sp)||reset&1==0||!(START..uploaded_end).contains(&(reset&!1)){
         return Err("Unexpected Cortex-M application vector table".into())
     }
     Ok(())
@@ -197,7 +218,7 @@ mod tests{
     use super::*;
     const INFO:&str="UF2 Bootloader 0.9.2 test\r\nModel: nice!nano\r\nBoard-ID: nRF52840-nicenano\r\nSoftDevice: S140 6.1.1\r\n";
     fn mounted(id:u64)->Volume{
-        Volume{mount:Mount{id,major:8,minor:id as u32,path:PathBuf::from(format!("/media/boot{id}")),writable:true},usb_parent:PathBuf::from(format!("/sys/devices/usb{id}")),info:parse_info(INFO).unwrap()}
+        Volume{mount:Mount{id,major:8,minor:id as u32,path:PathBuf::from(format!("/media/boot{id}")),writable:true},usb:UsbIdentity{parent:PathBuf::from(format!("/sys/devices/usb{id}")),bus:1,device:id as u32,serial:None},info:parse_info(INFO).unwrap()}
     }
     // Fake-only plan and single-use sink. There is deliberately no production
     // writer/API. This exercises a future review boundary, not real flash.
@@ -226,8 +247,10 @@ mod tests{
         let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let root=std::env::temp_dir().join(format!("tmk-uf2-preview-{}-{nonce}",std::process::id()));
         fs::create_dir(&root).unwrap();let meta=fs::metadata(&root).unwrap();
-        let mut mount=Mount{id:1,major:libc::major(meta.dev()),minor:libc::minor(meta.dev()),path:root.clone(),writable:true};
+        let actual_id=fd_mount_id(&File::open(&root).unwrap()).unwrap();
+        let mut mount=Mount{id:actual_id,major:libc::major(meta.dev()),minor:libc::minor(meta.dev()),path:root.clone(),writable:true};
         fs::write(root.join("INFO_UF2.TXT"),INFO).unwrap();assert!(read_info(&mount).is_ok());
+        mount.id=actual_id.wrapping_add(1);assert!(read_info(&mount).is_err());mount.id=actual_id;
         mount.minor=mount.minor.wrapping_add(1);assert!(read_info(&mount).is_err());
         mount.minor=libc::minor(meta.dev());fs::remove_file(root.join("INFO_UF2.TXT")).unwrap();
         fs::write(root.join("target"),INFO).unwrap();
@@ -243,8 +266,9 @@ mod tests{
     #[test]fn uf2_refuses_wrong_structure_and_hash(){
         let b=fake_uf2();let m=Firmware{blocks:1,..FIRMWARE[0]};assert!(structure(&b,m).is_ok());
         assert!(validate_bytes(&b,m).is_err());
-        for offset in [0,4,8,12,16,20,24,28,32,36,508]{let mut bad=b.clone();bad[offset+3]^=0x80;assert!(structure(&bad,m).is_err(),"offset {offset}")}
+        for offset in [0,4,8,12,16,20,24,28,32,36,288,508]{let mut bad=b.clone();bad[offset+3]^=0x80;assert!(structure(&bad,m).is_err(),"offset {offset}")}
         assert!(structure(&b[..511],m).is_err());
+        let mut outside=b.clone();outside[36..40].copy_from_slice(&0x1101u32.to_le_bytes());assert!(structure(&outside,m).is_err());
         assert_eq!(sha256(b"abc").unwrap(),"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
     #[test]fn postflash_model_check_never_guesses_identity(){
