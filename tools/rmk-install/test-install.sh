@@ -2,6 +2,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 python3 -B "$here/test_cli.py"
+python3 -B "$here/test_skill_install.py"
 python3 -B "$here/test-bootloader-discovery.py"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 source_sha=1111111111111111111111111111111111111111
@@ -192,6 +193,30 @@ cp "$work/real-firmware-helper" "$root/current/tmk-firmware"
 test ! -e "$root/current/__pycache__"
 
 
+# Skill install is explicit, checksum-bound, non-overwriting and side-effect free at plan.
+"$bin/tmk" schema --json | python3 -c 'import json,sys; s=json.load(sys.stdin); ids={o["id"] for o in s["operations"]}; assert {"skill.install.plan","skill.install.confirm"}<=ids'
+mkdir -p "$HOME/agent-skills"
+skill_dest="$HOME/agent-skills/tmk-agent"
+skill_digest=$("$bin/tmk" skill install --dest "$skill_dest" --plan --json | python3 -c 'import json,sys; s=json.load(sys.stdin); assert s["status"]=="planned" and not s["changed"]; print(s["confirm_digest"])')
+test ! -e "$skill_dest"
+if "$bin/tmk" skill install --dest "$skill_dest" --confirm "$(printf '%064d' 0)"; then echo 'Wrong skill digest accepted' >&2; exit 1; fi
+test ! -e "$skill_dest"
+"$bin/tmk" skill install --dest "$skill_dest" --confirm "$skill_digest" | python3 -c 'import json,sys; s=json.load(sys.stdin); assert s["status"]=="installed" and s["changed"]'
+"$bin/tmk" skill show | cmp - "$skill_dest/SKILL.md"
+"$bin/tmk" skill install --dest "$skill_dest" --plan | python3 -c 'import json,sys; s=json.load(sys.stdin); assert s["status"]=="already_installed" and not s["changed"]'
+printf 'user content\n' > "$skill_dest/SKILL.md"
+if "$bin/tmk" skill install --dest "$skill_dest" --plan; then echo 'Different existing skill accepted' >&2; exit 1; fi
+test "$(cat "$skill_dest/SKILL.md")" = 'user content'
+cp "$root/current/skill_install.py" "$work/real-skill-module"
+printf '\n# tampered\n' >> "$root/current/skill_install.py"
+if "$bin/tmk" skill install --dest "$skill_dest" --plan; then echo 'Tampered skill module accepted' >&2; exit 1; fi
+cp "$work/real-skill-module" "$root/current/skill_install.py"
+cp "$root/current/tmk" "$work/real-tmk-cli"
+printf '\n# tampered\n' >> "$root/current/tmk"
+if "$bin/tmk" skill install --dest "$skill_dest" --plan; then echo 'Tampered skill source CLI accepted' >&2; exit 1; fi
+cp "$work/real-tmk-cli" "$root/current/tmk"
+test ! -e "$root/current/__pycache__"
+
 # A stale/replaced running CLI cannot mutate the currently active release.
 if install_it --expected-current v0.3.1 --uninstall; then echo 'Stale management lease accepted' >&2; exit 1; fi
 test "$(readlink "$root/current")" = releases/v0.3.2
@@ -324,6 +349,7 @@ if "$bin/tmk" uninstall </dev/null; then echo 'Unconfirmed CLI uninstall accepte
 test -L "$bin/tmk"
 "$bin/tmk" uninstall --yes
 test ! -L "$bin/tmk" && test -d "$root/releases/v0.3.3"
+test "$(cat "$skill_dest/SKILL.md")" = "user content"
 grep -Fx 'private configuration fixture' "$XDG_CONFIG_HOME/ticklemykeys/rmk/private-fixture"
 # Optional prior immutable public archive fixture, independently pinned;
 # CI may supply it from the exact reviewed release without changing any tag.

@@ -131,3 +131,14 @@ No mount/unmount, device claim, reset, erase, owner change or flash command is
 provided. Unsupported or ambiguous devices are refused; do not fall back to
 direct USB, Rynk, or a raw write. See the bundled FIRMWARE-PREFLIGHT and
 BOOTLOADER-DISCOVERY guides. Existing v0.3.1 and earlier releases are unchanged.
+
+### Installing the native agent skill (source-only)
+
+Choose an existing parent directory inside your home (for example, OpenCode's `$HOME/.config/opencode/skills`) explicitly. If the runtime advertises both install operations:
+
+```sh
+tmk skill install --dest "$HOME/.config/opencode/skills/tmk-agent" --plan --json
+# Review exact destination, source/content hashes and action; obtain user approval.
+tmk skill install --dest "$HOME/.config/opencode/skills/tmk-agent" --confirm DIGEST --json
+```
+Only the embedded skill is written, without overwrite, network, or agent settings changes. Existing identical bytes are a no-op. A changed source or destination invalidates the plan. The current managed package, CLI and helper bytes must pass checksum verification. See [SKILL-INSTALL.md](SKILL-INSTALL.md). This is not in the public v0.3.1 package.

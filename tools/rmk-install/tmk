@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Unified TMK CLI draft: no raw device claims, no keylogging, no auto-unlock."""
-import argparse, hashlib, json, os, pathlib, re, stat, subprocess, sys, time, urllib.request
+import argparse, hashlib, json, os, pathlib, re, stat, subprocess, sys, time, types, urllib.request
 from collections import deque
 
 HERE=pathlib.Path(__file__).resolve().parent
@@ -175,7 +175,7 @@ def checked_local_file(path, ceiling):
         data=f.read(ceiling+1);need(len(data)<=ceiling,"Managed file exceeds size limit")
         return data
 
-def checked_local_installer():
+def checked_local_release():
     # Resolve only our current installer-owned release; a copied/stale CLI
     # cannot issue management commands against another installation.
     home=pathlib.Path.home()
@@ -200,6 +200,10 @@ def checked_local_installer():
         m=re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9._@-]+)",line)
         need(m is not None and m[2]not in entries,"Malformed installed checksum manifest")
         entries[m[2]]=m[1]
+    return version,entries
+
+def checked_local_installer():
+    version,entries=checked_local_release()
     script=checked_local_file(HERE/"install.sh",1024*1024)
     need(entries.get("install.sh")==hashlib.sha256(script).hexdigest(),"Local installer checksum mismatch")
     # Supply these exact already-read verified bytes to /bin/bash. No PATH
@@ -595,6 +599,46 @@ def run_firmware(a):
     return 1
 
 
+def checked_skill_source():
+    version,entries=checked_local_release()
+    files={}
+    for name,limit in (("tmk",MAX),("skill_install.py",65536),("SKILL-INSTALL.md",65536)):
+        data=checked_local_file(HERE/name,limit)
+        need(entries.get(name)==hashlib.sha256(data).hexdigest(),"Managed skill package checksum mismatch")
+        files[name]=data
+    return version,entries["tmk"],files["skill_install.py"]
+
+
+def skill_available():
+    try:
+        checked_skill_source()
+        return True
+    except (OSError,ValueError):
+        return False
+
+
+def run_skill_install(a):
+    try:
+        version,cli_sha,source=checked_skill_source()
+    except (OSError,ValueError):
+        write_json({"schema":"tmk.skill.install.v1","status":"refused","error_code":"SKILL_PACKAGE_UNAVAILABLE","changed":False})
+        return 1
+    # Load exact checksum-reviewed bytes, never a caller-selected module.
+    module=types.ModuleType("tmk_skill_install_verified")
+    exec(compile(source,str(HERE/"skill_install.py"),"exec"),module.__dict__)
+    try:
+        result=module.install_skill(home=pathlib.Path.home(),destination=a.dest,
+            content=AGENT_SKILL.encode("utf-8"),source_version=version,
+            source_cli_sha256=cli_sha,confirm=a.confirm)
+    except module.SkillInstallError as e:
+        # Confirm can fail after mkdir/publication; no false no-write claim.
+        write_json({"schema":"tmk.skill.install.v1","status":"refused","error_code":e.code,
+                    "message":str(e),"changed":False if a.confirm is None else None})
+        return 1
+    write_json(result)
+    return 0
+
+
 def native_schema():
     # Actual implemented operations only, not the larger agent API proposal.
     operations=[
@@ -616,6 +660,12 @@ def native_schema():
     ]
     optional={"gui":["--x11"],"find":["--layer INDEX_OR_NAME","--row INDEX","--col INDEX","--limit COUNT","--paths"]}
     unavailable=[]
+    skill_operations=[
+        ("skill.install.plan",["tmk","skill","install","--dest","ABSOLUTE_DIR","--plan","--json"],"read-local-path","explicit-home-skill-directory"),
+        ("skill.install.confirm",["tmk","skill","install","--dest","ABSOLUTE_DIR","--confirm","DIGEST","--json"],"explicit-confirmation","same-reviewed-home-skill-directory"),
+    ]
+    if skill_available():operations.extend(skill_operations)
+    else:unavailable.extend(row[0] for row in skill_operations)
     firmware_operations=[
         ("firmware.catalog",["tmk","firmware","catalog","--json"],"read","package"),
         ("firmware.model",["tmk","firmware","model","ID","--json"],"read","package"),
@@ -633,9 +683,9 @@ def native_schema():
             unavailable.extend(row[0] for row in group)
     return {"schema":"tmk.agent.command-registry.v1","wire_protocol":"0.3","platform":"linux","operations":[
         {"id":i,"argv":a,"access":mode,"scope":scope,"optional_flags":optional.get(i,[])} for i,a,mode,scope in operations],
-        "unimplemented":["setup.enroll","config.write","macro.edit","layer.create","full_action_route","flash","mcp","skill.install","raw_key_events"],
+        "unimplemented":["setup.enroll","config.write","macro.edit","layer.create","full_action_route","flash","mcp","raw_key_events"],
         "unavailable":unavailable,
-        "note":"Board-specific capabilities require inspect. Firmware operations require verified packaged helpers. No second device claim, direct fallback or hardware writes."}
+        "note":"Board-specific capabilities require inspect. Firmware operations require verified packaged helpers. Skill installation requires an exact checksum-verified current package and explicit reviewed destination. No second device claim, direct fallback or hardware writes."}
 
 
 AGENT_SKILL="""---
@@ -654,7 +704,7 @@ description: Inspect local TMK RMK keyboards through native CLI discovery, statu
 8. When firmware operations are present in the runtime schema, use `tmk firmware catalog --json` and `tmk firmware model ID --json` to review exact pinned experimental firmware. Ask the user to choose the exact physical model manually; controller, bootloader, and similar product names do not identify wiring. `tmk firmware verify ID FILE --json` checks an explicitly selected local UF2; `verify-release MANIFEST SUMS` checks explicit local release metadata; `boot-info INFO_UF2.TXT` checks metadata text only. None download or flash.
 9. Only when the user asks to discover a bootloader, run `tmk firmware bootloaders --json`. Candidate IDs describe an already-mounted recognized USB mass-storage bootloader at one transient observation. They do not identify the physical keyboard model or authorize a transfer; never select automatically, mount/unmount, open another device or use discovery as a flash token. No firmware transfer, reset, or physical writes are supported. If a helper is unavailable, report that; do not fall back to direct USB/Rynk or arbitrary shell commands.
 
-To install this skill manually, have the user select their own agent skill directory and write this output as SKILL.md (after reviewing it). `tmk skill show` has no filesystem side effect. Do not use a remote installer or change agent settings without permission.
+`tmk skill show` has no filesystem side effect. When skill.install.plan and skill.install.confirm are in the runtime registry, ask the user to choose their own absolute home skill directory ending in tmk-agent (e.g. $HOME/.config/opencode/skills/tmk-agent with an existing parent). Use `tmk skill install --dest ABSOLUTE_DIR --plan --json`, show exact destination, source/content hashes and action, obtain explicit user approval, then repeat with `--confirm DIGEST` instead of --plan. No auto-selection, overwrite, network, service, MCP or agent settings changes. A digest does not replace human consent. If unavailable, only provide readable skill text for manual review.
 """
 
 def parse(argv):
@@ -664,7 +714,8 @@ def parse(argv):
     g=sub.add_parser("gui");g.add_argument("--profile",type=profile);g.add_argument("--x11",action="store_true",help="Explicit X11/XWayland compatibility launch")
     d=sub.add_parser("devices",help="List explicitly enrolled boards");d.add_argument("--json",action="store_true")
     sc=sub.add_parser("schema",help="List actual CLI operations");sc.add_argument("--json",action="store_true")
-    sk=sub.add_parser("skill",help="Print bundled, native agent skill");ss=sk.add_subparsers(dest="skill_command",required=True);ss.add_parser("show")
+    sk=sub.add_parser("skill",help="Read or explicitly install the bundled native agent skill");ss=sk.add_subparsers(dest="skill_command",required=True);ss.add_parser("show")
+    si=ss.add_parser("install",help="Plan or confirm one reviewed local skill file");si.add_argument("--dest",required=True,type=pathlib.Path);sg=si.add_mutually_exclusive_group(required=True);sg.add_argument("--plan",action="store_true");sg.add_argument("--confirm");si.add_argument("--json",action="store_true")
     ins=sub.add_parser("inspect",help="Read exact owner layout capabilities");ins.add_argument("--profile",type=profile,required=True);ins.add_argument("--json",action="store_true")
     lay=sub.add_parser("layout",help="Read exact owner default physical layout");ls=lay.add_subparsers(dest="layout_command",required=True);lg=ls.add_parser("get");lg.add_argument("--profile",type=profile,required=True);lg.add_argument("--json",action="store_true")
     f=sub.add_parser("find",help="Literal display-label search over physical positions");f.add_argument("--profile",type=profile,required=True);f.add_argument("--query",type=search_text);f.add_argument("--layer",type=search_text);f.add_argument("--row",type=bounded_index);f.add_argument("--col",type=bounded_index);f.add_argument("--limit",type=result_limit,default=100);f.add_argument("--paths",action="store_true",help="Candidate physical hold paths from observed default layer; not a guarantee");f.add_argument("--json",action="store_true")
@@ -717,7 +768,8 @@ def main(argv=None):
         if a.command=="schema":
             write_json(native_schema());return 0
         if a.command=="skill":
-            print(AGENT_SKILL,end="");return 0
+            if a.skill_command=="show":print(AGENT_SKILL,end="");return 0
+            return run_skill_install(a)
         if a.command=="inspect":
             write_json(inspect_layout(read_layout(a.profile)));return 0
         if a.command=="layout":
