@@ -22,7 +22,7 @@ pub(super) struct Position { pub layer:u8,pub row:u8,pub col:u8 }
 
 #[derive(Clone)]
 pub(super) struct Guard {
-    old:KeyAction, lock:LockStatus, storage:bool, physical:bool, combos:Vec<Combo>, forks:Vec<Fork>,
+    old:KeyAction, lock:LockStatus, storage:bool, physical:bool, num_layers:u8, combos:Vec<Combo>, forks:Vec<Fork>,
 }
 pub(super) struct Preview {
     token:String, deadline:Instant, position:Position, old:KeyAction,new:KeyAction,
@@ -62,7 +62,7 @@ fn exact(a:KeyAction,b:KeyAction)->bool {
 }
 fn challenge(lock:&LockStatus)->Vec<(u8,u8)> {lock.key_positions.iter().copied().collect()}
 
-fn validate(position:Position,new:KeyAction,g:&Guard)->Result<(),String> {
+fn validate_prerequisites(position:Position,g:&Guard)->Result<(),String> {
     if !g.storage {return Err("Persistent storage is not enabled".into())}
     if !g.physical {return Err("Selected matrix coordinate is not a key in the device's default physical layout".into())}
     if !g.lock.locked || g.lock.unlocking || g.lock.key_positions.is_empty() {
@@ -71,6 +71,11 @@ fn validate(position:Position,new:KeyAction,g:&Guard)->Result<(),String> {
     if g.lock.key_positions.iter().any(|&(r,c)|r==position.row && c==position.col) {
         return Err("Physical unlock challenge keys are protected on every layer".into())
     }
+    Ok(())
+}
+
+fn validate(position:Position,new:KeyAction,g:&Guard)->Result<(),String> {
+    validate_prerequisites(position,g)?;
     if !ordinary(g.old)||!ordinary(new) {return Err("Only ordinary single HID key replacements are supported".into())}
     if exact(g.old,new) {return Err("Old and new action are identical".into())}
     for combo in &g.combos {
@@ -111,7 +116,7 @@ impl EditLink for Client {
             if combos.len()!=caps.max_combos as usize {return Err("Incomplete combo snapshot".into())}
             let mut forks=Vec::with_capacity(caps.max_forks as usize);
             for n in 0..caps.max_forks {forks.push(self.get_fork(n).await.map_err(|e|e.to_string())?);}
-            Ok(Guard{old,lock,storage:caps.storage_enabled,physical,combos,forks})
+            Ok(Guard{old,lock,storage:caps.storage_enabled,physical,num_layers:caps.num_layers,combos,forks})
         }).await.map_err(|_|"Edit guard read timed out".to_string())?
     }
     async fn read_key(&self,p:Position)->Result<KeyAction,String> {required(self.get_key(p.layer,p.row,p.col)).await}
@@ -164,6 +169,90 @@ pub(super) async fn read_only_plan<L:EditLink>(link:&L,p:Position,expected:KeyAc
     json!({"ok":true,"stage":"plan","eligible":true,"position":p,
         "old_action":g.old,"new_action":new,"write_attempted":false,"apply_authorized":false,
         "physical_confirmation_required":true,"requires_manual_bound_owner":true})
+}
+
+// Layer plans are a separate typed read-only policy. Ordinary edit preview/apply
+// retain exactly their existing allowlist and never call these functions.
+pub(super) fn layer_plan_action(name:&str,allow_old_hid:bool)->Option<KeyAction> {
+    match name {
+        "No"=>Some(KeyAction::No),
+        "Transparent"=>Some(KeyAction::Transparent),
+        _=>{
+            if let Some(raw)=name.strip_prefix("LayerOn:") {
+                if raw.is_empty()||raw.len()>3||!raw.bytes().all(|b|b.is_ascii_digit())||
+                    (raw.len()>1&&raw.starts_with('0')) {return None}
+                return Some(KeyAction::Single(Action::LayerOn(raw.parse::<u8>().ok()?)))
+            }
+            if allow_old_hid {return replacement(name.strip_prefix("Hid:")?)}
+            None
+        }
+    }
+}
+fn layer_action(action:KeyAction)->bool {
+    matches!(action,KeyAction::No|KeyAction::Transparent|KeyAction::Single(Action::LayerOn(_)))
+}
+fn layer_target_in_bounds(action:KeyAction,layers:u8)->bool {
+    match action {KeyAction::Single(Action::LayerOn(n))=>n<layers,_=>true}
+}
+
+fn layer_plan_guard_code(position:Position,new:KeyAction,g:&Guard)->Result<(),&'static str> {
+    validate_prerequisites(position,g).map_err(|reason| match reason.as_str(){
+        "Persistent storage is not enabled"=>"STORAGE_UNAVAILABLE",
+        "Selected matrix coordinate is not a key in the device's default physical layout"=>"NOT_PHYSICAL_POSITION",
+        "A fresh locked physical challenge is required; no editing on an insecure or already-unlocked session"=>"FRESH_LOCK_REQUIRED",
+        "Physical unlock challenge keys are protected on every layer"=>"PROTECTED_POSITION",
+        _=>"GUARD_REJECTED"
+    })?;
+    if !(ordinary(g.old)||layer_action(g.old))||!layer_action(new){return Err("UNSUPPORTED_ACTION")}
+    if position.layer>=g.num_layers{return Err("INVALID_POSITION")}
+    if !layer_target_in_bounds(g.old,g.num_layers)||!layer_target_in_bounds(new,g.num_layers){
+        return Err("LAYER_TARGET_OUT_OF_RANGE")
+    }
+    if exact(g.old,new){return Err("UNCHANGED_ACTION")}
+    for combo in &g.combos {
+        // Exact empty sentinel, not merely a No output: an active combo
+        // with No output still has real trigger dependencies.
+        if combo.actions.is_empty()&&exact(combo.output,KeyAction::No)&&combo.layer.is_none(){continue}
+        if combo.actions.iter().any(|a|*a==g.old||*a==new)||combo.output==g.old||combo.output==new{
+            return Err("COMBO_REFERENCE")
+        }
+    }
+    for fork in &g.forks {
+        // Equality with the all-No exact empty sentinel is safe: no
+        // TapHold/Sticky comparison can match those KeyAction variants.
+        if *fork==Fork::empty(){continue}
+        // Include both outputs as well as trigger for the layer policy.
+        if [fork.trigger,fork.positive_output,fork.negative_output].iter().any(|a|*a==g.old||*a==new){
+            return Err("FORK_REFERENCE")
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn read_only_layer_plan<L:EditLink>(link:&L,p:Position,expected:KeyAction,new:KeyAction)->Value {
+    let g=match link.guard(p).await {
+        Ok(g)=>g,
+        Err(reason)=>return plan_rejected(match reason.as_str(){
+            "Key coordinate out of range"=>"INVALID_POSITION",
+            "Fork count exceeds inspection bound"=>"GUARD_LIMIT",
+            "Incomplete combo snapshot"=>"GUARD_INCOMPLETE",
+            "Edit guard read timed out"=>"GUARD_TIMEOUT",
+            _=>"GUARD_UNAVAILABLE"
+        })
+    };
+    if !exact(g.old,expected){return plan_rejected("EXPECTED_OLD_MISMATCH")}
+    if let Err(code)=layer_plan_guard_code(p,new,&g){return plan_rejected(code)}
+    // Guard eligibility is NOT proof of reachability or future apply
+    // safety. No entire keymap, macro, Morse or indirect route scan.
+    let mut warnings=vec!["ROUTE_REACHABILITY_NOT_ANALYZED","INDIRECT_REFERENCES_NOT_VERIFIED"];
+    if matches!(g.old,KeyAction::Single(Action::LayerOn(_))){warnings.push("MAY_REMOVE_LAYER_HOLD_ROUTE")}
+    if matches!(g.old,KeyAction::Transparent)||matches!(new,KeyAction::Transparent){warnings.push("TRANSPARENT_FALLTHROUGH_CHANGED")}
+    if matches!(new,KeyAction::No){warnings.push("NO_BLOCKS_FALLTHROUGH")}
+    if matches!(new,KeyAction::Single(Action::LayerOn(n)) if n==p.layer){warnings.push("SELF_LAYER_HOLD")}
+    json!({"ok":true,"stage":"plan","plan_kind":"existing-layer-action","eligible":true,
+        "position":p,"old_action":g.old,"new_action":new,"compiled_layer_count":g.num_layers,
+        "write_attempted":false,"apply_authorized":false,"layer_apply_supported":false,
+        "route_verified":false,"indirect_references_verified":false,"warnings":warnings})
 }
 
 pub(super) async fn preview<L:EditLink>(link:&L,p:Position,new:KeyAction)->Result<(Preview,Value),String> {
@@ -265,7 +354,7 @@ mod tests {
     fn lock_status(locked:bool)->LockStatus {
         LockStatus{locked,unlocking:false,remaining_keys:if locked{2}else{0},key_positions:[(0,2),(0,10)].into_iter().collect()}
     }
-    fn fixture()->Guard {Guard{old:hid("A"),lock:lock_status(true),storage:true,physical:true,combos:vec![],forks:vec![]}}
+    fn fixture()->Guard {Guard{old:hid("A"),lock:lock_status(true),storage:true,physical:true,num_layers:4,combos:vec![],forks:vec![]}}
     const POS:Position=Position{layer:1,row:2,col:3};
     struct Fake {
         g:Guard,current:Cell<KeyAction>,locked:Cell<bool>,polls:Cell<u32>,
@@ -326,6 +415,71 @@ mod tests {
         let mut f=Fake::new();f.g.combos.push(Combo::new([hid("B"),hid("C")],hid("D"),Some(0)));
         assert_eq!(read_only_plan(&f,POS,hid("A"),hid("B")).await["error_code"],"COMBO_REFERENCE");
         assert_eq!(f.polls.get(),0);assert_eq!(f.writes.get(),0);
+    }
+    #[tokio::test]
+    async fn layer_plan_is_typed_bounded_read_only_and_not_ordinary_apply() {
+        let hold=layer_plan_action("LayerOn:3",false).unwrap();
+        assert_eq!(json!(hold),json!({"Single":{"LayerOn":3}}));
+        assert_eq!(layer_plan_action("Hid:A",true),Some(hid("A")));
+        for bad in ["LayerOn:", "LayerOn:-1","LayerOn:256","LayerOn:+1","LayerOn:03","LayerToggle:2","Hid:LCtrl","NoOp","No extra"]{
+            assert!(layer_plan_action(bad,true).is_none(),"{bad}");
+        }
+        assert!(layer_plan_action("Hid:A",false).is_none());
+        let f=Fake::new();
+        let v=read_only_layer_plan(&f,POS,hid("A"),hold).await;
+        assert_eq!(v["eligible"],true);assert_eq!(v["plan_kind"],"existing-layer-action");
+        assert_eq!(v["compiled_layer_count"],4);assert_eq!(v["route_verified"],false);
+        assert_eq!(v["indirect_references_verified"],false);assert_eq!(v["layer_apply_supported"],false);
+        assert_eq!(v["write_attempted"],false);assert_eq!(v["apply_authorized"],false);
+        assert!(v.get("token").is_none()&&v.get("challenge").is_none());
+        assert_eq!(read_only_plan(&f,POS,hid("A"),hold).await["error_code"],"UNSUPPORTED_ACTION");
+        assert!(preview(&f,POS,hold).await.is_err());
+        assert_eq!(read_only_layer_plan(&f,POS,hid("B"),hold).await["error_code"],"EXPECTED_OLD_MISMATCH");
+        assert_eq!(read_only_layer_plan(&f,POS,hid("A"),KeyAction::Single(Action::LayerOn(4))).await["error_code"],"LAYER_TARGET_OUT_OF_RANGE");
+        assert_eq!(read_only_layer_plan(&f,POS,hid("A"),hid("B")).await["error_code"],"UNSUPPORTED_ACTION");
+        assert_eq!(read_only_layer_plan(&f,Position{layer:3,row:0,col:2},hid("A"),hold).await["error_code"],"PROTECTED_POSITION");
+        // KeyAction equality intentionally ignores the timing profile, so
+        // even unsupported composite expected-old data must not alias.
+        let composite=KeyAction::TapHold(Action::No,Action::LayerOn(2),1);
+        f.current.set(composite);
+        assert_eq!(read_only_layer_plan(&f,POS,KeyAction::TapHold(Action::No,Action::LayerOn(2),2),hold).await["error_code"],"EXPECTED_OLD_MISMATCH");
+        assert_eq!(read_only_layer_plan(&f,POS,composite,hold).await["error_code"],"UNSUPPORTED_ACTION");
+        f.current.set(hid("A"));f.locked.set(false);
+        assert_eq!(read_only_layer_plan(&f,POS,hid("A"),hold).await["error_code"],"FRESH_LOCK_REQUIRED");
+        assert_eq!(f.polls.get(),0);assert_eq!(f.writes.get(),0);assert_eq!(f.locks.get(),0);
+    }
+
+    #[tokio::test]
+    async fn layer_plan_checks_empty_sentinels_fork_outputs_and_route_warnings() {
+        let mut f=Fake::new();
+        f.current.set(KeyAction::No);
+        f.g.combos.push(Combo::empty());f.g.forks.push(Fork::empty());
+        let hold=KeyAction::Single(Action::LayerOn(1));
+        let v=read_only_layer_plan(&f,POS,KeyAction::No,hold).await;
+        assert_eq!(v["eligible"],true);
+        assert!(v["warnings"].as_array().unwrap().contains(&json!("SELF_LAYER_HOLD")));
+        f.current.set(hold);
+        let v=read_only_layer_plan(&f,POS,hold,KeyAction::Transparent).await;
+        assert_eq!(v["eligible"],true);
+        assert!(v["warnings"].as_array().unwrap().contains(&json!("MAY_REMOVE_LAYER_HOLD_ROUTE")));
+        assert!(v["warnings"].as_array().unwrap().contains(&json!("TRANSPARENT_FALLTHROUGH_CHANGED")));
+        let v=read_only_layer_plan(&f,POS,hold,KeyAction::No).await;
+        assert_eq!(v["eligible"],true);
+        assert!(v["warnings"].as_array().unwrap().contains(&json!("NO_BLOCKS_FALLTHROUGH")));
+        assert_eq!(read_only_layer_plan(&f,POS,hold,hold).await["error_code"],"UNCHANGED_ACTION");
+        f.g.combos.push(Combo::new([hid("B"),hid("C")],hold,Some(0)));
+        assert_eq!(read_only_layer_plan(&f,POS,hold,KeyAction::No).await["error_code"],"COMBO_REFERENCE");
+        f.g.combos.pop();
+        let mut fork=Fork::empty();fork.trigger=hid("B");fork.positive_output=hold;
+        f.g.forks.push(fork);
+        assert_eq!(read_only_layer_plan(&f,POS,hold,KeyAction::No).await["error_code"],"FORK_REFERENCE");
+        f.g.forks.pop();fork.positive_output=hid("C");fork.negative_output=KeyAction::Transparent;f.g.forks.push(fork);
+        assert_eq!(read_only_layer_plan(&f,POS,hold,KeyAction::Transparent).await["error_code"],"FORK_REFERENCE");
+        f.g.forks.clear();f.g.storage=false;
+        assert_eq!(read_only_layer_plan(&f,POS,hold,KeyAction::Transparent).await["error_code"],"STORAGE_UNAVAILABLE");
+        f.g.storage=true;f.g.physical=false;
+        assert_eq!(read_only_layer_plan(&f,POS,hold,KeyAction::Transparent).await["error_code"],"NOT_PHYSICAL_POSITION");
+        assert_eq!(f.polls.get(),0);assert_eq!(f.writes.get(),0);assert_eq!(f.locks.get(),0);
     }
     #[tokio::test]
     async fn one_write_requires_preview_and_physical_challenge_then_relocks() {
