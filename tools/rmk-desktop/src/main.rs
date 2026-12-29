@@ -8,6 +8,8 @@ mod editor_dialog;
 mod first_flash;
 #[cfg(target_os="linux")]
 mod first_flash_dialog;
+#[cfg(all(target_os="linux",any(test,feature="first-flash-beta")))]
+mod first_flash_transfer;
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Shape, Stroke, Vec2};
 use serde::Deserialize;
 use std::{
