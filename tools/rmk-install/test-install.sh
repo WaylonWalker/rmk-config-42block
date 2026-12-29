@@ -60,6 +60,24 @@ grep -Fx 'Keywords=TMK;Tickle My Keys;RMK;Keyboard;' "$desktop"
 # Unlike a user-edited entry, it should migrate without backup consent.
 sed -e 's/^Name=TMK · Tickle My Keys (RMK Workbench)$/Name=Tickle My Keys · RMK Workbench/' -e '/^Keywords=TMK;/d' "$desktop" > "$work/legacy-desktop"
 cp "$work/legacy-desktop" "$desktop"
+# Race the legacy snapshot once, modifying the entry after ownership check
+# but before the copy. No replacement/consent must be inferred.
+mkdir "$work/legacy-racepath"
+cat > "$work/legacy-racepath/cp" <<'CP'
+#!/usr/bin/env bash
+last="${@: -1}"
+if [[ $last == */previous-desktop ]]; then
+  source="${@: -2:1}"
+  printf '# user changed during snapshot\n' >> "$source"
+fi
+exec /usr/bin/cp "$@"
+CP
+chmod +x "$work/legacy-racepath/cp"
+if PATH="$work/legacy-racepath:$PATH" install_it --from-dir "$work/v0.3.1"; then echo 'Raced legacy ownership accepted' >&2; exit 1; fi
+grep -Fx '# user changed during snapshot' "$desktop"
+test "$(readlink "$root/current")" = releases/v0.3.1
+test ! -e "$root/.install-lock"
+cp "$work/legacy-desktop" "$desktop"
 mkdir "$work/legacy-failpath"
 cat > "$work/legacy-failpath/mv" <<'MV'
 #!/usr/bin/env bash

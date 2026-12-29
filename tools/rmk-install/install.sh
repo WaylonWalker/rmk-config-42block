@@ -121,7 +121,7 @@ cleanup(){
       if owned_link "$bin/$name" "$name"; then rm -- "$bin/$name"; fi
     done
     if ((desktop_written)) && current_desktop; then rm -- "$desktop"; fi
-    if [[ -n $work && -f $work/previous-desktop && ! -e $desktop && ! -L $desktop ]]; then
+    if [[ -n $work && -f $work/previous-desktop && ! -L $work/previous-desktop && ! -e $desktop && ! -L $desktop ]] && cmp -s "$work/previous-desktop" <(legacy_desktop_content); then
       mv -- "$work/previous-desktop" "$desktop"
     fi
     if ((unit_written)) && [[ -f $unit_path && ! -L $unit_path ]] && cmp -s "$unit_path" "$version_dir/$UNIT"; then rm -- "$unit_path"; fi
@@ -353,7 +353,10 @@ fi
 # the current symlink have successfully switched.
 transaction=1
 if owned_unit; then cp -p -- "$unit_path" "$work/previous-unit"; fi
-if legacy_desktop; then cp -p -- "$desktop" "$work/previous-desktop"; fi
+if legacy_desktop; then
+  cp -pP -- "$desktop" "$work/previous-desktop"
+  [[ -f $work/previous-desktop && ! -L $work/previous-desktop ]] && cmp -s "$work/previous-desktop" <(legacy_desktop_content) && legacy_desktop || fail 'Legacy desktop entry changed during snapshot.'
+fi
 if ((${#unmanaged[@]})); then
   backup=$(mktemp -d "$root/backup.XXXXXX")
   for path in "${unmanaged[@]}"; do
@@ -371,7 +374,7 @@ current_touched=1
 mv -Tf -- "$link_tmp/link" "$root/current"; rmdir "$link_tmp"; link_tmp=
 if ! current_desktop; then
   if [[ -e $desktop || -L $desktop ]]; then
-    [[ -f $work/previous-desktop && ! -L $desktop ]] && cmp -s "$work/previous-desktop" "$desktop" || fail 'Desktop entry changed during installation.'
+    [[ -f $work/previous-desktop && ! -L $work/previous-desktop && ! -L $desktop ]] && cmp -s "$work/previous-desktop" "$desktop" || fail 'Desktop entry changed during installation.'
   fi
   desktop_tmp=$(mktemp "$apps/.tmk-rmk.XXXXXX"); desktop_content > "$desktop_tmp"
   chmod 644 "$desktop_tmp"; desktop_written=1
