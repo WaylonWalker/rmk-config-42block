@@ -1,8 +1,8 @@
-# TMK agent skill install core (source-only)
+# TMK agent skill install (source-only integration)
 
-The existing `tmk skill show` prints a packaged read-only skill. This separate module implements a safe local installation primitive and does **not** add a CLI command, change package membership, install anything, enable agent settings or MCP. No import side effects. The unified CLI team can integrate it after its firmware router work.
+The existing `tmk skill show` prints a packaged read-only skill. The pure module implements a safe local installation primitive; the unified CLI exposes it only when the exact current managed package and helper checksums are verified. No import side effects, no automatic settings or MCP.
 
-## Intended UX once integrated
+## Explicit CLI usage
 
 ```sh
 # Choose an existing personally-owned skill parent and exact child directory.
@@ -11,11 +11,11 @@ tmk skill install --dest "$HOME/.config/opencode/skills/tmk-agent" --plan
 tmk skill install --dest "$HOME/.config/opencode/skills/tmk-agent" --confirm EXACT_DIGEST_FROM_PLAN
 ```
 
-These are proposed commands, not currently exposed. The parent directory must already exist; only the final `tmk-agent` subdirectory and its regular UTF-8 `SKILL.md` may be created. Choose the directory yourself: [OpenCode's documented global skills](https://opencode.ai/docs/skills) use `$HOME/.config/opencode/skills/tmk-agent`; [Codex's personal skill example](https://developers.openai.com/cookbook/examples/codex/workflow_review/readme) uses `$HOME/.agents/skills/tmk-agent`. Neither is automatically selected. Existing identical bytes are already installed, no mutation; differing file or nonempty unrelated directory is refused, no replacement flag. Print friendly errors; no silent settings change, shell installation, auto-enrollment, agent autostart, remote downloads, or touching any device. Retain the installed skill on app uninstall unless the user separately requests removing it.
+These commands are source-only integration and not in the public v0.3.1 package; verify the runtime schema first. The parent directory must already exist; only the final `tmk-agent` subdirectory and its regular UTF-8 `SKILL.md` may be created. Choose the directory yourself: [OpenCode's documented global skills](https://opencode.ai/docs/skills) use `$HOME/.config/opencode/skills/tmk-agent`; [Codex's personal skill example](https://developers.openai.com/cookbook/examples/codex/workflow_review/readme) uses `$HOME/.agents/skills/tmk-agent`. Neither is automatically selected. Existing identical bytes are already installed, no mutation; differing file or nonempty unrelated directory is refused, no replacement flag. Print friendly errors; no silent settings change, shell installation, auto-enrollment, agent autostart, remote downloads, or touching any device. Retain the installed skill on app uninstall unless the user separately requests removing it.
 
 ## Caller contract
 
-`skill_install.install_skill(home=..., destination=..., content=..., source_version=..., source_cli_sha256=..., confirm=None|digest)` takes source bytes and exact checksum **from its independently verified current managed package**, not a user-supplied arbitrary file. The module has no standalone command or path that chooses the content itself. The future CLI must:
+`skill_install.install_skill(home=..., destination=..., content=..., source_version=..., source_cli_sha256=..., confirm=None|digest)` takes source bytes and exact checksum **from its independently verified current managed package**, not a user-supplied arbitrary file. The module has no standalone command or path that chooses the content itself. The CLI must:
 
 1. Confirm a current owned managed package with the expected version/current lease, existing local installer verification (or factor its validation without weakening it), plus the exact `tmk` file's installed SHA256SUMS entry and regular-file owner/permissions. Reject stale/copied/tampered package. Use the actual embedded `AGENT_SKILL.encode("utf-8")`, exact version and verified CLI SHA; do not fetch or execute anything remotely. The local checksum is integrity, not a signature.
 2. Pass the ordinary current user's `Path.home()`, never a caller-selected home. Require absolute explicit destination ending in `tmk-agent` inside that home. The user reviews the exact resulting SKILL.md path and content SHA, then authorizes the exact digest. Confirmation is a plan binding, not cryptographic user authorization by itself.
