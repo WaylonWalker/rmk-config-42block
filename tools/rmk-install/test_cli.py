@@ -320,8 +320,76 @@ class Unit(unittest.TestCase):
   ambiguous,_=self.path_to(d,0,0)
   self.assertEqual(ambiguous["status"],"unknown_target_gesture");self.assertEqual(ambiguous["steps"][0]["gesture"],"tap_or_hold_unknown")
   macro=self.route_fixture([[{"Single":{"TriggerMacro":0}}]],0)
-  unknown,_=self.path_to(macro,0,0)
-  self.assertEqual(unknown["status"],"unknown_target_gesture");self.assertEqual(unknown["steps"][0]["gesture"],"unsupported_target_action")
+  direct_macro,_=self.path_to(macro,0,0)
+  self.assertEqual(direct_macro["status"],"candidate");self.assertEqual(direct_macro["steps"][0]["target_action"],"macro_trigger")
+  self.assertFalse(direct_macro["steps"][0]["macro_body_expanded"])
+  hold_grid=[[{"TapHold":[{"Key":{"Hid":"T"}},{"Key":{"Hid":"Escape"}},0]}]]
+  hold_map=self.route_fixture(hold_grid,0);hold_result=cli.find_bindings(hold_map,None,"0",0,0,10)
+  cli.add_access_paths(hold_map,hold_result,None,"hold")
+  self.assertEqual(hold_result["matches"][0]["access_path"]["steps"][0]["gesture"],"hold_wait_for_resolution")
+ def test_toggle_oneshot_and_route_alternatives(self):
+  for action,gesture in [({"Single":{"LayerToggle":1}},"tap_to_toggle"),
+                         ({"Single":{"LayerToggleOnly":1}},"tap_to_toggle_only"),
+                         ({"Single":{"OneShotLayer":1}},"tap_to_arm_layer")]:
+   grid=[[action,"No","No"],["No","No",{"Single":{"Key":{"Hid":"Enter"}}}]]
+   route,meta=self.path_to(self.route_fixture(grid,0),1,2,"Enter")
+   self.assertEqual(route["status"],"candidate")
+   self.assertEqual([step["gesture"] for step in route["steps"]],[gesture,"press_release"])
+   self.assertEqual(route["steps"][0]["activates_layer"],1)
+   if gesture=="tap_to_arm_layer":self.assertTrue(any("target action before" in item for item in route["assumptions"]))
+   self.assertFalse(route["physically_verified"]);self.assertFalse(meta["physically_verified"])
+  grid=[[{"Single":{"LayerOn":1}},{"Single":{"LayerOn":1}},"No"],
+        ["No","No",{"Single":{"Key":{"Hid":"Enter"}}}]]
+  d=self.route_fixture(grid,0);result=cli.find_bindings(d,"Enter","1",0,2,10);cli.add_access_paths(d,result,"Enter")
+  self.assertEqual(len(result["matches"][0]["access_paths"]),2)
+  self.assertEqual(result["matches"][0]["access_path"],result["matches"][0]["access_paths"][0])
+  self.assertEqual([route["steps"][0]["key"]["col"] for route in result["matches"][0]["access_paths"]],[0,1])
+ def test_toggle_one_shot_do_not_infer_unmodeled_macro_layer_changes(self):
+  for action in ({"Single":{"LayerToggle":1}},{"Single":{"LayerToggleOnly":1}},{"Single":{"OneShotLayer":1}}):
+   d=self.route_fixture([[action,"No"],["No",{"Single":{"Key":{"Hid":"Enter"}}}]],0)
+   route,_=self.path_to(d,1,1,"Enter");self.assertEqual(route["status"],"candidate")
+  macro=self.route_fixture([[{"Single":{"TriggerMacro":0}},"No"],["No",{"Single":{"Key":{"Hid":"Enter"}}}]],0)
+  route,_=self.path_to(macro,1,1,"Enter")
+  self.assertEqual(route["status"],"not_found_within_model")
+ def test_nested_one_shot_hold_and_higher_layer_blocker(self):
+  grid=[
+   [{"Single":{"OneShotLayer":1}},"No","No","No"],
+   ["No",{"Single":{"LayerOn":2}},"No","No"],
+   ["No","No",{"Single":{"Key":{"Hid":"Enter"}}},"No"]
+  ]
+  route,_=self.path_to(self.route_fixture(grid,0),2,2,"Enter")
+  self.assertEqual([step["gesture"] for step in route["steps"]],
+      ["tap_to_arm_layer","hold","press_release","release"])
+  self.assertEqual(route["steps"][1]["key"]["layer"],1)
+  self.assertEqual(route["active_layers_at_binding"],[0,1,2])
+  self.assertTrue(any("target action before" in item for item in route["assumptions"]))
+  transparent=[
+   [{"Single":{"OneShotLayer":1}},"No","No"],
+   ["No",{"Single":{"LayerOn":2}},{"Single":{"Key":{"Hid":"Enter"}}}],
+   ["No","No","Transparent"]
+  ]
+  d=self.route_fixture(transparent,0);result=cli.find_bindings(d,"Enter","1",0,2,10);cli.add_access_paths(d,result,"Enter")
+  paths=result["matches"][0]["access_paths"]
+  self.assertEqual(paths[0]["status"],"candidate")
+  self.assertIn([0,1,2],[path["active_layers_at_binding"] for path in paths])
+  mixed=[
+   [{"Single":{"OneShotLayer":1}},"No"],
+   ["No",{"Single":{"LayerToggle":2}}],
+   ["No",{"Single":{"Key":{"Hid":"Enter"}}}]
+  ]
+  route,_=self.path_to(self.route_fixture(mixed,0),2,1,"Enter")
+  self.assertEqual(route["status"],"not_found_within_model")
+  priority=[
+   [{"Single":{"LayerOn":1}},"No",{"Single":{"Key":{"Hid":"A"}}}],
+   ["No","No",{"Single":{"Key":{"Hid":"B"}}}]
+  ]
+  d=self.route_fixture(priority,0);result=cli.find_bindings(d,"A","0",0,2,10);cli.add_access_paths(d,result,"A")
+  paths=result["matches"][0]["access_paths"]
+  self.assertEqual(len(paths),1);self.assertEqual(paths[0]["active_layers_at_binding"],[0])
+  priority[1][2]="Transparent"
+  d=self.route_fixture(priority,0);result=cli.find_bindings(d,"A","0",0,2,10);cli.add_access_paths(d,result,"A")
+  self.assertEqual(len(result["matches"][0]["access_paths"]),2)
+  self.assertIn([0,1],[path["active_layers_at_binding"] for path in result["matches"][0]["access_paths"]])
  def test_builtin_tri_layer_and_transparent_fallthrough(self):
   grid=[
    [{"Single":"TriLayerLower"},{"Single":"TriLayerUpper"},"No"],
@@ -373,6 +441,7 @@ class Unit(unittest.TestCase):
    r=subprocess.run(args,capture_output=True,text=True)
    self.assertEqual(r.returncode,0,r.stderr);result=json.loads(r.stdout)
    self.assertEqual(result["matches"][0]["access_path"]["status"],"candidate")
+   self.assertEqual(len(result["matches"][0]["access_paths"]),1)
    self.assertEqual(result["matches"][0]["access_path"]["steps"][0]["gesture"],"hold_wait_for_layer")
    self.assertNotIn("rynk:private",r.stdout);self.assertNotIn('"actions"',r.stdout)
    raw.pop("default_layer");self.assertIsNone(owner.layout_snapshot(raw,CFG)["route_model"])
