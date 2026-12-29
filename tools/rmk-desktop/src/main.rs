@@ -1,6 +1,7 @@
 mod analytics;
 mod bench;
 mod case_reference;
+mod maintenance;
 #[cfg(target_os="linux")]
 mod editor_state;
 #[cfg(target_os="linux")]
@@ -88,7 +89,7 @@ struct AgentSchema {
     #[serde(default)]
     note: String,
 }
-fn load_agent_schema() -> Option<AgentSchema> {
+fn load_agent_cli() -> Option<(PathBuf, AgentSchema)> {
     let mut candidates = Vec::new();
     if let Some(path) = std::env::var_os("TMK_CLI") { candidates.push(PathBuf::from(path)); }
     if let Ok(exe) = std::env::current_exe() {
@@ -106,9 +107,13 @@ fn load_agent_schema() -> Option<AgentSchema> {
         { continue; }
         let mut ids = std::collections::HashSet::new();
         if schema.operations.iter().any(|op|!ids.insert(op.id.as_str())) { continue; }
-        return Some(schema);
+        return Some((path, schema));
     }
     None
+}
+#[cfg(test)]
+fn load_agent_schema() -> Option<AgentSchema> {
+    load_agent_cli().map(|(_, schema)| schema)
 }
 #[derive(Clone,Default,Debug,Deserialize)]
 struct OwnerState{
@@ -606,7 +611,9 @@ struct Desktop {
     pending_refresh:Option<u64>,
     status: Option<Status>,
     layer_usage: analytics::LayerUsage,
+    agent_cli: Option<PathBuf>,
     agent_schema: Option<AgentSchema>,
+    maintenance: maintenance::PanelState,
     layout: Option<LayoutReply>,
     layout_error: Option<String>,
     layout_stale: bool,
@@ -625,6 +632,10 @@ struct Desktop {
 }
 impl Desktop {
     fn new(backend: PathBuf, socket: Option<PathBuf>, profile:Option<String>) -> Self {
+        let (agent_cli, agent_schema) = match load_agent_cli() {
+            Some((path, schema)) => (Some(path), Some(schema)),
+            None => (None, None),
+        };
         let helper=if socket.is_none(){find_owner_helper(&backend)}else{None};
         let (tx, requests) = mpsc::channel();
         let (events, rx) = mpsc::channel();
@@ -637,7 +648,8 @@ impl Desktop {
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
-            status: None, layer_usage: analytics::LayerUsage::default(), agent_schema: load_agent_schema(), layout: None, layout_error: None, layout_stale: false, busy: false,
+            status: None, layer_usage: analytics::LayerUsage::default(), agent_cli, agent_schema,
+            maintenance: maintenance::PanelState::default(), layout: None, layout_error: None, layout_stale: false, busy: false,
             monitoring: false, variant: 0, preview_layer: None, search: SearchState::default(), selected_key: None,
             #[cfg(target_os="linux")]
             editor:editor_dialog::Dialog::default(),
@@ -1159,6 +1171,7 @@ impl Desktop {
         let _ = self.tx.send(Request::Stop);
     }
     fn drain(&mut self) {
+        self.maintenance.drain();
         while let Ok(event) = self.rx.try_recv() {
             match event {
                 Event::Devices(g, result) if g == self.generation => {
@@ -1554,7 +1567,7 @@ fn render_keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>
     }
     picked
 }
-fn search_view(ui:&mut egui::Ui,state:&mut SearchState,is_compact:bool)->Option<SearchHit> {
+fn search_view(ui:&mut egui::Ui,state:&mut SearchState,is_compact:bool,variant:&Variant,product:Option<&str>)->Option<SearchHit> {
     let ctx=ui.ctx().clone();
     let field_id=egui::Id::new("cross-layer-search");
     let focused=ctx.memory(|m|m.has_focus(field_id));
@@ -1602,50 +1615,127 @@ fn search_view(ui:&mut egui::Ui,state:&mut SearchState,is_compact:bool)->Option<
                     rows.push((i,false));
                 }
                 ui.add_space(4.);
-                // Virtualize every result, not only the first N keys.
-                let results_height=if is_compact { 52. } else { 118. };
-                let mut area=egui::ScrollArea::vertical().id_salt("search-results")
-                    .max_height(results_height).min_scrolled_height(results_height);
-                if next||prev {
-                    if let Some(row)=rows.iter().position(|&(i,heading)|i==state.cursor&&!heading) {
-                        area=area.vertical_scroll_offset((row.saturating_sub(2) as f32)*(24.+ui.spacing().item_spacing.y));
-                    }
+                let selected=hits[state.cursor].clone();
+                let matches=hits.iter().map(|hit|(hit.row,hit.col)).collect::<Vec<_>>();
+                if ui.available_width()>=820. {
+                    let map_width=250.;
+                    let list_width=(ui.available_width()-map_width-10.).max(260.);
+                    ui.horizontal(|ui|{
+                        ui.allocate_ui_with_layout(Vec2::new(list_width,136.),egui::Layout::top_down(egui::Align::Min),|ui|{
+                            ui.set_min_width(list_width);
+                            ui.set_max_width(list_width);
+                            search_result_rows(ui,state,&rows,next,prev,is_compact,&mut chosen);
+                        });
+                        ui.add_space(8.);
+                        ui.allocate_ui_with_layout(Vec2::new(map_width,136.),egui::Layout::top_down(egui::Align::Min),|ui|{
+                            ui.set_min_width(map_width);
+                            ui.set_max_width(map_width);
+                            search_minimap(ui,variant,product,&selected,&matches,116.);
+                        });
+                    });
+                } else {
+                    search_result_rows(ui,state,&rows,next,prev,is_compact,&mut chosen);
+                    ui.add_space(6.);
+                    search_minimap(ui,variant,product,&selected,&matches,108.);
                 }
-                area.show_rows(ui,24.,rows.len(),|ui,range|{
-                    for row in range {
-                        let (i,heading)=rows[row];let hit=&hits[i];
-                        if heading {
-                            let (rect,_)=ui.allocate_exact_size(Vec2::new(ui.available_width(),24.),egui::Sense::hover());
-                            ui.painter().text(rect.left_center()+Vec2::new(10.,0.),egui::Align2::LEFT_CENTER,
-                                format!("L{}  {}",hit.layer,hit.layer_name),bench::mono_bold(11.),ACCENT);
-                        } else {
-                            ui.push_id(i,|ui|{
-                                let (rect,r)=ui.allocate_exact_size(Vec2::new(ui.available_width(),24.),egui::Sense::click());
-                                let selected=i==state.cursor;
-                                if selected||r.hovered(){ui.painter().rect_filled(rect,3.,if selected{bench::LIME_DEEP}else{bench::PLATE_RAISE});}
-                                if selected{ui.painter().rect_stroke(rect,3.,Stroke::new(1.0_f32,ACCENT),egui::StrokeKind::Inside);}
-                                let col_key=rect.left()+12.;
-                                let col_pos=rect.left()+112.;
-                                let col_action=rect.left()+202.;
-                                ui.painter().text(egui::pos2(col_key,rect.center().y),egui::Align2::LEFT_CENTER,
-                                    compact(&hit.face),bench::mono_bold(12.),if selected{ACCENT}else{INK});
-                                ui.painter().text(egui::pos2(col_pos,rect.center().y),egui::Align2::LEFT_CENTER,
-                                    format!("R{} · C{}",hit.row,hit.col),bench::mono(11.),MUTED);
-                                let max_chars=((rect.right()-col_action-12.)/7.0).max(1.0) as usize;
-                                let action=hit.raw_label.chars().take(max_chars).collect::<String>();
-                                let action=if hit.raw_label.chars().count()>max_chars{format!("{action}…")}else{action};
-                                ui.painter().text(egui::pos2(col_action,rect.center().y),egui::Align2::LEFT_CENTER,
-                                    action,bench::mono(11.),MUTED);
-                                if r.clicked(){state.cursor=i;chosen=Some(hit.clone());}
-                                r.on_hover_text(&hit.raw_label);
-                            });
-                        }
-                    }
-                });
             }
         }
     });
     chosen
+}
+
+fn search_result_rows(ui:&mut egui::Ui,state:&mut SearchState,rows:&[(usize,bool)],next:bool,prev:bool,
+    is_compact:bool,chosen:&mut Option<SearchHit>) {
+    // Virtualize every result, not only the first N keys.
+    let results_height=if is_compact { 52. } else { 118. };
+    let mut area=egui::ScrollArea::vertical().id_salt("search-results")
+        .max_height(results_height).min_scrolled_height(results_height);
+    if next||prev {
+        if let Some(row)=rows.iter().position(|&(i,heading)|i==state.cursor&&!heading) {
+            area=area.vertical_scroll_offset((row.saturating_sub(2) as f32)*(24.+ui.spacing().item_spacing.y));
+        }
+    }
+    area.show_rows(ui,24.,rows.len(),|ui,range|{
+        for row in range {
+            let (i,heading)=rows[row];let hit=&state.hits[i];
+            if heading {
+                let (rect,_)=ui.allocate_exact_size(Vec2::new(ui.available_width(),24.),egui::Sense::hover());
+                ui.painter().text(rect.left_center()+Vec2::new(10.,0.),egui::Align2::LEFT_CENTER,
+                    format!("L{}  {}",hit.layer,hit.layer_name),bench::mono_bold(11.),ACCENT);
+            } else {
+                ui.push_id(i,|ui|{
+                    let (rect,r)=ui.allocate_exact_size(Vec2::new(ui.available_width(),24.),egui::Sense::click());
+                    let selected=i==state.cursor;
+                    if selected||r.hovered(){ui.painter().rect_filled(rect,3.,if selected{bench::LIME_DEEP}else{bench::PLATE_RAISE});}
+                    if selected{ui.painter().rect_stroke(rect,3.,Stroke::new(1.0_f32,ACCENT),egui::StrokeKind::Inside);}
+                    let col_key=rect.left()+12.;
+                    let col_pos=rect.left()+112.;
+                    let col_action=rect.left()+202.;
+                    ui.painter().text(egui::pos2(col_key,rect.center().y),egui::Align2::LEFT_CENTER,
+                        compact(&hit.face),bench::mono_bold(12.),if selected{ACCENT}else{INK});
+                    ui.painter().text(egui::pos2(col_pos,rect.center().y),egui::Align2::LEFT_CENTER,
+                        format!("R{} · C{}",hit.row,hit.col),bench::mono(11.),MUTED);
+                    let max_chars=((rect.right()-col_action-12.)/7.0).max(1.0) as usize;
+                    let action=hit.raw_label.chars().take(max_chars).collect::<String>();
+                    let action=if hit.raw_label.chars().count()>max_chars{format!("{action}…")}else{action};
+                    ui.painter().text(egui::pos2(col_action,rect.center().y),egui::Align2::LEFT_CENTER,
+                        action,bench::mono(11.),MUTED);
+                    if r.clicked(){state.cursor=i;*chosen=Some(hit.clone());}
+                    r.on_hover_text(&hit.raw_label);
+                });
+            }
+        }
+    });
+}
+
+fn search_minimap(ui:&mut egui::Ui,variant:&Variant,product:Option<&str>,hit:&SearchHit,matches:&[(usize,usize)],height:f32) {
+    let width=ui.available_width().max(160.);
+    let reference=product.and_then(|name|case_reference::for_layout(Some(name),variant));
+    ui.horizontal_wrapped(|ui|{
+        ui.label(RichText::new("BOARD MINIMAP").font(bench::mono_bold(9.)).color(bench::FAINT));
+        ui.label(RichText::new(format!("{} · R{} C{}",compact(&hit.face),hit.row,hit.col))
+            .font(bench::mono_bold(10.)).color(ACCENT));
+    });
+    ui.label(RichText::new(reference.map(|case|case.display_label.as_str())
+        .unwrap_or("No verified case match · key geometry only"))
+        .font(bench::mono(9.)).color(if reference.is_some(){bench::DIM}else{bench::FAINT}));
+    let (rect,_)=ui.allocate_exact_size(Vec2::new(width,height),egui::Sense::hover());
+    let mut bounds=Rect::NOTHING;
+    let mut shapes=Vec::with_capacity(variant.keys.len());
+    for key in &variant.keys {
+        let anchor=(key.rect.x,key.rect.y);
+        let Some(poly)=geometry_points(key.rect,key.r,anchor)else{continue};
+        let poly2=key.rect2.and_then(|geometry|geometry_points(geometry,key.r,anchor));
+        for point in poly.iter().chain(poly2.iter().flatten()){bounds.extend_with(*point);}
+        shapes.push((key,poly,poly2));
+    }
+    let outline=reference.map(|case|case.points().collect::<Vec<_>>());
+    if let Some(points)=&outline { for point in points { bounds.extend_with(*point); } }
+    if shapes.len()!=variant.keys.len()||bounds.is_negative(){
+        ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,"Board geometry unavailable",bench::mono(10.),bench::DIM);
+        return;
+    }
+    let padded=Rect::from_min_max(bounds.min-Vec2::new(0.4,0.4),bounds.max+Vec2::new(0.4,0.4));
+    let scale=((rect.width()-16.).max(1.)/padded.width()).min((rect.height()-14.).max(1.)/padded.height());
+    let map=|point:Pos2|rect.center()+(point-padded.center())*scale;
+    let painter=ui.painter_at(rect);
+    painter.rect_filled(rect,5.,PANEL);
+    painter.rect_stroke(rect,5.,Stroke::new(1.0_f32,bench::ETCH_SOFT),egui::StrokeKind::Inside);
+    if let Some(points)=outline {
+        painter.add(Shape::closed_line(points.into_iter().map(map).collect(),Stroke::new(1.4_f32,bench::KEY_EDGE)));
+    }
+    for (key,poly,poly2) in shapes {
+        let is_selected=key.row==hit.row&&key.col==hit.col;
+        let is_match=matches.contains(&(key.row,key.col));
+        painter.add(bench::keycap(poly.iter().map(|point|map(*point)).collect(),is_selected,is_match));
+        if let Some(poly2)=poly2 {
+            painter.add(bench::keycap(poly2.iter().map(|point|map(*point)).collect(),is_selected,is_match));
+        }
+        if is_selected {
+            let center=map(Pos2::new(key.rect.x,key.rect.y));
+            painter.text(center,egui::Align2::CENTER_CENTER,compact(&hit.face),bench::mono_bold(8.),ACCENT);
+        }
+    }
 }
 
 /// Keep the keyboard work surface readable on very wide monitors. The child
@@ -1850,14 +1940,14 @@ impl eframe::App for Desktop {
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     bench::lamp(ui, connected, self.busy, &lamp_text);
-                    ui.add_space(8.);
+                    ui.add_space(6.);
                     let (badge_fill, badge_edge, badge_ink) = if bound_owner {
                         (bench::LIME_DEEP, ACCENT, ACCENT)
                     } else {
                         (bench::PLATE_RAISE, bench::ETCH, INK)
                     };
                     egui::Frame::new().fill(badge_fill).stroke(Stroke::new(1.0_f32, badge_edge))
-                        .inner_margin(egui::Margin::symmetric(8, 3)).corner_radius(egui::CornerRadius::same(4)).show(ui, |ui| {
+                        .inner_margin(egui::Margin::symmetric(6, 2)).corner_radius(egui::CornerRadius::same(4)).show(ui, |ui| {
                             ui.label(RichText::new(mode).font(bench::mono_bold(10.)).color(badge_ink));
                         });
                 });
@@ -1965,7 +2055,9 @@ impl eframe::App for Desktop {
                         self.search.ensure_index(self.variant,v,k);
                         if self.layout_stale {ui.label(RichText::new("Prior connection snapshot — Re-read layout to refresh search.").font(FontId::proportional(11.)).color(ERR));}
                         let compact_search = ui.available_width() < 820.0;
-                        let found = centered_work_area(ui, 1240.0, |ui| search_view(ui, &mut self.search, compact_search));
+                        let product=self.selected.as_ref().map(|device|device.name.clone())
+                            .or_else(||self.status.as_ref().and_then(|status|status.device.clone()));
+                        let found = centered_work_area(ui, 1240.0, |ui| search_view(ui, &mut self.search, compact_search, v,product.as_deref()));
                         if let Some(hit)=found {
                             jump=true;
                             self.preview_layer=Some(hit.layer);
@@ -2119,6 +2211,8 @@ impl eframe::App for Desktop {
                 ui.add_space(12.);
                 self.layer_activity(ui);
                 ui.add_space(4.);
+                self.maintenance.show(ui,self.agent_schema.as_ref(),self.agent_cli.as_deref());
+                ui.add_space(4.);
                 self.agent_capabilities(ui);
                 ui.add_space(4.);
                 self.session_details(ui, bound_owner);
@@ -2186,7 +2280,8 @@ mod tests {
         let operation=|id:&str|schema.operations.iter().find(|op|op.id==id);
         assert!(operation("find").is_some_and(|op|op.optional_flags.iter().any(|flag|flag=="--paths")));
         assert!(operation("config.plan").is_some());
-        for conditional in ["inventory","firmware.catalog","firmware.model","firmware.verify","firmware.verify-device","skill.install.plan","skill.install.confirm"] {
+        for conditional in ["inventory","firmware.catalog","firmware.model","firmware.verify","firmware.bootloaders",
+            "firmware.first-flash-plan","firmware.verify-device","config.layer-plan","skill.install.plan","skill.install.confirm"] {
             assert!(operation(conditional).is_some()||schema.unavailable.iter().any(|id|id==conditional));
         }
     }
@@ -2232,7 +2327,7 @@ mod tests {
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
-            status:None,layer_usage:analytics::LayerUsage::default(),agent_schema:None,layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
+            status:None,layer_usage:analytics::LayerUsage::default(),agent_cli:None,agent_schema:None,maintenance:maintenance::PanelState::default(),layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
             preview_layer:None,search:SearchState::default(),selected_key:None,
             #[cfg(target_os="linux")]
             editor:editor_dialog::Dialog::default(),
