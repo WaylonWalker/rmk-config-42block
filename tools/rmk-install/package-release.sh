@@ -33,6 +33,17 @@ printf '%s\n' "$version" > "$work/VERSION"
 printf '%s\n' "$revision" > "$work/SOURCE_REVISION"
 printf '%s\n' "$glibc_min" > "$work/GLIBC_MIN"
 files=(rmk-status rmk-desktop tmk-rmk tmk-rmk-owner tmk-rmk-owner.service tmk-rmk-owner@.service VERSION SOURCE_REVISION GLIBC_MIN README.md HOOKS.md THIRD_PARTY_NOTICES.txt waybar.jsonc waybar.css)
+# These are immutable existing release schemas; all later reviewed tools
+# release packages carry the local CLI and same reviewed installer.
+case "$version" in
+  v0.1.0|v0.2.0|v0.3.0|v0.3.1) ;;
+  *)
+    install -m 755 "$here/tmk" "$work/tmk"
+    install -m 644 "$here/install.sh" "$work/install.sh"
+    install -m 644 "$here/UNIFIED-CLI.md" "$work/UNIFIED-CLI.md"
+    files+=(tmk install.sh UNIFIED-CLI.md)
+    ;;
+esac
 (cd "$work" && sha256sum "${files[@]}" > SHA256SUMS)
 # Explicit regular-file names, no paths, links or build cache.
 tar --format=ustar --owner=0 --group=0 --numeric-owner --mtime="@0" -czf "$out/$archive" -C "$work" "${files[@]}" SHA256SUMS

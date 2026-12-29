@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Unified TMK CLI draft: no raw device claims, no keylogging, no auto-unlock."""
-import argparse, json, os, pathlib, re, subprocess, sys, time, urllib.request
+import argparse, hashlib, json, os, pathlib, re, stat, subprocess, sys, time, urllib.request
 
 HERE=pathlib.Path(__file__).resolve().parent
 OWNER=HERE/"tmk-rmk-owner"
@@ -164,6 +164,67 @@ def update_check():
     need(len(data)<=MAX,"Release index exceeds size limit")
     return choose_update(current,json.loads(data))
 
+
+def checked_local_file(path, ceiling):
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK)
+    with os.fdopen(fd,"rb") as f:
+        st=os.fstat(f.fileno())
+        need(stat.S_ISREG(st.st_mode)and st.st_uid==os.getuid()and not st.st_mode&0o022,"Unsafe managed file")
+        need(st.st_size<=ceiling,"Managed file exceeds size limit")
+        data=f.read(ceiling+1);need(len(data)<=ceiling,"Managed file exceeds size limit")
+        return data
+
+def checked_local_installer():
+    # Resolve only our current installer-owned release; a copied/stale CLI
+    # cannot issue management commands against another installation.
+    home=pathlib.Path.home()
+    data=pathlib.Path(os.environ.get("XDG_DATA_HOME")or home/".local/share")
+    root=data/"ticklemykeys/rmk"
+    version=checked_local_file(HERE/"VERSION",128).decode("ascii").strip()
+    release_version(version)
+    target=root/"releases"/version
+    need(HERE==target.resolve(strict=True)and not target.is_symlink(),"Not the exact installed TMK release")
+    for directory in (root,root/"releases",target):
+        st=directory.lstat()
+        need(stat.S_ISDIR(st.st_mode)and st.st_uid==os.getuid()and not st.st_mode&0o022,"Unsafe managed installation directory")
+    current=root/"current"
+    need(current.is_symlink()and os.readlink(current)==f"releases/{version}","Stale or unmanaged TMK launcher; no management operation")
+    manifest=json.loads(checked_local_file(HERE/"manifest.json",4096))
+    digest=checked_local_file(HERE/"archive.sha256",128).decode("ascii").strip()
+    source=checked_local_file(HERE/"SOURCE_REVISION",128).decode("ascii").strip()
+    need(isinstance(manifest,dict)and manifest.get("version")==version and manifest.get("archive_sha256")==digest and re.fullmatch(r"[0-9a-f]{64}",digest)and manifest.get("source_revision")==source and re.fullmatch(r"[0-9a-f]{40}",source),"Managed release manifest mismatch")
+    sums=checked_local_file(HERE/"SHA256SUMS",65536).decode("ascii").splitlines()
+    entries={}
+    for line in sums:
+        m=re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9._@-]+)",line)
+        need(m is not None and m[2]not in entries,"Malformed installed checksum manifest")
+        entries[m[2]]=m[1]
+    script=checked_local_file(HERE/"install.sh",1024*1024)
+    need(entries.get("install.sh")==hashlib.sha256(script).hexdigest(),"Local installer checksum mismatch")
+    # Supply these exact already-read verified bytes to /bin/bash. No PATH
+    # installer executable, URL, shell interpolation, or reopen race.
+    return version,script
+
+def management_confirm(action, target, yes):
+    if yes:return
+    need(sys.stdin.isatty(),"Explicit management confirmation required; use --yes")
+    phrase=f"{action} {target}"if action=="UPGRADE"else"UNINSTALL"
+    need(input(f"Type {phrase} to continue: ").strip()==phrase,"No management confirmation")
+
+def run_management(a):
+    current,script=checked_local_installer()
+    if a.command=="upgrade":
+        target=a.target_version
+        need(release_version(target)>release_version(current),"Upgrade requires a strictly newer exact version")
+        management_confirm("UPGRADE",target,a.yes)
+        # --yes here authorizes the upgrade, not replacing a user's
+        # unrelated commands. The installed helper refuses collisions.
+        args=["--version",target,"--non-interactive"]
+    else:
+        management_confirm("UNINSTALL",None,a.yes)
+        args=["--uninstall","--non-interactive"]
+    return subprocess.run(["/bin/bash","-s","--","--expected-current",current,*args],input=script,check=False).returncode
+
 def parse(argv):
     p=argparse.ArgumentParser(prog="tmk",description="TMK keyboard workbench, one explicit read-only owner per board")
     p.add_argument("--version",action="store_true");p.add_argument("--version-json",action="store_true")
@@ -173,9 +234,9 @@ def parse(argv):
     for name in ("status","tui","events"):
         t=sub.add_parser(name);t.add_argument("--profile",required=True,type=profile)
         if name=="status":t.add_argument("--json",action="store_true",help="Explicit machine-readable snapshot (default)")
-    u=sub.add_parser("update",help="Review update availability (packaging follow-up)");u.add_argument("--check",required=True,action="store_true");u.add_argument("--json",action="store_true")
-    u=sub.add_parser("upgrade",help="Explicit exact verified release (packaging follow-up)");u.add_argument("--version",dest="target_version",required=True,type=checked_version);u.add_argument("--yes",action="store_true")
-    u=sub.add_parser("uninstall",help="Remove installer-owned launchers/services only (packaging follow-up)");u.add_argument("--yes",action="store_true")
+    u=sub.add_parser("update",help="Check latest stable TMK tools release; no changes");u.add_argument("--check",required=True,action="store_true");u.add_argument("--json",action="store_true")
+    u=sub.add_parser("upgrade",help="Upgrade to an explicit exact verified release");u.add_argument("--version",dest="target_version",required=True,type=checked_version);u.add_argument("--yes",action="store_true")
+    u=sub.add_parser("uninstall",help="Remove installer-owned launchers/services only");u.add_argument("--yes",action="store_true")
     a=p.parse_args(argv)
     if a.version and a.version_json or ((a.version or a.version_json)and a.command):p.error("Version flags are standalone")
     return p,a
@@ -220,9 +281,9 @@ def main(argv=None):
             if a.json:write_json(state)
             else:print(f"Installed {state['installed']}, latest stable {state['latest_stable']} · "+("update available"if state["update_available"]else"no newer release found"))
             return 0
-        # Existing v0.3.1 release does not package a verified local installer.
-        # Do not run a remote shell or pretend these commands can manage it.
-        raise ValueError("Management is disabled in this source draft. Verified installer packaging and exact release checks are a separate reviewed change.")
+        if a.command in ("upgrade","uninstall"):
+            return run_management(a)
+        raise ValueError("Unsupported command")
     except KeyboardInterrupt:return 130
     except BrokenPipeError:return 0
     except (ValueError,OSError,subprocess.SubprocessError)as e:
