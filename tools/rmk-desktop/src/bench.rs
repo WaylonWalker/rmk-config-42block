@@ -17,6 +17,7 @@ pub const FAINT: Color32 = Color32::from_rgb(108, 116, 120);
 pub const LIME: Color32 = Color32::from_rgb(213, 242, 90);
 pub const LIME_DEEP: Color32 = Color32::from_rgb(62, 74, 34);
 pub const LIME_INK: Color32 = Color32::from_rgb(20, 24, 12);
+pub const CYAN: Color32 = Color32::from_rgb(78, 151, 166);
 pub const ERR: Color32 = Color32::from_rgb(255, 151, 126);
 
 pub fn display(size: f32) -> FontId {

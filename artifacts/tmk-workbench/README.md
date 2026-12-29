@@ -25,7 +25,7 @@ These are product modes, not separate processes. Only the current capabilities a
 ## Artifacts
 
 - `A/` and `B/` contain the competing implementation screenshots.
-- `before/` and `after/` contain native Linux desktop captures at multiple window sizes.
-- The capture backend is a test-only synthetic layout and synthetic keymap. No physical device was opened or altered.
+- `before/` and `after/` contain native Linux desktop captures at multiple window sizes using a test-only synthetic layout and keymap.
+- `local-preview/` contains native captures from this machine showing the installed preview before and after the current source-built backend and UI update. These use the already-running shared owner socket in read-only mode; no owner state or keyboard configuration is changed.
 - Agent CLI contract: [UNIFIED-CLI.md](../../tools/rmk-install/UNIFIED-CLI.md) and [tmk-agent skill](../../skills/tmk-agent/SKILL.md).
 

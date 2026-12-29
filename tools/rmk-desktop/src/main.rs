@@ -413,7 +413,7 @@ fn verify_empty_owner(helper:&PathBuf,epoch:&AtomicU64,generation:u64)->Result<(
     if !registry.profiles.is_empty()||owner.configured||owner.active{return Err("A keyboard owner is already configured or in use. Refresh boards and select its owner.".into())}
     Ok(())
 }
-fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, epoch: Arc<AtomicU64>,latest_refresh:Arc<AtomicU64>) {
+fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, epoch: Arc<AtomicU64>,latest_refresh:Arc<AtomicU64>,ctx:egui::Context) {
     let mut child = None;
     loop {
         match requests.recv_timeout(Duration::from_millis(150)) {
@@ -502,11 +502,17 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, 
                         let stdout = c.stdout.take().expect("piped stdout");
                         let stderr = c.stderr.take().expect("piped stderr");
                         let tx = events.clone();
+                        let status_ctx=ctx.clone();
                         thread::spawn(move || {
                             for line in BufReader::new(stdout).lines() {
                                 match line {
                                     Ok(line) => match serde_json::from_str::<Status>(&line) {
-                                        Ok(s) => { if tx.send(Event::Status(generation, s)).is_err() { break; } }
+                                        Ok(s) => {
+                                            if tx.send(Event::Status(generation, s)).is_err() { break; }
+                                            // Wake egui as soon as the owner publishes a new layer/status.
+                                            // The regular frame timer remains for local sample accounting.
+                                            status_ctx.request_repaint();
+                                        }
                                         Err(e) => { let _ = tx.send(Event::InvalidStatus(generation, format!("Invalid status JSON: {e}"))); break; }
                                     },
                                     Err(e) => { let _ = tx.send(Event::InvalidStatus(generation,format!("Status stream I/O or UTF-8 error: {e}"))); break; }
@@ -631,7 +637,7 @@ struct Desktop {
     editor_highlight:Option<(editor_state::Selection,serde_json::Value)>,
 }
 impl Desktop {
-    fn new(backend: PathBuf, socket: Option<PathBuf>, profile:Option<String>) -> Self {
+    fn new(backend: PathBuf, socket: Option<PathBuf>, profile:Option<String>,ctx:egui::Context) -> Self {
         let (agent_cli, agent_schema) = match load_agent_cli() {
             Some((path, schema)) => (Some(path), Some(schema)),
             None => (None, None),
@@ -643,7 +649,7 @@ impl Desktop {
         let worker_epoch = Arc::clone(&epoch);
         let latest_refresh=Arc::new(AtomicU64::new(0));
         let worker_refresh=Arc::clone(&latest_refresh);
-        let worker = Some(thread::spawn(move || worker(backend, requests, events, worker_epoch,worker_refresh)));
+        let worker = Some(thread::spawn(move || worker(backend, requests, events, worker_epoch,worker_refresh,ctx)));
         let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), errors: Vec::new(),
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
@@ -1324,6 +1330,7 @@ fn key_action_label(v: &serde_json::Value) -> Option<String> {
 struct SearchHit {
     layer: usize, row: usize, col: usize,
     face: String, layer_name: String, raw_label: String,
+    access_target: Option<usize>, access_name: Option<String>,
     rank: u8,
 }
 fn layer_title(keymap:&Keymap, layer:usize)->String {
@@ -1334,6 +1341,36 @@ fn face_at(keymap:&Keymap,layer:usize,row:usize,col:usize)->String {
     keymap.action(layer,row,col).and_then(key_action_label)
         .unwrap_or_else(||keymap.label(layer,row,col).unwrap_or("—").into())
 }
+fn layer_access_target(value:&serde_json::Value)->Option<usize> {
+    for tag in ["LayerOn","LayerToggle","LayerToggleOnly","OneShotLayer","DefaultLayer","PersistentDefaultLayer"] {
+        if let Some(target)=value.get(tag).and_then(|value|value.as_u64()).and_then(|target|usize::try_from(target).ok()) {
+            return Some(target);
+        }
+    }
+    if let Some(action)=value.get("Single").or_else(||value.get("Tap")) {
+        return layer_access_target(action);
+    }
+    if let Some(actions)=value.get("TapHold").and_then(serde_json::Value::as_array).filter(|actions|actions.len()==3) {
+        return layer_access_target(&actions[0]).or_else(||layer_access_target(&actions[1]));
+    }
+    if let Some(actions)=value.get("Sticky").and_then(serde_json::Value::as_array).filter(|actions|actions.len()==2) {
+        return layer_access_target(&actions[0]);
+    }
+    None
+}
+fn layer_query_matches(term:&str,layer:usize,name:&str)->bool {
+    if let Ok(index)=term.parse::<usize>() { layer==index }
+    else if let Some(index)=term.strip_prefix('l').and_then(|n|n.parse::<usize>().ok()) { layer==index }
+    else { !term.is_empty()&&name.to_ascii_lowercase().contains(term) }
+}
+// M01 is a common visual miss for MO1. Keep M1 itself available for macros.
+fn explicit_access_target(term:&str)->Option<usize> {
+    if let Some(number)=term.strip_prefix("mo").and_then(|value|value.parse::<usize>().ok()) {
+        return Some(number);
+    }
+    let number=term.strip_prefix('m')?;
+    (number.len()>1&&number.starts_with('0')).then(||number.parse::<usize>().ok()).flatten()
+}
 // Index only actual positions from the selected layout. Cache the index by
 // layout/variant and filter only when the query changes.
 struct SearchEntry {
@@ -1343,6 +1380,7 @@ struct SearchEntry {
 #[derive(Default)]
 struct SearchState {
     query:String, previous_query:Option<String>, cursor:usize,
+    focus_pending:bool,
     variant:Option<usize>, index:Vec<SearchEntry>, hits:Vec<SearchHit>,
 }
 fn alias(term:&str)->&str {
@@ -1396,9 +1434,11 @@ fn build_search_index(variant:&Variant,keymap:&Keymap)->Vec<SearchEntry> {
             let Some(raw)=keymap.label(layer,row,col) else {continue;};
             let face=face_at(keymap,layer,row,col);
             let (tokens,chords)=keymap.action(layer,row,col).map(action_index).unwrap_or_default();
+            let access_target=keymap.action(layer,row,col).and_then(layer_access_target);
+            let access_name=access_target.map(|target|layer_title(keymap,target));
             out.push(SearchEntry{face_lower:face.to_ascii_lowercase(),raw_lower:raw.to_ascii_lowercase(),
                 layer_lower:name.to_ascii_lowercase(),tokens,chords,
-                hit:SearchHit{layer,row,col,face,layer_name:name.clone(),raw_label:raw.into(),rank:2}});
+                hit:SearchHit{layer,row,col,face,layer_name:name.clone(),raw_label:raw.into(),access_target,access_name,rank:2}});
         }
     }
     out
@@ -1428,13 +1468,20 @@ fn filter_search(index:&[SearchEntry],query:&str)->Vec<SearchHit> {
         };
         let matches=terms.iter().all(|&term| {
             if let Some(v)=term.strip_prefix("layer:") {
-                if let Ok(n)=v.parse::<usize>() {h.layer==n}
-                else if let Some(n)=v.strip_prefix('l').and_then(|n|n.parse::<usize>().ok()) {h.layer==n}
-                else {!v.is_empty()&&e.layer_lower.contains(v)}
+                layer_query_matches(v,h.layer,&e.layer_lower)
+                    || h.access_target.zip(h.access_name.as_deref())
+                        .is_some_and(|(target,name)|layer_query_matches(v,target,name))
+            } else if let Some(v)=term.strip_prefix("to:").or_else(||term.strip_prefix("access:")) {
+                h.access_target.zip(h.access_name.as_deref())
+                    .is_some_and(|(target,name)|layer_query_matches(v,target,name))
+            } else if term=="layer"||term=="layers" {
+                h.access_target.is_some()
             } else if let Some(v)=term.strip_prefix("key:") {!v.is_empty()&&action_matches(v)}
             else if let Some(v)=term.strip_prefix("row:") {v.parse::<usize>().ok()==Some(h.row)}
             else if let Some(v)=term.strip_prefix("col:") {v.parse::<usize>().ok()==Some(h.col)}
-            else {action_matches(term)||(term.len()>1&&(e.layer_lower.contains(term)||layer_number==term))}
+            else {explicit_access_target(term).is_some_and(|target|h.access_target==Some(target))
+                ||action_matches(term)||(term.len()>1&&(e.layer_lower.contains(term)||layer_number==term
+                    ||h.access_name.as_deref().is_some_and(|name|name.to_ascii_lowercase().contains(term))))}
         });
         if matches {
             let mut h=h.clone();h.rank=if e.face_lower==q {0}else if e.face_lower.starts_with(&q){1}else{2};
@@ -1491,8 +1538,8 @@ fn render_keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>
         for p in a.iter().chain(b.iter().flatten()) { bounds.extend_with(*p); }
     }
     let reference = product.and_then(|p| case_reference::for_layout(Some(p), variant));
-    // Plate envelope: verified CAD silhouette when available, otherwise a
-    // derived jig rectangle padded around the reported geometry.
+    // Use a verified CAD silhouette when available. The fallback is a marked
+    // geometry work surface, never presented as a physical case outline.
     let mut plate_bounds = bounds;
     if let Some(case) = reference { for p in case.points() { plate_bounds.extend_with(p); } }
     let pad_x = 0.55; let pad_top = 0.5; let pad_bottom = 0.95;
@@ -1516,6 +1563,9 @@ fn render_keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>
         p.text(plate_rect.left_top() + Vec2::new(12., 9.), egui::Align2::LEFT_TOP,
             case.display_label.clone(), bench::mono(10.), bench::DIM);
     } else if let Some(k) = keymap {
+        p.text(plate_rect.left_top() + Vec2::new(12., 9.), egui::Align2::LEFT_TOP,
+            format!("NO VERIFIED {} CASE OUTLINE", product.unwrap_or("MODEL").to_ascii_uppercase()),
+            bench::mono_bold(10.), bench::DIM);
         p.text(plate_rect.left_bottom() + Vec2::new(12., -9.), egui::Align2::LEFT_BOTTOM,
             format!("{} KEYS · {}×{} MATRIX · GEOMETRY FROM DEVICE", variant.keys.len(), k.rows, k.cols),
             bench::mono(10.), bench::FAINT);
@@ -1571,6 +1621,7 @@ fn search_view(ui:&mut egui::Ui,state:&mut SearchState,is_compact:bool,variant:&
     let ctx=ui.ctx().clone();
     let field_id=egui::Id::new("cross-layer-search");
     let focused=ctx.memory(|m|m.has_focus(field_id));
+    let focus_pending=std::mem::take(&mut state.focus_pending);
     let (jump,next,prev,clear,focus)=ctx.input_mut(|i|(
         focused&&i.consume_key(egui::Modifiers::NONE,egui::Key::Enter),
         focused&&i.consume_key(egui::Modifiers::NONE,egui::Key::ArrowDown),
@@ -1586,10 +1637,10 @@ fn search_view(ui:&mut egui::Ui,state:&mut SearchState,is_compact:bool,variant:&
             let reserve = 84.0 + if state.query.trim().is_empty() { 0.0 } else { 76.0 };
             let field_width = (ui.available_width() - reserve).clamp(160.0, 860.0);
             let response=ui.add(egui::TextEdit::singleline(&mut state.query)
-                .id(field_id).hint_text("Find any key — return, layer:symbols, key:a, row:3 col:4")
+                .id(field_id).hint_text("Find keys — layer, to:symbols, M01, return, key:a")
                 .font(bench::mono(13.))
                 .desired_width(field_width));
-            if focus {response.request_focus();}
+            if focus||focus_pending {response.request_focus();}
             state.refresh();
             if !state.query.trim().is_empty() {
                 let count=if state.hits.len()>4 {format!("{} matches · scroll",state.hits.len())}else{format!("{} matches",state.hits.len())};
@@ -1615,7 +1666,6 @@ fn search_view(ui:&mut egui::Ui,state:&mut SearchState,is_compact:bool,variant:&
                     rows.push((i,false));
                 }
                 ui.add_space(4.);
-                let selected=hits[state.cursor].clone();
                 let matches=hits.iter().map(|hit|(hit.row,hit.col)).collect::<Vec<_>>();
                 if ui.available_width()>=820. {
                     let map_width=250.;
@@ -1626,6 +1676,7 @@ fn search_view(ui:&mut egui::Ui,state:&mut SearchState,is_compact:bool,variant:&
                             ui.set_max_width(list_width);
                             search_result_rows(ui,state,&rows,next,prev,is_compact,&mut chosen);
                         });
+                        let selected=state.hits[state.cursor].clone();
                         ui.add_space(8.);
                         ui.allocate_ui_with_layout(Vec2::new(map_width,136.),egui::Layout::top_down(egui::Align::Min),|ui|{
                             ui.set_min_width(map_width);
@@ -1635,6 +1686,7 @@ fn search_view(ui:&mut egui::Ui,state:&mut SearchState,is_compact:bool,variant:&
                     });
                 } else {
                     search_result_rows(ui,state,&rows,next,prev,is_compact,&mut chosen);
+                    let selected=state.hits[state.cursor].clone();
                     ui.add_space(6.);
                     search_minimap(ui,variant,product,&selected,&matches,108.);
                 }
@@ -1665,6 +1717,7 @@ fn search_result_rows(ui:&mut egui::Ui,state:&mut SearchState,rows:&[(usize,bool
             } else {
                 ui.push_id(i,|ui|{
                     let (rect,r)=ui.allocate_exact_size(Vec2::new(ui.available_width(),24.),egui::Sense::click());
+                    if r.hovered(){state.cursor=i;}
                     let selected=i==state.cursor;
                     if selected||r.hovered(){ui.painter().rect_filled(rect,3.,if selected{bench::LIME_DEEP}else{bench::PLATE_RAISE});}
                     if selected{ui.painter().rect_stroke(rect,3.,Stroke::new(1.0_f32,ACCENT),egui::StrokeKind::Inside);}
@@ -1676,8 +1729,11 @@ fn search_result_rows(ui:&mut egui::Ui,state:&mut SearchState,rows:&[(usize,bool
                     ui.painter().text(egui::pos2(col_pos,rect.center().y),egui::Align2::LEFT_CENTER,
                         format!("R{} · C{}",hit.row,hit.col),bench::mono(11.),MUTED);
                     let max_chars=((rect.right()-col_action-12.)/7.0).max(1.0) as usize;
-                    let action=hit.raw_label.chars().take(max_chars).collect::<String>();
-                    let action=if hit.raw_label.chars().count()>max_chars{format!("{action}…")}else{action};
+                    let action=hit.access_name.as_ref().map(|name|format!("opens {name}"))
+                        .unwrap_or_else(||hit.raw_label.clone());
+                    let too_long=action.chars().count()>max_chars;
+                    let action=action.chars().take(max_chars).collect::<String>();
+                    let action=if too_long{format!("{action}…")}else{action};
                     ui.painter().text(egui::pos2(col_action,rect.center().y),egui::Align2::LEFT_CENTER,
                         action,bench::mono(11.),MUTED);
                     if r.clicked(){state.cursor=i;*chosen=Some(hit.clone());}
@@ -1693,11 +1749,13 @@ fn search_minimap(ui:&mut egui::Ui,variant:&Variant,product:Option<&str>,hit:&Se
     let reference=product.and_then(|name|case_reference::for_layout(Some(name),variant));
     ui.horizontal_wrapped(|ui|{
         ui.label(RichText::new("BOARD MINIMAP").font(bench::mono_bold(9.)).color(bench::FAINT));
-        ui.label(RichText::new(format!("{} · R{} C{}",compact(&hit.face),hit.row,hit.col))
+        let access=hit.access_name.as_ref().map(|name|format!("{} → {name}",compact(&hit.face)));
+        ui.label(RichText::new(access.unwrap_or_else(||format!("{} · R{} C{}",compact(&hit.face),hit.row,hit.col)))
             .font(bench::mono_bold(10.)).color(ACCENT));
     });
-    ui.label(RichText::new(reference.map(|case|case.display_label.as_str())
-        .unwrap_or("No verified case match · key geometry only"))
+    let geometry_status=reference.map(|case|case.display_label.clone()).unwrap_or_else(||
+        format!("No verified {} case outline · device key geometry only",product.unwrap_or("model")));
+    ui.label(RichText::new(geometry_status)
         .font(bench::mono(9.)).color(if reference.is_some(){bench::DIM}else{bench::FAINT}));
     let (rect,_)=ui.allocate_exact_size(Vec2::new(width,height),egui::Sense::hover());
     let mut bounds=Rect::NOTHING;
@@ -1754,38 +1812,108 @@ fn centered_work_area<R>(ui: &mut egui::Ui, max_width: f32, add: impl FnOnce(&mu
         }).inner
     }).inner
 }
+fn activity_seconds(duration:Duration)->String {
+    if duration.is_zero(){"0s".into()}
+    else if duration.as_secs()==0{"<1s".into()}
+    else {format!("{}s",duration.as_secs())}
+}
+fn activity_track(ui:&mut egui::Ui,width:f32,duration:Duration,total:Duration,color:Color32) {
+    let (rect,_)=ui.allocate_exact_size(Vec2::new(width,24.),egui::Sense::hover());
+    let painter=ui.painter_at(rect);
+    painter.rect_filled(rect,4.,bench::CASE);
+    painter.rect_stroke(rect,4.,Stroke::new(1.0_f32,bench::ETCH_SOFT),egui::StrokeKind::Inside);
+    let share=if total.is_zero(){0.0}else{(duration.as_secs_f32()/total.as_secs_f32()).clamp(0.0,1.0)};
+    if share>0.0 {
+        let fill=Rect::from_min_max(rect.min,Pos2::new(rect.left()+rect.width()*share,rect.bottom()));
+        painter.rect_filled(fill,4.,color);
+    }
+    for tick in [0.25_f32,0.5,0.75] {
+        let x=rect.left()+rect.width()*tick;
+        painter.line_segment([Pos2::new(x,rect.top()+5.),Pos2::new(x,rect.bottom()-5.)],
+            Stroke::new(1.0_f32,Color32::from_rgba_unmultiplied(230,234,230,48)));
+    }
+    let label=if total.is_zero(){"—".to_owned()}else{format!("{} · {:.0}%",activity_seconds(duration),share*100.0)};
+    let text_color=if share>=0.56&&(color==ACCENT||color==bench::CYAN){bench::LIME_INK}else{bench::INK};
+    painter.text(rect.center(),egui::Align2::CENTER_CENTER,label,bench::mono_bold(9.),text_color);
+}
 impl Desktop {
     /// Summarize only layers the owner already reports while this GUI is open.
     /// The best-effort stream is not a complete key or layer event log.
     fn layer_activity(&self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new(RichText::new("Layer activity · this session").font(bench::mono_bold(12.)).color(bench::DIM))
-            .id_salt("layer-activity")
-            .default_open(false)
-            .show(ui, |ui| {
+        egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32,bench::ETCH_SOFT))
+            .inner_margin(egui::Margin::same(12)).corner_radius(6).show(ui, |ui| {
+                ui.horizontal(|ui|{
+                    ui.vertical(|ui|{
+                        ui.label(RichText::new("LAYER TIME").font(bench::mono_bold(12.)).color(ACCENT));
+                        ui.label(RichText::new("THIS SESSION · LOCAL SAMPLE").font(bench::mono(9.)).color(bench::FAINT));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                        ui.label(RichText::new("NO KEY LOG").font(bench::mono_bold(9.)).color(bench::DIM));
+                    });
+                });
+                ui.add_space(7.);
                 let seconds = self.layer_usage.observed().as_secs();
-                ui.label(RichText::new(format!("About {seconds}s of active-layer time observed while TMK is open."))
+                ui.label(RichText::new(format!("About {seconds}s sampled while the workbench was open."))
                     .font(FontId::proportional(12.)).color(MUTED));
-                let total = self.layer_usage.observed().as_secs_f32();
-                if total < 0.5 {
+                let typing=self.layer_usage.typing();
+                let idle=self.layer_usage.idle();
+                let unclassified=self.layer_usage.unclassified();
+                let total=self.layer_usage.observed();
+                if total < Duration::from_millis(500) {
                     ui.label(RichText::new("Waiting for reported layer samples…").font(bench::mono(11.)).color(bench::FAINT));
-                } else if let Some(keymap) = self.layout.as_ref().and_then(|reply| reply.keymap.as_ref()) {
-                    for layer in 0..keymap.layers.min(256) {
-                        let elapsed = self.layer_usage.layer(layer);
-                        if elapsed.is_zero() { continue; }
-                        let share = (elapsed.as_secs_f32() / total).clamp(0.0, 1.0);
-                        let name = keymap.layer_names.get(layer).filter(|name| !name.is_empty()).map(String::as_str).unwrap_or("unnamed");
+                }
+                ui.horizontal_wrapped(|ui| {
+                    for (label,duration,color) in [
+                        ("TYPING",typing,ACCENT),
+                        ("IDLE",idle,bench::CYAN),
+                        ("UNCLASSIFIED",unclassified,bench::DIM),
+                    ] {
+                        egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32,bench::ETCH_SOFT))
+                            .inner_margin(egui::Margin::symmetric(10,5)).corner_radius(4).show(ui,|ui|{
+                                ui.horizontal(|ui|{
+                                    ui.label(RichText::new(label).font(bench::mono_bold(9.)).color(color));
+                                    ui.label(RichText::new(activity_seconds(duration)).font(bench::mono_bold(12.)).color(INK));
+                                });
+                            });
+                    }
+                });
+                if total >= Duration::from_millis(500) {
+                    if let Some(keymap) = self.layout.as_ref().and_then(|reply| reply.keymap.as_ref()) {
+                        let column_names=["LAYER","TYPING","IDLE","UNKNOWN"];
+                        let column_colors=[bench::DIM,ACCENT,bench::CYAN,bench::DIM];
+                        let available=ui.available_width();
+                        let label_width=170.0_f32.min((available*0.28).max(112.0));
+                        let cell_width=((available-label_width-ui.spacing().item_spacing.x*3.0)/3.0).max(72.0);
+                        ui.add_space(7.);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(format!("L{layer} {name}")).font(bench::mono(11.)).color(INK));
-                            ui.add(egui::ProgressBar::new(share).desired_width(ui.available_width().max(48.))
-                                .fill(ACCENT).text(format!("{}s · {:.0}%", elapsed.as_secs(), share * 100.0)));
+                            ui.add_sized(Vec2::new(label_width,18.),egui::Label::new(RichText::new(column_names[0]).font(bench::mono_bold(9.)).color(column_colors[0])));
+                            for (index,denominator) in [typing,idle,unclassified].into_iter().enumerate() {
+                                ui.add_sized(Vec2::new(cell_width,18.),egui::Label::new(RichText::new(format!("{} · {}",column_names[index+1],activity_seconds(denominator)))
+                                    .font(bench::mono_bold(9.)).color(column_colors[index+1])));
+                            }
                         });
+                        for layer in 0..keymap.layers.min(256) {
+                            let elapsed=self.layer_usage.layer(layer);
+                            if elapsed.total().is_zero(){continue;}
+                            let name=keymap.layer_names.get(layer).filter(|name|!name.is_empty()).map(String::as_str).unwrap_or("unnamed");
+                            ui.horizontal(|ui| {
+                                ui.add_sized(Vec2::new(label_width,24.),egui::Label::new(RichText::new(format!("L{layer} · {name}")).font(bench::mono(10.5)).color(INK)).truncate());
+                                for (duration,denominator,color) in [
+                                    (elapsed.typing,typing,ACCENT),
+                                    (elapsed.idle,idle,bench::CYAN),
+                                    (elapsed.unclassified,unclassified,bench::DIM),
+                                ] {
+                                    activity_track(ui,cell_width,duration,denominator,color);
+                                }
+                            });
+                        }
                     }
                 }
                 if self.layer_usage.missed_intervals() > 0 {
                     ui.label(RichText::new(format!("{} long sample gaps excluded", self.layer_usage.missed_intervals()))
                         .font(bench::mono(10.)).color(bench::FAINT));
                 }
-                ui.label(RichText::new("Approximate status-sample time, not a count of layer switches. Per-key heat maps need a key-event source; this viewer does not capture or store key presses.")
+                ui.label(RichText::new("Typing and idle use the owner’s reported WPM and sleep state. Unknown stays unclassified. Long gaps are dropped. This is not a switch count or keypress heat map; TMK never captures or stores key presses.")
                     .font(FontId::proportional(12.)).color(MUTED));
             });
     }
@@ -1894,7 +2022,9 @@ impl eframe::App for Desktop {
             "{}|{}|{}|{}", self.generation, status.device.as_deref().unwrap_or(""),
             status.owner_identity.as_deref().unwrap_or("direct"), status.session_generation.unwrap_or(0)));
         let usage_layer = self.status.as_ref().filter(|status| status.connected).and_then(|status| status.layer);
-        self.layer_usage.observe(usage_key.as_deref(), usage_layer, Instant::now());
+        let usage_wpm=self.status.as_ref().filter(|status|status.connected).and_then(|status|status.wpm);
+        let usage_sleeping=self.status.as_ref().filter(|status|status.connected).and_then(|status|status.sleeping);
+        self.layer_usage.observe(usage_key.as_deref(), usage_layer, usage_wpm, usage_sleeping, Instant::now());
         #[cfg(target_os="linux")]
         let mut open_edit=None;
         #[cfg(target_os="linux")]
@@ -2144,6 +2274,13 @@ impl eframe::App for Desktop {
                                         ui.label(RichText::new(format!("Viewing L{viewing} {} · live on board {} · nothing is sent to the keyboard.",
                                             layer_title(keymap,viewing),live_layer.map(|layer|format!("L{layer} {live_name}")).unwrap_or_else(||"unknown".into())))
                                             .font(FontId::proportional(11.)).color(MUTED));
+                                        let access=ui.add(egui::Button::new(RichText::new(format!("Find keys to L{viewing}")).font(bench::mono_bold(10.)))
+                                            .min_size(Vec2::new(0.,26.)));
+                                        if access.clicked(){
+                                            self.search.query=format!("to:{viewing}");
+                                            self.search.focus_pending=true;
+                                        }
+                                        access.on_hover_text("Find every key that activates this layer, across the whole board.");
                                     });
                                 });
                             ui.add_space(6.);
@@ -2252,7 +2389,10 @@ fn main() -> eframe::Result<()> {
         Ok(args) => args,
         Err(e) => { eprintln!("{e}\nUsage: rmk-desktop [--backend PATH] [--socket PATH | --profile ID]"); std::process::exit(2); }
     };
-    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1120., 760.]).with_min_inner_size([760., 520.]), ..Default::default() };
+    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default()
+        .with_app_id("com.ticklemykeys.rmk")
+        .with_inner_size([1120., 760.])
+        .with_min_inner_size([760., 520.]), ..Default::default() };
     eframe::run_native("TMK · Device Workbench", options, Box::new(move |cc| {
         bench::install_fonts(&cc.egui_ctx);
         cc.egui_ctx.set_visuals(bench::visuals());
@@ -2266,7 +2406,7 @@ fn main() -> eframe::Result<()> {
             s.visuals.widgets.active.corner_radius = egui::CornerRadius::same(4);
             s.visuals.widgets.open.corner_radius = egui::CornerRadius::same(4);
         });
-        Ok(Box::new(Desktop::new(backend, socket,profile)))
+        Ok(Box::new(Desktop::new(backend, socket,profile,cc.egui_ctx.clone())))
     }))
 }
 
@@ -2533,7 +2673,7 @@ mod tests {
             let (tx,requests)=mpsc::channel();let (events,rx)=mpsc::channel();
             let epoch=Arc::new(AtomicU64::new(1));let e=epoch.clone();
             let executable=path.clone();
-            let w=thread::spawn(move||worker(executable,requests,events,e,Arc::new(AtomicU64::new(0))));
+            let w=thread::spawn(move||worker(executable,requests,events,e,Arc::new(AtomicU64::new(0)),egui::Context::default()));
             tx.send(Request::Connect(1,Target::Shared("/tmp/test-owner.sock".into()))).unwrap();
             let observed=rx.recv_timeout(Duration::from_secs(5)).expect("fixture status within 5s");
             assert!(matches!(&observed,Event::Status(1,_)),"unexpected fixture event: {}",event_description(&observed));
@@ -2759,6 +2899,34 @@ mod tests {
         assert!(filter_search(&index,"").is_empty());
     }
     #[test]
+    fn layer_queries_find_access_keys_by_destination() {
+        use serde_json::json;
+        let v:Variant=serde_json::from_value(json!({"name":"fixture","keys":[
+            {"row":0,"col":0,"rect":{"x":0.0,"y":0.0,"w":1.0,"h":1.0}},
+            {"row":0,"col":1,"rect":{"x":1.0,"y":0.0,"w":1.0,"h":1.0}}
+        ]})).unwrap();
+        let k:Keymap=serde_json::from_value(json!({"rows":1,"cols":2,"layers":3,"layer_names":["Base","Symbols","Numpad"],
+            "labels":["MO1","MO2","A","B","C","D"],
+            "actions":[
+                {"Single":{"LayerOn":1}},
+                {"TapHold":[{"Key":{"Hid":"Space"}},{"LayerToggleOnly":2},200]},
+                {"Single":{"Key":{"Hid":"A"}}},{"Single":{"Key":{"Hid":"B"}}},
+                {"Single":{"Key":{"Hid":"C"}}},{"Single":{"Key":{"Hid":"D"}}}
+            ]
+        })).unwrap();
+        let index=build_search_index(&v,&k);
+        let to_symbols=filter_search(&index,"to:symbols");
+        assert_eq!(to_symbols.len(),1);
+        assert_eq!((to_symbols[0].layer,to_symbols[0].row,to_symbols[0].col),(0,0,0));
+        assert_eq!(to_symbols[0].access_name.as_deref(),Some("Symbols"));
+        assert_eq!(filter_search(&index,"access:1").len(),1);
+        assert_eq!(filter_search(&index,"M01").len(),1);
+        assert_eq!(filter_search(&index,"to:2")[0].col,1);
+        assert_eq!(filter_search(&index,"layer").len(),2);
+        assert_eq!(filter_search(&index,"layer:symbols").len(),3);
+        assert!(filter_search(&index,"M1").is_empty());
+    }
+    #[test]
     fn exact_layer_and_literal_chords_do_not_blend_tap_hold() {
         use serde_json::json;
         let v:Variant=serde_json::from_value(json!({"name":"fixture","keys":[{"row":0,"col":0,"rect":{"x":0.0,"y":0.0,"w":1.0,"h":1.0}}]})).unwrap();
@@ -2806,7 +2974,7 @@ mod tests {
         let (tx,requests)=mpsc::channel(); let (events,rx)=mpsc::channel();
         let epoch=Arc::new(AtomicU64::new(1)); let other=Arc::clone(&epoch);
         let executable=path.clone();
-        let child=thread::spawn(move ||worker(executable,requests,events,other,Arc::new(AtomicU64::new(7))));
+        let child=thread::spawn(move ||worker(executable,requests,events,other,Arc::new(AtomicU64::new(7)),egui::Context::default()));
         tx.send(Request::Connect(1,Target::Direct(Device{name:"fixture".into(),transport:"usb".into(),..Device::default()}))).unwrap();
         match rx.recv_timeout(Duration::from_secs(5)).unwrap(){Event::Layout(1,Ok(_))=>{},Event::Layout(_,Err(e))=>panic!("fixture layout: {e}"),_=>panic!("unexpected fixture event")};
         let observed=rx.recv_timeout(Duration::from_secs(5)).expect("fixture status within 5s");
@@ -2837,7 +3005,7 @@ mod tests {
         let (tx,requests)=mpsc::channel(); let (events,rx)=mpsc::channel();
         let epoch=Arc::new(AtomicU64::new(1)); let other=Arc::clone(&epoch);
         let executable=path.clone();
-        let child=thread::spawn(move ||worker(executable,requests,events,other,Arc::new(AtomicU64::new(7))));
+        let child=thread::spawn(move ||worker(executable,requests,events,other,Arc::new(AtomicU64::new(7)),egui::Context::default()));
         tx.send(Request::Connect(1,Target::Shared(PathBuf::from("/tmp/test-owner.sock")))).unwrap();
         let observed=rx.recv_timeout(Duration::from_secs(5)).expect("fixture status within 5s");
         assert!(matches!(&observed,Event::Status(1,Status{profile:Some(0),..})),"unexpected fixture event: {}",event_description(&observed));
@@ -2889,7 +3057,7 @@ mod tests {
         let (tx,requests)=mpsc::channel();let (events,rx)=mpsc::channel();
         let epoch=Arc::new(AtomicU64::new(1));let other=Arc::clone(&epoch);
         let path=fixture.path.clone();
-        let child=thread::spawn(move||worker(path,requests,events,other,Arc::new(AtomicU64::new(0))));
+        let child=thread::spawn(move||worker(path,requests,events,other,Arc::new(AtomicU64::new(0)),egui::Context::default()));
         let d=Device{name:"fixture_2".into(),transport:"ble".into(),paired:Some(true),ble_id:Some("os-id".into()),..Default::default()};
         tx.send(Request::Connect(1,Target::PairedBle(d,fixture.path.clone()))).unwrap();
         assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::Layout(1,Ok(r)) if r.direct_serial.as_deref()==Some("rynk:fixture")));
@@ -2934,7 +3102,7 @@ mod tests {
         let (tx,requests)=mpsc::channel();let (events,rx)=mpsc::channel();
         let epoch=Arc::new(AtomicU64::new(1));let other=Arc::clone(&epoch);
         let path=backend.path.clone();
-        let child=thread::spawn(move||worker(path,requests,events,other,Arc::new(AtomicU64::new(0))));
+        let child=thread::spawn(move||worker(path,requests,events,other,Arc::new(AtomicU64::new(0)),egui::Context::default()));
         let d=Device{name:"fixture_2".into(),transport:"ble".into(),paired:Some(true),ble_id:Some("os-id".into()),..Default::default()};
         tx.send(Request::Connect(1,Target::PairedBle(d,helper.path.clone()))).unwrap();
         assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::InvalidStatus(1,e) if e.contains("already configured or in use")));

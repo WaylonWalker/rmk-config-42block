@@ -66,6 +66,23 @@ layer locally; a selected key is outlined and its raw binding remains visible.
 Esc or Clear empties the search. Only positions present in the selected live
 layout appear; unused matrix cells are excluded. No typing data is captured and
 no keyboard action, active layer change or configuration write is sent.
+Hovering a result moves the minimap focus and highlights its board position;
+clicking or pressing Enter still jumps to the source layer.
+
+Search `layer` to list layer-access keys, `to:symbols` / `access:1` to find
+keys that enter a destination layer, or `layer:symbols` to include both keys on
+that layer and keys that enter it. `M01` is accepted as a visual alias for
+`MO1`. Access results say which layer they open, and the selected key is shown
+on a board minimap. The layer preview also has a **Find keys to L#** action.
+
+## Layer activity
+
+The in-session activity card separates layer time sampled while typing, idle,
+or with unknown activity status. Typing and idle are inferred from the owner’s
+reported WPM and sleep state; the viewer still does not collect keypresses.
+Only short intervals between status observations are attributed, so long
+disconnects or stalls are excluded. The summary is an estimate of time on the
+reported layer, not a switch count or per-key heat map.
 
 ## Verification
 Unit tests cover schema, zero profile and WPM, matrix/layer indexing, exact device/transport identity, geometry rotation, a test-only 42-key fixture derived from the authored source layout, capture cancellation and serial layout/monitor lifecycle with an explicitly fake test backend. Tests also verify shared viewer only invokes socket layout/watch commands, never direct claims or owner stop. CI builds native binaries and captures Xvfb screenshots with real no-device backends. A separate explicitly labeled CI fixture exercises search against source-derived 42-key geometry and synthetic bindings, never live hardware.
