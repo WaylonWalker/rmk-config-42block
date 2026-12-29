@@ -530,18 +530,64 @@ def run_firmware(a):
         value=json.loads(result.stdout)
         need(isinstance(value,dict) and type(value.get("schema")) is int and value["schema"]==1
              and value.get("operation")==operation and value.get("device_writes") is False
-             and value.get("network_used") is False,"Malformed firmware response")
+             and value.get("network_used") is False and value.get("flash_authorized",False) is False
+             and value.get("physical_keyboard_model") is None,"Malformed firmware response")
         if result.returncode==0:
             need(value.get("status")!="refused","Unexpected firmware refusal")
             if operation=="bootloaders":
-                need(value.get("read_only") is True and isinstance(value.get("candidates"),list)
+                candidates=value.get("candidates")
+                need(value.get("read_only") is True and isinstance(candidates,list) and len(candidates)<=64
                      and isinstance(value.get("warnings"),list),"Malformed bootloader discovery")
+                # Exact redacted helper schema; a regression must not return
+                # raw serials/paths or infer a physical keyboard/model.
+                fields={"candidate_id","mount_id","mount_major","mount_minor","usb_bus","usb_device",
+                        "usb_vid","usb_pid","mount_writable","board_id","bootloader_version",
+                        "boot_controller_model","softdevice_version","untrusted_metadata_redacted",
+                        "mount_identity_verified","usb_identity_verified","physical_keyboard_model",
+                        "physical_compatibility","flash_authorized"}
+                need(all(isinstance(row,dict) and set(row)==fields and row["flash_authorized"] is False
+                         and row["physical_keyboard_model"] is None and row["physical_compatibility"]=="unverified"
+                         and row["mount_identity_verified"] is True and row["usb_identity_verified"] is True
+                         and row["untrusted_metadata_redacted"] is True for row in candidates),
+                     "Bootloader response cannot authorize or identify a keyboard")
             else:
-                need(isinstance(value.get("result"),dict),"Missing firmware result")
+                data=value.get("result")
+                need(isinstance(data,dict),"Missing firmware result")
+                need(data.get("flash_authorized",False) is False and data.get("physical_keyboard_model") is None,
+                     "Firmware evidence cannot authorize or identify a keyboard")
+                if operation=="verify":
+                    need(data.get("model_id")==a.model and data.get("exact_asset_verified") is True
+                         and data.get("structure_verified") is True and data.get("flash_authorized") is False
+                         and data.get("physical_compatibility")=="unverified","Malformed local firmware verification")
+                elif operation=="boot-info":
+                    need(data.get("flash_authorized") is False and data.get("physical_compatibility")=="unverified"
+                         and "physical_keyboard_model" in data and data["physical_keyboard_model"] is None
+                         and data.get("live_mount_verified") is False and data.get("usb_identity_verified") is False,
+                         "Boot text metadata is not a live USB identity")
+                elif operation in ("catalog","model"):
+                    models=data.get("entries") if operation=="catalog" else [data]
+                    need(isinstance(models,list) and len(models)==(6 if operation=="catalog" else 1)
+                         and all(isinstance(row,dict) and isinstance(row.get("id"),str)
+                                 and row.get("physical_qualification")=="unverified"
+                                 and row.get("physical_model_selection")=="manual-required"
+                                 and row.get("flash_authorized",False) is False
+                                 and row.get("physical_keyboard_model") is None
+                                 and isinstance(row.get("test_status"),dict)
+                                 and row["test_status"].get("qualified_for_production") is False
+                                 for row in models)
+                         and len({row["id"] for row in models})==len(models)
+                         and (operation!="model" or data["id"]==a.model),"Firmware catalog cannot imply physical qualification")
+                else:
+                    need(data.get("exact_local_release_metadata_verified") is True
+                         and data.get("current_remote_availability_verified") is False,"Malformed local release verification")
         else:
             need(value.get("status")=="refused","Malformed firmware refusal")
+            # Refusal reason is fixed; do not relay raw local paths or
+            # controller-supplied text from a future helper regression.
+            write_json(firmware_refusal(operation,"FIRMWARE_CHECK_REFUSED"))
+            return 1
         write_json(value)
-        return result.returncode
+        return 0
     except subprocess.TimeoutExpired:
         write_json(firmware_refusal(operation,"FIRMWARE_HELPER_TIMEOUT"))
     except (OSError,ValueError,subprocess.SubprocessError):

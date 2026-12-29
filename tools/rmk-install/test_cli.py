@@ -313,7 +313,15 @@ class Unit(unittest.TestCase):
   }
   for name,src in sources.items():(td/name).write_bytes(src.read_bytes())
   # Bootloader process is a fake native helper. No CI test scans actual media.
-  (td/"tmk-bootloaders").write_text("import json,sys\nassert sys.argv[1:]==['--json']\nprint(json.dumps({'schema':1,'operation':'bootloaders','read_only':True,'device_writes':False,'network_used':False,'warnings':[],'candidates':[]}))\n")
+  candidate={"candidate_id":"mount-11-usb-1-7","mount_id":11,"mount_major":8,"mount_minor":1,
+             "usb_bus":1,"usb_device":7,"usb_vid":"239a","usb_pid":"00b3","mount_writable":True,
+             "board_id":"nRF52840-nicenano","bootloader_version":"0.9.2","boot_controller_model":"nice!nano",
+             "softdevice_version":"S140 6.1.1","untrusted_metadata_redacted":True,
+             "mount_identity_verified":True,"usb_identity_verified":True,
+             "physical_keyboard_model":None,"physical_compatibility":"unverified","flash_authorized":False}
+  reply={"schema":1,"operation":"bootloaders","read_only":True,"device_writes":False,
+         "network_used":False,"warnings":[],"candidates":[candidate]}
+  (td/"tmk-bootloaders").write_text("import json,sys\nassert sys.argv[1:]==['--json']\nprint(json.dumps("+repr(reply)+"))\n")
   names=list(sources)+["tmk-bootloaders"]
   (td/"SHA256SUMS").write_text("".join(hashlib.sha256((td/name).read_bytes()).hexdigest()+"  "+name+"\n" for name in names))
 
@@ -355,7 +363,9 @@ class Unit(unittest.TestCase):
    r=run("firmware","boot-info",str(info));self.assertEqual(r.returncode,0,r.stderr)
    self.assertFalse(json.loads(r.stdout)["result"]["flash_authorized"])
    r=run("firmware","bootloaders","--json");self.assertEqual(r.returncode,0,r.stderr)
-   self.assertEqual(json.loads(r.stdout)["candidates"],[])
+   candidate=json.loads(r.stdout)["candidates"][0]
+   self.assertEqual(candidate["candidate_id"],"mount-11-usb-1-7")
+   self.assertIsNone(candidate["physical_keyboard_model"]);self.assertFalse(candidate["flash_authorized"])
    self.assertNotEqual(run("firmware","flash","tmk-sam").returncode,0)
    self.assertNotEqual(run("firmware","bootloaders",str(info)).returncode,0)
    # Tampering with one helper disables that group, not unrelated verified
@@ -377,12 +387,19 @@ class Unit(unittest.TestCase):
     with contextlib.redirect_stdout(out):self.assertEqual(cli.run_firmware(args),1)
     self.assertEqual(json.loads(out.getvalue())["error_code"],"FIRMWARE_HELPER_TIMEOUT")
     self.assertNotIn("private",out.getvalue())
-   reply={"schema":1,"operation":"bootloaders","device_writes":True,"network_used":False}
-   fake=subprocess.CompletedProcess([],0,json.dumps(reply).encode())
-   with patch.object(cli,"HERE",td), patch.object(cli.subprocess,"run",return_value=fake):
-    out=io.StringIO()
-    with contextlib.redirect_stdout(out):self.assertEqual(cli.run_firmware(args),1)
-    self.assertFalse(json.loads(out.getvalue())["device_writes"])
-    self.assertEqual(json.loads(out.getvalue())["error_code"],"FIRMWARE_HELPER_UNAVAILABLE_OR_INVALID")
+   bad_candidate={"flash_authorized":True,"physical_keyboard_model":"guessed","physical_compatibility":"verified",
+                  "mount_identity_verified":True,"usb_identity_verified":True}
+   for reply in (
+     {"schema":1,"operation":"bootloaders","device_writes":True,"network_used":False},
+     {"schema":1,"operation":"bootloaders","device_writes":False,"network_used":False,
+      "read_only":True,"warnings":[],"candidates":[bad_candidate]},
+   ):
+    fake=subprocess.CompletedProcess([],0,json.dumps(reply).encode())
+    with patch.object(cli,"HERE",td), patch.object(cli.subprocess,"run",return_value=fake):
+     out=io.StringIO()
+     with contextlib.redirect_stdout(out):self.assertEqual(cli.run_firmware(args),1)
+     self.assertFalse(json.loads(out.getvalue())["device_writes"])
+     self.assertEqual(json.loads(out.getvalue())["error_code"],"FIRMWARE_HELPER_UNAVAILABLE_OR_INVALID")
+     self.assertNotIn("guessed",out.getvalue())
 
 if __name__=="__main__":unittest.main()
