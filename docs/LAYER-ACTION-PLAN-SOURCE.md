@@ -1,6 +1,6 @@
 # Existing-layer single-key guard plan (source-only backend)
 
-This extends only the read-only Rust owner request policy, not the ordinary HID preview/apply allowlist, desktop editor, packaged CLI, firmware or actual device. It is not advertised to agents until a later owner-helper/CLI integration and native checks. Do not invoke private socket commands to bypass that UI/CLI boundary.
+This extends only the read-only Rust owner request policy, not the ordinary HID preview/apply allowlist, desktop editor, firmware or actual device. Its source-only conditional owner-helper/CLI integration is in the subsequent native package patch. Runtime `tmk schema --json` determines support; current public release does not advertise it. Do not invoke private socket commands to bypass that UI/CLI boundary.
 
 Target: one exact physical coordinate `(layer,row,col)` on an explicitly enrolled, live verified USB owner. Expected old: exact typed `No`, `Transparent`, explicit `LayerOn:INDEX`, or ordinary HID (`Hid:A`, etc.). New: only the first three layer actions. No arbitrary composite, tap-hold/profile, macro, persistent default or keyboard control. Layer index must be within the actual compiled count; "new layer" is never allocation. Compare complete serialized typed old action, including profile identity if encountered; reject mismatch or unsupported composite.
 

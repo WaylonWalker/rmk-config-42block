@@ -194,7 +194,8 @@ cp "$work/real-firmware-helper" "$root/current/tmk-firmware"
 test ! -e "$root/current/__pycache__"
 
 
-"$bin/tmk" schema --json | python3 -c 'import json,sys; s=json.load(sys.stdin); assert {"inventory","firmware.verify-device"}<={o["id"] for o in s["operations"]}'
+"$bin/tmk" schema --json | python3 -c 'import json,sys; s=json.load(sys.stdin); assert {"inventory","firmware.verify-device","config.layer-plan"}<={o["id"] for o in s["operations"]}'
+if "$bin/tmk" config layer-plan --profile default --layer 1 --row 2 --col 3 --expect Hid:A --set LayerOn:2 --json; then echo 'Layer plan claimed without owner' >&2; exit 1; fi
 if "$bin/tmk" firmware verify-device tmk-sam --profile default --expected-generation 1 --json; then echo 'Firmware comparison claimed without owner' >&2; exit 1; fi
 if "$bin/tmk" inventory --profile default --json; then echo 'Inventory claimed without owner' >&2; exit 1; fi
 cp "$root/current/keymap_inventory.py" "$work/real-inventory-module"
@@ -204,9 +205,14 @@ if "$bin/tmk" inventory --profile default --json; then echo 'Tampered inventory 
 cp "$work/real-inventory-module" "$root/current/keymap_inventory.py"
 cp "$root/current/tmk-rmk-owner" "$work/real-inventory-owner"
 printf '\n# tampered owner\n' >> "$root/current/tmk-rmk-owner"
-"$bin/tmk" schema --json | python3 -c 'import json,sys; s=json.load(sys.stdin); assert {"inventory","firmware.verify-device"}<=set(s["unavailable"])'
+"$bin/tmk" schema --json | python3 -c 'import json,sys; s=json.load(sys.stdin); assert {"inventory","firmware.verify-device","config.layer-plan"}<=set(s["unavailable"])'
 if "$bin/tmk" firmware verify-device tmk-sam --profile default --expected-generation 1; then echo "Tampered owner verification accepted" >&2; exit 1; fi
 cp "$work/real-inventory-owner" "$root/current/tmk-rmk-owner"
+cp "$root/current/rmk-status" "$work/real-layer-backend"
+printf '\n# tampered backend\n' >> "$root/current/rmk-status"
+"$bin/tmk" schema --json | python3 -c 'import json,sys; s=json.load(sys.stdin); assert "config.layer-plan" in s["unavailable"]'
+if "$bin/tmk" config layer-plan --profile default --layer 1 --row 2 --col 3 --expect Hid:A --set LayerOn:2; then echo "Tampered layer backend accepted" >&2; exit 1; fi
+cp "$work/real-layer-backend" "$root/current/rmk-status"
 test ! -e "$root/current/__pycache__"
 
 # Skill install is explicit, checksum-bound, non-overwriting and side-effect free at plan.
