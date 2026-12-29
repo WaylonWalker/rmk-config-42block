@@ -1,5 +1,5 @@
 # Unified TMK CLI · source-only draft
-Integrated on main `d7a0717bfff73904c3dfb551c770d289aa94e0fa`, preserving the v0.3.1 archive and first-enrollment stale recovery. This draft neither installs nor publishes anything. Current existing aliases remain unchanged.
+Integrated on the current local workbench task base `ac3dea3`, preserving the v0.3.1 archive, first-enrollment stale recovery, Dot’s unified owner, and existing aliases. This draft neither installs nor publishes anything.
 
 ## Commands
 - `tmk --version`, `--version-json`: route to existing package launcher and reviewed local VERSION/manifest.
@@ -10,6 +10,20 @@ Integrated on main `d7a0717bfff73904c3dfb551c770d289aa94e0fa`, preserving the v0
 - `tmk events --profile ID`: JSONL schema 1, snapshot on attach, changes by field, full snapshot on changed session generation, stream_end on owner loss. Source is observed status not a complete event log. A sample is not an inter-key timestamp.
 - `tmk update --check [--json]`: fixed GitHub repository's public release index only, stable exact tools tags + expected archive/checksum names; no download or execution. Refuses an ambiguous/paginated index, marks failures as unknown.
 - `tmk upgrade --version vX.Y.Z [--yes]` and `tmk uninstall [--yes]`: implemented in this combined packaging draft with verified local installer and explicit current-version lease; not yet a public release. No curl-to-shell fallback.
+
+## Help and agent skill
+
+The CLI follows the human-first, discoverable, composable help and output guidance in [clig.dev](https://clig.dev/): `tmk` gives a short introduction and examples; `tmk --help` and `tmk -h` show the command catalog; every command has examples and its own `--help`; and `tmk help COMMAND` is available for terminal-only lookup. Errors go to stderr, JSON/JSONL goes to stdout, and exit codes distinguish success, runtime failure, usage errors, and Ctrl-C.
+
+`tmk --skill` prints an agent-oriented Markdown contract from the installed CLI parser itself. It includes the exact current top-level and per-command help plus owner selection, output schemas, offline/session semantics, privacy boundaries, and user-authorization rules. The skill does not query a device or network, and command names/flags are generated from the same parser the CLI uses, so they cannot drift from the installed binary’s interface.
+
+Use `tmk devices --json` to discover valid explicit profile IDs, then `tmk status --profile ID --json` or `tmk events --profile ID`. `events` is an observed, best-effort status stream; host observation times are not firmware event times, and rapid transitions can be missed. It is not a complete activity log.
+
+## Session analytics boundary
+
+The desktop can show approximate time spent on each **reported layer** while that viewer session is open. It is derived from short gaps between existing owner status samples, is discarded on app exit or owner-session change, and is not a count of switches or key presses. Long sampling gaps are excluded.
+
+The current firmware status stream has no per-key push events. WPM cannot be used to infer a key heat map. A separate physical matrix snapshot requires a deliberate unlocked diagnostic session and only shows current pressed positions; it is not passive history. The viewer and `tmk` do not enable keypress capture, matrix polling, persistent key histories, or OS input monitoring. Per-key analytics would require a separately designed explicit telemetry source and privacy boundary.
 
 ## Protocol evidence (exact RMK pin `357ec559547a709292ce95663c8834aefffebd3c`)
 - [Topic command table](https://github.com/rmk-rs/rmk/blob/357ec559547a709292ce95663c8834aefffebd3c/rmk-types/src/protocol/rynk/command.rs) (blob 9fe9e2f3091b60686febc22a94a33bb46ec21260): 0x8001 layer, 0x8002 WPM, 0x8003 connection, 0x8004 sleep, 0x8005 LED, 0x8006 battery. No per-key push.

@@ -226,24 +226,147 @@ def run_management(a):
     return subprocess.run(["/bin/bash","-s","--","--expected-current",current,*args],input=script,check=False).returncode
 
 def parse(argv):
-    p=argparse.ArgumentParser(prog="tmk",description="TMK keyboard workbench, one explicit read-only owner per board")
-    p.add_argument("--version",action="store_true");p.add_argument("--version-json",action="store_true")
+    p=argparse.ArgumentParser(
+        prog="tmk",
+        description="Native keyboard workbench and read-only tools for one explicit TMK owner per board.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=("EXAMPLES\n"
+                "  tmk gui\n"
+                "  tmk devices --json\n"
+                "  tmk status --profile default --json\n"
+                "  tmk events --profile board-a1b2c3d4e5f6\n\n"
+                "Use `tmk help COMMAND` or `tmk COMMAND --help` for details.\n"
+                "Use `tmk --skill` for the agent-oriented runtime contract.\n"
+                "Documentation: https://github.com/WaylonWalker/rmk-config-42block/tree/main/tools/rmk-install"),
+    )
+    p.add_argument("--version",action="store_true",help="Show the installed native app version")
+    p.add_argument("--version-json",action="store_true",help="Show installed version and manifest metadata as JSON")
+    p.add_argument("--skill",action="store_true",help="Print the current CLI skill and safe agent workflow as Markdown")
     sub=p.add_subparsers(dest="command")
-    g=sub.add_parser("gui");g.add_argument("--profile",type=profile);g.add_argument("--x11",action="store_true",help="Explicit X11/XWayland compatibility launch")
-    d=sub.add_parser("devices",help="List explicitly enrolled boards");d.add_argument("--json",action="store_true")
-    for name in ("status","tui","events"):
-        t=sub.add_parser(name);t.add_argument("--profile",required=True,type=profile)
-        if name=="status":t.add_argument("--json",action="store_true",help="Explicit machine-readable snapshot (default)")
-    u=sub.add_parser("update",help="Check latest stable TMK tools release; no changes");u.add_argument("--check",required=True,action="store_true");u.add_argument("--json",action="store_true")
-    u=sub.add_parser("upgrade",help="Upgrade to an explicit exact verified release");u.add_argument("--version",dest="target_version",required=True,type=checked_version);u.add_argument("--yes",action="store_true")
-    u=sub.add_parser("uninstall",help="Remove installer-owned launchers/services only");u.add_argument("--yes",action="store_true")
+    commands={}
+
+    def add(name, help_text, description, examples):
+        result=sub.add_parser(name,help=help_text,description=description,
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+            epilog="EXAMPLES\n"+"\n".join("  "+example for example in examples))
+        commands[name]=result
+        return result
+
+    g=add("gui","Open the native keyboard workbench","Launch the installed native desktop app. This command does not enroll, start, stop, or reconfigure an owner.",["tmk gui","tmk gui --profile default","tmk gui --x11 --profile board-a1b2c3d4e5f6"])
+    g.add_argument("--profile",type=profile,help="Select one exact enrolled board profile ID")
+    g.add_argument("--x11",action="store_true",help="Explicit X11/XWayland compatibility launch")
+
+    d=add("devices","List explicitly enrolled boards","List the exact profile IDs that can be selected by status, events, tui, or gui. Serial numbers and paired Bluetooth IDs are not printed.",["tmk devices","tmk devices --json | jq '.profiles[] | {profile_id,alias,active,pinned}'"])
+    d.add_argument("--json",action="store_true",help="Emit one schema-versioned JSON object")
+
+    s=add("status","Read one current status snapshot","Read one snapshot from the exact managed owner. JSON is the stable output contract; unknown telemetry is null, and identity secrets are omitted.",["tmk status --profile default --json"])
+    s.add_argument("--profile",required=True,type=profile,help="Exact ID from `tmk devices` (default or board-<12 lowercase hex>)")
+    s.add_argument("--json",action="store_true",help="Explicit machine-readable snapshot (default)")
+
+    t=add("tui","View live reported status in a terminal","Open an interactive terminal status view. Ctrl-C closes only this subscriber; it does not stop the selected owner.",["tmk tui --profile default"])
+    t.add_argument("--profile",required=True,type=profile,help="Exact ID from `tmk devices`")
+
+    e=add("events","Stream observed status changes as JSONL","Stream a snapshot, observed field changes, owner-session changes, then a terminal stream_end record if the owner goes away. This is best-effort status telemetry, not a complete event log.",["tmk events --profile default","tmk events --profile default | jq -c 'select(.event == \"change\")'"])
+    e.add_argument("--profile",required=True,type=profile,help="Exact ID from `tmk devices`")
+
+    u=add("update","Check the latest stable tools release; no changes","Query only the fixed public release index. This does not download, install, or restart anything.",["tmk update --check","tmk update --check --json"])
+    u.add_argument("--check",required=True,action="store_true",help="Check the fixed TMK tools release index")
+    u.add_argument("--json",action="store_true",help="Emit one schema-versioned JSON object")
+
+    u=add("upgrade","Upgrade to an exact verified tools release","Upgrade the installed TMK tools to a strictly newer stable version. Requires explicit user authorization; never changes firmware or enrollment data.",["tmk upgrade --version v0.3.2"])
+    u.add_argument("--version",dest="target_version",required=True,type=checked_version,help="Exact stable vMAJOR.MINOR.PATCH release")
+    u.add_argument("--yes",action="store_true",help="Skip the typed confirmation only when the user explicitly authorized this upgrade")
+
+    u=add("uninstall","Remove only installer-owned launchers and services","Remove installer-owned TMK launchers, current link, and managed service integration. Private enrollment, backups, and release cache are retained.",["tmk uninstall"])
+    u.add_argument("--yes",action="store_true",help="Skip the typed confirmation only when the user explicitly authorized uninstall")
+
+    h=add("help","Show help for a command","Show the full top-level help or the full help for one command.",["tmk help","tmk help status"])
+    h.add_argument("topic",nargs="?",help="Command name, for example `status` or `events`")
+    p._tmk_command_parsers=commands
     a=p.parse_args(argv)
-    if a.version and a.version_json or ((a.version or a.version_json)and a.command):p.error("Version flags are standalone")
+    if a.version and a.version_json or ((a.version or a.version_json)and (a.command or a.skill)):p.error("Version flags are standalone")
+    if a.skill and a.command:p.error("--skill is standalone")
     return p,a
+
+def skill_text(parser):
+    commands=parser._tmk_command_parsers
+    sections=[
+        "# TMK CLI skill",
+        "",
+        "This document is generated by the installed `tmk --skill` command. Command names, flags, examples, and help text come from this exact installed parser version.",
+        "",
+        "## Start with the installed interface",
+        "",
+        "```sh",
+        "tmk --version-json",
+        "tmk --help",
+        "tmk devices --json",
+        "tmk help status",
+        "```",
+        "",
+        "Use only a profile ID printed by `tmk devices --json`. Do not guess a board, infer a pinned board, or print private serial/Bluetooth identifiers. For a human-readable list, run `tmk devices`.",
+        "",
+        "## Read-only workflows",
+        "",
+        "- Open the native UI with `tmk gui`; select an exact board with `tmk gui --profile ID`.",
+        "- Read current owner state with `tmk status --profile ID --json`.",
+        "- Follow the terminal view with `tmk tui --profile ID`; Ctrl-C closes only this subscriber.",
+        "- Consume machine-readable change records with `tmk events --profile ID`. Handle `snapshot`, `change`, `session`, and terminal `stream_end` records. Exit status 1 means the selected stream ended; do not silently retry against USB/Bluetooth or another profile.",
+        "",
+        "## Guide a person in the desktop app",
+        "",
+        "- `MANAGEMENT · USB LIVE` or `MANAGEMENT · BLUETOOTH LIVE` describes the viewer's owner link. It does not identify where the keyboard sends typed output; show that only when firmware reports it.",
+        "- Read `LIVE ON BOARD` separately from `VIEWING`. `Follow live` follows the device; selecting another layer only previews that layer and sends no change to the keyboard.",
+        "- Search with Ctrl+F by key, action, layer, or matrix coordinate. Up/Down moves through matches, Enter selects a physical key, and Escape clears the selection.",
+        "- The inspector gives the exact layer, row, column, and reported action. Explain the visible edit eligibility reason. A guarded edit is only available for a manual identity-bound USB owner with a fresh locked capture; the dialog still requires its explicit physical confirmation flow.",
+        "- `Layer activity · this session` is approximate time attributed to reported layers while the GUI is open. It clears on a new owner session or app exit. It is not a switch count or key-use history.",
+        "- In first setup, a paired Bluetooth preview is read-only and this session only. Enrollment and automatic USB/Bluetooth follow require selecting the exact same-device identities and an explicit consent action in the GUI.",
+        "- Owner administration is separate: use `tmk-rmk-owner --help` to inspect it. Do not run enrollment, start, stop, disable, pin, restart, or recovery actions unless the user explicitly requested that exact operation.",
+        "",
+        "Status telemetry is local, allowlisted, and best-effort. `observed_unix_ms` is the host observation time, not a firmware event timestamp. The stream can miss rapid intermediate transitions; it is not a complete activity log. The app estimates layer dwell only while open and labels it approximate.",
+        "",
+        "## Privacy and device boundary",
+        "",
+        "- `tmk` reads the explicitly enrolled local owner only. It never opens a second direct keyboard connection or falls back to one.",
+        "- The read-only owner reports status such as live layer, WPM, battery, and transport when firmware provides it. Unknown values stay unknown.",
+        "- This telemetry contains no keypresses, key-down events, key-up events, matrix bitmap, keymap writes, edit-session credentials, serials, or paired Bluetooth IDs.",
+        "- WPM is not a key-use counter. Do not infer per-key use or produce a key heat map from WPM or status changes. The current firmware does not push per-key events; its separate physical matrix snapshot is an explicit unlocked diagnostic, not passive analytics.",
+        "- Never start, stop, enroll, pair, unlock, edit, flash, or change a profile unless the user explicitly asked for that exact operation. This CLI exposes no owner start/stop or enrollment commands.",
+        "- `upgrade` and `uninstall` are management operations: require explicit user authorization. Use `--yes` only when that authorization is explicit. A status request is not authorization to upgrade or uninstall.",
+        "",
+        "## Output and errors",
+        "",
+        "- `status --json`, `devices --json`, and `update --check --json` write one JSON object to stdout.",
+        "- `events` writes one JSON object per line to stdout; do not mix it with human progress text.",
+        "- Errors go to stderr. Exit codes: 0 success, 1 runtime/owner failure, 2 invalid command/arguments, 130 interrupted by Ctrl-C.",
+        "- Offline records must not be treated as the last live state. A session change invalidates data from the previous session.",
+        "",
+        "## Complete current command help",
+        "",
+        "```text",
+        parser.format_help().rstrip(),
+        "```",
+    ]
+    for name in ("gui","devices","status","tui","events","update","upgrade","uninstall","help"):
+        sections.extend(["",f"### `tmk {name} --help`","","```text",commands[name].format_help().rstrip(),"```"])
+    return "\n".join(sections)+"\n"
 
 def main(argv=None):
     p,a=parse(sys.argv[1:]if argv is None else argv)
-    if not(a.version or a.version_json or a.command):p.print_help();return 0
+    if a.skill:
+        sys.stdout.write(skill_text(p));return 0
+    if not(a.version or a.version_json or a.command):
+        print("TMK keyboard workbench and read-only owner tools.")
+        print("\nExamples: tmk gui · tmk devices --json · tmk status --profile default --json")
+        print("\nUse `tmk --help` for all commands, or `tmk --skill` for the agent runtime contract.")
+        return 0
+    if a.command=="help":
+        if not a.topic:
+            p.print_help();return 0
+        command=p._tmk_command_parsers.get(a.topic)
+        if command is None:
+            p.error(f"Unknown help topic {a.topic!r}; choose from {', '.join(p._tmk_command_parsers)}")
+        command.print_help();return 0
     try:
         if a.version or a.version_json:
             os.execv(GUI,[str(GUI),"--version-json"if a.version_json else"--version"])

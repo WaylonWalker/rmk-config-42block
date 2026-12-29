@@ -73,6 +73,16 @@ class Unit(unittest.TestCase):
    helper.chmod(0o700)
    launch=td/"tmk-rmk";launch.write_text("#!/usr/bin/env python3\nimport sys,json\nprint(json.dumps(sys.argv[1:]))\n");launch.chmod(0o700)
    def run(*a):return subprocess.run([sys.executable,str(td/"tmk"),*a],capture_output=True,text=True)
+   r=run();self.assertEqual(r.returncode,0);self.assertIn("tmk --help",r.stdout);self.assertIn("tmk --skill",r.stdout)
+   r=run("--help");self.assertEqual(r.returncode,0);self.assertIn("{gui,devices,status,tui,events,update,upgrade,uninstall,help}",r.stdout)
+   for command in ("gui","devices","status","tui","events","update","upgrade","uninstall"):
+    r=run(command,"--help");self.assertEqual(r.returncode,0,(command,r.stderr));self.assertIn("EXAMPLES",r.stdout)
+   r=run("help","status");self.assertEqual(r.returncode,0);self.assertIn("--profile PROFILE",r.stdout);self.assertIn("one snapshot",r.stdout)
+   r=run("help","not-a-command");self.assertEqual(r.returncode,2);self.assertIn("Unknown help topic",r.stderr)
+   r=run("--skill");self.assertEqual(r.returncode,0,r.stderr);self.assertIn("# TMK CLI skill",r.stdout)
+   for command in ("gui","devices","status","tui","events","update","upgrade","uninstall"):
+    self.assertIn(f"tmk {command} --help",r.stdout)
+   self.assertIn("best-effort",r.stdout);self.assertIn("does not push per-key events",r.stdout)
    r=run("status","--profile","default","--json");self.assertEqual(r.returncode,0,r.stderr);self.assertEqual(json.loads(r.stdout)["wpm"],0)
    r=run("devices","--json");self.assertEqual(r.returncode,0);self.assertNotIn("rynk:private",r.stdout)
    r=run("events","--profile","default");self.assertEqual(r.returncode,1);self.assertEqual([json.loads(x)["event"]for x in r.stdout.splitlines()],["snapshot","change","session","stream_end"])

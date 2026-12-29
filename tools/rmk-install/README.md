@@ -138,6 +138,10 @@ The source draft provides `tmk --version`, `tmk gui`, `tmk devices`,
 `tmk events --profile ID`. These use only the one exact enrolled owner,
 not a second USB or BLE connection. See [UNIFIED-CLI.md](UNIFIED-CLI.md)
 for the source/test contract and optional panel examples in the repository.
+Run `tmk --help` for concise command examples, `tmk help COMMAND` for a
+subcommand, and `tmk --skill` for the installed version's generated agent
+contract. The native UI can summarize approximate active-layer time for the
+open session; it does not have per-key history or create key heat maps.
 
 `tmk update --check` is informational. `tmk upgrade --version vX.Y.Z`
 requires a strictly newer stable release and explicit authorization.

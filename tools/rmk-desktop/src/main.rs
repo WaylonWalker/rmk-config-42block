@@ -1,3 +1,6 @@
+mod analytics;
+mod bench;
+mod case_reference;
 #[cfg(target_os="linux")]
 mod editor_state;
 #[cfg(target_os="linux")]
@@ -15,12 +18,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-const BG: Color32 = Color32::from_rgb(17, 19, 22);
-const PANEL: Color32 = Color32::from_rgb(24, 27, 31);
-const INK: Color32 = Color32::from_rgb(232, 234, 231);
-const MUTED: Color32 = Color32::from_rgb(149, 159, 163);
-const ACCENT: Color32 = Color32::from_rgb(213, 242, 90);
-const ERR: Color32 = Color32::from_rgb(255, 151, 126);
+const BG: Color32 = bench::CASE;
+const PANEL: Color32 = bench::PLATE;
+const INK: Color32 = bench::INK;
+const MUTED: Color32 = bench::DIM;
+const ACCENT: Color32 = bench::LIME;
+const ERR: Color32 = bench::ERR;
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 struct Device {
@@ -554,6 +557,7 @@ struct Desktop {
     refresh_seq:u64,
     pending_refresh:Option<u64>,
     status: Option<Status>,
+    layer_usage: analytics::LayerUsage,
     layout: Option<LayoutReply>,
     layout_error: Option<String>,
     layout_stale: bool,
@@ -584,7 +588,7 @@ impl Desktop {
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
-            status: None, layout: None, layout_error: None, layout_stale: false, busy: false,
+            status: None, layer_usage: analytics::LayerUsage::default(), layout: None, layout_error: None, layout_stale: false, busy: false,
             monitoring: false, variant: 0, preview_layer: None, search: SearchState::default(), selected_key: None,
             #[cfg(target_os="linux")]
             editor:editor_dialog::Dialog::default(),
@@ -600,6 +604,7 @@ impl Desktop {
         this
     }
     fn reset_session(&mut self) {
+        self.layer_usage.reset();
         #[cfg(target_os="linux")] {self.editor.observe(None);self.editor_highlight=None;}
         self.ephemeral_ble=false;self.ephemeral_serial=None;
         self.generation += 1;
@@ -1188,6 +1193,16 @@ fn compact(s: &str) -> String {
         format!("{}…", s.chars().take(9).collect::<String>())
     }
 }
+/// A rendered keycap glyph beside the inspector text, echoing the selected cap.
+fn inspector_cap(ui: &mut egui::Ui, face: &str) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(56., 56.), egui::Sense::hover());
+    let p = ui.painter_at(r);
+    p.rect_filled(r, 9., bench::LIME_DEEP);
+    p.rect_stroke(r, 9., Stroke::new(1.5_f32, ACCENT), egui::StrokeKind::Inside);
+    let face = compact(face);
+    let font = (30. / (face.chars().count().max(1) as f32 * 0.6)).clamp(11., 26.);
+    p.text(r.center(), egui::Align2::CENTER_CENTER, face, bench::mono_bold(font), ACCENT);
+}
 // Pinned RMK 357ec559 rmk-types serde enums, not debug-string parsing.
 // Unknown or newly introduced actions keep their raw debug text as fallback.
 fn hid_label(name: &str) -> String {
@@ -1390,6 +1405,11 @@ fn geometry_points(g: Geometry, degrees: f32, anchor: (f32, f32)) -> Option<[Pos
     }))
 }
 fn keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer: usize, selected: Option<(usize,usize)>, matches: &[(usize,usize)], jump:bool) -> Option<(usize,usize)> {
+    render_keyboard(ui, variant, keymap, layer, selected, matches, jump, None)
+}
+// The workbench passes the reported product so a source-verified CAD silhouette
+// can replace the derived plate envelope; the editor challenge passes None.
+fn render_keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer: usize, selected: Option<(usize,usize)>, matches: &[(usize,usize)], jump:bool, product:Option<&str>) -> Option<(usize,usize)> {
     let keys: Vec<_> = variant.keys.iter().filter_map(|key| {
         let a = (key.rect.x, key.rect.y);
         let polygon = geometry_points(key.rect, key.r, a)?;
@@ -1405,14 +1425,42 @@ fn keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer
     for (_, a, b) in &keys {
         for p in a.iter().chain(b.iter().flatten()) { bounds.extend_with(*p); }
     }
+    let reference = product.and_then(|p| case_reference::for_layout(Some(p), variant));
+    // Plate envelope: verified CAD silhouette when available, otherwise a
+    // derived jig rectangle padded around the reported geometry.
+    let mut plate_bounds = bounds;
+    if let Some(case) = reference { for p in case.points() { plate_bounds.extend_with(p); } }
+    let pad_x = 0.55; let pad_top = 0.5; let pad_bottom = 0.95;
+    let plate_units = Rect::from_min_max(
+        Pos2::new(plate_bounds.left() - pad_x, plate_bounds.top() - pad_top),
+        Pos2::new(plate_bounds.right() + pad_x, plate_bounds.bottom() + pad_bottom));
     let width = ui.available_width().max(1.0);
-    let scale = ((width - 30.0).max(1.) / bounds.width().max(0.1)).min(52.0);
-    let height = bounds.height() * scale + 36.0;
+    let scale = ((width - 24.0).max(1.) / plate_units.width().max(0.1)).min(52.0);
+    let height = plate_units.height() * scale + 12.0;
     let (space, _) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
     if jump {ui.scroll_to_rect(space,Some(egui::Align::Center));}
     let p = ui.painter_at(space);
-    let origin = space.center() - bounds.center().to_vec2() * scale;
+    let origin = space.center() - plate_units.center().to_vec2() * scale;
     let map = |xy: Pos2| origin + xy.to_vec2() * scale;
+    let plate_rect = Rect::from_min_max(map(plate_units.min), map(plate_units.max));
+    // Split seam echoes the physical gap between halves.
+    let seam_x = if reference.is_none() { Some(map(Pos2::new(bounds.center().x, 0.)).x) } else { None };
+    bench::plate(&p, plate_rect, scale, seam_x);
+    if let Some(case) = reference {
+        p.add(Shape::closed_line(case.points().map(map).collect(), Stroke::new(1.5_f32, bench::KEY_EDGE)));
+        p.text(plate_rect.left_top() + Vec2::new(12., 9.), egui::Align2::LEFT_TOP,
+            case.display_label.clone(), bench::mono(10.), bench::DIM);
+    } else if let Some(k) = keymap {
+        p.text(plate_rect.left_bottom() + Vec2::new(12., -9.), egui::Align2::LEFT_BOTTOM,
+            format!("{} KEYS · {}×{} MATRIX · GEOMETRY FROM DEVICE", variant.keys.len(), k.rows, k.cols),
+            bench::mono(10.), bench::FAINT);
+    }
+    // Crosshair under the caps, over the plate, for the selected physical key.
+    if let Some((row, col)) = selected {
+        if let Some((key, _, _)) = keys.iter().find(|(k, _, _)| (k.row, k.col) == (row, col)) {
+            bench::crosshair(&p, plate_rect, map(Pos2::new(key.rect.x, key.rect.y)), row, col, scale);
+        }
+    }
     for (key, a, b) in keys {
         let label = keymap.and_then(|k| k.label(layer, key.row, key.col)).unwrap_or("—");
         let raw = keymap.and_then(|k| k.action(layer,key.row,key.col));
@@ -1422,19 +1470,30 @@ fn keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer
         let matched=matches.contains(&pos);
         let shape = |r: [Pos2; 4]| {
             let center = r.iter().fold(Vec2::ZERO, |a, p| a + p.to_vec2()) / 4.0;
-            let pts: Vec<Pos2> = r.map(|p| map((center + (p.to_vec2()-center)*0.92).to_pos2())).to_vec();
-            let (fill,stroke)=if focused {(Color32::from_rgb(70,86,37),Stroke::new(2.5,ACCENT))}
-                else if matched {(Color32::from_rgb(49,59,35),Stroke::new(1.5,ACCENT))}
-                else {(Color32::from_rgb(42,47,50),Stroke::new(1.,Color32::from_rgb(70,77,79)))};
-            Shape::convex_polygon(pts,fill,stroke)
+            let corners: Vec<Pos2> = r.map(|p| map((center + (p.to_vec2()-center)*0.90).to_pos2())).to_vec();
+            let pts = bench::rounded_key_quad([corners[0],corners[1],corners[2],corners[3]], (scale*0.14).clamp(2.,7.));
+            bench::keycap(pts, focused, matched)
         };
         p.add(shape(a));
         if let Some(b) = b { p.add(shape(b)); }
         let center = map(Pos2::new(key.rect.x, key.rect.y));
-        let face=compact(&face);
-        let max_font=(key.rect.w*scale*0.8)/(face.chars().count().max(1) as f32*0.64);
-        let font=(scale*0.24).min(max_font).clamp(6.,13.);
-        p.text(center, egui::Align2::CENTER_CENTER, face, FontId::monospace(font), INK);
+        let legend_color = if focused { bench::LIME } else if matched { bench::INK } else { bench::INK };
+        // Tap/hold dual-role legends stack: tap above, hold below a hairline.
+        if let Some((tap, hold)) = face.split_once('/') {
+            let tap = compact(tap); let hold = compact(hold);
+            let base = (scale * 0.26).clamp(7., 15.);
+            let fit = |s: &str, f: f32| f.min((key.rect.w*scale*0.82)/(s.chars().count().max(1) as f32*0.62));
+            let tf = fit(&tap, base).max(6.); let hf = fit(&hold, base*0.82).max(5.5);
+            p.text(center + Vec2::new(0., -tf*0.42), egui::Align2::CENTER_CENTER, tap, bench::mono_bold(tf), legend_color);
+            p.line_segment([center + Vec2::new(-key.rect.w*scale*0.26, tf*0.18), center + Vec2::new(key.rect.w*scale*0.26, tf*0.18)],
+                Stroke::new(1.0_f32, if focused { bench::LIME } else { bench::ETCH }));
+            p.text(center + Vec2::new(0., tf*0.52 + hf*0.3), egui::Align2::CENTER_CENTER, hold, bench::mono(hf), if focused { bench::LIME } else { bench::DIM });
+        } else {
+            let face = compact(&face);
+            let base = (scale * 0.30).clamp(7., 16.);
+            let font = base.min((key.rect.w*scale*0.82)/(face.chars().count().max(1) as f32*0.62)).max(6.);
+            p.text(center, egui::Align2::CENTER_CENTER, face, bench::mono_bold(font), legend_color);
+        }
         let key_box = Rect::from_points(&a.map(map));
         let response=ui.interact(key_box,ui.id().with((key.row,key.col)),egui::Sense::click())
             .on_hover_text(format!("Row {} · Col {}\n{}{}",key.row,key.col,label,
@@ -1443,7 +1502,7 @@ fn keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer
     }
     picked
 }
-fn search_view(ui:&mut egui::Ui,state:&mut SearchState)->Option<SearchHit> {
+fn search_view(ui:&mut egui::Ui,state:&mut SearchState,is_compact:bool)->Option<SearchHit> {
     let ctx=ui.ctx().clone();
     let field_id=egui::Id::new("cross-layer-search");
     let focused=ctx.memory(|m|m.has_focus(field_id));
@@ -1455,29 +1514,30 @@ fn search_view(ui:&mut egui::Ui,state:&mut SearchState)->Option<SearchHit> {
         i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND,egui::Key::F))
     ));
     let mut chosen=None;
-    egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12)).corner_radius(8).show(ui,|ui|{
-        ui.horizontal(|ui|{
-            ui.label(RichText::new("FIND ANY KEY").small().strong().color(ACCENT));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                ui.label(RichText::new("Ctrl+F · Up/Down · Enter").small().color(MUTED));
-            });
-        });
+    egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32, bench::ETCH_SOFT)).inner_margin(egui::Margin::symmetric(10, 8)).corner_radius(6).show(ui,|ui|{
         if clear {state.query.clear();}
         ui.horizontal(|ui|{
+            ui.label(RichText::new("FIND").font(bench::mono_bold(10.)).color(ACCENT));
+            let reserve = 84.0 + if state.query.trim().is_empty() { 0.0 } else { 76.0 };
+            let field_width = (ui.available_width() - reserve).clamp(160.0, 860.0);
             let response=ui.add(egui::TextEdit::singleline(&mut state.query)
-                .id(field_id).hint_text("Search all layers… e.g. return, layer:symbols, key:a")
-                .desired_width((ui.available_width()-58.).max(100.)));
+                .id(field_id).hint_text("Find any key — return, layer:symbols, key:a, row:3 col:4")
+                .font(bench::mono(13.))
+                .desired_width(field_width));
             if focus {response.request_focus();}
-            if ui.add_enabled(!state.query.is_empty(),egui::Button::new("Clear")).clicked() {state.query.clear();response.request_focus();}
+            state.refresh();
+            if !state.query.trim().is_empty() {
+                let count=if state.hits.len()>4 {format!("{} matches · scroll",state.hits.len())}else{format!("{} matches",state.hits.len())};
+                ui.label(RichText::new(count).font(bench::mono(11.)).color(MUTED));
+            }
+            if ui.add_enabled(!state.query.is_empty(),egui::Button::new(RichText::new("Clear").font(FontId::proportional(12.))).min_size(Vec2::new(0.,26.))).clicked() {state.query.clear();response.request_focus();}
         });
-        state.refresh();
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+            ui.label(RichText::new("Ctrl+F · Up/Down · Enter · Esc").font(bench::mono(10.)).color(bench::FAINT));
+        });
         let hits=&state.hits;
-        if state.query.trim().is_empty() {
-            ui.label(RichText::new("Action, key face, layer, or matrix coordinates · Try ctrl+a or row:3 col:4").small().color(MUTED));
-        } else {
-            ui.label(RichText::new(format!("{} matches across {} layers",hits.len(),
-                hits.iter().map(|h|h.layer).collect::<std::collections::BTreeSet<_>>().len())).small().color(MUTED));
-            if hits.is_empty() {ui.label("No matching keys. Try fewer search terms.");}
+        if !state.query.trim().is_empty() {
+            if hits.is_empty() {ui.label(RichText::new("No matching keys. Try fewer terms.").font(FontId::proportional(12.)).color(MUTED));}
             else {
                 state.cursor=state.cursor.min(hits.len()-1);
                 if next {state.cursor=(state.cursor+1).min(hits.len()-1);}
@@ -1489,8 +1549,10 @@ fn search_view(ui:&mut egui::Ui,state:&mut SearchState)->Option<SearchHit> {
                     if last_layer!=Some(h.layer){rows.push((i,true));last_layer=Some(h.layer);}
                     rows.push((i,false));
                 }
+                ui.add_space(4.);
                 // Virtualize every result, not only the first N keys.
-                let mut area=egui::ScrollArea::vertical().id_salt("search-results").max_height(125.);
+                let results_height=if is_compact { 52. } else { 118. };
+                let mut area=egui::ScrollArea::vertical().id_salt("search-results").max_height(results_height);
                 if next||prev {
                     if let Some(row)=rows.iter().position(|&(i,heading)|i==state.cursor&&!heading) {
                         area=area.vertical_scroll_offset((row.saturating_sub(2) as f32)*(24.+ui.spacing().item_spacing.y));
@@ -1500,11 +1562,27 @@ fn search_view(ui:&mut egui::Ui,state:&mut SearchState)->Option<SearchHit> {
                     for row in range {
                         let (i,heading)=rows[row];let hit=&hits[i];
                         if heading {
-                            ui.add_sized([ui.available_width(),24.],egui::Label::new(RichText::new(format!("L{}  {}",hit.layer,hit.layer_name)).small().strong().color(ACCENT)));
+                            let (rect,_)=ui.allocate_exact_size(Vec2::new(ui.available_width(),24.),egui::Sense::hover());
+                            ui.painter().text(rect.left_center()+Vec2::new(10.,0.),egui::Align2::LEFT_CENTER,
+                                format!("L{}  {}",hit.layer,hit.layer_name),bench::mono_bold(11.),ACCENT);
                         } else {
                             ui.push_id(i,|ui|{
-                                let text=format!("{:<12} R{} C{}  ·  {}",compact(&hit.face),hit.row,hit.col,hit.raw_label);
-                                let r=ui.add_sized([ui.available_width(),24.],egui::Button::new(RichText::new(text).monospace()).selected(i==state.cursor));
+                                let (rect,r)=ui.allocate_exact_size(Vec2::new(ui.available_width(),24.),egui::Sense::click());
+                                let selected=i==state.cursor;
+                                if selected||r.hovered(){ui.painter().rect_filled(rect,3.,if selected{bench::LIME_DEEP}else{bench::PLATE_RAISE});}
+                                if selected{ui.painter().rect_stroke(rect,3.,Stroke::new(1.0_f32,ACCENT),egui::StrokeKind::Inside);}
+                                let col_key=rect.left()+12.;
+                                let col_pos=rect.left()+112.;
+                                let col_action=rect.left()+202.;
+                                ui.painter().text(egui::pos2(col_key,rect.center().y),egui::Align2::LEFT_CENTER,
+                                    compact(&hit.face),bench::mono_bold(12.),if selected{ACCENT}else{INK});
+                                ui.painter().text(egui::pos2(col_pos,rect.center().y),egui::Align2::LEFT_CENTER,
+                                    format!("R{} · C{}",hit.row,hit.col),bench::mono(11.),MUTED);
+                                let max_chars=((rect.right()-col_action-12.)/7.0).max(1.0) as usize;
+                                let action=hit.raw_label.chars().take(max_chars).collect::<String>();
+                                let action=if hit.raw_label.chars().count()>max_chars{format!("{action}…")}else{action};
+                                ui.painter().text(egui::pos2(col_action,rect.center().y),egui::Align2::LEFT_CENTER,
+                                    action,bench::mono(11.),MUTED);
                                 if r.clicked(){state.cursor=i;chosen=Some(hit.clone());}
                                 r.on_hover_text(&hit.raw_label);
                             });
@@ -1516,16 +1594,121 @@ fn search_view(ui:&mut egui::Ui,state:&mut SearchState)->Option<SearchHit> {
     });
     chosen
 }
-fn metric(ui: &mut egui::Ui, title: &str, value: String) {
-    egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(14)).corner_radius(10).show(ui, |ui| {
-        ui.set_min_width(118.);
-        ui.label(RichText::new(title).size(11.).color(MUTED));
-        ui.label(RichText::new(value).size(25.).strong().color(INK));
-    });
+
+/// Keep the keyboard work surface readable on very wide monitors. The child
+/// stays full-width at normal window sizes and gains balanced side margins on
+/// ultrawide displays.
+fn centered_work_area<R>(ui: &mut egui::Ui, max_width: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let available = ui.available_width();
+    let width = available.min(max_width);
+    let side = ((available - width) * 0.5).max(0.0);
+    ui.horizontal(|ui| {
+        ui.add_space(side);
+        ui.vertical(|ui| {
+            ui.set_min_width(width);
+            ui.set_max_width(width);
+            add(ui)
+        }).inner
+    }).inner
+}
+impl Desktop {
+    /// Summarize only layers the owner already reports while this GUI is open.
+    /// The best-effort stream is not a complete key or layer event log.
+    fn layer_activity(&self, ui: &mut egui::Ui) {
+        egui::CollapsingHeader::new(RichText::new("Layer activity · this session").font(bench::mono_bold(12.)).color(bench::DIM))
+            .id_salt("layer-activity")
+            .default_open(false)
+            .show(ui, |ui| {
+                let seconds = self.layer_usage.observed().as_secs();
+                ui.label(RichText::new(format!("About {seconds}s of active-layer time observed while TMK is open."))
+                    .font(FontId::proportional(12.)).color(MUTED));
+                let total = self.layer_usage.observed().as_secs_f32();
+                if total < 0.5 {
+                    ui.label(RichText::new("Waiting for reported layer samples…").font(bench::mono(11.)).color(bench::FAINT));
+                } else if let Some(keymap) = self.layout.as_ref().and_then(|reply| reply.keymap.as_ref()) {
+                    for layer in 0..keymap.layers.min(256) {
+                        let elapsed = self.layer_usage.layer(layer);
+                        if elapsed.is_zero() { continue; }
+                        let share = (elapsed.as_secs_f32() / total).clamp(0.0, 1.0);
+                        let name = keymap.layer_names.get(layer).filter(|name| !name.is_empty()).map(String::as_str).unwrap_or("unnamed");
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(format!("L{layer} {name}")).font(bench::mono(11.)).color(INK));
+                            ui.add(egui::ProgressBar::new(share).desired_width(ui.available_width().max(48.))
+                                .fill(ACCENT).text(format!("{}s · {:.0}%", elapsed.as_secs(), share * 100.0)));
+                        });
+                    }
+                }
+                if self.layer_usage.missed_intervals() > 0 {
+                    ui.label(RichText::new(format!("{} long sample gaps excluded", self.layer_usage.missed_intervals()))
+                        .font(bench::mono(10.)).color(bench::FAINT));
+                }
+                ui.label(RichText::new("Approximate status-sample time, not a count of layer switches. Per-key heat maps need a key-event source; this viewer does not capture or store key presses.")
+                    .font(FontId::proportional(12.)).color(MUTED));
+            });
+    }
+
+    /// One accessible disclosure for technical detail: reported telemetry,
+    /// management-link vs output truthfulness, lock state and safety notes.
+    fn session_details(&self, ui: &mut egui::Ui, bound_owner: bool) {
+        egui::CollapsingHeader::new(RichText::new("Session details").font(bench::mono_bold(12.)).color(bench::DIM))
+            .id_salt("session-details")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.add_space(4.);
+                let live = self.status.as_ref().filter(|s| s.connected);
+                let reported = |x: Option<String>| x.unwrap_or_else(|| "not reported".into());
+                egui::Grid::new("telemetry").num_columns(2).spacing([18., 6.]).show(ui, |ui| {
+                    let mut row = |label: &str, value: String, accent: bool| {
+                        ui.label(RichText::new(label).font(bench::mono(11.)).color(bench::FAINT));
+                        ui.label(RichText::new(value).font(if accent { bench::mono_bold(13.) } else { bench::mono(13.) }).color(if accent { ACCENT } else { INK }));
+                        ui.end_row();
+                    };
+                    row("Active layer", live.and_then(|s| s.layer_name.clone().or_else(|| s.layer.map(|n| format!("L{n}")))).unwrap_or_else(|| "not reported".into()), true);
+                    row("Typing WPM", live.and_then(|s| s.wpm).map(|n| n.to_string()).unwrap_or_else(|| "not reported".into()), false);
+                    row("Battery", live.and_then(|s| s.battery_percent).map(|n| format!("{n}%")).unwrap_or_else(|| "not reported".into()), false);
+                    row("Charge", reported(live.and_then(|s| s.charge_state.clone())), false);
+                    row("Output profile", live.and_then(|s| s.profile).map(|n| format!("BT{n} (reported)")).unwrap_or_else(|| "not reported".into()), false);
+                    row("Receiving host", "not reported by firmware".into(), false);
+                    row("Link transport", reported(live.and_then(|s| s.active_transport.clone())), false);
+                    row("Preferred", reported(live.and_then(|s| s.preferred_transport.clone())), false);
+                    row("Connected / bonded", format!("{} / {}",
+                        live.and_then(|s| s.connected_profiles).map(|n| n.to_string()).unwrap_or_else(|| "—".into()),
+                        live.and_then(|s| s.bonded_profiles).map(|n| n.to_string()).unwrap_or_else(|| "—".into())), false);
+                    row("Sleep", live.and_then(|s| s.sleeping).map(|v| if v { "asleep".into() } else { "awake".into() }).unwrap_or_else(|| "not reported".into()), false);
+                    row("Caps / Num / Scroll", live.and_then(|s| s.leds.as_ref()).map(|l| format!("{} / {} / {}",
+                        if l.caps_lock { "on" } else { "off" }, if l.num_lock { "on" } else { "off" }, if l.scroll_lock { "on" } else { "off" }))
+                        .unwrap_or_else(|| "not reported".into()), false);
+                });
+                ui.add_space(6.);
+                ui.label(RichText::new("The link lamp is the management connection (USB/BLE). Where keystrokes go is separate and only shown when firmware reports it.").font(FontId::proportional(12.)).color(MUTED));
+                if let Some(l) = self.layout.as_ref().and_then(|r| r.lock.as_ref()) {
+                    ui.label(RichText::new(if l.unlocking { "Device was unlocking at layout read." } else if l.locked { "Device lock at layout read: locked." } else { "Device lock at layout read: unlocked; app read-only." }).font(FontId::proportional(12.)).color(MUTED));
+                }
+                if let Some(path) = &self.socket {
+                    ui.label(RichText::new(format!("Owner socket: {}", path.display())).font(bench::mono(11.)).color(bench::FAINT));
+                }
+                ui.add_space(4.);
+                let note = if bound_owner {
+                    "Manual identity-bound USB owner. Select a physical key to check edit eligibility. No automatic owner start, stop or mode change. Edits require a fresh locked capture and explicit physical confirmation."
+                } else if self.socket.is_some() {
+                    "An enrolled owner follows the same physical keyboard across USB and paired Bluetooth. Once LIVE, you can unplug USB. Search and layout refresh automatically. Waybar can subscribe too. This viewer never starts a direct device connection or replaces the owner."
+                } else if self.ephemeral_ble {
+                    "Bluetooth, this session only. Read-only: no enrollment, automatic reconnect, background owner or keymap changes."
+                } else {
+                    "Read-only by default. The USB monitor is exclusive; stop Waybar before connecting here. Edits require an explicit bound USB owner and physical confirmation."
+                };
+                ui.label(RichText::new(note).font(FontId::proportional(12.)).color(MUTED));
+            });
+    }
 }
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain();
+        let usage_key = self.status.as_ref().filter(|status| status.connected).map(|status| format!(
+            "{}|{}|{}|{}", self.generation, status.device.as_deref().unwrap_or(""),
+            status.owner_identity.as_deref().unwrap_or("direct"), status.session_generation.unwrap_or(0)));
+        let usage_layer = self.status.as_ref().filter(|status| status.connected).and_then(|status| status.layer);
+        self.layer_usage.observe(usage_key.as_deref(), usage_layer, Instant::now());
         #[cfg(target_os="linux")]
         let mut open_edit=None;
         #[cfg(target_os="linux")]
@@ -1534,25 +1717,62 @@ impl eframe::App for Desktop {
         #[cfg(not(target_os="linux"))]
         let bound_owner=false;
         ctx.request_repaint_after(Duration::from_millis(150));
-        egui::TopBottomPanel::top("masthead").frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(18))).show(ctx, |ui| {
+        // ---- Instrument rail: identity · viewing/live · link lamp ---------
+        let connected = self.status.as_ref().is_some_and(|s| s.connected);
+        let live_layer = self.status.as_ref().filter(|s| s.connected).and_then(|s| s.layer);
+        let km = self.layout.as_ref().and_then(|r| r.keymap.as_ref());
+        let name_of = |i: usize| km.and_then(|k| k.layer_names.get(i)).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("L{i}"));
+        let viewing = self.preview_layer.or(live_layer).unwrap_or(0);
+        let following = self.preview_layer.is_none();
+        let board = self.selected.as_ref().map(|d| d.name.clone())
+            .or_else(|| self.status.as_ref().and_then(|s| s.device.clone()))
+            .unwrap_or_else(|| if self.socket.is_some() { "Shared keyboard".into() } else { "No board selected".into() });
+        let transport = self.status.as_ref().and_then(|s| s.transport.clone())
+            .or_else(|| self.selected.as_ref().map(|d| d.transport.clone())).unwrap_or_else(|| "link".into()).to_uppercase();
+        let lamp_text = if connected { format!("MANAGEMENT · {transport} LIVE") } else if self.busy { "MANAGEMENT · WORKING".into() } else { "MANAGEMENT · OFFLINE".into() };
+        let mode = if bound_owner { "GUARDED EDIT" } else if self.socket.is_some() { "SHARED · READ-ONLY" } else if self.ephemeral_ble { "BLUETOOTH · SESSION" } else { "READ-ONLY" };
+        egui::TopBottomPanel::top("masthead").frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32, bench::ETCH_SOFT)).inner_margin(egui::Margin::symmetric(16, 9))).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("tmk").size(31.).strong().color(ACCENT));
-                ui.separator();
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("DEVICE WORKBENCH").small().strong().color(INK));
-                    ui.label(RichText::new(if bound_owner { "RYNK / BOUND USB / GUARDED" } else if self.socket.is_some() { "RYNK / SHARED / READ-ONLY" } else { "RYNK / READ-ONLY" }).monospace().small().color(MUTED));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("tmk").font(bench::mono_bold(13.)).color(ACCENT));
+                        ui.label(RichText::new("DEVICE WORKBENCH").font(bench::mono(9.)).color(bench::FAINT));
+                    });
+                    ui.label(RichText::new(&board).font(bench::display(18.)).color(INK));
+                });
+                ui.add_space(10.);
+                ui.separator();
+                ui.add_space(10.);
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(if following { "VIEWING · FOLLOWING LIVE" } else { "VIEWING" }).font(bench::mono(9.)).color(bench::FAINT));
+                    ui.label(RichText::new(format!("L{} {}", viewing, name_of(viewing))).font(bench::mono_bold(15.)).color(if following { ACCENT } else { INK }));
+                });
+                ui.add_space(14.);
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("LIVE ON BOARD").font(bench::mono(9.)).color(bench::FAINT));
+                    ui.label(RichText::new(live_layer.map(|i| format!("L{} {}", i, name_of(i))).unwrap_or_else(|| "—".into())).font(bench::mono(13.)).color(MUTED));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (label, color) = if self.status.as_ref().is_some_and(|s| s.connected) { ("●  LIVE", ACCENT) }
-                        else if self.busy { ("●  WORKING", MUTED) } else { ("○  OFFLINE", MUTED) };
-                    ui.label(RichText::new(label).monospace().strong().color(color));
+                    bench::lamp(ui, connected, self.busy, &lamp_text);
+                    ui.add_space(8.);
+                    let (badge_fill, badge_edge, badge_ink) = if bound_owner {
+                        (bench::LIME_DEEP, ACCENT, ACCENT)
+                    } else {
+                        (bench::PLATE_RAISE, bench::ETCH, INK)
+                    };
+                    egui::Frame::new().fill(badge_fill).stroke(Stroke::new(1.0_f32, badge_edge))
+                        .inner_margin(egui::Margin::symmetric(8, 3)).corner_radius(egui::CornerRadius::same(4)).show(ui, |ui| {
+                            ui.label(RichText::new(mode).font(bench::mono_bold(10.)).color(badge_ink));
+                        });
                 });
             });
         });
-        egui::SidePanel::left("devices").resizable(false).default_width(238.).frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(16))).show(ctx, |ui| {
+        // ---- Bench rail: boards + management link controls ----------------
+        egui::SidePanel::left("devices").resizable(false).default_width(204.).frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32, bench::ETCH_SOFT)).inner_margin(egui::Margin::same(13))).show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui,|ui|{
             if self.helper.is_some(){
-                ui.label(RichText::new("01 / YOUR BOARDS").small().strong().color(MUTED));
+                bench::etch(ui, "BOARDS");
+                ui.add_space(4.);
                 if let Some(registry)=self.registry.clone(){
                     let has_profiles=!registry.profiles.is_empty();
                     for p in registry.profiles{
@@ -1562,94 +1782,82 @@ impl eframe::App for Desktop {
                         let name=p.alias.as_deref().or(p.device.as_deref()).unwrap_or("Board");
                         let live=if selected{self.status.as_ref().filter(|s|s.connected).and_then(|s|s.transport.as_deref()).map(str::to_uppercase)}else{None};
                         let service_active=if selected{self.owner_state.as_ref().map(|s|s.active).unwrap_or(p.active)}else{p.active};
-                        let detail=live.as_deref().unwrap_or(if service_active{"Owner running"}else{"Owner stopped"});
-                        let label=format!("{}{}\n{detail}",if pinned{"★ "}else{""},name);
-                        if ui.add_enabled(!self.busy,egui::Button::new(label).selected(selected).min_size(Vec2::new(195.,42.))).clicked(){self.select_board(id);}
-                        if selected&&!pinned && ui.add_enabled(!self.busy,egui::Button::new("Pin in Waybar")).clicked(){self.owner_action(OwnerAction::Pin(id.clone()));}
+                        let detail=live.as_deref().unwrap_or(if service_active{"owner running"}else{"owner stopped"});
+                        let label=format!("{}{}\n{detail}",if pinned{"• "}else{""},name);
+                        if ui.add_enabled(!self.busy,egui::Button::new(RichText::new(label).font(FontId::proportional(12.)).color(if selected{ACCENT}else{INK}))
+                            .fill(if selected{bench::LIME_DEEP}else{bench::PLATE_RAISE}).stroke(if selected{Stroke::new(1.0_f32,ACCENT)}else{Stroke::new(1.0_f32,bench::ETCH_SOFT)}).min_size(Vec2::new(176.,40.))).clicked(){self.select_board(id);}
+                        if selected&&!pinned && bench::ghost(ui,"Pin in Waybar",!self.busy){self.owner_action(OwnerAction::Pin(id.clone()));}
                     }
-                    if !registry.service_available{ui.label(RichText::new("User service unavailable").small().color(ERR));}
-                    if ui.add_enabled(!self.busy&&registry.service_available&&has_profiles,egui::Button::new("Add another board")).clicked(){self.add_board();}
+                    if !registry.service_available{ui.label(RichText::new("User service unavailable").font(FontId::proportional(11.)).color(ERR));}
+                    if bench::ghost(ui,"Add another board",!self.busy&&registry.service_available&&has_profiles){self.add_board();}
                 }
-                if ui.add_enabled(!self.busy&&!self.ephemeral_ble,egui::Button::new("Refresh boards")).clicked(){self.owner_action(OwnerAction::List);}
-                ui.separator();ui.add_space(8.);
+                if bench::ghost(ui,"Refresh boards",!self.busy&&!self.ephemeral_ble){self.owner_action(OwnerAction::List);}
+                ui.add_space(8.);ui.separator();ui.add_space(8.);
             }
             if let Some(path) = self.socket.clone() {
-                ui.label(RichText::new("01 / SHARED OWNER").small().strong().color(MUTED));
-                ui.add_space(12.);
-                ui.label(RichText::new("USB or paired Bluetooth owner").small().strong().color(INK));
-                ui.label(RichText::new(path.display().to_string()).small().monospace().color(MUTED));
-                if let Some(owner)=self.owner_state.as_ref(){ui.label(RichText::new(if owner.enabled{"Starts at login"}else{"Not enabled at login"}).small().color(MUTED));}
+                bench::etch(ui, "MANAGEMENT LINK");
+                ui.add_space(4.);
+                let link_state = if self.monitoring { if connected { format!("{transport} · live") } else { "connecting…".into() } } else { "viewer stopped".into() };
+                ui.label(RichText::new(link_state).font(bench::mono_bold(12.)).color(if connected{ACCENT}else{MUTED}));
+                ui.label(RichText::new(if self.owner_state.as_ref().is_some_and(|o|o.enabled){"starts at login"}else{"not enabled at login"}).font(bench::mono(10.)).color(bench::FAINT));
+                ui.add_space(6.);
                 if self.monitoring {
-                    if ui.button("Disconnect viewer").clicked() { self.disconnect(); }
-                    if ui.add_enabled(!self.busy, egui::Button::new("Re-read layout")).clicked() { self.clear_layout(); self.refresh_shared(); }
+                    if bench::ghost(ui,"Disconnect viewer",true) { self.disconnect(); }
+                    if bench::ghost(ui,"Re-read layout",!self.busy) { self.clear_layout(); self.refresh_shared(); }
                 } else {
                     if self.helper.is_some(){
                         // An ended subscription doesn't prove whether the
                         // daemon is alive. Recheck instead of trusting cached
                         // active=true forever; explicit start is idempotent.
-                        if ui.add_enabled(!self.busy,egui::Button::new("Check owner")).clicked(){self.check_owner();}
-                        if ui.add_enabled(!self.busy,egui::Button::new("Start & enable at login")).clicked(){self.start_owner();}
-                        ui.label(RichText::new("If the saved board is wrong, stop and correct its enrollment using the owner helper. This viewer never replaces it.").small().color(MUTED));
-                    } else if ui.button("Reconnect to owner").clicked() { self.connect_shared(); }
-                    ui.label(RichText::new("Reconnect to your configured local owner. The viewer never starts a direct device connection.").small().color(MUTED));
-                    
+                        if bench::ghost(ui,"Check owner",!self.busy){self.check_owner();}
+                        if bench::primary(ui,"Start & enable at login",!self.busy){self.start_owner();}
+                    } else if bench::primary(ui,"Reconnect to owner",true) { self.connect_shared(); }
                 }
                 if self.helper.is_some()&&self.expected_profile.is_some(){
-                    if ui.add_enabled(!self.busy&&self.owner_state.as_ref().is_some_and(|s|s.active),
-                        egui::Button::new("Restart selected owner")).clicked(){self.restart_owner();}
-                    ui.label(RichText::new("After upgrading, restart this read-only owner to load the new backend. Other owners and login enablement stay unchanged.").small().color(MUTED));
+                    if bench::ghost(ui,"Restart selected owner",!self.busy&&self.owner_state.as_ref().is_some_and(|s|s.active)){self.restart_owner();}
                 }
-                if let Some(d) = &self.selected {
-                    ui.add_space(12.);
-                    ui.label(RichText::new(format!("{} · {}", d.name, d.transport.to_uppercase())).strong().color(INK));
-                } else if let Some(owner) = self.status.as_ref().and_then(|s| s.device.as_ref()) {
-                    ui.label(RichText::new(format!("Owner selected: {owner}")).color(MUTED));
-                }
-                ui.add_space(14.);
-                ui.separator();
-                ui.label(RichText::new(if bound_owner {"Manual identity-bound USB owner. Select a physical key to check edit eligibility. No automatic owner start, stop or mode change."} else {"An enrolled owner follows the same physical keyboard across USB and paired Bluetooth. Once LIVE, you can unplug USB. Search and layout refresh automatically. Waybar can subscribe too."}).small().color(MUTED));
+                let _ = path; // socket path lives in Session details
             } else if self.ephemeral_ble{
-                ui.label(RichText::new("BLUETOOTH / THIS SESSION ONLY").small().strong().color(ACCENT));
-                if let Some(d)=self.selected.as_ref(){ui.label(&d.name);}
-                if let Some(serial)=self.ephemeral_serial.as_ref(){ui.label(RichText::new(serial).small().monospace());}
-                ui.label("Read-only. No enrollment, automatic reconnect, background owner or keymap changes.");
-                if ui.button("Disconnect").clicked(){self.disconnect();}
+                bench::etch(ui, "BLUETOOTH · SESSION");
+                ui.add_space(4.);
+                if let Some(d)=self.selected.as_ref(){ui.label(RichText::new(&d.name).font(bench::display(13.)).color(INK));}
+                if let Some(serial)=self.ephemeral_serial.as_ref(){ui.label(RichText::new(serial).font(bench::mono(10.)).color(MUTED));}
+                ui.label(RichText::new("Read-only, this session.").font(FontId::proportional(11.)).color(MUTED));
+                if bench::ghost(ui,"Disconnect",true){self.disconnect();}
             } else if self.helper.is_some()&&self.registry.as_ref().is_some_and(|r|!r.profiles.is_empty())&&self.owner_state.is_none()&&!self.adding_board{
-                ui.label("Select an enrolled board above. All other owners remain running.");
+                ui.label(RichText::new("Select an enrolled board above. Other owners keep running.").font(FontId::proportional(12.)).color(MUTED));
             } else if self.helper.is_some(){
-                ui.label(RichText::new("First setup").strong().color(INK));
-                ui.label(RichText::new("Choose a keyboard in the main panel.").small().color(MUTED));
+                ui.label(RichText::new("First setup").font(bench::display(14.)).color(INK));
+                ui.label(RichText::new("Choose a keyboard in the main panel.").font(FontId::proportional(11.)).color(MUTED));
             } else if self.launch_profile.is_some(){
-                ui.label(RichText::new("The installed owner helper is required for this profile. No direct connection attempted.").color(ERR));
+                ui.label(RichText::new("The installed owner helper is required for this profile. No direct connection attempted.").font(FontId::proportional(11.)).color(ERR));
             } else {
-            ui.label(RichText::new("01 / DEVICES").small().strong().color(MUTED));
-            ui.add_space(12.);
-            let scan = ui.add_enabled(!self.busy, egui::Button::new("Scan devices"));
-            if scan.clicked() { self.discover(); }
-            if self.monitoring && ui.button("Disconnect").clicked() { self.disconnect(); }
-            if let Some(d) = self.selected.clone() {
-                if ui.add_enabled(!self.busy, egui::Button::new("Re-read layout")).clicked() { self.connect(d); }
-            }
-            ui.add_space(12.);
-            for device in self.devices.clone() {
-                let active = self.selected.as_ref() == Some(&device);
-                let label = format!("{}\n{}", device.name, device.transport.to_uppercase());
-                let unique = self.devices.iter().filter(|x|x.name==device.name&&x.transport==device.transport).count() == 1;
-                if ui.add_enabled(!self.busy && unique, egui::Button::new(label).selected(active).min_size(Vec2::new(195., 48.))).clicked() {
-                    self.connect(device);
+                bench::etch(ui, "DEVICES");
+                ui.add_space(4.);
+                if bench::primary(ui,"Scan devices",!self.busy) { self.discover(); }
+                if self.monitoring && bench::ghost(ui,"Disconnect",true) { self.disconnect(); }
+                if let Some(d) = self.selected.clone() {
+                    if bench::ghost(ui,"Re-read layout",!self.busy) { self.connect(d); }
                 }
-                if !unique { ui.label(RichText::new("Duplicate device name; disconnect the other board first.").small().color(ERR)); }
-            }
-            if self.devices.is_empty() {
-                ui.label(RichText::new(if self.busy { "Discovering devices…" } else { "No devices discovered." }).color(MUTED));
-            }
-            ui.add_space(14.);
-            ui.separator();
-            ui.label(RichText::new("USB monitor is exclusive. Stop Waybar before connecting here.").small().color(MUTED));
+                ui.add_space(8.);
+                for device in self.devices.clone() {
+                    let active = self.selected.as_ref() == Some(&device);
+                    let label = format!("{}\n{}", device.name, device.transport.to_uppercase());
+                    let unique = self.devices.iter().filter(|x|x.name==device.name&&x.transport==device.transport).count() == 1;
+                    if ui.add_enabled(!self.busy && unique, egui::Button::new(RichText::new(label).font(FontId::proportional(12.)).color(if active{ACCENT}else{INK}))
+                        .fill(if active{bench::LIME_DEEP}else{bench::PLATE_RAISE}).min_size(Vec2::new(176., 40.))).clicked() {
+                        self.connect(device);
+                    }
+                    if !unique { ui.label(RichText::new("Duplicate name; disconnect the other board first.").font(FontId::proportional(10.)).color(ERR)); }
+                }
+                if self.devices.is_empty() {
+                    ui.label(RichText::new(if self.busy { "Discovering devices…" } else { "No devices discovered." }).font(FontId::proportional(11.)).color(MUTED));
+                }
             }
             });
         });
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(24))).show(ctx, |ui| {
+        // ---- Work surface: search · layers · plate · inspector · details --
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(18, 14))).show(ctx, |ui| {
             if self.needs_onboarding(){
                 egui::ScrollArea::vertical().show(ui,|ui|{ui.set_max_width(560.);self.show_onboarding(ui);for e in &self.errors{ui.label(RichText::new(e).color(ERR));}});
                 return;
@@ -1659,8 +1867,10 @@ impl eframe::App for Desktop {
                 if let Some(reply)=&self.layout {
                     if let (Some(v),Some(k))=(reply.layout.as_ref().and_then(|l|l.variants.get(self.variant)),reply.keymap.as_ref()) {
                         self.search.ensure_index(self.variant,v,k);
-                        if self.layout_stale {ui.label(RichText::new("Prior connection snapshot — Re-read layout to refresh search.").small().color(ERR));}
-                        if let Some(hit)=search_view(ui,&mut self.search) {
+                        if self.layout_stale {ui.label(RichText::new("Prior connection snapshot — Re-read layout to refresh search.").font(FontId::proportional(11.)).color(ERR));}
+                        let compact_search = ui.available_width() < 820.0;
+                        let found = centered_work_area(ui, 1240.0, |ui| search_view(ui, &mut self.search, compact_search));
+                        if let Some(hit)=found {
                             jump=true;
                             self.preview_layer=Some(hit.layer);
                             self.selected_key=Some((hit.layer,hit.row,hit.col));
@@ -1670,95 +1880,115 @@ impl eframe::App for Desktop {
                 }
             }
             egui::ScrollArea::vertical().show(ui, |ui| {
+                centered_work_area(ui, 1240.0, |ui| {
                 let live = self.status.as_ref().filter(|s| s.connected);
-                let title = self.selected.as_ref().map(|d| d.name.as_str()).unwrap_or(if self.socket.is_some() { "Shared keyboard" } else { "Find your keyboard" });
-                ui.heading(RichText::new(title).size(32.).strong().color(INK));
-                ui.label(RichText::new(if bound_owner {"Identity-bound USB owner · guarded edit requires a fresh capture and explicit confirmation."} else if self.socket.is_some() { "Read-only view of the local USB or Bluetooth owner · No direct device claim." } else if self.selected.is_some() { "Device overview · Nothing is written to the board." } else { "Connect a USB keyboard or an already-connected Bluetooth device." }).color(MUTED));
-                ui.add_space(18.);
-                ui.horizontal_wrapped(|ui| {
-                    metric(ui, "ACTIVE LAYER", live.and_then(|s| s.layer_name.clone().or_else(|| s.layer.map(|n| n.to_string()))).unwrap_or("—".into()));
-                    metric(ui, "TYPING / WPM", live.and_then(|s| s.wpm).map(|n| n.to_string()).unwrap_or("—".into()));
-                    metric(ui, "BATTERY", live.and_then(|s| s.battery_percent).map(|n| format!("{n}%")).unwrap_or("—".into()));
-                    metric(ui, "PROFILE", live.and_then(|s| s.profile).map(|n| format!("BT{n}")).unwrap_or("—".into()));
-                });
-                if let Some(s) = live {
-                    let v = |x: &Option<String>| x.clone().unwrap_or("—".into());
-                    ui.label(RichText::new(format!("Transport  {}  ·  Preferred  {}  ·  Charge  {}  ·  Connected/Bonded  {}/{}",
-                        v(&s.active_transport), v(&s.preferred_transport), v(&s.charge_state),
-                        s.connected_profiles.map(|x| x.to_string()).unwrap_or("—".into()),
-                        s.bonded_profiles.map(|x| x.to_string()).unwrap_or("—".into()))).small().color(MUTED));
-                    ui.label(RichText::new(format!("Sleep: {}  ·  Caps: {}  ·  Num: {}  ·  Scroll: {}",
-                        s.sleeping.map(|v| if v {"asleep"} else {"awake"}).unwrap_or("—"),
-                        s.leds.as_ref().map(|x| if x.caps_lock {"on"} else {"off"}).unwrap_or("—"),
-                        s.leds.as_ref().map(|x| if x.num_lock {"on"} else {"off"}).unwrap_or("—"),
-                        s.leds.as_ref().map(|x| if x.scroll_lock {"on"} else {"off"}).unwrap_or("—"))).small().color(MUTED));
-                }
-                ui.add_space(24.);
-                ui.label(RichText::new("02 / KEYMAP").small().strong().color(MUTED));
                 if let Some(reply) = self.layout.as_ref().filter(|_| live.is_some()) {
-                    if self.layout_stale { ui.label(RichText::new("Prior connection snapshot · Re-read layout to refresh").small().color(ERR)); }
+                    if self.layout_stale { ui.label(RichText::new("Prior connection snapshot · Re-read layout to refresh").font(FontId::proportional(11.)).color(ERR)); }
                     if let Some(layout) = &reply.layout {
                         let max = layout.variants.len().saturating_sub(1);
                         self.variant = self.variant.min(max);
-                        ui.horizontal_wrapped(|ui| {
-                            for (i, variant) in layout.variants.iter().enumerate() {
-                                if ui.selectable_label(self.variant == i, &variant.name).clicked() { self.variant = i; self.selected_key=None; }
+                        // Layer strip: live dot vs browsed outline, never color alone.
+                        let prev_spacing = ui.spacing().item_spacing;
+                        let prev_pad = ui.spacing().button_padding;
+                        ui.spacing_mut().item_spacing = Vec2::new(2., 4.);
+                        ui.spacing_mut().button_padding = Vec2::new(5., 3.);
+                        centered_work_area(ui, 1100.0, |ui| {
+                            ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), ui.spacing().interact_size.y),
+                                egui::Layout::left_to_right(egui::Align::Center)
+                                    .with_main_align(egui::Align::Center)
+                                    .with_main_wrap(true), |ui| {
+                            if layout.variants.len() > 1 {
+                                for (i, variant) in layout.variants.iter().enumerate() {
+                                    if ui.selectable_label(self.variant == i, RichText::new(&variant.name).font(FontId::proportional(12.))).clicked() { self.variant = i; self.selected_key=None; }
+                                }
+                                ui.separator();
+                            } else if let Some(v) = layout.variants.first() {
+                                ui.label(RichText::new(&v.name).font(bench::mono(10.)).color(bench::FAINT));
+                                ui.separator();
                             }
                             if let Some(keymap) = &reply.keymap {
                                 let active = live.and_then(|s| s.layer).unwrap_or(0);
-                                if ui.selectable_label(self.preview_layer.is_none(), "Follow live").clicked() { self.preview_layer = None; self.selected_key=None; }
+                                let follow_sel = self.preview_layer.is_none();
+                                if ui.selectable_label(follow_sel, RichText::new("Follow live").font(bench::mono(11.)).color(if follow_sel{ACCENT}else{INK})).clicked() { self.preview_layer = None; self.selected_key=None; }
                                 for i in 0..keymap.layers.min(256) {
                                     let title = keymap.layer_names.get(i).map(String::as_str).filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(|| i.to_string());
-                                    if ui.selectable_label(self.preview_layer == Some(i), title).clicked() { self.preview_layer = Some(i); self.selected_key=None; }
+                                    let browsed = self.preview_layer == Some(i);
+                                    let is_live = i == active;
+                                    let text = format!("{}{title}", if is_live { "• " } else { "" });
+                                    let rt = RichText::new(text).font(if browsed{bench::mono_bold(11.)}else{bench::mono(11.)}).color(if browsed{ACCENT}else if is_live{INK}else{MUTED});
+                                    if ui.selectable_label(browsed, rt).clicked() { self.preview_layer = Some(i); self.selected_key=None; }
                                 }
-                                ui.label(RichText::new(format!("Layer {active} active")).small().color(ACCENT));
                             }
+                            });
                         });
+                        ui.spacing_mut().item_spacing = prev_spacing;
+                        ui.spacing_mut().button_padding = prev_pad;
+                        ui.add_space(6.);
                         if let Some(v) = layout.variants.get(self.variant) {
                             let layer=self.preview_layer.or_else(||live.and_then(|s|s.layer)).unwrap_or(0);
                             let selected=self.selected_key.filter(|(l,_,_)|*l==layer).map(|(_,r,c)|(r,c));
                             let matches:Vec<_>=if self.search.variant==Some(self.variant) {self.search.hits.iter().filter(|h|h.layer==layer).map(|h|(h.row,h.col)).collect()}else{Vec::new()};
-                            ui.add_space(6.);
-                            if let Some((r,c))=keyboard(ui,v,reply.keymap.as_ref(),layer,selected,&matches,jump) {
+                            if let Some((r,c))=render_keyboard(ui,v,reply.keymap.as_ref(),layer,selected,&matches,jump,reply.device.as_deref()) {
                                 self.selected_key=Some((layer,r,c));
                             }
+                            ui.add_space(8.);
+                            // Contextual inspector for the selected physical key.
                             if let Some((l,r,c))=self.selected_key.filter(|(l,_,_)|*l==layer) {
                                 if let Some(k)=&reply.keymap {
-                                    egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12)).corner_radius(8).show(ui,|ui|{
-                                        ui.label(RichText::new(format!("{}  ·  L{} {}  ·  Row {} / Col {}",face_at(k,l,r,c),l,layer_title(k,l),r,c)).strong().color(ACCENT));
-                                        ui.label(RichText::new(k.label(l,r,c).unwrap_or("Unavailable")).monospace().small());
-                                        ui.label(RichText::new("Preview only — no layer change or write sent to keyboard.").small().color(MUTED));
-                                        #[cfg(target_os="linux")] {
-                                            let pos=u8::try_from(l).ok().zip(u8::try_from(r).ok()).zip(u8::try_from(c).ok())
-                                                .map(|((layer,row),col)|editor_state::Position{layer,row,col});
-                                            let enabled=pos.is_some_and(|p|self.editor_selection(p).is_some())&&!self.editor.active();
-                                            let response=ui.add_enabled(enabled,egui::Button::new("Edit this key"));
-                                            if response.clicked(){open_edit=pos;}
-                                            response.on_disabled_hover_text("Read-only unless a manually started, identity-bound USB edit owner supplies a fresh locked physical capture.");
-                                        }
+                                    #[cfg(target_os="linux")]
+                                    let edit_position=u8::try_from(l).ok().zip(u8::try_from(r).ok()).zip(u8::try_from(c).ok())
+                                        .map(|((layer,row),col)|editor_state::Position{layer,row,col});
+                                    #[cfg(target_os="linux")]
+                                    let edit_ready=edit_position.is_some_and(|position|self.editor_selection(position).is_some())&&!self.editor.active();
+                                    egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32,bench::ETCH_SOFT)).inner_margin(egui::Margin::same(12)).corner_radius(6).show(ui,|ui|{
+                                        ui.horizontal(|ui|{
+                                            inspector_cap(ui, &face_at(k,l,r,c));
+                                            ui.add_space(10.);
+                                            ui.vertical(|ui|{
+                                                ui.label(RichText::new(format!("{}  ·  L{} {}",face_at(k,l,r,c),l,layer_title(k,l))).font(bench::display(16.)).color(ACCENT));
+                                                ui.label(RichText::new(format!("Row {r} / Col {c}  ·  {}",k.label(l,r,c).unwrap_or("Unavailable"))).font(bench::mono(11.)).color(MUTED));
+                                                #[cfg(target_os="linux")]
+                                                let safety_copy=if edit_ready {
+                                                    "Preview only — no write is sent until the guarded edit flow confirms your proposal."
+                                                } else {
+                                                    "Read-only preview. Editing needs a manually started, identity-bound USB owner and fresh locked capture."
+                                                };
+                                                #[cfg(not(target_os="linux"))]
+                                                let safety_copy="Read-only preview — this platform does not expose the guarded edit flow.";
+                                                ui.label(RichText::new(safety_copy).font(FontId::proportional(11.)).color(bench::FAINT));
+                                            });
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                                                #[cfg(target_os="linux")] {
+                                                    let response=ui.add_enabled(edit_ready,egui::Button::new(RichText::new("Edit this key").font(bench::display(13.)).color(if edit_ready{bench::LIME_INK}else{MUTED}))
+                                                        .fill(if edit_ready{ACCENT}else{bench::PLATE_RAISE}).min_size(Vec2::new(0.,36.)));
+                                                    if response.clicked(){open_edit=edit_position;}
+                                                    response.on_disabled_hover_text("Read-only unless a manually started, identity-bound USB edit owner supplies a fresh locked physical capture.");
+                                                }
+                                            });
+                                        });
                                     });
                                 }
+                            } else {
+                                ui.label(RichText::new("Select a key on the board — or search any layer (Ctrl+F).").font(FontId::proportional(12.)).color(bench::FAINT));
                             }
                         }
-                        if let Some(l) = &reply.lock { ui.label(RichText::new(if l.unlocking { "Device was unlocking (layout snapshot)" } else if l.locked { "Device lock at layout read: locked" } else { "Device lock at layout read: unlocked; app read-only" }).small().color(MUTED)); }
-                        ui.label(RichText::new("Device geometry read at connection. Select a preview layer; this does not alter the active layer. Hover a key for its raw action label.").small().color(MUTED));
-                    } else { ui.label(RichText::new("Device did not return a layout.").color(MUTED)); }
+                    } else { ui.label(RichText::new("Device did not return a layout.").font(FontId::proportional(12.)).color(MUTED)); }
                 } else {
-                    egui::Frame::new().fill(PANEL).corner_radius(10).inner_margin(egui::Margin::same(24)).show(ui, |ui| {
+                    egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32,bench::ETCH_SOFT)).corner_radius(8).inner_margin(egui::Margin::same(22)).show(ui, |ui| {
                         ui.set_min_width((ui.available_width()-12.).max(1.));
-                        ui.label(RichText::new("No live layout").size(21.).strong());
-                        ui.label(RichText::new("Cross-layer key search becomes available when the device reports its live keymap.").small().color(ACCENT));
-                        ui.label(RichText::new(if self.busy { "Waiting for the read-only device response." } else { "A keyboard appears here when the selected device provides its actual geometry and keymap." }).color(MUTED));
+                        ui.label(RichText::new("No live layout").font(bench::display(20.)).color(INK));
+                        ui.label(RichText::new("The board appears here when the selected device reports its actual geometry and keymap.").font(FontId::proportional(12.)).color(MUTED));
+                        ui.label(RichText::new(if self.busy { "Waiting for the read-only device response…" } else { "Cross-layer search unlocks with a live keymap." }).font(FontId::proportional(12.)).color(ACCENT));
                     });
                 }
-                if let Some(e) = &self.layout_error { ui.label(RichText::new(format!("Layout: {e}")).small().color(ERR)); }
-                if let Some(e) = self.status.as_ref().and_then(|s| s.error.as_ref()) { ui.label(RichText::new(e).color(ERR)); }
-                for e in &self.errors { ui.label(RichText::new(e).small().color(ERR)); }
-                ui.add_space(18.);
-                #[cfg(target_os="linux")]
-                ui.label(RichText::new("03 / SESSION · Read-only by default. Edits require an explicit bound USB owner and physical confirmation.").small().color(MUTED));
-                #[cfg(not(target_os="linux"))]
-                ui.label(RichText::new("03 / SESSION · Read-only. No keymap writes or unlock commands.").small().color(MUTED));
+                if let Some(e) = &self.layout_error { ui.label(RichText::new(format!("Layout: {e}")).font(FontId::proportional(11.)).color(ERR)); }
+                if let Some(e) = self.status.as_ref().and_then(|s| s.error.as_ref()) { ui.label(RichText::new(e).font(FontId::proportional(12.)).color(ERR)); }
+                for e in &self.errors { ui.label(RichText::new(e).font(FontId::proportional(11.)).color(ERR)); }
+                ui.add_space(12.);
+                self.layer_activity(ui);
+                ui.add_space(4.);
+                self.session_details(ui, bound_owner);
+                });
             });
         });
         #[cfg(target_os="linux")] {
@@ -1796,12 +2026,18 @@ fn main() -> eframe::Result<()> {
     };
     let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1120., 760.]).with_min_inner_size([760., 520.]), ..Default::default() };
     eframe::run_native("TMK · Device Workbench", options, Box::new(move |cc| {
-        let mut visuals = egui::Visuals::dark();
-        visuals.override_text_color = Some(INK);
-        visuals.panel_fill = BG;
-        visuals.widgets.inactive.bg_fill = Color32::from_rgb(41, 46, 49);
-        visuals.selection.bg_fill = Color32::from_rgb(73, 83, 39);
-        cc.egui_ctx.set_visuals(visuals);
+        bench::install_fonts(&cc.egui_ctx);
+        cc.egui_ctx.set_visuals(bench::visuals());
+        cc.egui_ctx.style_mut(|s| {
+            s.spacing.item_spacing = Vec2::new(8., 6.);
+            s.spacing.button_padding = Vec2::new(10., 5.);
+            s.spacing.interact_size = Vec2::new(40., 28.);
+            s.visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(4);
+            s.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(4);
+            s.visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(4);
+            s.visuals.widgets.active.corner_radius = egui::CornerRadius::same(4);
+            s.visuals.widgets.open.corner_radius = egui::CornerRadius::same(4);
+        });
         Ok(Box::new(Desktop::new(backend, socket,profile)))
     }))
 }
@@ -1851,7 +2087,7 @@ mod tests {
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
-            status:None,layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
+            status:None,layer_usage:analytics::LayerUsage::default(),layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
             preview_layer:None,search:SearchState::default(),selected_key:None,
             #[cfg(target_os="linux")]
             editor:editor_dialog::Dialog::default(),

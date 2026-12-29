@@ -1,7 +1,7 @@
 //! Actual GUI controller for an already explicitly started bound owner.
 //! I/O remains in editor_transport + existing worker. No owner start/stop.
-use super::{ACCENT,BG,ERR,INK,MUTED,PANEL,Variant,Keymap,keyboard,hid_label};
-use crate::{editor_state::{Editor,Selection,Position,Phase,BoundReply,exact_hid,hid,ORDINARY},
+use super::{ACCENT,BG,ERR,INK,MUTED,PANEL,Variant,Keymap,keyboard,hid_label,bench};
+use crate::{editor_state::{Editor,Selection,Phase,BoundReply,exact_hid,hid,ORDINARY},
     editor_transport::Request};
 use eframe::egui::{self,Color32,FontId,Align2,RichText,Stroke,Vec2};
 use std::time::Instant;
@@ -193,8 +193,8 @@ impl Dialog{
         action
     }
 }
-const CARD:Color32=Color32::from_rgb(36,40,44);
-const BORDER:Color32=Color32::from_rgb(63,68,72);
+const CARD:Color32=bench::PLATE_RAISE;
+const BORDER:Color32=bench::ETCH;
 fn muted(ui:&mut egui::Ui,text:impl Into<String>){ui.label(RichText::new(text.into()).size(13.).color(MUTED));}
 fn button(ui:&mut egui::Ui,text:&str,enabled:bool,primary:bool)->bool{
     ui.add_enabled(enabled,egui::Button::new(RichText::new(text).strong().color(if primary&&enabled{BG}else{INK}))
@@ -202,7 +202,7 @@ fn button(ui:&mut egui::Ui,text:&str,enabled:bool,primary:bool)->bool{
 }
 fn cap(ui:&mut egui::Ui,text:&str,selected:bool){
     let (r,_)=ui.allocate_exact_size(Vec2::new(82.,58.),egui::Sense::hover());
-    ui.painter().rect_filled(r,8.,if selected{Color32::from_rgb(61,71,35)}else{PANEL});
+    ui.painter().rect_filled(r,8.,if selected{bench::LIME_DEEP}else{PANEL});
     ui.painter().rect_stroke(r,8.,Stroke::new(1.5_f32,if selected{ACCENT}else{BORDER}),egui::StrokeKind::Inside);
     let font=if text.chars().count()>5{12.}else if text.chars().count()>3{18.}else{30.};
     ui.painter().text(r.center(),Align2::CENTER_CENTER,text,FontId::proportional(font),if selected{ACCENT}else{INK});
