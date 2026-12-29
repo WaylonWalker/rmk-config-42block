@@ -55,3 +55,24 @@ Inspect/layout/find require a live exact enrolled Linux owner. The helper verifi
 Inspect presents firmware-reported capabilities, not enablement of a write API. Find is literal case-insensitive substring matching within display labels with optional exact layer name/index and row/column filters. At least one filter is required, default result limit 100 (1–500), and total/truncated explicitly reported. Semantic combo or activation route solving is not implemented. Searches remain local, read only, and do not execute keystrokes. Offline/mismatched owner returns a nonzero code; no direct fallback or owner changes. No writes, first-flash, enrollment, macro/layer edits, or MCP are supplied in this slice.
 
 Verification: source-derived 42-key geometry with synthetic bindings, explicitly fake owner and local subprocess. Reject wrong device/serial, changed enrollment, missing layout, invalid dimensions/geometry and duplicate coordinates; verify private fields are excluded, unused cells are never searched, exact filters and result truncation. Package fixture exercises installed schema and skill without hardware. No live keyboard or physical persistence claim.
+
+## Candidate binding paths (read-only)
+```sh
+tmk find --profile ID --query Enter --paths --json
+tmk find --profile ID --layer fkeys --row 0 --col 5 --paths --json
+```
+
+The exact pinned native backend now optionally reads GetDefaultLayer before/after the same live keymap inspection. Only equal valid observations become the path starting index; missing/changing default means paths are unknown (never guess layer zero). The regular layout query remains read-only; older source binaries without this field still provide layout/search but not paths. The owner projects pinned serde KeyAction types into a small safe model; it never exposes whole raw actions or parses debug strings. Static HID hints, when present, describe configured binding halves, not typed events or matrix state.
+
+With `--paths`, each literal search result includes a conditional access path from the captured default. Ordered hold / hold-wait-for-layer / target / reverse release steps carry exact physical row/col, the resolved source layer and key geometry to highlight. The search explores a bounded graph of momentary `Single(LayerOn)` and `TapHold(..., LayerOn, ...)`, respecting highest-active-layer priority and **only** explicit Transparent fallback. Pinned special `TriLayerLower/Upper` actions update the fixed 1+2→3 layer on their event; ordinary LayerOn 1 and 2 alone do not imply that triangle. Configurable tri-layer is not readable via this protocol. For TapHold target gesture we select tap/hold only when a literal exact HID hint identifies one branch; otherwise it remains unknown. Goal is access to the binding, not executing it.
+
+The routes are candidates, never physically verified. They assume the observed default is the only starting layer (no held or toggled layers), and cannot prove timing/flow-tap, combos/forks, toggle/one-shot, sticky/Morse/macro or runtime/configurable tri-layer behavior. Use the physical keyboard to validate; don't synthesize presses. A missing route is explicitly `not_found_within_model`, not global unreachable. Missing live default or action projection returns `unknown`. Limits: 4 held setup keys, 1024 states, 65536 key resolutions, up to 100 returned matches with `--paths`. The response reports search bounds reached. No device writes or GUI changes.
+
+Upstream evidence at the exact RMK pin:
+- [GetDefaultLayer API](https://github.com/rmk-rs/rmk/blob/357ec559547a709292ce95663c8834aefffebd3c/rynk/src/api.rs)
+- [Typed KeyAction](https://github.com/rmk-rs/rmk/blob/357ec559547a709292ce95663c8834aefffebd3c/rmk-types/src/action/key_action.rs)
+- [Layer resolution/cache and tri-layer state](https://github.com/rmk-rs/rmk/blob/357ec559547a709292ce95663c8834aefffebd3c/rmk/src/keymap/mod.rs)
+- [Built-in tri-layer event dispatch](https://github.com/rmk-rs/rmk/blob/357ec559547a709292ce95663c8834aefffebd3c/rmk/src/keyboard.rs)
+- [Morse/flow tap behavior](https://github.com/rmk-rs/rmk/blob/357ec559547a709292ce95663c8834aefffebd3c/rmk/src/keyboard/morse.rs)
+
+Tests cover actual typed projection, nested tap/hold and hold steps, nonzero default, built-in tri-layer with transparent fallback, opaque blocking, ordinary holds not inventing a tri-layer, invalid targets, unavailable default, search bounds and real CLI fake-owner subprocess. Source fixtures are not a physical test.
