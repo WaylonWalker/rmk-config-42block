@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Isolated owner-helper tests. Disposable temporary sockets and fake systemctl only; no user devices or services."""
 import contextlib
+import copy
+import hashlib
 import importlib.machinery
 import importlib.util
 import io
@@ -487,6 +489,135 @@ class Fixture(unittest.TestCase):
             with patch.object(sys, "argv", ["tmk-rmk-owner", "service-stop"]):
                 self.assertEqual(owner.main(), 0)
         self.assertEqual(correct.sent,[b"stop\n"]);self.assertTrue(correct.closed)
+
+
+class FirmwareVerifyFixture(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.fixture=json.loads((ROOT/"fixtures/compiled-layout-v1.json").read_text())
+        cls.catalog=json.loads((ROOT.parent/"firmware-catalog/catalog-source.json").read_text())
+
+    def sample(self, model):
+        product,rows,cols,layers,positions,uf2_sha,digest=owner.FIRMWARE_LAYOUTS[model]
+        cfg={"device":product,"owner_identity":SERIAL,"ble_id":BLE}
+        slots=rows*cols*layers
+        raw={"connected":True,"device":product,"owner_identity":SERIAL,
+             "session_generation":17,"transport":"usb","error":None,
+             "device_info":{"product_name":product,"serial_number":SERIAL},
+             "capabilities":{"num_rows":rows,"num_cols":cols,"num_layers":layers,"num_encoders":0},
+             "keymap":{"rows":rows,"cols":cols,"layers":layers,
+                       "actions":["synthetic-private-action"]*slots,"labels":["synthetic-private-label"]*slots},
+             "layout":copy.deepcopy(self.fixture["entries"][model]["layout"])}
+        return raw,cfg
+
+    def test_all_six_actual_linked_layouts_and_catalog_pins(self):
+        self.assertEqual(self.fixture["source_revision"],self.catalog["source_sha"])
+        self.assertEqual(self.fixture["source_revision"],owner.FIRMWARE_LAYOUT_SOURCE)
+        self.assertEqual(self.fixture["workflow_run_id"],owner.FIRMWARE_LAYOUT_RUN)
+        self.assertEqual(self.fixture["workflow_run_id"],self.catalog["workflow_run_id"])
+        catalog={entry["id"]:entry for entry in self.catalog["entries"]}
+        self.assertEqual(set(self.fixture["entries"]),set(owner.FIRMWARE_LAYOUTS))
+        self.assertEqual(set(catalog),set(owner.FIRMWARE_LAYOUTS))
+        for model,entry in self.fixture["entries"].items():
+            product,rows,cols,layers,positions,uf2_sha,digest=owner.FIRMWARE_LAYOUTS[model]
+            e=catalog[model]
+            self.assertEqual((product,rows,cols,layers,positions,uf2_sha),
+                             (e["product"],e["layout"]["rows"],e["layout"]["columns"],e["layout"]["layers"],
+                              e["layout"]["intended_positions"],e["uf2"]["sha256"]))
+            self.assertEqual(entry["asset_sha256"],uf2_sha)
+            self.assertEqual(entry["layout_postcard_sha256"],digest)
+            self.assertEqual(hashlib.sha256(owner.canonical_firmware_layout(entry["layout"],model)).hexdigest(),digest)
+            raw,cfg=self.sample(model)
+            receipt=owner.firmware_model_snapshot(raw,cfg,model,"default",17)
+            self.assertTrue(receipt["identity_verified"])
+            self.assertTrue(receipt["compiled_layout_matches"])
+            self.assertEqual(receipt["layout_postcard_sha256"],digest)
+            self.assertEqual(receipt["session_generation"],17)
+            for flag in ("exact_binary_verified","stored_keymap_verified","bootloader_runtime_identity_verified",
+                         "write_attempted","flash_authorized"):
+                self.assertFalse(receipt[flag])
+            self.assertEqual(receipt["physical_compatibility"],"unverified")
+            text=json.dumps(receipt)
+            for forbidden in (SERIAL,"synthetic-private-action","synthetic-private-label","owner_identity",'"layout"'):
+                self.assertNotIn(forbidden,text)
+            for wrong in owner.FIRMWARE_LAYOUTS:
+                if wrong!=model:
+                    with self.assertRaises(ValueError):
+                        owner.firmware_model_snapshot(raw,cfg,wrong,"default",17)
+
+    def test_raw_geometry_and_exact_session_refuse(self):
+        raw,cfg=self.sample("shortblock")
+        for change in (
+            {"owner_identity":"rynk:other"},
+            {"device":"portajohn"},
+            {"transport":"ble"},
+            {"connected":False},
+            {"error":"private-error"},
+            {"session_generation":18},
+            {"session_generation":True},
+            {"device_info":{"product_name":cfg["device"],"serial_number":"rynk:other"}},
+            {"capabilities":{**raw["capabilities"],"num_layers":1}},
+            {"capabilities":{**raw["capabilities"],"num_encoders":1}},
+            {"keymap":{**raw["keymap"],"actions":[]}},
+        ):
+            with self.assertRaises(ValueError):
+                owner.firmware_model_snapshot({**raw,**change},cfg,"shortblock","default",17)
+        incomplete=copy.deepcopy(raw);incomplete.pop("error")
+        with self.assertRaises(ValueError):
+            owner.firmware_model_snapshot(incomplete,cfg,"shortblock","default",17)
+        for mutate in (
+            lambda l:l["variants"][0]["keys"].reverse(),
+            lambda l:l["variants"][0]["keys"][0].pop("pivot"),
+            lambda l:l["variants"][0]["keys"][0].__setitem__("unexpected",0),
+            lambda l:l["variants"][0]["keys"][0]["rect"].__setitem__("x",123.0),
+            lambda l:l["variants"][0]["keys"][0]["rect"].__setitem__("w",0.0),
+            lambda l:l["variants"][0]["keys"][0]["rect"].__setitem__("x","1.0"),
+            lambda l:l["variants"][0]["keys"][0]["rect"].__setitem__("x",True),
+            lambda l:l["variants"][0]["keys"][0]["rect"].__setitem__("x",float("nan")),
+            lambda l:l["variants"][0]["keys"][0]["rect"].__setitem__("x",float("inf")),
+            lambda l:l["variants"][0]["keys"][0]["rect"].__setitem__("x",1e100),
+            lambda l:l["variants"][0]["keys"].__setitem__(1,copy.deepcopy(l["variants"][0]["keys"][0])),
+            lambda l:l["variants"][0]["keys"][0].__setitem__("pivot",{"deg":1.0,"px":0.0,"py":0.0}),
+            lambda l:l["variants"][0]["keys"][0].__setitem__("rect2",{"x":0.0,"y":0.0,"w":1.0,"h":1.0}),
+            lambda l:l["variants"][0]["keys"].append(copy.deepcopy(l["variants"][0]["keys"][0])),
+            lambda l:l["variants"][0].__setitem__("encoders",[1]),
+            lambda l:l["variants"].append(copy.deepcopy(l["variants"][0])),
+        ):
+            changed=copy.deepcopy(raw);mutate(changed["layout"])
+            with self.assertRaises(ValueError):
+                owner.firmware_model_snapshot(changed,cfg,"shortblock","default",17)
+        for generation in (None,True,-1,18,2**64):
+            with self.assertRaises(ValueError):
+                owner.firmware_model_snapshot(raw,cfg,"shortblock","default",generation)
+        for serial in ("rynk:RMK","rynk:","not-rynk","rynk:bad\n"):
+            bad=copy.deepcopy(raw);bad["owner_identity"]=serial;bad["device_info"]["serial_number"]=serial
+            with self.assertRaises(ValueError):
+                owner.firmware_model_snapshot(bad,{**cfg,"owner_identity":serial},"shortblock","default",17)
+
+    def test_one_exact_owner_layout_request_no_selection_or_retry(self):
+        raw,cfg=self.sample("tmk-sam")
+        calls=[]
+        def peer(command,timeout):
+            calls.append((command,timeout))
+            return raw
+        with patch.object(owner,"find_selected",return_value=cfg) as find, patch.object(owner,"all_configs",return_value={"default":cfg}), patch.object(owner,"peer_json",side_effect=peer):
+            result=owner.enrolled_firmware_verify("default","tmk-sam",17)
+            self.assertTrue(result["compiled_layout_matches"])
+            find.assert_called_once_with("default")
+            self.assertEqual(calls,[("layout",50)])
+        calls.clear()
+        with patch.object(owner,"find_selected",return_value=cfg),patch.object(owner,"all_configs",return_value={"default":cfg}),patch.object(owner,"peer_json",side_effect=peer):
+            with self.assertRaises(ValueError):
+                owner.enrolled_firmware_verify("default","wyatt-macro15",17)
+            self.assertEqual(calls,[])
+        with patch.object(owner,"find_selected",return_value=cfg),patch.object(owner,"all_configs",side_effect=[{"default":cfg},{"default":{**cfg,"owner_identity":"rynk:changed"}}]),patch.object(owner,"peer_json",side_effect=peer):
+            with self.assertRaises(ValueError):
+                owner.enrolled_firmware_verify("default","tmk-sam",17)
+            self.assertEqual(calls,[("layout",50)])
+        refusal=owner.firmware_verify_refusal("default","tmk-sam")
+        self.assertFalse(refusal["identity_verified"])
+        self.assertFalse(refusal["compiled_layout_matches"])
+        self.assertFalse(refusal["flash_authorized"])
 
 
 if __name__ == "__main__":
