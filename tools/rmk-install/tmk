@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Unified TMK CLI draft: no raw device claims, no keylogging, no auto-unlock."""
+import argparse, json, os, pathlib, re, subprocess, sys, time, urllib.request
+
+HERE=pathlib.Path(__file__).resolve().parent
+OWNER=HERE/"tmk-rmk-owner"
+GUI=HERE/"tmk-rmk"
+RELEASE_API="https://api.github.com/repos/WaylonWalker/rmk-config-42block/releases?per_page=100"
+BACKEND=HERE/"rmk-status"
+MAX=1024*1024
+PROFILE=re.compile(r"(?:default|board-[0-9a-f]{12})")
+VERSION=re.compile(r"v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)")
+FIELDS=("connected","session_generation","transport","layer","layer_name","battery_percent","charge_state","profile","connected_profiles","bonded_profiles","active_transport","preferred_transport","wpm","sleeping","leds","error_present")
+
+def need(ok,msg):
+    if not ok:raise ValueError(msg)
+
+def profile(v):
+    if not PROFILE.fullmatch(v):raise argparse.ArgumentTypeError("Select an exact profile ID from tmk devices")
+    return v
+
+def checked_version(v):
+    if not VERSION.fullmatch(v):raise argparse.ArgumentTypeError("Use exact vMAJOR.MINOR.PATCH")
+    return v
+
+def write_json(value):
+    print(json.dumps(value,separators=(",",":"),allow_nan=False),flush=True)
+
+def small_json(argv):
+    # Helper commands have bounded local output by construction. Never launch
+    # a second transport or execute arguments through a shell.
+    result=subprocess.run([str(x)for x in argv],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=15,check=False)
+    need(result.returncode==0 and len(result.stdout)<=MAX,"Local TMK helper unavailable")
+    data=json.loads(result.stdout);need(isinstance(data,dict),"Malformed local helper response")
+    return data
+
+def clean_text(v):
+    return v if isinstance(v,str)and v.isprintable()and len(v)<=128 else None
+
+def devices():
+    payload=small_json([OWNER,"list"])
+    need(not payload.get("error")and isinstance(payload.get("profiles"),list),"Board registry unavailable; open tmk gui")
+    out=[]
+    for row in payload["profiles"]:
+        need(isinstance(row,dict)and isinstance(row.get("profile_id"),str)and PROFILE.fullmatch(row["profile_id"]),"Malformed registry")
+        need(type(row.get("active"))is bool and type(row.get("configured"))is bool,"Malformed registry state")
+        out.append({"profile_id":row["profile_id"],"alias":clean_text(row.get("alias")),"device":clean_text(row.get("device")),
+                    "active":row["active"],"configured":row["configured"],"enabled":row.get("enabled")is True,"pinned":row["profile_id"]==payload.get("pinned_profile")})
+    return out
+
+def validate_frame(value,pid):
+    need(isinstance(value,dict)and type(value.get("schema"))is int and value.get("schema")==1 and value.get("profile_id")==pid and clean_text(value.get("device")) is not None,"Malformed or wrong-profile telemetry")
+    need(all(k in value for k in FIELDS)and type(value["connected"])is bool and type(value["error_present"])is bool,"Malformed telemetry fields")
+    for key,ceiling in (("session_generation",2**64-1),("layer",255),("battery_percent",100),("profile",255),("connected_profiles",255),("bonded_profiles",255),("wpm",65535)):
+        v=value[key];need(v is None or (type(v)is int and 0<=v<=ceiling),"Malformed telemetry number")
+    for key in ("transport","active_transport","preferred_transport"):need(value[key] in (None,"usb","ble"),"Malformed transport")
+    need(value["charge_state"] in (None,"charging","discharging","unknown"),"Malformed charge state")
+    need(value["layer_name"] is None or clean_text(value["layer_name"]) is not None,"Malformed layer label")
+    need(value["sleeping"] is None or type(value["sleeping"])is bool,"Malformed sleep state")
+    v=value["leds"]
+    need(v is None or (isinstance(v,dict)and set(v)=={"caps_lock","num_lock","scroll_lock"}and all(type(x)is bool for x in v.values())),"Malformed LED status")
+    need(not value["connected"] or value["session_generation"] is not None,"No live session generation")
+    out={"schema":1,"profile_id":pid,"device":value["device"],**{k:value[k]for k in FIELDS}}
+    if not out["connected"]:
+        for k in FIELDS:
+            if k not in ("connected","session_generation","error_present"):out[k]=None
+    return out
+
+def frames(pid,watch):
+    argv=[str(OWNER),"telemetry","--profile",pid]
+    if watch:argv.append("--watch")
+    # This child is only a local subscriber. Closing it never stops owner service.
+    child=subprocess.Popen(argv,stdout=subprocess.PIPE,stderr=None)
+    try:
+        while True:
+            line=child.stdout.readline(MAX+1)
+            if not line:
+                if watch:raise ValueError("Selected owner stream ended; telemetry is no longer live")
+                break
+            need(len(line)<=MAX and line.endswith(b"\n"),"Malformed telemetry frame")
+            yield validate_frame(json.loads(line),pid)
+            if not watch:
+                # One-shot command must finish before declaring snapshot success.
+                need(child.wait(timeout=5)==0,"Owner snapshot failed")
+                return
+        raise ValueError("No selected owner snapshot")
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            try:child.wait(timeout=2)
+            except subprocess.TimeoutExpired:child.kill();child.wait()
+        child.stdout.close()
+
+def event_records(values):
+    prior=None;seq=0
+    for current in values:
+        if prior is not None:
+            need(current["device"]==prior["device"]and current["profile_id"]==prior["profile_id"],"Telemetry identity changed")
+            a,b=prior["session_generation"],current["session_generation"]
+            need(a is None or b is None or b>=a,"Selected owner generation regressed")
+        if prior is None:
+            kind="snapshot";changes=None
+        elif current["session_generation"]!=prior["session_generation"]:
+            kind="session";changes=None
+        else:
+            changes={k:{"from":prior[k],"to":current[k]}for k in FIELDS if prior[k]!=current[k]}
+            if not changes:continue
+            kind="change"
+        seq+=1
+        record={"schema":1,"event":kind,"sequence":seq,"observed_unix_ms":time.time_ns()//1_000_000,
+                "profile_id":current["profile_id"],"device":current["device"],"delivery":"best-effort-observed-status"}
+        if changes is None:record["status"]={k:current[k]for k in FIELDS}
+        else:record["changes"]=changes
+        yield record;prior=current
+
+def render(s):
+    def val(key):return "—"if s[key]is None else str(s[key])
+    profile="—"if s["profile"]is None else f"BT{s['profile']}"
+    battery="—"if s["battery_percent"]is None else f"{s['battery_percent']}%"
+    return ("TMK  •  "+s["device"]+"  ["+s["profile_id"]+"]\n"
+            +("● LIVE"if s["connected"]else"○ OFFLINE")+"  |  transport "+val("transport")+"\n"
+            +"Layer     "+val("layer_name")+"  ("+val("layer")+")\n"
+            +"WPM       "+val("wpm")+"\n"
+            +"Battery   "+battery+"  "+val("charge_state")+"\n"
+            +"BLE       "+profile+"  /  connected "+val("connected_profiles")+"\n"
+            +"Input     "+val("active_transport")+"  /  preferred "+val("preferred_transport")+"\n"
+            +"Sleep     "+val("sleeping")+"\n"
+            +"Status only · no keypress capture · Ctrl-C closes this viewer.")
+
+
+def release_version(v):
+    need(isinstance(v,str)and VERSION.fullmatch(v),"Invalid exact tool version")
+    return tuple(int(x)for x in v[1:].split("."))
+
+def choose_update(current, releases):
+    current_tuple=release_version(current)
+    need(isinstance(releases,list),"Invalid release index")
+    choices=[]
+    for r in releases:
+        if not isinstance(r,dict) or r.get("draft") is not False or r.get("prerelease") is not False:continue
+        tag=r.get("tag_name")
+        if not isinstance(tag,str) or not tag.startswith("tmk-tools-"):continue
+        v=tag.removeprefix("tmk-tools-")
+        if not VERSION.fullmatch(v):continue
+        assets=r.get("assets")
+        if not isinstance(assets,list):continue
+        names={x.get("name")for x in assets if isinstance(x,dict)}
+        name=f"rmk-tools-{v}-linux-x86_64.tar.gz"
+        if not {name,name+".sha256"}<=names:continue
+        choices.append((release_version(v),v))
+    need(choices,"No eligible stable TMK Linux release with both named assets")
+    latest_tuple,latest=max(choices)
+    return {"schema":1,"installed":current,"latest_stable":latest,"update_available":latest_tuple>current_tuple,
+            "source":"WaylonWalker/rmk-config-42block","checked_release_index_only":True}
+
+def update_check():
+    current=(HERE/"VERSION").read_text().strip()
+    release_version(current)
+    req=urllib.request.Request(RELEASE_API,headers={"Accept":"application/vnd.github+json","User-Agent":"TMK-tools-update-check"})
+    with urllib.request.urlopen(req,timeout=10)as response:
+        need(response.geturl().startswith("https://api.github.com/repos/WaylonWalker/rmk-config-42block/releases"),"Unexpected release index redirect")
+        need('rel="next"' not in response.headers.get("Link",""),"Release index paginated; bounded check cannot determine latest")
+        data=response.read(MAX+1)
+    need(len(data)<=MAX,"Release index exceeds size limit")
+    return choose_update(current,json.loads(data))
+
+def parse(argv):
+    p=argparse.ArgumentParser(prog="tmk",description="TMK keyboard workbench, one explicit read-only owner per board")
+    p.add_argument("--version",action="store_true");p.add_argument("--version-json",action="store_true")
+    sub=p.add_subparsers(dest="command")
+    g=sub.add_parser("gui");g.add_argument("--profile",type=profile)
+    d=sub.add_parser("devices",help="List explicitly enrolled boards");d.add_argument("--json",action="store_true")
+    for name in ("status","tui","events"):
+        t=sub.add_parser(name);t.add_argument("--profile",required=True,type=profile)
+        if name=="status":t.add_argument("--json",action="store_true",help="Explicit machine-readable snapshot (default)")
+    u=sub.add_parser("update",help="Review update availability (packaging follow-up)");u.add_argument("--check",required=True,action="store_true");u.add_argument("--json",action="store_true")
+    u=sub.add_parser("upgrade",help="Explicit exact verified release (packaging follow-up)");u.add_argument("--version",dest="target_version",required=True,type=checked_version);u.add_argument("--yes",action="store_true")
+    u=sub.add_parser("uninstall",help="Remove installer-owned launchers/services only (packaging follow-up)");u.add_argument("--yes",action="store_true")
+    a=p.parse_args(argv)
+    if a.version and a.version_json or ((a.version or a.version_json)and a.command):p.error("Version flags are standalone")
+    return p,a
+
+def main(argv=None):
+    p,a=parse(sys.argv[1:]if argv is None else argv)
+    if not(a.version or a.version_json or a.command):p.print_help();return 0
+    try:
+        if a.version or a.version_json:
+            os.execv(GUI,[str(GUI),"--version-json"if a.version_json else"--version"])
+        if a.command=="gui":
+            os.execv(GUI,[str(GUI)]+(["--profile",a.profile]if a.profile else []))
+        if a.command=="devices":
+            rows=devices()
+            if a.json:write_json({"schema":1,"profiles":rows})
+            else:
+                for r in rows:print(f"{r['profile_id']}  {r['alias'] or r['device'] or 'Unknown'}  {'active' if r['active'] else 'stopped'}"+("  [pinned]"if r['pinned']else""))
+                if not rows:print("No enrolled board. Open tmk gui to enroll.")
+            return 0
+        if a.command=="status":
+            # Drain one-shot generator before presenting success.
+            values=list(frames(a.profile,False));need(len(values)==1,"Expected one snapshot")
+            write_json(values[0]);return 0
+        if a.command=="events":
+            last=0
+            try:
+                for r in event_records(frames(a.profile,True)):
+                    last=r["sequence"];write_json(r)
+            except (ValueError,OSError,subprocess.SubprocessError):
+                write_json({"schema":1,"event":"stream_end","sequence":last+1,"profile_id":a.profile,"delivery":"best-effort-observed-status","reason":"selected owner unavailable; no direct fallback"})
+                return 1
+            return 0
+        if a.command=="tui":
+            need(sys.stdout.isatty(),"Interactive terminal required; use tmk events for pipes")
+            try:
+                for s in frames(a.profile,True):print("\x1b[2J\x1b[H"+render(s),flush=True)
+            except (ValueError,OSError,subprocess.SubprocessError):
+                print("\x1b[2J\x1b[H○ OFFLINE — selected owner unavailable. No direct fallback.",flush=True);return 1
+            return 0
+        if a.command=="update":
+            state=update_check()
+            if a.json:write_json(state)
+            else:print(f"Installed {state['installed']}, latest stable {state['latest_stable']} · "+("update available"if state["update_available"]else"no newer release found"))
+            return 0
+        # Existing v0.3.1 release does not package a verified local installer.
+        # Do not run a remote shell or pretend these commands can manage it.
+        raise ValueError("Management is disabled in this source draft. Verified installer packaging and exact release checks are a separate reviewed change.")
+    except KeyboardInterrupt:return 130
+    except BrokenPipeError:return 0
+    except (ValueError,OSError,subprocess.SubprocessError)as e:
+        print(f"tmk: {e}",file=sys.stderr);return 1
+
+if __name__=="__main__":sys.exit(main())
