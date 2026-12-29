@@ -118,3 +118,24 @@ Pin a board in the native registry for Waybar. `tmk-rmk-owner waybar` follows th
 For local agent/CLI use: `tmk-rmk-owner list`, `tmk-rmk-owner status --profile ID`, `start --profile ID`, `stop --profile ID` (temporary), `disable --profile ID` (stops and disables login), `pin --profile ID`. New enrollment requires `enroll --new --alias LABEL --device EXACT_PRODUCT --follow-serial SERIAL --ble-id JSON_ID --start`. Keep local identities private. The default commands without `--profile` are unchanged. Uninstall refuses to remove launchers if managed profile instances cannot be safely disabled or a foreign unit/template is in the way; private enrollment files are retained.
 
 **Upgrading a running owner:** the installer deliberately leaves already-running read-only owners alone and does not change login enablement. A v0.1 owner may therefore continue using its old socket protocol until you explicitly restart that selected owner. In the current desktop, select the saved board and click **Restart selected owner** to load the new backend. The helper verifies the exact saved profile, product, serial, socket and managed systemd PID; it refuses a mismatched or foreign socket and does not restart other owners. A stopped owner still requires the separate **Start & enable at login** action. The pinned Waybar viewer needs the v0.2 owner protocol. No automatic firmware or keyboard writes.
+
+
+## Unified CLI (next archive schema; no new release published in this draft)
+
+Existing v0.3.1 aliases remain compatible. The next reviewed Linux tools
+archive carries the `tmk` launcher and its own checksum-covered local installer.
+The source draft provides `tmk --version`, `tmk gui`, `tmk devices`,
+`tmk status --json --profile ID`, `tmk tui --profile ID`, and
+`tmk events --profile ID`. These use only the one exact enrolled owner,
+not a second USB or BLE connection. See [UNIFIED-CLI.md](UNIFIED-CLI.md)
+for the source/test contract and optional panel examples in the repository.
+
+`tmk update --check` is informational. `tmk upgrade --version vX.Y.Z`
+requires a strictly newer stable release and explicit authorization.
+`tmk uninstall` removes only installer-owned launchers and services, retains
+private enrollment and release cache, and requires authorization.
+Management uses the current package's checksum-verified local installer,
+not a downloaded shell script; upgrade downloads only the fixed exact
+release archive and its checksum. An operation-specific `--yes` does not
+approve replacing unrelated user files. No automatic update, restart,
+firmware flash, or keypress capture.
