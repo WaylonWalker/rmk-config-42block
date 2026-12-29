@@ -51,11 +51,13 @@ case "$version" in
     install -m 644 "$firmware/PREFLIGHT.md" "$work/FIRMWARE-PREFLIGHT.md"
     install -m 755 "$here/bootloader-discovery.py" "$work/tmk-bootloaders"
     install -m 644 "$here/BOOTLOADER-DISCOVERY.md" "$work/BOOTLOADER-DISCOVERY.md"
+    install -m 755 "$firmware/first_flash_plan.py" "$work/tmk-first-flash-plan"
+    install -m 644 "$firmware/FIRST-FLASH-PLAN.md" "$work/FIRST-FLASH-PLAN.md"
     install -m 644 "$here/skill_install.py" "$work/skill_install.py"
     install -m 644 "$here/SKILL-INSTALL.md" "$work/SKILL-INSTALL.md"
     install -m 644 "$here/keymap_inventory.py" "$work/keymap_inventory.py"
     install -m 644 "$here/KEYMAP-INVENTORY.md" "$work/KEYMAP-INVENTORY.md"
-    files+=(keymap_inventory.py KEYMAP-INVENTORY.md skill_install.py SKILL-INSTALL.md tmk install.sh UNIFIED-CLI.md tmk-firmware firmware_evidence.py catalog-source.json firmware-release-request.json FIRMWARE-PREFLIGHT.md tmk-bootloaders BOOTLOADER-DISCOVERY.md)
+    files+=(keymap_inventory.py KEYMAP-INVENTORY.md skill_install.py SKILL-INSTALL.md tmk install.sh UNIFIED-CLI.md tmk-firmware firmware_evidence.py catalog-source.json firmware-release-request.json FIRMWARE-PREFLIGHT.md tmk-bootloaders BOOTLOADER-DISCOVERY.md tmk-first-flash-plan FIRST-FLASH-PLAN.md)
     ;;
 esac
 (cd "$work" && sha256sum "${files[@]}" > SHA256SUMS)

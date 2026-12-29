@@ -479,6 +479,8 @@ FIRMWARE_FILES={
     "FIRMWARE-PREFLIGHT.md":65536,
 }
 BOOTLOADER_FILES={"tmk-bootloaders":128*1024,"BOOTLOADER-DISCOVERY.md":65536}
+FIRST_FLASH_FILES={**FIRMWARE_FILES,**BOOTLOADER_FILES,
+                   "tmk-first-flash-plan":128*1024,"FIRST-FLASH-PLAN.md":65536}
 
 
 def checked_firmware_helpers(files):
@@ -504,8 +506,53 @@ def firmware_available(files):
 
 
 def firmware_refusal(operation,code):
-    return {"schema":1,"operation":operation,"status":"refused","error_code":code,
+    result={"schema":1,"operation":operation,"status":"refused","error_code":code,
             "device_writes":False,"network_used":False}
+    if operation=="first-flash-plan":
+        result.update(read_only=True,flash_authorized=False,transfer_attempted=False,
+                      reusable_authorization=False)
+    return result
+
+
+def first_flash_candidate(value):
+    m=re.fullmatch(r"mount-([1-9][0-9]{0,19})-usb-([1-9][0-9]{0,4})-([1-9][0-9]{0,4})",value)
+    if not m or int(m[1])>2**64-1 or any(int(m[i])>65535 for i in (2,3)):
+        raise argparse.ArgumentTypeError("Use the exact candidate ID from reviewed bootloader discovery")
+    return value
+
+
+def first_flash_receipt(d,model,candidate):
+    # Validate only the helper's public receipt envelope. Underlying UF2 and
+    # mount/USB validation remain in the existing exact source helpers.
+    fields={"schema","operation","status","read_only","device_writes","network_used",
+            "model_selection","model_id","expected_product","release_tag","source_revision",
+            "uf2_sha256","uf2_bytes","exact_local_asset_verified","structure_verified",
+            "candidate_id","mount_writable","reviewed_bootloader_profile","selected_public_snapshot_equal",
+            "physical_keyboard_model","physical_compatibility","continuous_physical_identity_proven",
+            "bootloader_to_runtime_identity_verified","runtime_wiring_verified","recovery_verified",
+            "flash_authorized","transfer_attempted","reusable_authorization","recovery_route","note"}
+    need(set(d)==fields and d["status"]=="reviewed-read-only"
+         and d["model_selection"]=="explicit-user-required" and d["model_id"]==model
+         and d["expected_product"]==VERIFY_DEVICE_MODELS[model] and d["candidate_id"]==candidate
+         and d["release_tag"]=="tmk-firmware-2026.12.28.1"
+         and d["source_revision"]=="9ca386e2621d68d08f4c95d253207379e59290c4"
+         and d["reviewed_bootloader_profile"]=="239a:00b3 / nRF52840-nicenano / FAT USB MSC"
+         and type(d["mount_writable"]) is bool and type(d["uf2_bytes"]) is int
+         and 512<=d["uf2_bytes"]<=4*1024*1024 and d["uf2_bytes"]%512==0
+         and isinstance(d["uf2_sha256"],str) and re.fullmatch(r"[0-9a-f]{64}",d["uf2_sha256"]),
+         "Malformed first-flash review receipt")
+    need(all(d[k] is True for k in ("read_only","exact_local_asset_verified","structure_verified","selected_public_snapshot_equal"))
+         and all(d[k] is False for k in ("continuous_physical_identity_proven","bootloader_to_runtime_identity_verified",
+             "runtime_wiring_verified","recovery_verified","flash_authorized","transfer_attempted","reusable_authorization"))
+         and d["physical_keyboard_model"] is None and d["physical_compatibility"]=="unverified",
+         "First-flash review cannot grant physical or transfer authority")
+    need(all(isinstance(d[k],str) and len(d[k])<=1024 for k in ("recovery_route","note")),
+         "Malformed first-flash review notes")
+    # Emit fixed explanatory text rather than relay arbitrary controller/path
+    # strings, even if the managed helper text changes in a future regression.
+    return {**d,"recovery_route":"Keep known-good firmware for the exact physical board. Verify its actual manual bootloader re-entry procedure; genuine nice!nano uses a physical double-reset. Clone recovery, backup and restoration are not verified.",
+            "note":"Transient comparison of reviewed redacted snapshots and exact local UF2 bytes only. Mount/USB identifiers may be reused. No continuity, physical model, wiring or transfer authority is established."}
+
 
 
 def run_firmware(a):
@@ -515,6 +562,11 @@ def run_firmware(a):
             checked_firmware_helpers(BOOTLOADER_FILES)
             helper=HERE/"tmk-bootloaders"
             args=["--json"]
+        elif operation=="first-flash-plan":
+            checked_firmware_helpers(FIRST_FLASH_FILES)
+            helper=HERE/"tmk-first-flash-plan"
+            args=[a.model,str(a.file.absolute()),"--candidate",a.candidate,
+                  "--observed-snapshot",str(a.observed_snapshot.absolute())]
         else:
             checked_firmware_helpers(FIRMWARE_FILES)
             helper=HERE/"tmk-firmware"
@@ -554,6 +606,8 @@ def run_firmware(a):
                          and row["mount_identity_verified"] is True and row["usb_identity_verified"] is True
                          and row["untrusted_metadata_redacted"] is True for row in candidates),
                      "Bootloader response cannot authorize or identify a keyboard")
+            elif operation=="first-flash-plan":
+                value=first_flash_receipt(value,a.model,a.candidate)
             else:
                 data=value.get("result")
                 need(isinstance(data,dict),"Missing firmware result")
@@ -887,7 +941,10 @@ def native_schema():
     bootloader_operations=[
         ("firmware.bootloaders",["tmk","firmware","bootloaders","--json"],"read-metadata","mounted-usb-bootloader"),
     ]
-    for files,group in ((FIRMWARE_FILES,firmware_operations),(BOOTLOADER_FILES,bootloader_operations)):
+    first_flash_operations=[
+        ("firmware.first-flash-plan",["tmk","firmware","first-flash-plan","MODEL","FILE","--candidate","ID","--observed-snapshot","SNAPSHOT","--json"],"read-guard-check","explicit-file-and-mounted-usb-bootloader"),
+    ]
+    for files,group in ((FIRMWARE_FILES,firmware_operations),(BOOTLOADER_FILES,bootloader_operations),(FIRST_FLASH_FILES,first_flash_operations)):
         if firmware_available(files):
             operations.extend(group)
         else:
@@ -914,6 +971,8 @@ description: Inspect local TMK RMK keyboards through native CLI discovery, statu
 6a. For an existing-layer action, use `tmk config layer-plan --profile ID --layer L --row R --col C --expect OLD_ACTION --set NEW_ACTION --json` only when `config.layer-plan` appears in the runtime registry. The new value must be No, Transparent or LayerOn:INDEX; the expected old value may also be Hid:NAME (ordinary HID only). This checks one exact physical position and current compiled bounds on the selected verified USB owner, not layer allocation. Show warnings: changing a hold may remove a route, Transparent falls through, No blocks fallback, and indirect references and reachability are unverified. No layer apply path exists even when eligible. Do not create or use an edit token.\n\n7. Package upgrades/uninstall require explicit operation-specific user authorization and the reviewed managed installer. Do not automatically run --yes, replace unrelated files, restart owners or stop another client's session.
 8. When firmware operations are present in the runtime schema, use `tmk firmware catalog --json` and `tmk firmware model ID --json` to review exact pinned experimental firmware. Ask the user to choose the exact physical model manually; controller, bootloader, and similar product names do not identify wiring. `tmk firmware verify ID FILE --json` checks an explicitly selected local UF2; `verify-release MANIFEST SUMS` checks explicit local release metadata; `boot-info INFO_UF2.TXT` checks metadata text only. None download or flash.
 9. When `firmware.verify-device` is present in the runtime registry, review the fresh exact selected USB profile and generation via `tmk status --profile ID --json` and ask for the intended reviewed model. `tmk firmware verify-device MODEL --profile ID --expected-generation GENERATION --json` compares exact enrolled identity and compiled physical geometry to reviewed source. It does not prove exact flashed binary, stored keymap, wiring or bootloader-to-runtime identity. No transfer/flash authorization, no automatic model selection.\n\n10. Only when the user asks to discover a bootloader, run `tmk firmware bootloaders --json`. Candidate IDs describe an already-mounted recognized USB mass-storage bootloader at one transient observation. They do not identify the physical keyboard model or authorize a transfer; never select automatically, mount/unmount, open another device or use discovery as a flash token. No firmware transfer, reset, or physical writes are supported. If a helper is unavailable, report that; do not fall back to direct USB/Rynk or arbitrary shell commands.
+
+When `firmware.first-flash-plan` is available and the user explicitly asks to review first flash, ask the user to choose the exact physical model and an exact bootloader candidate from a saved reviewed discovery snapshot. Run `tmk firmware first-flash-plan MODEL FILE --candidate ID --observed-snapshot SNAPSHOT --json` only with those explicit local files/selection. It compares a transient redacted candidate before and after exact UF2 verification. No model inference, continuity proof, verified recovery, flash token, transfer or hardware write. Read-only success is not permission to flash.
 
 `tmk skill show` has no filesystem side effect. When skill.install.plan and skill.install.confirm are in the runtime registry, ask the user to choose their own absolute home skill directory ending in tmk-agent (e.g. $HOME/.config/opencode/skills/tmk-agent with an existing parent). Use `tmk skill install --dest ABSOLUTE_DIR --plan --json`, show exact destination, source/content hashes and action, obtain explicit user approval, then repeat with `--confirm DIGEST` instead of --plan. No auto-selection, overwrite, network, service, MCP or agent settings changes. A digest does not replace human consent. If unavailable, only provide readable skill text for manual review.
 """
@@ -951,11 +1010,17 @@ def parse(argv):
         ("boot-info","Review explicit INFO_UF2.TXT metadata only"),
         ("verify-device","Compare selected enrolled USB model and compiled layout; no flash"),
         ("bootloaders","Discover already-mounted recognized bootloader metadata; never claim or flash"),
+        ("first-flash-plan","Review exact manually selected firmware and transient selected bootloader observation; no transfer"),
     ):
         fwp=fs.add_parser(name,help=help_text,description=help_text)
         fwp.add_argument("--json",action="store_true",help="JSON output (default)")
         if name in ("model","verify"):fwp.add_argument("model",type=search_text)
         if name in ("verify","boot-info"):fwp.add_argument("file",type=pathlib.Path)
+        if name=="first-flash-plan":
+            fwp.add_argument("model",choices=sorted(VERIFY_DEVICE_MODELS))
+            fwp.add_argument("file",type=pathlib.Path)
+            fwp.add_argument("--candidate",type=first_flash_candidate,required=True)
+            fwp.add_argument("--observed-snapshot",type=pathlib.Path,required=True)
         if name=="verify-device":
             fwp.add_argument("model",choices=sorted(VERIFY_DEVICE_MODELS))
             fwp.add_argument("--profile",type=profile,required=True)

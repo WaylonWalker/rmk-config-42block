@@ -166,3 +166,25 @@ Only the embedded skill is written, without overwrite, network, or agent setting
 ### Existing-layer binding plan (source-only)
 
 When `config.layer-plan` is advertised, `tmk config layer-plan --profile ID --layer L --row R --col C --expect OLD_ACTION --set NEW_ACTION --json` checks one exact selected enrolled USB position. Old may be `No`, `Transparent`, `LayerOn:INDEX` or `Hid:NAME` (ordinary HID); new may only be No/Transparent/LayerOn:INDEX. It uses the same guarded physical/storage/lock and dependency checks, verifies exact typed current action and compiled bounds. Route and indirect references are expressly unknown; warnings explain fallthrough/blocking and lost hold routes. This is review only: no token, layer creation, unlock, lock, apply or hardware write. Existing ordinary HID plan/editor is unchanged.
+
+### First-flash review (source-only managed candidate)
+
+Only if the runtime advertises `firmware.first-flash-plan`, save the existing
+explicitly requested bootloader discovery response to a user-chosen local
+file (not to the device). Ask the user to choose the exact physical model and
+a unique candidate. Then:
+
+```sh
+tmk firmware first-flash-plan MODEL /path/to/selected.uf2 --candidate ID --observed-snapshot /path/to/reviewed-snapshot.json --json
+```
+
+This verifies the exact pinned local UF2 and compares the selected redacted
+mount/USB observation before and after that verification against the reviewed
+snapshot. The combined checksum-listed helper set is required; missing or changed
+siblings disable only dependent operations. The bounded process does not claim an
+owner or write to the controller. A success reports `flash_authorized=false`,
+`transfer_attempted=false` and no reusable authorization; it cannot establish
+physical identity continuity, model/wiring, firmware state or recovery. Candidate
+IDs may be reused, so the receipt is not a transfer lease. Verify known-good
+firmware and actual manual recovery route separately. No physical transfer or
+public release is provided. See [FIRST-FLASH-PLAN.md](FIRST-FLASH-PLAN.md).

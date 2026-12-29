@@ -441,6 +441,8 @@ class Unit(unittest.TestCase):
    "firmware-release-request.json":catalog/"release-requests/tmk-firmware-2026.12.28.1.json",
    "FIRMWARE-PREFLIGHT.md":catalog/"PREFLIGHT.md",
    "BOOTLOADER-DISCOVERY.md":P/"BOOTLOADER-DISCOVERY.md",
+   "tmk-first-flash-plan":catalog/"first_flash_plan.py",
+   "FIRST-FLASH-PLAN.md":catalog/"FIRST-FLASH-PLAN.md",
   }
   for name,src in sources.items():(td/name).write_bytes(src.read_bytes())
   # Bootloader process is a fake native helper. No CI test scans actual media.
@@ -464,11 +466,12 @@ class Unit(unittest.TestCase):
    absent=schema()
    self.assertNotIn("firmware.catalog",[o["id"] for o in absent["operations"]])
    self.assertIn("firmware.bootloaders",absent["unavailable"])
+   self.assertIn("firmware.first-flash-plan",absent["unavailable"])
    self.assertEqual(json.loads(run("firmware","catalog").stdout)["error_code"],"FIRMWARE_HELPER_UNAVAILABLE_OR_INVALID")
    self.make_firmware_fixture(td)
    available=schema()
    ids={o["id"] for o in available["operations"]}
-   self.assertTrue({"firmware.catalog","firmware.model","firmware.verify","firmware.verify-release","firmware.boot-info","firmware.bootloaders"}<=ids)
+   self.assertTrue({"firmware.catalog","firmware.model","firmware.verify","firmware.verify-release","firmware.boot-info","firmware.bootloaders","firmware.first-flash-plan"}<=ids)
    self.assertIn("flash",available["unimplemented"])
    r=run("firmware","catalog","--json");self.assertEqual(r.returncode,0,r.stderr)
    self.assertEqual(len(json.loads(r.stdout)["result"]["entries"]),6)
@@ -498,12 +501,18 @@ class Unit(unittest.TestCase):
    self.assertEqual(candidate["candidate_id"],"mount-11-usb-1-7")
    self.assertIsNone(candidate["physical_keyboard_model"]);self.assertFalse(candidate["flash_authorized"])
    self.assertNotEqual(run("firmware","flash","tmk-sam").returncode,0)
+   # Actual packaged plan helper refuses missing snapshot before live scan.
+   r=run("firmware","first-flash-plan","tmk-sam",str(bad),"--candidate","mount-11-usb-1-7","--observed-snapshot",str(td/"missing snapshot.json"),"--json")
+   self.assertEqual(r.returncode,1,r.stderr)
+   self.assertEqual(json.loads(r.stdout)["error_code"],"FIRMWARE_CHECK_REFUSED")
+   self.assertFalse(json.loads(r.stdout)["flash_authorized"])
    self.assertNotEqual(run("firmware","bootloaders",str(info)).returncode,0)
    # Tampering with one helper disables that group, not unrelated verified
    # operations. No execution of the tampered component occurs.
    helper=td/"tmk-firmware";helper.write_text("raise RuntimeError('must-not-run')\n")
    ids={o["id"] for o in schema()["operations"]}
    self.assertNotIn("firmware.catalog",ids);self.assertIn("firmware.bootloaders",ids)
+   self.assertNotIn("firmware.first-flash-plan",ids)
    r=run("firmware","catalog");self.assertEqual(r.returncode,1)
    self.assertNotIn("must-not-run",r.stdout+r.stderr)
    self.assertEqual(json.loads(r.stdout)["error_code"],"FIRMWARE_HELPER_UNAVAILABLE_OR_INVALID")
@@ -532,5 +541,58 @@ class Unit(unittest.TestCase):
      self.assertFalse(json.loads(out.getvalue())["device_writes"])
      self.assertEqual(json.loads(out.getvalue())["error_code"],"FIRMWARE_HELPER_UNAVAILABLE_OR_INVALID")
      self.assertNotIn("guessed",out.getvalue())
+
+ def test_first_flash_router_public_receipt_and_helper_union(self):
+  with tempfile.TemporaryDirectory() as temp:
+   td=pathlib.Path(temp);(td/"tmk").write_bytes((P/"tmk").read_bytes())
+   self.make_firmware_fixture(td)
+   model="tmk-sam";cid="mount-11-usb-1-7"
+   file=td/"input with spaces.uf2";snapshot=td/"reviewed snapshot.json"
+   expected=[model,str(file),"--candidate",cid,"--observed-snapshot",str(snapshot)]
+   args=["firmware","first-flash-plan",*expected,"--json"]
+   receipt={"schema":1,"operation":"first-flash-plan","status":"reviewed-read-only",
+            "read_only":True,"device_writes":False,"network_used":False,
+            "model_selection":"explicit-user-required","model_id":model,"expected_product":model,
+            "release_tag":"tmk-firmware-2026.12.28.1","source_revision":"9ca386e2621d68d08f4c95d253207379e59290c4",
+            "uf2_sha256":"a"*64,"uf2_bytes":777728,"exact_local_asset_verified":True,"structure_verified":True,
+            "candidate_id":cid,"mount_writable":True,"reviewed_bootloader_profile":"239a:00b3 / nRF52840-nicenano / FAT USB MSC",
+            "selected_public_snapshot_equal":True,"physical_keyboard_model":None,"physical_compatibility":"unverified",
+            "continuous_physical_identity_proven":False,"bootloader_to_runtime_identity_verified":False,
+            "runtime_wiring_verified":False,"recovery_verified":False,"flash_authorized":False,
+            "transfer_attempted":False,"reusable_authorization":False,
+            "recovery_route":"/private/path","note":"private-serial"}
+   def run(*a):return subprocess.run([sys.executable,str(td/"tmk"),*a],capture_output=True,text=True)
+   def schema():return json.loads(run("schema","--json").stdout)
+   def fake_helper(reply):
+    helper=td/"tmk-first-flash-plan"
+    helper.write_text("import json,sys\nassert sys.argv[1:]=="+repr(expected)+"\nprint(json.dumps("+repr(reply)+"))\n")
+    sums=td/"SHA256SUMS";lines=sums.read_text().splitlines()
+    sums.write_text("\n".join((hashlib.sha256(helper.read_bytes()).hexdigest()+"  "+helper.name) if line.endswith("  "+helper.name) else line for line in lines)+"\n")
+   fake_helper(receipt)
+   r=run(*args);self.assertEqual(r.returncode,0,r.stderr);v=json.loads(r.stdout)
+   self.assertTrue(v["selected_public_snapshot_equal"]);self.assertFalse(v["flash_authorized"])
+   self.assertNotIn("/private",r.stdout);self.assertNotIn("private-serial",r.stdout)
+   for key,value in (("transfer_token","secret-token"),("flash_authorized",True),
+                     ("continuous_physical_identity_proven",True),("physical_keyboard_model","guessed"),
+                     ("model_id","shortblock"),("candidate_id","mount-12-usb-1-7"),
+                     ("uf2_bytes",True),("selected_public_snapshot_equal",False),
+                     ("reusable_authorization",True),("transfer_attempted",True)):
+    fake_helper({**receipt,key:value})
+    r=run(*args);self.assertEqual(r.returncode,1,r.stderr);v=json.loads(r.stdout)
+    self.assertFalse(v["flash_authorized"]);self.assertFalse(v["transfer_attempted"])
+    self.assertEqual(v["error_code"],"FIRMWARE_HELPER_UNAVAILABLE_OR_INVALID")
+    self.assertNotIn("secret-token",r.stdout);self.assertNotIn("guessed",r.stdout)
+   self.assertNotEqual(run("firmware","first-flash-plan",model,str(file),"--candidate","unknown","--observed-snapshot",str(snapshot)).returncode,0)
+   self.assertNotEqual(run("firmware","first-flash-plan",model,str(file),"--candidate",cid).returncode,0)
+   fake_helper(receipt)
+   (td/"tmk-first-flash-plan").write_text("raise RuntimeError('must-not-run')\n")
+   self.assertIn("firmware.first-flash-plan",schema()["unavailable"])
+   r=run(*args);self.assertEqual(r.returncode,1);self.assertNotIn("must-not-run",r.stdout+r.stderr)
+   fake_helper(receipt)
+   (td/"tmk-bootloaders").write_text("raise RuntimeError('must-not-run')\n")
+   d=schema();ids={o["id"] for o in d["operations"]}
+   self.assertIn("firmware.catalog",ids);self.assertIn("firmware.first-flash-plan",d["unavailable"])
+   r=run(*args);self.assertEqual(r.returncode,1);self.assertNotIn("must-not-run",r.stdout+r.stderr)
+   self.assertFalse((td/"__pycache__").exists())
 
 if __name__=="__main__":unittest.main()
