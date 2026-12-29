@@ -1,13 +1,36 @@
 #!/usr/bin/env python3
-"""Source-only first-flash review. No transfer, device claim, reset or writes."""
+"""Read-only first-flash review. No transfer, device claim, reset or writes."""
 import argparse
+import importlib.machinery
 import importlib.util
 import json
 from pathlib import Path
 import sys
 
 sys.dont_write_bytecode = True
-import preflight
+HERE = Path(__file__).resolve().parent
+PACKAGED = Path(__file__).name == "tmk-first-flash-plan"
+
+
+def load_source_module(name, path):
+    # Both installed siblings are extensionless Python source files. Load
+    # the fixed reviewed path, never a module from arbitrary PATH or cwd.
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    if spec is None or spec.loader is None:
+        raise ImportError("Reviewed sibling unavailable")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    loader.exec_module(module)
+    return module
+
+
+if PACKAGED:
+    # Normal entry is the managed router, which checks this file and all
+    # firmware/scanner siblings against the installed checksum manifest.
+    preflight = load_source_module("tmk_plan_preflight", HERE / "tmk-firmware")
+else:
+    import preflight
 
 MAX_SNAPSHOT = 128 * 1024
 
@@ -113,16 +136,10 @@ def plan(model, candidate_id, file, observed_snapshot, discover):
 
 
 def discovery_module():
-    # Source-only import of the exact existing scanner, never an arbitrary
-    # executable from PATH. Future package integration will separately use
-    # the managed package's checksummed siblings.
-    path = Path(__file__).resolve().parent.parent / "rmk-install" / "bootloader-discovery.py"
-    spec = importlib.util.spec_from_file_location("tmk_first_flash_discovery", path)
-    preflight.need(spec is not None and spec.loader is not None, "Scanner unavailable")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
+    # In both layouts use only the fixed existing scanner source. No
+    # arbitrary helper or separate USB implementation.
+    path = HERE / "tmk-bootloaders" if PACKAGED else HERE.parent / "rmk-install" / "bootloader-discovery.py"
+    return load_source_module("tmk_first_flash_discovery", path)
 
 
 def main(argv=None):

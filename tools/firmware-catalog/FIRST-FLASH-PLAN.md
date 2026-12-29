@@ -1,10 +1,13 @@
-# Standalone first-flash plan review (source-only)
+# Standalone first-flash plan review (not released)
 
 This is **not a flash workflow**. It composes the reviewed offline catalog/UF2
 verifier and existing mounted bootloader discovery. It does not open a raw USB
 interface, claim or stop an owner, mount/unmount, reset, backup, transfer, erase,
 authenticate a physical keyboard, change firmware or create a reusable token.
-No package, router, UI or public release is changed.
+The next managed archive bundles the exact reviewed helper and this guide; the
+runtime schema advertises it only when all required siblings verify. No public
+release, GUI or physical behavior is changed. v0.3.1 and older archives retain
+their original schema.
 
 Use only on the user's explicit request to inspect a mounted bootloader for a
 manually selected exact model. First verify the candidate in the existing
@@ -23,6 +26,18 @@ timeout 15s python3 -B tools/rmk-install/bootloader-discovery.py --json > /path/
 timeout 15s python3 -B tools/firmware-catalog/first_flash_plan.py MODEL /path/to/selected.uf2 \
   --candidate CANDIDATE_ID --observed-snapshot /path/to/reviewed-snapshot.json
 ```
+
+For a reviewed installed candidate that advertises the operation via
+`tmk schema --json`, use the existing bootloader scan to save a local reviewed
+snapshot (never on the device), then:
+
+```sh
+tmk firmware first-flash-plan MODEL /path/to/selected.uf2 --candidate CANDIDATE_ID --observed-snapshot /path/to/reviewed-snapshot.json --json
+```
+
+The managed router bounds the process and verifies the checksum-covered exact
+firmware verifier, discovery and plan siblings before invocation. This is not
+an independently signed package or a transfer authorization.
 
 A snapshot is an explicitly reviewed **local regular JSON file**, not a trusted
 authorization or secret. Input size is bounded; duplicate JSON keys or nonfinite
@@ -78,4 +93,5 @@ fake bootloader; no physical controller. This is added only to the catalog
 dry-run workflow; no firmware source or native-package code changed. The
 existing general firmware CI path filter also ran incidentally and passed at
 the reviewed implementation revision 837d6ed1. Package/CLI exposure remains
-a separate review.
+subject to the separately reviewed exact managed archive and source-only
+router tests. There is no public release.

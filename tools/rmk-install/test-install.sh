@@ -162,10 +162,23 @@ test -f "$root/current/install.sh" && test -f "$root/current/UNIFIED-CLI.md"
 # No global alias or CI download/publication utility is installed.
 test -x "$root/current/tmk-firmware"
 test -x "$root/current/tmk-bootloaders"
+test -x "$root/current/tmk-first-flash-plan"
+test -f "$root/current/FIRST-FLASH-PLAN.md"
+test ! -e "$bin/tmk-first-flash-plan" && test ! -L "$bin/tmk-first-flash-plan"
+"$root/current/tmk-first-flash-plan" --help | grep -F "Read-only first-flash review"
 test ! -e "$bin/tmk-bootloaders" && test ! -L "$bin/tmk-bootloaders"
 "$root/current/tmk-bootloaders" --help | grep -F "already-mounted Linux USB MSC"
 test ! -e "$bin/tmk-firmware" && test ! -L "$bin/tmk-firmware"
 test ! -e "$root/current/verify_catalog.py" && test ! -e "$root/current/publication.py"
+"$bin/tmk" schema --json | python3 -c 'import json,sys; s=json.load(sys.stdin); assert "firmware.first-flash-plan" in [o["id"] for o in s["operations"]] and "flash" in s["unimplemented"]'
+# Intentional nonexistent reviewed snapshot refuses before importing/scanning
+# bootloader discovery. No real mounted device is touched by this fixture.
+if "$bin/tmk" firmware first-flash-plan tmk-sam "$work/nonexistent.uf2" --candidate mount-11-usb-1-7 --observed-snapshot "$work/nonexistent-snapshot.json" --json; then echo "Missing reviewed first-flash snapshot accepted" >&2; exit 1; fi
+cp "$root/current/tmk-first-flash-plan" "$work/real-first-flash-plan"
+printf '\n# tampered plan helper\n' >> "$root/current/tmk-first-flash-plan"
+"$bin/tmk" schema --json | python3 -c 'import json,sys; s=json.load(sys.stdin); assert "firmware.first-flash-plan" in s["unavailable"] and "firmware.bootloaders" in [o["id"] for o in s["operations"]]'
+if "$bin/tmk" firmware first-flash-plan tmk-sam "$work/nonexistent.uf2" --candidate mount-11-usb-1-7 --observed-snapshot "$work/nonexistent-snapshot.json"; then echo "Tampered first-flash helper accepted" >&2; exit 1; fi
+cp "$work/real-first-flash-plan" "$root/current/tmk-first-flash-plan"
 (cd "$root/current" && sha256sum -c SHA256SUMS >/dev/null)
 "$root/current/tmk-firmware" catalog | python3 -c 'import json,sys; v=json.load(sys.stdin); assert not v["device_writes"] and not v["network_used"] and len(v["result"]["entries"])==6'
 "$root/current/tmk-firmware" model tmk-sam | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["result"]["layout"]["intended_positions"]==21 and v["result"]["physical_qualification"]=="unverified"'
@@ -188,7 +201,7 @@ if "$bin/tmk" firmware verify tmk-sam "$work/bad.uf2" --json; then echo "Invalid
 if "$bin/tmk" firmware flash tmk-sam; then echo "Unexpected flash surface" >&2; exit 1; fi
 cp "$root/current/tmk-firmware" "$work/real-firmware-helper"
 printf '\n# tampered helper\n' >> "$root/current/tmk-firmware"
-"$bin/tmk" schema --json | python3 -c 'import json,sys; s=json.load(sys.stdin); ids={o["id"] for o in s["operations"]}; assert "firmware.catalog" not in ids and "firmware.bootloaders" in ids and "firmware.catalog" in s["unavailable"]'
+"$bin/tmk" schema --json | python3 -c 'import json,sys; s=json.load(sys.stdin); ids={o["id"] for o in s["operations"]}; assert "firmware.catalog" not in ids and "firmware.bootloaders" in ids and {"firmware.catalog","firmware.first-flash-plan"}<=set(s["unavailable"])'
 if "$bin/tmk" firmware catalog; then echo "Tampered firmware helper accepted" >&2; exit 1; fi
 cp "$work/real-firmware-helper" "$root/current/tmk-firmware"
 test ! -e "$root/current/__pycache__"
