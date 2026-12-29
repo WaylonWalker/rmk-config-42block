@@ -17,7 +17,7 @@ serde_json = "1"
 # Same pinned transitive host transports, exposed for inert identity/pairing checks.
 nusb = { version = "=0.2.11", features = ["tokio"] }
 bluest = { version = "=0.7.0", features = ["serde"] }
-tokio = { version = "1.47", features = ["rt", "macros", "time", "net", "io-util", "sync"] }
+tokio = { version = "1.47", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "sync"] }
 toml = "0.9"
 
 [profile.release]
