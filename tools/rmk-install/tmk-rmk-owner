@@ -842,6 +842,65 @@ def telemetry(profile, watch):
                     return
 
 
+
+# Projection of pinned serde KeyAction values. No parsing debug labels,
+# no raw action serialization in the selected agent snapshot.
+def route_key_kind(value, layers):
+    def layer_activation(action):
+        if action in ("TriLayerLower","TriLayerUpper"):
+            layer=1 if action=="TriLayerLower" else 2
+            return {"layer":layer,"builtin_tri":layers>3} if layer<layers else None
+        if isinstance(action,dict) and set(action)=={"LayerOn"}:
+            layer=action["LayerOn"]
+            if type(layer) is int and 0<=layer<layers:
+                return {"layer":layer,"builtin_tri":False}
+        return None
+    def plain_key(action):
+        return isinstance(action,dict) and (set(action)=={"Key"} or set(action)=={"KeyWithModifier"})
+    def hid_hint(action):
+        if not isinstance(action,dict) or set(action)!={"Key"}:
+            return None
+        key=action["Key"]
+        hid=key.get("Hid") if isinstance(key,dict) and set(key)=={"Hid"} else None
+        return hid if isinstance(hid,str) and re.fullmatch(r"[A-Za-z0-9_]{1,40}",hid) else None
+
+    if value=="Transparent":
+        return {"kind":"transparent"}
+    if value=="No":
+        return {"kind":"no"}
+    if not isinstance(value,dict) or len(value)!=1:
+        return {"kind":"unknown"}
+    kind,action=next(iter(value.items()))
+    if kind=="Single":
+        activation=layer_activation(action)
+        if activation:
+            return {"kind":"single","activation":activation,"target_gesture":"hold"}
+        if plain_key(action):
+            return {"kind":"single","target_gesture":"press_release"}
+        return {"kind":"unsupported"}
+    if kind=="Tap":
+        return {"kind":"tap","target_gesture":"tap"} if plain_key(action) else {"kind":"unsupported"}
+    if kind=="TapHold" and isinstance(action,list) and len(action)==3 and type(action[2]) is int and 0<=action[2]<=255:
+        tap,hold,_=action
+        projected={"kind":"tap_hold","tap_hid":hid_hint(tap),"hold_hid":hid_hint(hold)}
+        activation=layer_activation(hold)
+        if activation:
+            projected["activation"]=activation
+        return projected
+    # Toggle, one-shot, sticky, Morse, arbitrary combos/forks and raw
+    # modifiers are not edges of the conservative momentary-layer graph.
+    return {"kind":"unsupported"}
+
+
+def route_model(value, keymap, keys, rows, cols, layers):
+    default=value.get("default_layer")
+    actions=keymap.get("actions")
+    if type(default) is not int or not 0<=default<layers or not isinstance(actions,list) or len(actions)!=rows*cols*layers:
+        return None
+    return {"schema":1,"default_layer":default,"kinds":[
+        [route_key_kind(actions[(layer*rows+k["row"])*cols+k["col"]],layers) for k in keys]
+        for layer in range(layers)]}
+
 # Deliberately expose only default physical key geometry, read-only binding
 # labels and capability counts, never raw device_info/serial/lock coordinates,
 # arbitrary raw actions, matrix bitmap, macro payloads, or edit session.
@@ -911,7 +970,8 @@ def layout_snapshot(value, config):
     return {"schema":1,"profile_id":PROFILE,"device":label(config["device"],128),"connected":True,"transport":value["transport"],
             "session_generation":generation,"layout":{"variant_name":label(variant.get("name"),128),"default_variant":dv,"keys":keys},
             "keymap":{"rows":rows,"cols":cols,"layers":layers,"layer_names":names,"binding_labels":bindings},
-            "capabilities":caps,"lock":{"locked":lock["locked"],"unlocking":lock["unlocking"]},"access":"read-only","binding_labels_are_display_only":True}
+            "capabilities":caps,"lock":{"locked":lock["locked"],"unlocking":lock["unlocking"]},"access":"read-only","binding_labels_are_display_only":True,
+            "route_model":route_model(value,keymap,keys,rows,cols,layers)}
 
 
 def enrolled_layout(profile):
