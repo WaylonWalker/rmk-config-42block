@@ -117,19 +117,27 @@ fn fd_mount_id(file:&File)->Result<u64,String>{
     if ids.len()!=1{return Err("Cannot prove mount ID for open file".into())}
     ids[0].trim().parse().map_err(|_|"Invalid open-file mount ID".into())
 }
-fn read_info(m:&Mount)->Result<BootInfo,String>{
-    // Pin a read-only directory FD and open only INFO_UF2.TXT relative to it.
-    // No traversal through a user-provided file or symlink.
+fn open_mount(m:&Mount)->Result<File,String>{
     let dir=OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY|libc::O_NOFOLLOW|libc::O_CLOEXEC).open(&m.path).map_err(|e|e.to_string())?;
+    verify_dir(&dir,m)?;Ok(dir)
+}
+fn verify_dir(dir:&File,m:&Mount)->Result<(),String>{
+    let meta=dir.metadata().map_err(|e|e.to_string())?;
     let dev=libc::makedev(m.major,m.minor) as u64;
-    if dir.metadata().map_err(|e|e.to_string())?.dev()!=dev||fd_mount_id(&dir)?!=m.id{return Err("Volume changed during discovery".into())}
+    if !meta.is_dir()||meta.dev()!=dev||fd_mount_id(dir)?!=m.id{return Err("Volume changed during discovery".into())}Ok(())
+}
+fn read_info(m:&Mount)->Result<BootInfo,String>{let dir=open_mount(m)?;read_info_in(&dir,m)}
+fn read_info_in(dir:&File,m:&Mount)->Result<BootInfo,String>{
+    // Pin directory FD and open only INFO_UF2.TXT, never a user-provided path.
+    verify_dir(dir,m)?;
+    let dev=libc::makedev(m.major,m.minor) as u64;
     let fd=unsafe{libc::openat(dir.as_raw_fd(),c"INFO_UF2.TXT".as_ptr(),libc::O_RDONLY|libc::O_NOFOLLOW|libc::O_CLOEXEC|libc::O_NONBLOCK)};
     if fd<0{return Err("Cannot read INFO_UF2.TXT".into())}
     let mut file=unsafe{File::from_raw_fd(fd)};
     let meta=file.metadata().map_err(|e|e.to_string())?;
     if !meta.is_file()||meta.dev()!=dev||fd_mount_id(&file)?!=m.id{return Err("Bootloader metadata is not a regular file on selected mount".into())}
     let data=read_bounded(&mut file,4096)?;
-    if fd_mount_id(&dir)?!=m.id||fd_mount_id(&file)?!=m.id{return Err("Volume changed during bootloader metadata read".into())}
+    if fd_mount_id(dir)?!=m.id||fd_mount_id(&file)?!=m.id{return Err("Volume changed during bootloader metadata read".into())}
     parse_info(std::str::from_utf8(&data).map_err(|_|"Invalid bootloader metadata")?)
 }
 fn current_mounts()->Result<Vec<Mount>,String>{
@@ -154,6 +162,37 @@ pub fn discover()->Result<Discovery,String>{
         }
     }
     Ok(d)
+}
+#[cfg(feature="first-flash-beta")]
+pub(crate) fn pin_transfer_volume(expected:&Volume)->Result<File,String>{
+    if !expected.mount.writable{return Err("Selected UF2 volume is not mounted writable".into())}
+    let dir=open_mount(&expected.mount)?;
+    recheck_transfer_volume(&dir,expected)?;
+    Ok(dir)
+}
+#[cfg(feature="first-flash-beta")]
+pub(crate) fn recheck_transfer_volume(dir:&File,expected:&Volume)->Result<(),String>{
+    verify_dir(dir,&expected.mount)?;
+    if !current_mounts()?.contains(&expected.mount)||
+        usb_profile(expected.mount.major,expected.mount.minor).ok().as_ref()!=Some(&expected.usb){
+        return Err("Selected mount or physical USB identity changed; no transfer started".into())
+    }
+    if read_info_in(dir,&expected.mount)?!=expected.info{return Err("Bootloader identity changed; scan again".into())}
+    // Last check uses the same pinned directory and freshly enumerated USB
+    // descriptor. An unplug/remount cannot redirect openat to another mount.
+    verify_dir(dir,&expected.mount)?;
+    if !current_mounts()?.contains(&expected.mount)||
+        usb_profile(expected.mount.major,expected.mount.minor).ok().as_ref()!=Some(&expected.usb){
+        return Err("Selected USB volume changed during review".into())
+    }
+    Ok(())
+}
+#[cfg(feature="first-flash-beta")]
+pub(crate) fn verify_created_file(file:&File,expected:&Volume)->Result<(),String>{
+    let meta=file.metadata().map_err(|e|e.to_string())?;
+    if !meta.is_file()||meta.dev()!=libc::makedev(expected.mount.major,expected.mount.minor) as u64||
+        fd_mount_id(file)?!=expected.mount.id{return Err("Created file is not on the pinned UF2 mount".into())}
+    Ok(())
 }
 fn structure(bytes:&[u8],model:Firmware)->Result<(),String>{
     if bytes.len()!=model.blocks*BLOCK||bytes.len()>MAX_UF2||bytes.is_empty(){return Err("UF2 size does not match selected model manifest".into())}
@@ -194,12 +233,17 @@ pub fn validate_bytes(bytes:&[u8],model:Firmware)->Result<Validated,String>{
     if digest!=model.sha256{return Err("Hash does not match selected model’s exact reviewed CI artifact".into())}
     Ok(Validated{model,sha256:digest,bytes:bytes.len()})
 }
-pub fn validate_file(path:&Path,model:Firmware)->Result<Validated,String>{
+fn local_bytes(path:&Path)->Result<Vec<u8>,String>{
     if !path.is_absolute(){return Err("Choose an absolute path to the extracted UF2 file".into())}
     let mut f=OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK|libc::O_CLOEXEC).open(path).map_err(|e|e.to_string())?;
     if !f.metadata().map_err(|e|e.to_string())?.is_file(){return Err("Firmware must be a regular local file".into())}
-    let bytes=read_bounded(&mut f,MAX_UF2)?;
-    validate_bytes(&bytes,model)
+    read_bounded(&mut f,MAX_UF2)
+}
+pub fn validate_file(path:&Path,model:Firmware)->Result<Validated,String>{validate_bytes(&local_bytes(path)?,model)}
+#[cfg(any(test,feature="first-flash-beta"))]
+pub(crate) fn load_verified_bytes(path:&Path,model:Firmware)->Result<Vec<u8>,String>{
+    if !FIRMWARE.contains(&model){return Err("Not an exact reviewed model manifest".into())}
+    let bytes=local_bytes(path)?;validate_bytes(&bytes,model)?;Ok(bytes)
 }
 
 /// Compare a future live Rynk readback to the chosen model. This is a
