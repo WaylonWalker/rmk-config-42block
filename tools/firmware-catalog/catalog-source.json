@@ -1,0 +1,288 @@
+{
+  "schema_version": 1,
+  "release_version": "2026.12.28.1",
+  "proposed_release_tag": "tmk-firmware-2026.12.28.1",
+  "publication_status": "private-draft-not-published",
+  "source_repository": "WaylonWalker/rmk-config-42block",
+  "source_sha": "9ca386e2621d68d08f4c95d253207379e59290c4",
+  "firmware_source_version": "0.2.0",
+  "workflow_run_id": 52408585852,
+  "workflow_conclusion": "success",
+  "release_asset_base": null,
+  "compatibility_note": "Exact model and wiring must be confirmed manually. MCU and bootloader USB/Board-ID do not identify a keyboard. Supported images assume an Adafruit-compatible nRF52840 UF2 bootloader. Preserve a known-good recovery image; stored edits and bonds may persist or differ. Do not auto-flash.",
+  "entries": [
+    {
+      "id": "shortblock",
+      "model": "Shortblock",
+      "product": "shortblock",
+      "board_profile": "nrf52840-adafruit-compatible-uf2-assumed",
+      "mcu": "nRF52840",
+      "layout": {
+        "rows": 4,
+        "columns": 12,
+        "intended_positions": 42,
+        "layers": 12,
+        "caveat": "PortaJohn-derived key geometry; matching 42-key matrix only."
+      },
+      "ble_profiles_requested": 10,
+      "config_source": "https://github.com/WaylonWalker/rmk-config-42block/blob/9ca386e2621d68d08f4c95d253207379e59290c4/keyboard.toml",
+      "variant_generator": "https://github.com/WaylonWalker/rmk-config-42block/blob/9ca386e2621d68d08f4c95d253207379e59290c4/scripts/variant.py",
+      "config_variant": "shortblock",
+      "artifact": {
+        "id": 18098610091,
+        "name": "shortblock-rmk",
+        "zip_sha256": "743ce679fb2ca1f463d2a0be27925e459751b1c4535afa947092547f31580dfb",
+        "job_id": 162114692110,
+        "job_name": "build (shortblock, shortblock-rmk, shortblock-rmk)",
+        "zip_size_bytes": 339750
+      },
+      "uf2": {
+        "asset": "shortblock-rmk.uf2",
+        "member": "dist/shortblock-rmk.uf2",
+        "sha256": "d3ed8d305cfd0865eca3b1ac934ada484911ddfb208d1cd5841805b2837b7a78",
+        "size_bytes": 827904,
+        "blocks": 1617,
+        "payload_bytes_per_block": 256,
+        "family_id": "0xADA52840",
+        "start_address": 4096,
+        "end_exclusive": 418048,
+        "allowed_end_exclusive": 655360
+      },
+      "test_status": {
+        "compiled_ci": "pass",
+        "structure_and_checksum": "pass",
+        "physical_compatibility": "unverified",
+        "qualified_for_production": false
+      },
+      "download_url": null
+    },
+    {
+      "id": "portajohn",
+      "model": "PortaJohn",
+      "product": "portajohn",
+      "board_profile": "nrf52840-adafruit-compatible-uf2-assumed",
+      "mcu": "nRF52840",
+      "layout": {
+        "rows": 4,
+        "columns": 12,
+        "intended_positions": 42,
+        "layers": 12,
+        "caveat": "PortaJohn-derived key geometry; matching 42-key matrix only."
+      },
+      "ble_profiles_requested": 10,
+      "config_source": "https://github.com/WaylonWalker/rmk-config-42block/blob/9ca386e2621d68d08f4c95d253207379e59290c4/keyboard.toml",
+      "variant_generator": "https://github.com/WaylonWalker/rmk-config-42block/blob/9ca386e2621d68d08f4c95d253207379e59290c4/scripts/variant.py",
+      "config_variant": "portajohn",
+      "artifact": {
+        "id": 18096634575,
+        "name": "portajohn-rmk",
+        "zip_sha256": "6c77bffbd05c5c12cc9b822fd7133119a5b9232d1d4616d81a85a84fc26c73fe",
+        "job_id": 162114692099,
+        "job_name": "build (portajohn, portajohn-rmk, portajohn-rmk)",
+        "zip_size_bytes": 339748
+      },
+      "uf2": {
+        "asset": "portajohn-rmk.uf2",
+        "member": "dist/portajohn-rmk.uf2",
+        "sha256": "1cabcd248de559cbbd9076e08debdcfc6aafe0d93638f2d094ddf4dd2172a4d3",
+        "size_bytes": 827904,
+        "blocks": 1617,
+        "payload_bytes_per_block": 256,
+        "family_id": "0xADA52840",
+        "start_address": 4096,
+        "end_exclusive": 418048,
+        "allowed_end_exclusive": 655360
+      },
+      "test_status": {
+        "compiled_ci": "pass",
+        "structure_and_checksum": "pass",
+        "physical_compatibility": "unverified",
+        "qualified_for_production": false
+      },
+      "download_url": null
+    },
+    {
+      "id": "ironhorse",
+      "model": "Ironhorse · standalone",
+      "product": "ironhorse",
+      "board_profile": "nrf52840-adafruit-compatible-uf2-assumed",
+      "mcu": "nRF52840",
+      "layout": {
+        "rows": 4,
+        "columns": 12,
+        "intended_positions": 42,
+        "layers": 12,
+        "caveat": "Reversed 42-position transform; schematic geometry. Does not support the optional View peripheral."
+      },
+      "ble_profiles_requested": 10,
+      "config_source": "https://github.com/WaylonWalker/rmk-config-42block/blob/9ca386e2621d68d08f4c95d253207379e59290c4/keyboard.toml",
+      "variant_generator": "https://github.com/WaylonWalker/rmk-config-42block/blob/9ca386e2621d68d08f4c95d253207379e59290c4/scripts/variant.py",
+      "config_variant": "ironhorse",
+      "artifact": {
+        "id": 18097447384,
+        "name": "ironhorse-rmk",
+        "zip_sha256": "be4462d8b3423f86cb4168e54268321e9904db9bac90dc26161562bba6b206f8",
+        "job_id": 162114691981,
+        "job_name": "build (ironhorse, ironhorse-rmk, ironhorse-rmk)",
+        "zip_size_bytes": 338990
+      },
+      "uf2": {
+        "asset": "ironhorse-rmk.uf2",
+        "member": "dist/ironhorse-rmk.uf2",
+        "sha256": "0e0d68cc8df52a602ee01ef6cf0feeb221382f7dc2512b4923630e9e9b0433a2",
+        "size_bytes": 826880,
+        "blocks": 1615,
+        "payload_bytes_per_block": 256,
+        "family_id": "0xADA52840",
+        "start_address": 4096,
+        "end_exclusive": 417536,
+        "allowed_end_exclusive": 655360
+      },
+      "test_status": {
+        "compiled_ci": "pass",
+        "structure_and_checksum": "pass",
+        "physical_compatibility": "unverified",
+        "qualified_for_production": false
+      },
+      "download_url": null
+    },
+    {
+      "id": "wyatt-macro15",
+      "model": "Wyatt 3×5 · 15 keys",
+      "product": "wyatt-macro15",
+      "board_profile": "nrf52840-adafruit-compatible-uf2-assumed",
+      "mcu": "nRF52840",
+      "layout": {
+        "rows": 3,
+        "columns": 5,
+        "intended_positions": 15,
+        "layers": 5,
+        "caveat": "Plain 15-key 3×5. No thumbs; not the SAM or a 42-key board."
+      },
+      "ble_profiles_requested": 10,
+      "config_source": "https://github.com/WaylonWalker/rmk-config-42block/blob/9ca386e2621d68d08f4c95d253207379e59290c4/variants/wyatt-macro15.toml",
+      "variant_generator": null,
+      "config_variant": "wyatt-macro15",
+      "artifact": {
+        "id": 18096473623,
+        "name": "wyatt-macro15-rmk",
+        "zip_sha256": "f11824236387469b58faee18b7232662a587e2fc6738dfe99682912e782f60c6",
+        "job_id": 162114691654,
+        "job_name": "build (wyatt-macro15, wyatt-macro15-rmk, wyatt-macro15-rmk)",
+        "zip_size_bytes": 322121
+      },
+      "uf2": {
+        "asset": "wyatt-macro15-rmk.uf2",
+        "member": "dist/wyatt-macro15-rmk.uf2",
+        "sha256": "bae49a5fc2c7c11c15ff21d8e0104cd36572d2202f7b86ca4c17e4f445541b4a",
+        "size_bytes": 777216,
+        "blocks": 1518,
+        "payload_bytes_per_block": 256,
+        "family_id": "0xADA52840",
+        "start_address": 4096,
+        "end_exclusive": 392704,
+        "allowed_end_exclusive": 655360
+      },
+      "test_status": {
+        "compiled_ci": "pass",
+        "structure_and_checksum": "pass",
+        "physical_compatibility": "unverified",
+        "qualified_for_production": false
+      },
+      "download_url": null
+    },
+    {
+      "id": "tmk-sam",
+      "model": "TMK SAM Rev 1",
+      "product": "tmk-sam",
+      "board_profile": "nrf52840-adafruit-compatible-uf2-assumed",
+      "mcu": "nRF52840",
+      "layout": {
+        "rows": 4,
+        "columns": 6,
+        "intended_positions": 21,
+        "layers": 1,
+        "caveat": "Existing user-confirmed 21-key 3×6 plus three angled thumb positions (Rev 1). Firmware pinout/physical compatibility still unverified. Not Wyatt 15-key."
+      },
+      "ble_profiles_requested": 5,
+      "config_source": "https://github.com/WaylonWalker/rmk-config-42block/blob/9ca386e2621d68d08f4c95d253207379e59290c4/variants/tmk-sam.toml",
+      "variant_generator": null,
+      "config_variant": "tmk-sam",
+      "artifact": {
+        "id": 18097197225,
+        "name": "tmk-sam-rmk",
+        "zip_sha256": "d0dce4f3479c36f4457ca8c363abb1d73104a0c25d6acf4d48fadb578e19befe",
+        "job_id": 162114691969,
+        "job_name": "build (tmk-sam, tmk-sam-rmk, tmk-sam-rmk)",
+        "zip_size_bytes": 321990
+      },
+      "uf2": {
+        "asset": "tmk-sam-rmk.uf2",
+        "member": "dist/tmk-sam-rmk.uf2",
+        "sha256": "ef0d350655736d2add74cd1e5346119729d784398bd256ca9f145f479f136068",
+        "size_bytes": 777728,
+        "blocks": 1519,
+        "payload_bytes_per_block": 256,
+        "family_id": "0xADA52840",
+        "start_address": 4096,
+        "end_exclusive": 392960,
+        "allowed_end_exclusive": 655360
+      },
+      "test_status": {
+        "compiled_ci": "pass",
+        "structure_and_checksum": "pass",
+        "physical_compatibility": "unverified",
+        "qualified_for_production": false
+      },
+      "download_url": null
+    },
+    {
+      "id": "experimental",
+      "model": "42block-RMK · experimental",
+      "product": "42block-RMK",
+      "board_profile": "nrf52840-adafruit-compatible-uf2-assumed",
+      "mcu": "nRF52840",
+      "layout": {
+        "rows": 4,
+        "columns": 12,
+        "intended_positions": 42,
+        "layers": 12,
+        "caveat": "Legacy experimental identity; matching 42-key matrix only."
+      },
+      "ble_profiles_requested": 10,
+      "config_source": "https://github.com/WaylonWalker/rmk-config-42block/blob/9ca386e2621d68d08f4c95d253207379e59290c4/keyboard.toml",
+      "variant_generator": null,
+      "config_variant": "experimental",
+      "artifact": {
+        "id": 18095719082,
+        "name": "42block-rmk-experimental",
+        "zip_sha256": "c1b32255871baa2072c2aa8e832af858cdfd083c6688a832a26e12fa9a1c06c1",
+        "job_id": 162114692089,
+        "job_name": "build (experimental, 42block-rmk-experimental, 42block-rmk)",
+        "zip_size_bytes": 339745
+      },
+      "uf2": {
+        "asset": "42block-rmk.uf2",
+        "member": "dist/42block-rmk.uf2",
+        "sha256": "84994dc849de753ef47fd566b0a9c1c80942c6b68b653d80e27d6e9ad191012e",
+        "size_bytes": 827904,
+        "blocks": 1617,
+        "payload_bytes_per_block": 256,
+        "family_id": "0xADA52840",
+        "start_address": 4096,
+        "end_exclusive": 418048,
+        "allowed_end_exclusive": 655360
+      },
+      "test_status": {
+        "compiled_ci": "pass",
+        "structure_and_checksum": "pass",
+        "physical_compatibility": "unverified",
+        "qualified_for_production": false
+      },
+      "download_url": null
+    }
+  ],
+  "source_repository_id": 1515405169,
+  "workflow_run_attempt": 1,
+  "cargo_lock_sha256": "6303095f96c5f59fb6e4759d4a796dc574781f9dce7785e592682f790d21a236"
+}
