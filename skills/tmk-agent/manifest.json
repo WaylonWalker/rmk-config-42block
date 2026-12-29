@@ -1,7 +1,7 @@
 {
   "schema": "tmk.agent.command-manifest.proposal.v1",
   "status": "source-design-only",
-  "baseline": "20c07c097fcc84eb4e4b4277b67a56b020504462",
+  "baseline": "6239b57c3e012b8aecd15f2e112545ae16359bf0",
   "wire": {
     "version": "0.3",
     "commit": "357ec559547a709292ce95663c8834aefffebd3c"
@@ -591,7 +591,7 @@
         "ID",
         "--json"
       ],
-      "state": "integration-draft-conditional-unreleased",
+      "state": "merged-source-61-conditional-unreleased",
       "access": "sensitive-read",
       "scope": "enrolled-profile",
       "output": "aggregate typed physical layer counts/direct references and declared capacity only; no macro contents, occupancy or free layers"
@@ -609,10 +609,35 @@
         "GENERATION",
         "--json"
       ],
-      "state": "integration-draft-conditional-unreleased",
+      "state": "merged-source-61-conditional-unreleased",
       "access": "sensitive-read",
       "scope": "enrolled-usb-profile",
       "output": "exact enrolled identity and compiled geometry match, not proof of exact binary/wiring/stored keymap or flash authorization"
+    },
+    {
+      "id": "config.layer-plan",
+      "argv": [
+        "tmk",
+        "config",
+        "layer-plan",
+        "--profile",
+        "ID",
+        "--layer",
+        "L",
+        "--row",
+        "R",
+        "--col",
+        "C",
+        "--expect",
+        "OLD_ACTION",
+        "--set",
+        "NEW_ACTION",
+        "--json"
+      ],
+      "state": "integration-draft-conditional-unreleased",
+      "access": "read-guard-check",
+      "scope": "enrolled-usb-profile",
+      "output": "single existing compiled layer binding eligibility; no route/indirect proof, token, unlock, layer allocation or apply"
     }
   ],
   "wire_constraints": {
@@ -648,7 +673,8 @@
     "firmware_router": "https://github.com/WaylonWalker/rmk-config-42block/pull/56",
     "skill_install": "https://github.com/WaylonWalker/rmk-config-42block/pull/57",
     "inventory_core": "https://github.com/WaylonWalker/rmk-config-42block/pull/58",
-    "firmware_verify_owner": "https://github.com/WaylonWalker/rmk-config-42block/pull/59"
+    "firmware_verify_owner": "https://github.com/WaylonWalker/rmk-config-42block/pull/59",
+    "layer_plan_core": "https://github.com/WaylonWalker/rmk-config-42block/pull/62"
   },
   "guarded_edit": {
     "state": "existing-source-manual-bound-gui-only",

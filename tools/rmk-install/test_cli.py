@@ -11,6 +11,53 @@ def sample():
  "leds":{"caps_lock":False,"num_lock":False,"scroll_lock":False},"error":None,"edit_session":{"secret":"NOT_EXPOSED"}}
 CFG={"device":"shortblock","owner_identity":"rynk:private","alias":"My board"}
 class Unit(unittest.TestCase):
+ def test_layer_plan_owner_and_cli_exact_redacted_receipts(self):
+  position={"layer":1,"row":2,"col":3}
+  old={"Single":{"Key":{"Hid":"A"}}};new={"Single":{"LayerOn":2}}
+  raw={"ok":True,"stage":"plan","plan_kind":"existing-layer-action","eligible":True,"position":position,
+       "old_action":old,"new_action":new,"compiled_layer_count":4,"write_attempted":False,"apply_authorized":False,
+       "layer_apply_supported":False,"route_verified":False,"indirect_references_verified":False,
+       "warnings":["ROUTE_REACHABILITY_NOT_ANALYZED","INDIRECT_REFERENCES_NOT_VERIFIED"],
+       "device":"shortblock","owner_identity":"rynk:private","session_generation":7,"transport":"usb"}
+  with patch.object(owner,"find_selected",return_value=CFG),patch.object(owner,"all_configs",return_value={"default":CFG}),patch.object(owner,"peer_json",return_value=raw) as read:
+   receipt=owner.enrolled_layer_plan("default",1,2,3,"Hid:A","LayerOn:2")
+   read.assert_called_once_with("plan-layer-key 1 2 3 Hid:A LayerOn:2",timeout=50)
+  self.assertNotIn("rynk:private",json.dumps(receipt))
+  self.assertTrue(receipt["eligible"]);self.assertFalse(receipt["layer_apply_supported"])
+  _,args=cli.parse(["config","layer-plan","--profile","default","--layer","1","--row","2","--col","3","--expect","Hid:A","--set","LayerOn:2","--json"])
+  with patch.object(cli,"check_owner_capability_package"),patch.object(cli,"small_json",return_value=receipt) as helper:
+   result=cli.layer_plan_result(args)
+   helper.assert_called_once_with([cli.OWNER,"layer-plan","--profile","default","--layer",1,"--row",2,"--col",3,"--expect","Hid:A","--set","LayerOn:2"],timeout=60)
+  self.assertTrue(result["eligible"]);self.assertEqual(result["replacement_action"],new);self.assertFalse(result["route_verified"])
+  for bad in (
+    {**raw,"owner_identity":"rynk:other"},{**raw,"transport":"ble"},
+    {**raw,"position":{**position,"layer":True}},{**raw,"old_action":{"Single":{"Key":{"Hid":"B"}}}},
+    {**raw,"new_action":{"Single":{"LayerOn":True}}},{**raw,"compiled_layer_count":2},
+    {**raw,"warnings":[]},{**raw,"layer_apply_supported":True},{**raw,"token":"PRIVATE"},
+  ):
+   with self.assertRaises(ValueError):owner.layer_plan_snapshot(bad,CFG,position,"Hid:A","LayerOn:2")
+  for bad in (
+    {**receipt,"profile_id":"board-aaaaaaaaaaaa"},{**receipt,"position":{**position,"layer":True}},
+    {**receipt,"replacement_action":{"Single":{"LayerOn":True}}},
+    {**receipt,"warnings":["PRIVATE"]},{**receipt,"route_verified":True},{**receipt,"apply_authorized":True},
+    {**receipt,"owner_identity":"rynk:private"},
+  ):
+   with patch.object(cli,"check_owner_capability_package"),patch.object(cli,"small_json",return_value=bad):
+    result=cli.layer_plan_result(args)
+    self.assertFalse(result["eligible"]);self.assertFalse(result["identity_verified"])
+    self.assertNotIn("PRIVATE",json.dumps(result))
+  no={k:raw[k] for k in ("ok","stage","eligible","write_attempted","apply_authorized","device","owner_identity","session_generation","transport")}
+  no.update(ok=False,eligible=False,error_code="FORK_REFERENCE")
+  receipt=owner.layer_plan_snapshot(no,CFG,position,"Hid:A","LayerOn:2")
+  with patch.object(cli,"check_owner_capability_package"),patch.object(cli,"small_json",return_value=receipt):
+   result=cli.layer_plan_result(args)
+   self.assertEqual(result["error_code"],"FORK_REFERENCE");self.assertFalse(result["eligible"])
+  for token in ("LayerOn:256","LayerOn:01","LayerOn:-1","Hid:LCtrl","LayerToggle:2","No extra"):
+   with self.assertRaises(ValueError):owner.layer_plan_spec(token,True)
+  with self.assertRaises(ValueError):owner.layer_plan_spec("Hid:A")
+  self.assertEqual(owner.layer_plan_spec("No"),"No")
+  self.assertEqual(cli.layer_plan_spec("Transparent"),"Transparent")
+ 
  def test_verify_device_receipt_and_router_fail_closed(self):
   receipt={"schema":1,"operation":"verify-firmware","profile_id":"default","model_id":"shortblock","product":"shortblock","transport":"usb",
            "session_generation":9,"source_revision":"9ca386e2621d68d08f4c95d253207379e59290c4","workflow_run_id":52408585852,
@@ -212,7 +259,8 @@ class Unit(unittest.TestCase):
    r=run("schema","--json");self.assertEqual(r.returncode,0,r.stderr);schema=json.loads(r.stdout)
    self.assertIn("flash",schema["unimplemented"]);self.assertIn("layout.get",[o["id"] for o in schema["operations"]])
    self.assertEqual(len(schema["operations"]),len(set(o["id"] for o in schema["operations"])))
-   self.assertTrue({"skill.install.plan","skill.install.confirm","inventory","firmware.verify-device"}<=set(schema["unavailable"]))
+   self.assertTrue({"skill.install.plan","skill.install.confirm","inventory","firmware.verify-device","config.layer-plan"}<=set(schema["unavailable"]))
+   r=run("config","layer-plan","--profile","default","--layer","1","--row","2","--col","3","--expect","Hid:A","--set","LayerOn:2","--json");self.assertNotEqual(r.returncode,0);self.assertEqual(json.loads(r.stdout)["error_code"],"LAYER_PLAN_UNAVAILABLE_OR_MALFORMED")
    r=run("inventory","--profile","default","--json");self.assertNotEqual(r.returncode,0);self.assertEqual(json.loads(r.stdout)["error_code"],"INVENTORY_UNAVAILABLE_OR_MALFORMED")
    r=run("skill","install","--dest",str(td/"tmk-agent"),"--plan")
    self.assertNotEqual(r.returncode,0);self.assertEqual(json.loads(r.stdout)["error_code"],"SKILL_PACKAGE_UNAVAILABLE")
