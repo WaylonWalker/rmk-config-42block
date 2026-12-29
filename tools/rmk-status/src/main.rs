@@ -65,8 +65,7 @@ Read-only by default. Auto prefers USB; BLE uses already-connected devices.\n\
 --stop          Stop that local owner process; no keyboard command is sent\n\
 --allow-key-edits   Explicit owner opt-in for guarded ordinary-HID edits\n\
 --bound-edit-serial SERIAL   Manual USB-only identity-bound versioned edit owner; rejects legacy unbound commands\n\
---edit-preview L R C HID   Socket-only read/preview (e.g. 1 2 3 F11)\n\
---edit-apply TOKEN   Socket-only confirmation; then hold physical challenge keys\n\
+--edit-preview / --edit-apply   Legacy unbound commands; identity-bound owner refuses them; use the matching guarded viewer\n\
 --paired-ble-id JSON   Selected paired BLE OS identity for one read-only layout or serial-pinned watch\n\
 --expected-serial SERIAL --expected-product PRODUCT   Required for paired BLE watch; no automatic reconnect or enrollment\n\
 --list          Discover available devices without opening/configuring them\n\
