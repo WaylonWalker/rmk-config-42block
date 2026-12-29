@@ -1,3 +1,4 @@
+mod case_reference;
 #[cfg(target_os="linux")]
 mod editor_state;
 #[cfg(target_os="linux")]
@@ -1349,7 +1350,28 @@ fn geometry_points(g: Geometry, degrees: f32, anchor: (f32, f32)) -> Option<[Pos
         Pos2::new(cx + x * cos - y * sin, cy + x * sin + y * cos)
     }))
 }
+// Round the already-rotated rendered quads, not the electrical geometry.
+// Hit testing still uses the original full key bounding rectangle.
+fn rounded_key_quad(corners:[Pos2;4],radius:f32)->Vec<Pos2>{
+    let mut points=Vec::with_capacity(20);
+    for i in 0..4 {
+        let corner=corners[i];
+        let before=corners[(i+3)%4]-corner;
+        let after=corners[(i+1)%4]-corner;
+        let r=radius.max(0.).min(before.length()*0.45).min(after.length()*0.45);
+        let start=corner+before.normalized()*r;
+        let end=corner+after.normalized()*r;
+        for step in 0..=4{
+            let t=step as f32/4.;let a=1.-t;
+            points.push((start.to_vec2()*(a*a)+corner.to_vec2()*(2.*a*t)+end.to_vec2()*(t*t)).to_pos2());
+        }
+    }
+    points
+}
 fn keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer: usize, selected: Option<(usize,usize)>, matches: &[(usize,usize)], jump:bool) -> Option<(usize,usize)> {
+    keyboard_view(ui,variant,keymap,layer,selected,matches,jump,None,false)
+}
+fn keyboard_view(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer: usize, selected: Option<(usize,usize)>, matches: &[(usize,usize)], jump:bool,reference:Option<&case_reference::CaseReference>,show_case_label:bool) -> Option<(usize,usize)> {
     let keys: Vec<_> = variant.keys.iter().filter_map(|key| {
         let a = (key.rect.x, key.rect.y);
         let polygon = geometry_points(key.rect, key.r, a)?;
@@ -1365,6 +1387,7 @@ fn keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer
     for (_, a, b) in &keys {
         for p in a.iter().chain(b.iter().flatten()) { bounds.extend_with(*p); }
     }
+    if let Some(case)=reference{for p in case.points(){bounds.extend_with(p);}}
     let width = ui.available_width().max(1.0);
     let scale = ((width - 30.0).max(1.) / bounds.width().max(0.1)).min(52.0);
     let height = bounds.height() * scale + 36.0;
@@ -1373,6 +1396,14 @@ fn keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer
     let p = ui.painter_at(space);
     let origin = space.center() - bounds.center().to_vec2() * scale;
     let map = |xy: Pos2| origin + xy.to_vec2() * scale;
+    if let Some(case)=reference{
+        p.add(Shape::closed_line(case.points().map(|xy|map(xy)).collect(),Stroke::new(1.7,Color32::from_rgb(91,103,110))));
+    }
+    if show_case_label{
+        let label=if reference.is_some(){"CAD reference · PortaJohn original42 outer envelope (not measured hardware)"}
+                  else{"Case outline unavailable for this model/layout"};
+        p.text(space.left_top()+Vec2::new(6.,3.),egui::Align2::LEFT_TOP,label,FontId::proportional(10.),MUTED);
+    }
     for (key, a, b) in keys {
         let label = keymap.and_then(|k| k.label(layer, key.row, key.col)).unwrap_or("—");
         let raw = keymap.and_then(|k| k.action(layer,key.row,key.col));
@@ -1382,7 +1413,8 @@ fn keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer
         let matched=matches.contains(&pos);
         let shape = |r: [Pos2; 4]| {
             let center = r.iter().fold(Vec2::ZERO, |a, p| a + p.to_vec2()) / 4.0;
-            let pts: Vec<Pos2> = r.map(|p| map((center + (p.to_vec2()-center)*0.92).to_pos2())).to_vec();
+            let corners=r.map(|p| map((center + (p.to_vec2()-center)*0.92).to_pos2()));
+            let pts=rounded_key_quad(corners,(scale*0.13).clamp(1.5,6.));
             let (fill,stroke)=if focused {(Color32::from_rgb(70,86,37),Stroke::new(2.5,ACCENT))}
                 else if matched {(Color32::from_rgb(49,59,35),Stroke::new(1.5,ACCENT))}
                 else {(Color32::from_rgb(42,47,50),Stroke::new(1.,Color32::from_rgb(70,77,79)))};
@@ -1679,7 +1711,8 @@ impl eframe::App for Desktop {
                             let selected=self.selected_key.filter(|(l,_,_)|*l==layer).map(|(_,r,c)|(r,c));
                             let matches:Vec<_>=if self.search.variant==Some(self.variant) {self.search.hits.iter().filter(|h|h.layer==layer).map(|h|(h.row,h.col)).collect()}else{Vec::new()};
                             ui.add_space(6.);
-                            if let Some((r,c))=keyboard(ui,v,reply.keymap.as_ref(),layer,selected,&matches,jump) {
+                            let reference=case_reference::for_layout(reply.device.as_deref(),v);
+                            if let Some((r,c))=keyboard_view(ui,v,reply.keymap.as_ref(),layer,selected,&matches,jump,reference,true) {
                                 self.selected_key=Some((layer,r,c));
                             }
                             if let Some((l,r,c))=self.selected_key.filter(|(l,_,_)|*l==layer) {
@@ -2309,6 +2342,17 @@ mod tests {
         assert!(matches!(&observed,Event::SharedLayout(1,7,Ok(LayoutReply{connected:true,..}))),"unexpected fixture event: {}",event_description(&observed));
         epoch.store(2,Ordering::Release); tx.send(Request::Shutdown).unwrap(); child.join().unwrap();
         assert_eq!(std::fs::read_to_string(&log).unwrap(),"--socket /tmp/test-owner.sock --watch\n--socket /tmp/test-owner.sock --layout\n");
+    }
+    #[test]
+    fn rounded_render_keeps_rotated_key_center_and_original_bounds(){
+        let geometry=Geometry{x:3.,y:2.,w:1.,h:1.};
+        let quad=geometry_points(geometry,17.,(geometry.x,geometry.y)).unwrap();
+        let rounded=rounded_key_quad(quad,0.12);
+        assert_eq!(rounded.len(),20);
+        let center=rounded.iter().fold(Vec2::ZERO,|a,p|a+p.to_vec2())/rounded.len() as f32;
+        assert!((center.x-geometry.x).abs()<1e-5&&(center.y-geometry.y).abs()<1e-5);
+        let original=Rect::from_points(&quad);
+        assert!(rounded.iter().all(|p|original.expand(1e-6).contains(*p)));
     }
     #[test]
     fn authored_42_geometry_fixture_uses_final_centers_and_rotation_once() {
