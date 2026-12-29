@@ -193,7 +193,7 @@
     },
     {
       "id": "tmk-sam",
-      "model": "TMK SAM · 21 intended positions",
+      "model": "TMK SAM Rev 1",
       "product": "tmk-sam",
       "board_profile": "nrf52840-adafruit-compatible-uf2-assumed",
       "mcu": "nRF52840",
@@ -202,7 +202,7 @@
         "columns": 6,
         "intended_positions": 21,
         "layers": 1,
-        "caveat": "3×6 plus three angled thumbs; actual installed switch count unverified. Not Wyatt 15-key."
+        "caveat": "Existing user-confirmed 21-key 3×6 plus three angled thumb positions (Rev 1). Firmware pinout/physical compatibility still unverified. Not Wyatt 15-key."
       },
       "ble_profiles_requested": 5,
       "config_source": "https://github.com/WaylonWalker/rmk-config-42block/blob/9ca386e2621d68d08f4c95d253207379e59290c4/variants/tmk-sam.toml",
