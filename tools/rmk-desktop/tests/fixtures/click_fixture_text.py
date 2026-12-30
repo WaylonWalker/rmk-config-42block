@@ -2,19 +2,30 @@
 """Locate a rendered egui button from an actual CI window screenshot."""
 import csv
 import io
+import os
 import subprocess
 import sys
 from collections import defaultdict
 
-window, image, phrase = sys.argv[1:]
+window, image, phrase, *options = sys.argv[1:]
+if options not in ([], ["--left-rail"]):
+    raise SystemExit("Unsupported locator options")
 subprocess.run(["import","-window",window,image],check=True)
 # OCR is only a test locator. The original rendered PNG is retained unchanged.
 wanted=phrase.lower().split()
 seen=[]
-for scale, mode, invert in [(2, 11, False), (2, 11, True), (2.5, 3, False), (2.5, 6, False)]:
+crop=[]
+passes=[(2, 11, False), (2, 11, True), (2.5, 3, False), (2.5, 6, False)]
+if options:
+    # Scope only the responsiveness fixture to the rendered management rail.
+    # Keep the original screenshot and origin; still require the exact label.
+    width, height = map(int, subprocess.check_output(["identify","-format","%w %h",image]).split())
+    crop=["-crop",f"{width//5}x{height*2//5}+0+0","+repage"]
+    passes=[(2, 11, True), (2, 11, False)]
+for scale, mode, invert in passes:
     # A larger page layout pass recognizes dark text inside the lime action buttons.
-    pixels = subprocess.check_output(["convert",image,"-resize",f"{scale * 100:g}%","-colorspace","Gray",*(["-negate"] if invert else []),"png:-"])
-    tsv = subprocess.check_output(["tesseract","stdin","stdout","--psm",str(mode),"tsv"],input=pixels,stderr=subprocess.DEVNULL).decode()
+    pixels = subprocess.check_output(["convert",image,*crop,"-resize",f"{scale * 100:g}%","-colorspace","Gray",*(["-negate"] if invert else []),"png:-"])
+    tsv = subprocess.check_output(["tesseract","stdin","stdout","--psm",str(mode),"tsv"],input=pixels,stderr=subprocess.DEVNULL,env={**os.environ,"OMP_THREAD_LIMIT":"1"} if options else None).decode()
     lines = defaultdict(list)
     for row in csv.DictReader(io.StringIO(tsv),delimiter="\t"):
         if row["text"].strip():
