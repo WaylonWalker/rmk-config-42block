@@ -1,6 +1,14 @@
 # TMK Device Workbench
 Native Rust / egui desktop client for RMK + Rynk. Linux Wayland or X11. No webview, no browser, no raw key capture. This first version is deliberately **read-only**: no keymap mutation, profile switch, reboot, unlock, or firmware writes.
 
+## Offline browser demo
+
+The browser edition is a separate eframe/WASM build that reuses the native
+keyboard geometry, verified silhouette matching, search, rounded key drawing,
+and layer presentation. It runs on a bundled synthetic 42-key fixture only;
+it has no browser device transport. Build and protocol notes are in
+[`WASM-AND-WEBHID.md`](WASM-AND-WEBHID.md).
+
 ## Run
 Use Rust stable and the native host build of the adjacent rmk-status tool (2026-12-28 main, exact-device and layout support at commit b410220 or later; shared mode requires 3770ffd or later). From this folder:
     cargo +stable build --locked --release
