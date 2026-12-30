@@ -345,7 +345,7 @@ async fn broker_session<D:RynkDevice>(device:D,transport:&'static str,labels:&[S
         loop {
             tokio::select! {
                 topic=client.next_topic()=>{status.topic(topic,labels);publish(state,status.clone());},
-                _=tick.tick()=>{refresh(&client,&mut status,labels).await?;publish(state,status.clone());},
+                _=tick.tick()=>{refresh_live(&client, &mut status, labels, |status| publish(state, status.clone())).await?;},
                 _=prefer.tick(), if transport=="ble" && enrollment.is_some() && tokio::time::Instant::now()>=usb_retry_at=>{
                     // Only inert descriptor discovery while BLE is owned; drop
                     // the BLE session before opening the preferred USB link.

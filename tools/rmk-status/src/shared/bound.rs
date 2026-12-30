@@ -232,7 +232,7 @@ async fn bound_session<D:RynkDevice>(device:D,transport:&'static str,independent
         let mut status=Status{connected:true,device:Some(reported.product.clone()),transport:Some(transport),
             owner_identity:Some(reported.serial.clone()),session_generation:Some(session.generation),
             edit_session:Some(session.clone()),guarded_single_hid_enabled:Some(true),..Status::default()};
-        refresh(&client,&mut status,labels).await?;publish(state,status.clone());
+        refresh_live(&client, &mut status, labels, |status| publish(state, status.clone())).await?;
         let mut tick=tokio::time::interval(RESYNC);tick.tick().await;
         loop {tokio::select! {
             topic=client.next_topic()=>{status.topic(topic,labels);publish(state,status.clone());},
