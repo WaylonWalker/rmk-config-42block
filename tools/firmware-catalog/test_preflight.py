@@ -50,6 +50,25 @@ class Fixture(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertEqual(row["status"], "refused")
 
+    def test_sam_current_display_keeps_immutable_release_evidence(self):
+        before = p.expected_release(self.catalog)[1:]
+        entry = p.model_for(self.catalog, "tmk-sam")
+        historical = dict(entry["layout"])
+        self.assertIn("user-confirmed", historical["caveat"])
+        code, row = self.invoke("model", "tmk-sam")
+        self.assertEqual(code, 0)
+        current = row["result"]["layout"]
+        self.assertEqual(current["intended_positions"], 21)
+        self.assertIn("Actual populated switches and wiring are unconfirmed", current["caveat"])
+        self.assertIn("Flash HOLD", current["caveat"])
+        self.assertEqual(row["result"]["physical_qualification"], "unverified")
+        self.assertFalse(row["result"]["test_status"]["qualified_for_production"])
+        self.assertEqual(p.projected_layout(entry), current)
+        self.assertEqual(entry["layout"], historical)
+        self.assertEqual(p.expected_release(self.catalog)[1:], before)
+        other = p.model_for(self.catalog, "wyatt-macro15")
+        self.assertEqual(p.projected_layout(other), other["layout"])
+
     def test_pinned_release_metadata_exact(self):
         _, raw, sums = p.expected_release(self.catalog)
         manifest = self.root / "manifest.json"
@@ -113,6 +132,8 @@ class Fixture(unittest.TestCase):
                 if code == 0:
                     self.assertEqual(row["result"]["uf2_sha256"], entry["uf2"]["sha256"])
                     self.assertFalse(row["result"]["flash_authorized"])
+                    if model["id"] == "tmk-sam":
+                        self.assertIn("Flash HOLD", row["result"]["expected_layout"]["caveat"])
 
 
 if __name__ == "__main__":
