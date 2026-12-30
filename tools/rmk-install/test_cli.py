@@ -14,6 +14,13 @@ class Unit(unittest.TestCase):
  def test_embedded_skill_matches_repository_source(self):
   source=P.parent.parent/"skills"/"tmk-agent"/"SKILL.md"
   self.assertEqual(cli.AGENT_SKILL.rstrip()+"\n",source.read_text())
+ def test_browser_metadata_matches_candidate_without_registering_a_device_command(self):
+  runtime=json.loads(subprocess.check_output([str(P/"tmk"),"schema","--json"],text=True))
+  source=json.loads((P.parent.parent/"skills"/"tmk-agent"/"manifest.json").read_text())
+  self.assertEqual(runtime["browser"],source["browser"])
+  self.assertFalse(runtime["browser"]["device_writes"])
+  self.assertFalse(runtime["browser"]["native_owner_bridge"])
+  self.assertFalse(any(op["id"].startswith("browser.") for op in runtime["operations"]))
  def test_layer_plan_owner_and_cli_exact_redacted_receipts(self):
   position={"layer":1,"row":2,"col":3}
   old={"Single":{"Key":{"Hid":"A"}}};new={"Single":{"LayerOn":2}}

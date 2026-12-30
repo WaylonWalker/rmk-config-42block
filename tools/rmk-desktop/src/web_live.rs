@@ -1,0 +1,281 @@
+use crate::web_hid::{
+    BatteryStatus, BleState, ChargeState, Error, UsbState,
+    browser::{
+        WebHidAdapter, begin_chooser_from_user_gesture, pause_between_samples,
+        secure_context_available,
+    },
+};
+use eframe::egui::{self, RichText};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+use wasm_bindgen::{JsCast, closure::Closure};
+use wasm_bindgen_futures::{JsFuture, spawn_local};
+use web_sys::{Element, Event};
+
+#[derive(Clone)]
+enum State {
+    Ready,
+    Connecting,
+    Live(Status),
+    Closing,
+    Offline(&'static str),
+}
+
+#[derive(Clone)]
+struct Status {
+    product: String,
+    layer: u8,
+    battery: String,
+    usb: &'static str,
+    bluetooth_links: usize,
+}
+
+struct Link {
+    state: RefCell<State>,
+    generation: Cell<u64>,
+    button: Element,
+    announcement: Element,
+    ctx: egui::Context,
+}
+
+impl Link {
+    fn show(&self, state: State) {
+        let (button, disabled, announcement) = match &state {
+            State::Ready => ("Connect for live status", false, ""),
+            State::Connecting => ("Opening keyboard…", true, "Opening Rynk WebHID"),
+            State::Live(_) => ("Disconnect", false, "Keyboard connected for live status"),
+            State::Closing => ("Disconnecting…", true, "Closing keyboard connection"),
+            State::Offline(reason) => ("Connect for live status", false, *reason),
+        };
+        self.button.set_text_content(Some(button));
+        if disabled {
+            let _ = self.button.set_attribute("disabled", "");
+        } else {
+            let _ = self.button.remove_attribute("disabled");
+        }
+        if self.announcement.text_content().as_deref() != Some(announcement) {
+            self.announcement.set_text_content(Some(announcement));
+        }
+        self.state.replace(state);
+        self.ctx.request_repaint();
+    }
+
+    fn require_generation(&self, generation: u64) -> Result<(), Error> {
+        if self.generation.get() == generation {
+            Ok(())
+        } else {
+            Err(Error::Stale)
+        }
+    }
+
+    async fn read(&self, chooser: js_sys::Promise, generation: u64) {
+        let chosen = match JsFuture::from(chooser).await {
+            Ok(devices) => js_sys::Array::from(&devices),
+            Err(_) => {
+                self.show(State::Offline(
+                    "Device selection closed or permission was denied.",
+                ));
+                return;
+            }
+        };
+        if chosen.length() != 1 {
+            self.show(State::Offline(
+                "Choose exactly one keyboard for live status.",
+            ));
+            return;
+        }
+        let device = chosen.get(0);
+        let session = async {
+            let identity = WebHidAdapter::identity_of(&device)?;
+            WebHidAdapter::connect(device, identity).await
+        }
+        .await;
+        let mut adapter = match session {
+            Ok(adapter) => adapter,
+            Err(error) => {
+                self.show(State::Offline(error_message(&error)));
+                return;
+            }
+        };
+
+        let mut failure = None;
+        while self.generation.get() == generation {
+            let snapshot = async {
+                let product = adapter.check_identity().await?;
+                self.require_generation(generation)?;
+                let layer = adapter.get_current_layer().await?;
+                self.require_generation(generation)?;
+                let battery = battery_label(adapter.get_battery_status().await?);
+                self.require_generation(generation)?;
+                let connection = adapter.get_connection_status().await?;
+                let usb = match connection.usb {
+                    UsbState::Disabled => "Off",
+                    UsbState::Enabled => "Available",
+                    UsbState::Configured => "Connected",
+                    UsbState::Suspended => "Suspended",
+                };
+                let bluetooth_links = connection
+                    .ble
+                    .iter()
+                    .filter(|link| link.state == BleState::Connected)
+                    .count();
+                Ok(Status {
+                    product,
+                    layer,
+                    battery,
+                    usb,
+                    bluetooth_links,
+                })
+            }
+            .await;
+            if self.generation.get() != generation {
+                break;
+            }
+            match snapshot {
+                Ok(status) => self.show(State::Live(status)),
+                Err(error) => {
+                    failure = Some(error_message(&error));
+                    self.show(State::Closing);
+                    break;
+                }
+            }
+            pause_between_samples().await;
+        }
+        adapter.disconnect().await;
+        if let Some(reason) = failure {
+            // Keep the chooser disabled until the old handle has closed.
+            if self.generation.get() == generation {
+                self.show(State::Offline(reason));
+            }
+        } else if matches!(*self.state.borrow(), State::Closing) {
+            self.show(State::Ready);
+        }
+    }
+}
+
+fn battery_label(status: BatteryStatus) -> String {
+    match status {
+        BatteryStatus::Available {
+            level: Some(percent),
+            charging: ChargeState::Charging,
+        } => {
+            format!("{percent}% · Charging")
+        }
+        BatteryStatus::Available {
+            level: Some(percent),
+            ..
+        } => format!("{percent}%"),
+        BatteryStatus::Available {
+            charging: ChargeState::Charging,
+            ..
+        } => "Charging".into(),
+        _ => "—".into(),
+    }
+}
+
+fn error_message(error: &Error) -> &'static str {
+    match error {
+        Error::IdentityMismatch => "The chosen device did not confirm a matching Rynk identity.",
+        Error::Device(_) => "The keyboard could not provide Rynk 0.3 status.",
+        Error::Disconnected | Error::TimedOut => {
+            "Live status ended. Check Bluetooth and reconnect."
+        }
+        _ => "The keyboard returned unexpected status. Reconnect to try again.",
+    }
+}
+
+pub struct LivePanel {
+    link: Rc<Link>,
+    click: Closure<dyn FnMut(Event)>,
+}
+
+impl LivePanel {
+    pub fn mount(ctx: &egui::Context) -> Option<Self> {
+        if !secure_context_available() {
+            return None;
+        }
+        let document = web_sys::window()?.document()?;
+        let button = document.get_element_by_id("tmk-live-connect")?;
+        let announcement = document.get_element_by_id("tmk-live-announcement")?;
+        let toolbar = document.get_element_by_id("tmk-live-toolbar")?;
+        let link = Rc::new(Link {
+            state: RefCell::new(State::Ready),
+            generation: Cell::new(0),
+            button,
+            announcement,
+            ctx: ctx.clone(),
+        });
+        let controlled = Rc::clone(&link);
+        let click = Closure::<dyn FnMut(Event)>::new(move |_| {
+            let generation = controlled.generation.get().wrapping_add(1);
+            let next = controlled.state.borrow().clone();
+            match next {
+                State::Live(_) => {
+                    controlled.generation.set(generation);
+                    controlled.show(State::Closing);
+                }
+                State::Ready | State::Offline(_) => match begin_chooser_from_user_gesture() {
+                    Ok(chooser) => {
+                        controlled.generation.set(generation);
+                        controlled.show(State::Connecting);
+                        let link = Rc::clone(&controlled);
+                        spawn_local(async move { link.read(chooser, generation).await });
+                    }
+                    Err(error) => controlled.show(State::Offline(error_message(&error))),
+                },
+                State::Connecting | State::Closing => {}
+            }
+        });
+        link.button
+            .add_event_listener_with_callback("click", click.as_ref().unchecked_ref())
+            .ok()?;
+        link.show(State::Ready);
+        let _ = toolbar.remove_attribute("hidden");
+        Some(Self { link, click })
+    }
+
+    pub fn draw(&self, ui: &mut egui::Ui) {
+        let state = self.link.state.borrow();
+        let status = match &*state {
+            State::Ready => return,
+            State::Connecting => "Opening read-only status…",
+            State::Closing => "Closing live status…",
+            State::Offline(reason) => reason,
+            State::Live(status) => {
+                ui.horizontal_wrapped(|ui| {
+                    crate::bench::lamp(ui, true, false, "LIVE · WEBHID");
+                    ui.label(RichText::new(&status.product).strong());
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("Layer {}", status.layer));
+                    ui.label(format!("Battery {}", status.battery));
+                    ui.label(format!("USB {}", status.usb));
+                    ui.label(format!("Bluetooth links {}", status.bluetooth_links));
+                });
+                ui.label(
+                    RichText::new("Live readings are separate from the demo keymap below.")
+                        .small()
+                        .color(crate::bench::DIM),
+                );
+                ui.separator();
+                return;
+            }
+        };
+        ui.label(RichText::new(status).color(crate::bench::DIM));
+        ui.separator();
+    }
+}
+
+impl Drop for LivePanel {
+    fn drop(&mut self) {
+        self.link
+            .generation
+            .set(self.link.generation.get().wrapping_add(1));
+        let _ = self
+            .link
+            .button
+            .remove_event_listener_with_callback("click", self.click.as_ref().unchecked_ref());
+    }
+}

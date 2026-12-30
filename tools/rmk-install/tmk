@@ -1014,6 +1014,16 @@ def native_schema():
     return {"schema":"tmk.agent.command-registry.v1","wire_protocol":"0.3","platform":"linux","operations":[
         {"id":i,"argv":a,"access":mode,"scope":scope,"optional_flags":optional.get(i,[])} for i,a,mode,scope in operations],
         "unimplemented":["setup.enroll","config.write","macro.edit","layer.create","full_action_route","flash","mcp","raw_key_events"],
+        "browser": {
+            "transport": "webhid",
+            "wire_protocol": "0.3",
+            "requires_secure_context": True,
+            "requires_browser_device_selection": True,
+            "offline_demo": True,
+            "reads": ["active_layer", "battery", "connection_status"],
+            "device_writes": False,
+            "native_owner_bridge": False,
+        },
         "unavailable":unavailable,
         "note":"Board-specific capabilities require inspect. Firmware operations require verified packaged helpers. Skill installation requires an exact checksum-verified current package and explicit reviewed destination. No second device claim, direct fallback or hardware writes."}
 
@@ -1035,6 +1045,8 @@ description: Inspect local TMK RMK keyboards through native CLI discovery, statu
 9. When `firmware.verify-device` is present in the runtime registry, review the fresh exact selected USB profile and generation via `tmk status --profile ID --json` and ask for the intended reviewed model. `tmk firmware verify-device MODEL --profile ID --expected-generation GENERATION --json` compares exact enrolled identity and compiled physical geometry to reviewed source. It does not prove exact flashed binary, stored keymap, wiring or bootloader-to-runtime identity. No transfer/flash authorization, no automatic model selection.\n\n10. Only when the user asks to discover a bootloader, run `tmk firmware bootloaders --json`. Candidate IDs describe an already-mounted recognized USB mass-storage bootloader at one transient observation. They do not identify the physical keyboard model or authorize a transfer; never select automatically, mount/unmount, open another device or use discovery as a flash token. No firmware transfer, reset, or physical writes are supported. If a helper is unavailable, report that; do not fall back to direct USB/Rynk or arbitrary shell commands.
 
 When `firmware.first-flash-plan` is available and the user explicitly asks to review first flash, ask the user to choose the exact physical model and an exact bootloader candidate from a saved reviewed discovery snapshot. Run `tmk firmware first-flash-plan MODEL FILE --candidate ID --observed-snapshot SNAPSHOT --json` only with those explicit local files/selection. It compares a transient redacted candidate before and after exact UF2 verification. No model inference, continuity proof, verified recovery, flash token, transfer or hardware write. Read-only success is not permission to flash.
+
+The top-level `browser` field from `tmk schema --json` describes the browser candidate. Live status needs a supporting browser in a secure context and explicit user selection of an already paired keyboard. It reads the active layer, battery and connection status, with a synthetic keymap for the demo. For agent telemetry, use the native owner commands above. The browser does not provide a CLI bridge.
 
 `tmk skill show` has no filesystem side effect. When skill.install.plan and skill.install.confirm are in the runtime registry, ask the user to choose their own absolute home skill directory ending in tmk-agent (e.g. $HOME/.config/opencode/skills/tmk-agent with an existing parent). Use `tmk skill install --dest ABSOLUTE_DIR --plan --json`, show exact destination, source/content hashes and action, obtain explicit user approval, then repeat with `--confirm DIGEST` instead of --plan. No auto-selection, overwrite, network, service, MCP or agent settings changes. A digest does not replace human consent. If unavailable, only provide readable skill text for manual review.
 """

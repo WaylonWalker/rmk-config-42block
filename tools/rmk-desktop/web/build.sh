@@ -17,3 +17,4 @@ wasm-bindgen --target web --no-typescript --out-dir "$output" \
   --out-name tmk_workbench_web \
   "$target_dir/wasm32-unknown-unknown/release/tmk-workbench-web.wasm"
 cp -- "$desktop_dir/web/index.html" "$output/index.html"
+cp -- "$desktop_dir/assets/fonts/LICENSE.md" "$output/TMK-FONT-LICENSE.md"

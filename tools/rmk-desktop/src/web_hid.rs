@@ -26,7 +26,6 @@ pub enum Command {
 pub struct Identity {
     pub vendor_id: u16,
     pub product_id: u16,
-    pub manufacturer: String,
     pub product_name: String,
 }
 
@@ -109,7 +108,6 @@ pub fn request_frame(command: Command, sequence: u8) -> Vec<u8> {
         (command as u16).to_le_bytes()[0],
         (command as u16).to_le_bytes()[1],
         sequence,
-        0,
     ];
     cobs_encode(&raw)
 }
@@ -130,6 +128,7 @@ pub fn report_chunks(frame: &[u8]) -> Result<Vec<[u8; REPORT_SIZE]>, Error> {
 
 /// Join padded 32-byte input reports and return the first complete non-empty
 /// COBS frame. Empty padding frames are ignored, as in Rynk's HID receiver.
+#[cfg(test)]
 pub fn collect_frame(reports: &[[u8; REPORT_SIZE]]) -> Result<Vec<u8>, Error> {
     let mut frame = Vec::new();
     for report in reports {
@@ -177,10 +176,26 @@ impl Pending {
 }
 
 pub fn verify_identity(info: &DeviceInfo, expected: &Identity) -> Result<(), Error> {
-    if info.vendor_id == expected.vendor_id
+    let base = &info.product_name;
+    let same_product = &expected.product_name == base
+        || expected
+            .product_name
+            .strip_prefix(base)
+            .and_then(|suffix| suffix.strip_prefix('_'))
+            .is_some_and(|suffix| suffix.parse::<u8>().is_ok());
+    let unique_serial = info
+        .serial_number
+        .strip_prefix("rynk:")
+        .is_some_and(|serial| {
+            !serial.is_empty()
+                && !serial.eq_ignore_ascii_case("RMK")
+                && serial.bytes().all(|b| b.is_ascii_graphic())
+        });
+    if same_product
+        && unique_serial
+        && !base.trim().is_empty()
+        && info.vendor_id == expected.vendor_id
         && info.product_id == expected.product_id
-        && info.manufacturer == expected.manufacturer
-        && info.product_name == expected.product_name
     {
         Ok(())
     } else {
@@ -225,6 +240,9 @@ pub fn decode_response(command: Command, payload: &[u8]) -> Result<Response, Err
                         1 => Some(d.byte()?),
                         _ => return Err(Error::Malformed),
                     };
+                    if level.is_some_and(|level| level > 100) {
+                        return Err(Error::Malformed);
+                    }
                     BatteryStatus::Available { charging, level }
                 }
                 _ => return Err(Error::Malformed),
@@ -295,6 +313,9 @@ impl<'a> Decoder<'a> {
         let mut value = 0u32;
         for shift in (0..35).step_by(7) {
             let b = self.byte()?;
+            if shift == 28 && b > 0x0f {
+                return Err(Error::Malformed);
+            }
             value |= ((b & 0x7f) as u32) << shift;
             if b & 0x80 == 0 {
                 return Ok(value);
@@ -320,7 +341,7 @@ impl<'a> Decoder<'a> {
     }
     fn string(&mut self) -> Result<String, Error> {
         let len = self.varint()? as usize;
-        if len > 256 {
+        if len > 32 {
             return Err(Error::TooLarge);
         }
         let end = self.pos.checked_add(len).ok_or(Error::TooLarge)?;
@@ -402,26 +423,42 @@ pub mod browser {
       }
       // This non-async function invokes the chooser synchronously from the
       // caller's click handler, preserving transient browser user activation.
-      export function rynkBeginChooser() {
+      export function rynkBeginChooser(usagePage, usage) {
         if (!rynkSecureAvailable()) throw new Error('WebHID requires a secure context and browser support');
-        return navigator.hid.requestDevice({filters:[{usagePage:0xFF14, usage:0x61}]});
+        return navigator.hid.requestDevice({filters:[{usagePage, usage}]});
       }
-      export function rynkDisconnect(device) { if (device.opened) return device.close(); }
-      export async function rynkOpen(device) {
-        if (!device.collections.some(c => c.usagePage === 0xFF14 && c.usage === 0x61))
-          throw new Error('Selected device has no Rynk WebHID collection');
-        await device.open();
+      function deadline(promise, timeoutMs) {
+        let timer;
+        const timeout = new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Rynk WebHID timed out')), timeoutMs);
+        });
+        return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
       }
-      export async function rynkExchange(device, reports, timeoutMs, maxBytes) {
+      export function rynkPause(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
+      export async function rynkDisconnect(device) {
+        if (device.opened) await deadline(device.close(), 4000);
+      }
+      export async function rynkOpen(device, usagePage, usage) {
+        if (device.opened || !device.collections.some(c => c.usagePage === usagePage && c.usage === usage))
+          throw new Error('Cannot open this Rynk WebHID collection');
+        const opening = device.open();
+        try { await deadline(opening, 4000); }
+        catch (error) {
+          opening.then(() => rynkDisconnect(device)).catch(() => {});
+          throw error;
+        }
+      }
+      export async function rynkExchange(device, reports, timeoutMs, maxBytes, reportId, reportSize) {
         if (!device.opened) throw new Error('Device is disconnected');
         let resolveReport, rejectReport;
         const result = new Promise((resolve, reject) => { resolveReport=resolve; rejectReport=reject; });
-        let bytes=[], timer;
+        let bytes=[];
         const hid = navigator.hid;
         const onDisconnect = event => { if (event.device === device) rejectReport(new Error('Device disconnected')); };
         const onReport = event => {
-          if (event.reportId !== 0) return;
+          if (event.reportId !== reportId) return;
           const data = event.data;
+          if (data.byteLength !== reportSize) { rejectReport(new Error('Unexpected Rynk report size')); return; }
           for (let i=0;i<data.byteLength;i++) {
             const b=data.getUint8(i);
             if (b===0) { if (bytes.length) { resolveReport(new Uint8Array([...bytes,0])); return; } }
@@ -430,20 +467,27 @@ pub mod browser {
         };
         device.addEventListener('inputreport', onReport);
         hid.addEventListener('disconnect', onDisconnect);
-        timer=setTimeout(() => rejectReport(new Error('Rynk request timed out')), timeoutMs);
         try {
-          for (const report of reports) await device.sendReport(0, report);
-          return await result;
-        } finally { clearTimeout(timer); device.removeEventListener('inputreport', onReport); hid.removeEventListener('disconnect', onDisconnect); }
+          const writes = Promise.resolve().then(async () => {
+            for (const report of reports) await device.sendReport(reportId, report);
+          });
+          const [, reply] = await deadline(Promise.all([writes, result]), timeoutMs);
+          return reply;
+        } finally {
+          device.removeEventListener('inputreport', onReport);
+          hid.removeEventListener('disconnect', onDisconnect);
+        }
       }
     "#)]
     extern "C" {
         #[wasm_bindgen(js_name=rynkSecureAvailable)]
         fn secure_available() -> bool;
-        #[wasm_bindgen(js_name=rynkBeginChooser)]
-        fn begin_chooser() -> js_sys::Promise;
+        #[wasm_bindgen(catch, js_name=rynkBeginChooser)]
+        fn begin_chooser(usage_page: u16, usage: u16) -> Result<js_sys::Promise, JsValue>;
+        #[wasm_bindgen(js_name=rynkPause)]
+        fn pause(ms: u32) -> js_sys::Promise;
         #[wasm_bindgen(js_name=rynkOpen)]
-        fn open_device(device: &JsValue) -> js_sys::Promise;
+        fn open_device(device: &JsValue, usage_page: u16, usage: u16) -> js_sys::Promise;
         #[wasm_bindgen(js_name=rynkDisconnect)]
         fn close_device(device: &JsValue) -> js_sys::Promise;
         #[wasm_bindgen(js_name=rynkExchange)]
@@ -452,6 +496,8 @@ pub mod browser {
             reports: &js_sys::Array,
             timeout_ms: u32,
             max_bytes: u32,
+            report_id: u8,
+            report_size: usize,
         ) -> js_sys::Promise;
     }
 
@@ -465,7 +511,11 @@ pub mod browser {
         if !secure_context_available() {
             return Err(Error::Device("WebHID unavailable in this context".into()));
         }
-        Ok(begin_chooser())
+        begin_chooser(USAGE_PAGE, USAGE).map_err(|_| Error::Disconnected)
+    }
+
+    pub async fn pause_between_samples() {
+        let _ = JsFuture::from(pause(1500)).await;
     }
 
     /// The chooser returns browser device objects. Identity strings are held
@@ -475,10 +525,33 @@ pub mod browser {
         generation: u64,
         sequence: u8,
         identity: Identity,
+        reported: Option<DeviceInfo>,
     }
     impl WebHidAdapter {
+        pub fn identity_of(device: &JsValue) -> Result<Identity, Error> {
+            let property = |name| {
+                js_sys::Reflect::get(device, &JsValue::from_str(name))
+                    .map_err(|_| Error::IdentityMismatch)
+            };
+            let id = |name| {
+                property(name)?
+                    .as_f64()
+                    .filter(|id| (1.0..=65535.0).contains(id) && id.fract() == 0.)
+                    .map(|id| id as u16)
+                    .ok_or(Error::IdentityMismatch)
+            };
+            let product_name = property("productName")?
+                .as_string()
+                .filter(|name| !name.trim().is_empty() && name.len() <= 96)
+                .ok_or(Error::IdentityMismatch)?;
+            Ok(Identity {
+                vendor_id: id("vendorId")?,
+                product_id: id("productId")?,
+                product_name,
+            })
+        }
         pub async fn connect(device: JsValue, expected: Identity) -> Result<Self, Error> {
-            JsFuture::from(open_device(&device))
+            JsFuture::from(open_device(&device, USAGE_PAGE, USAGE))
                 .await
                 .map_err(|_| Error::Disconnected)?;
             let mut adapter = Self {
@@ -486,18 +559,32 @@ pub mod browser {
                 generation: 1,
                 sequence: 0,
                 identity: expected,
+                reported: None,
             };
-            match adapter
-                .get_device_info()
-                .await
-                .and_then(|info| verify_identity(&info, &adapter.identity).map(|_| info))
-            {
-                Ok(_) => Ok(adapter),
-                Err(e) => {
-                    adapter.disconnect().await;
-                    Err(e)
+            let checked = async {
+                if adapter.get_version().await? != (0, 3) {
+                    return Err(Error::Device("Firmware must speak Rynk 0.3".into()));
                 }
+                adapter.check_identity().await
             }
+            .await;
+            if let Err(error) = checked {
+                adapter.disconnect().await;
+                return Err(error);
+            }
+            Ok(adapter)
+        }
+        pub async fn check_identity(&mut self) -> Result<String, Error> {
+            let info = self.get_device_info().await?;
+            verify_identity(&info, &self.identity)?;
+            if let Some(previous) = &self.reported
+                && previous != &info
+            {
+                return Err(Error::IdentityMismatch);
+            }
+            let product = info.product_name.clone();
+            self.reported = Some(info);
+            Ok(product)
         }
         pub async fn disconnect(&mut self) {
             self.generation = self.generation.wrapping_add(1);
@@ -521,6 +608,8 @@ pub mod browser {
                 &reports,
                 REQUEST_TIMEOUT_MS,
                 MAX_FRAME_SIZE as u32,
+                REPORT_ID,
+                REPORT_SIZE,
             ))
             .await
             .map_err(|_| Error::TimedOut)?;
@@ -575,7 +664,9 @@ mod tests {
     }
     #[test]
     fn report_padding_and_cobs_round_trip() {
-        let frame = reply(Command::GetVersion, 3, &[0, 3, 4]);
+        let request = request_frame(Command::GetVersion, 0x42);
+        assert_eq!(cobs_decode(&request).unwrap(), [1, 0, 0x42]);
+        let frame = reply(Command::GetVersion, 3, &[0, 0, 3]);
         let reports = report_chunks(&frame).unwrap();
         assert_eq!(reports.len(), 1);
         assert_eq!(
@@ -592,13 +683,12 @@ mod tests {
             product_id: 42,
             manufacturer: "RMK".into(),
             product_name: "Board".into(),
-            serial_number: "private".into(),
+            serial_number: "rynk:private".into(),
         };
         let expected = Identity {
             vendor_id: 0x1209,
             product_id: 42,
-            manufacturer: "RMK".into(),
-            product_name: "Board".into(),
+            product_name: "Board_2".into(),
         };
         assert_eq!(verify_identity(&info, &expected), Ok(()));
         let mut wrong = expected;
@@ -650,10 +740,7 @@ mod tests {
             })
         );
         assert_eq!(
-            decode_response(
-                Command::GetDeviceInfo,
-                &[0, 1, 2, 3, 0x89, 0x24, 0x2a, 0xff, 0xff, 0xff, 0xff, 0x10]
-            ),
+            decode_response(Command::GetDeviceInfo, &[0, 1, 2, 3, 0x89, 0x24, 0x2a, 33]),
             Err(Error::TooLarge)
         );
     }

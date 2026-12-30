@@ -1909,6 +1909,7 @@ name = "rmk-desktop"
 version = "0.3.1"
 dependencies = [
  "eframe",
+ "js-sys",
  "libc",
  "serde",
  "serde_json",

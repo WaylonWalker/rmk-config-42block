@@ -1,4 +1,11 @@
 #[cfg(target_arch = "wasm32")]
+#[path = "../web_hid.rs"]
+mod web_hid;
+#[cfg(target_arch = "wasm32")]
+#[path = "../web_live.rs"]
+mod web_live;
+
+#[cfg(target_arch = "wasm32")]
 #[path = "../bench.rs"]
 #[allow(dead_code)]
 mod bench;
@@ -34,6 +41,7 @@ struct BrowserWorkbench {
     search: SearchState,
     layer: usize,
     selected: Option<(usize, usize)>,
+    live: Option<web_live::LivePanel>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -100,6 +108,7 @@ impl BrowserWorkbench {
             search,
             layer: 0,
             selected: None,
+            live: web_live::LivePanel::mount(&cc.egui_ctx),
         }
     }
 }
@@ -145,6 +154,9 @@ impl eframe::App for BrowserWorkbench {
                     .id_salt("browser-workbench-scroll")
                     .show(ui, |ui| {
                         ui.set_max_width(ui.available_width().min(1240.));
+                        if let Some(live) = &self.live {
+                            live.draw(ui);
+                        }
                         ui.horizontal_wrapped(|ui| {
                             ui.vertical(|ui| {
                                 ui.label(
@@ -168,9 +180,14 @@ impl eframe::App for BrowserWorkbench {
                         self.search
                             .ensure_index(variant_index, variant, &self.keymap);
                         let compact = ui.available_width() < 720.;
-                        if let Some(hit) =
-                            search_view(ui, &mut self.search, compact, variant, Some(DEMO_PRODUCT), false)
-                        {
+                        if let Some(hit) = search_view(
+                            ui,
+                            &mut self.search,
+                            compact,
+                            variant,
+                            Some(DEMO_PRODUCT),
+                            false,
+                        ) {
                             self.layer = hit.layer;
                             self.selected = Some((hit.row, hit.col));
                         }

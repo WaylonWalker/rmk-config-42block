@@ -98,12 +98,13 @@ fn load_agent_cli() -> Option<(PathBuf, AgentSchema)> {
         if let Some(parent) = exe.parent() { candidates.push(parent.join("tmk")); }
     }
     candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../rmk-install/tmk"));
+    let probe_epoch = AtomicU64::new(0);
     for path in candidates {
         if !path.is_file() { continue; }
-        let Ok(output) = Command::new(&path).arg("schema").arg("--json")
-            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).output() else { continue; };
-        if !output.status.success() || output.stdout.len() > 128 * 1024 { continue; }
-        let Ok(schema) = serde_json::from_slice::<AgentSchema>(&output.stdout) else { continue; };
+        let Ok(output) = capture(&path, &["schema", "--json"], Duration::from_secs(2), &probe_epoch, 0)
+            else { continue };
+        if output.len() > 128 * 1024 { continue; }
+        let Ok(schema) = serde_json::from_str::<AgentSchema>(&output) else { continue; };
         if schema.schema != "tmk.agent.command-registry.v1" || schema.operations.is_empty()
             || schema.operations.len() > 128 || schema.operations.iter().any(|op|op.id.is_empty() || op.argv.is_empty())
         { continue; }
@@ -303,6 +304,7 @@ enum Event {
     Error(u64, String),
     Ended(u64),
     Route(u64,Result<serde_json::Value,String>),
+    AgentSchema(Option<(PathBuf, AgentSchema)>),
 }
 
 // A single serial worker owns all backend process lifetimes. No second USB
@@ -595,14 +597,17 @@ struct Desktop {
 }
 impl Desktop {
     fn new(backend: PathBuf, socket: Option<PathBuf>, profile:Option<String>,ctx:egui::Context) -> Self {
-        let (agent_cli, agent_schema) = match load_agent_cli() {
-            Some((path, schema)) => (Some(path), Some(schema)),
-            None => (None, None),
-        };
         let helper=if socket.is_none(){find_owner_helper(&backend)}else{None};
         let (tx, requests) = mpsc::channel();
         let (events, rx) = mpsc::channel();
         let route_tx=events.clone();
+        let schema_tx = events.clone();
+        let schema_ctx = ctx.clone();
+        thread::spawn(move || {
+            let schema = load_agent_cli();
+            let _ = schema_tx.send(Event::AgentSchema(schema));
+            schema_ctx.request_repaint();
+        });
         let epoch = Arc::new(AtomicU64::new(0));
         let worker_epoch = Arc::clone(&epoch);
         let latest_refresh=Arc::new(AtomicU64::new(0));
@@ -613,7 +618,7 @@ impl Desktop {
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
-            status: None, layer_usage: analytics::LayerUsage::default(), agent_cli, agent_schema,
+            status: None, layer_usage: analytics::LayerUsage::default(), agent_cli: None, agent_schema: None,
             route_tx,latest_route,route_seq:0,training:TrainingState::default(),
             maintenance: maintenance::PanelState::default(), layout: None, layout_error: None, layout_stale: false, busy: false,
             monitoring: false, variant: 0, preview_layer: None, search: SearchState::default(), selected_key: None,
@@ -1235,6 +1240,10 @@ impl Desktop {
                     self.errors.push(prior.unwrap_or_else(|| if self.socket.is_some() {
                         "Shared owner unavailable or subscription closed. Reconnect to retry.".into()
                     } else { "Status monitor exited. Reconnect to retry.".into() }));
+                }
+                Event::AgentSchema(Some((path, schema))) => {
+                    self.agent_cli = Some(path);
+                    self.agent_schema = Some(schema);
                 }
                 Event::Route(id,result) if self.latest_route.load(Ordering::Acquire)==id=>{
                     self.training.pending=false;

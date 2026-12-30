@@ -7,6 +7,20 @@
     "commit": "357ec559547a709292ce95663c8834aefffebd3c"
   },
   "runtime_rule": "Runtime tmk schema --json is authoritative. Merged source and integration drafts are unreleased; conditional operations may be unavailable. Proposed argv is not runnable until runtime advertised.",
+  "browser": {
+    "transport": "webhid",
+    "wire_protocol": "0.3",
+    "requires_secure_context": true,
+    "requires_browser_device_selection": true,
+    "offline_demo": true,
+    "reads": [
+      "active_layer",
+      "battery",
+      "connection_status"
+    ],
+    "device_writes": false,
+    "native_owner_bridge": false
+  },
   "legacy": {
     "version": "v0.3.1",
     "commands": [
