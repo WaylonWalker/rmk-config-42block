@@ -20,7 +20,7 @@ use portable::*;
 use std::{
     io::{BufRead, BufReader, Read},
     path::PathBuf,
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::{Arc, atomic::{AtomicU64, Ordering}, mpsc::{self, Receiver, Sender, SyncSender}},
     thread,
     time::{Duration, Instant},
@@ -334,32 +334,96 @@ fn capture_guarded(backend:&PathBuf,args:&[&str],timeout:Duration,epoch:&AtomicU
     let mut child = Command::new(backend).args(args)
         .stdin(if ephemeral{Stdio::piped()}else{Stdio::null()}).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().map_err(|e| format!("Cannot start rmk-status: {e}"))?;
-    let stdout = child.stdout.take().ok_or("Missing backend stdout")?;
-    let stderr = child.stderr.take().ok_or("Missing backend stderr")?;
-    let read = |mut r: Box<dyn Read + Send>| -> std::io::Result<Vec<u8>> {
-        let mut b = Vec::new();
-        r.read_to_end(&mut b)?;
-        Ok(b)
-    };
-    let out = thread::spawn(move || read(Box::new(stdout)));
-    let err = thread::spawn(move || read(Box::new(stderr)));
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if started.elapsed() < timeout && current() => thread::sleep(Duration::from_millis(30)),
-            Ok(None) => { finish_child(&mut child); break None; }
-            Err(e) => { finish_child(&mut child); return Err(e.to_string()); }
+    let (status, bytes, errors) = match read_capture(&mut child, timeout, current) {
+        Ok(result) => result,
+        Err(error) => {
+            finish_child(&mut child);
+            return Err(error);
         }
     };
-    let bytes = out.join().map_err(|_| "Backend reader failed")?.map_err(|e| e.to_string())?;
-    let errors = err.join().map_err(|_| "Backend reader failed")?.map_err(|e| e.to_string())?;
-    let Some(status) = status else { return Err(if !current() { "Request cancelled".into() } else { "rmk-status request timed out".into() }); };
     if !status.success() {
         return Err(format!("rmk-status {status}: {}", String::from_utf8_lossy(&errors).trim()));
     }
     String::from_utf8(bytes).map_err(|e| format!("Backend output is not UTF-8: {e}"))
 }
+
+#[cfg(target_os = "linux")]
+fn read_capture(
+    child: &mut Child, timeout: Duration, current: impl Fn() -> bool,
+) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), String> {
+    use std::io::{self, ErrorKind};
+    use std::os::fd::AsRawFd;
+
+    fn nonblocking(pipe: &impl AsRawFd) -> Result<(), String> {
+        let fd = pipe.as_raw_fd();
+        // The pipe is owned here and remains open throughout both calls.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            return Err(io::Error::last_os_error().to_string());
+        }
+        Ok(())
+    }
+
+    fn drain(pipe: &mut impl Read, output: &mut Vec<u8>, limit: usize) -> Result<(), String> {
+        let mut chunk = [0; 8192];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => return Ok(()),
+                Ok(n) if output.len() + n <= limit => output.extend_from_slice(&chunk[..n]),
+                Ok(_) => return Err("Backend response exceeded its size limit".into()),
+                Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(()),
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+    }
+
+    let mut stdout = child.stdout.take().ok_or("Missing backend stdout")?;
+    let mut stderr = child.stderr.take().ok_or("Missing backend stderr")?;
+    nonblocking(&stdout)?;
+    nonblocking(&stderr)?;
+    let (mut output, mut errors) = (Vec::new(), Vec::new());
+    let start = Instant::now();
+    loop {
+        if !current() { return Err("Request cancelled".into()); }
+        let status = child.try_wait().map_err(|e| e.to_string())?;
+        drain(&mut stdout, &mut output, 8 * 1024 * 1024)?;
+        drain(&mut stderr, &mut errors, 128 * 1024)?;
+        // Descendants can inherit the pipes. Once the requested child exits,
+        // drain available output and drop the pipes without waiting for EOF.
+        if let Some(status) = status { return Ok((status, output, errors)); }
+        if start.elapsed() >= timeout { return Err("rmk-status request timed out".into()); }
+        thread::sleep(Duration::from_millis(15));
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_capture(
+    child: &mut Child, timeout: Duration, current: impl Fn() -> bool,
+) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), String> {
+    let stdout = child.stdout.take().ok_or("Missing backend stdout")?;
+    let stderr = child.stderr.take().ok_or("Missing backend stderr")?;
+    let read = |mut pipe: Box<dyn Read + Send>| -> std::io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    let out = thread::spawn(move || read(Box::new(stdout)));
+    let err = thread::spawn(move || read(Box::new(stderr)));
+    let started = Instant::now();
+    let status = loop {
+        if !current() { return Err("Request cancelled".into()); }
+        match child.try_wait().map_err(|e| e.to_string())? {
+            Some(status) => break status,
+            None if started.elapsed() < timeout => thread::sleep(Duration::from_millis(30)),
+            None => return Err("rmk-status request timed out".into()),
+        }
+    };
+    let output = out.join().map_err(|_| "Backend reader failed")?.map_err(|e| e.to_string())?;
+    let errors = err.join().map_err(|_| "Backend reader failed")?.map_err(|e| e.to_string())?;
+    Ok((status, output, errors))
+}
+
 fn finish_child(c:&mut Child){
     let pipe=c.stdin.take();let had_pipe=pipe.is_some();drop(pipe);
     if had_pipe{
@@ -2172,6 +2236,19 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn backend_capture_does_not_wait_for_a_descendant_to_close_inherited_pipes() {
+        let start = Instant::now();
+        let epoch = AtomicU64::new(1);
+        let output = capture(
+            &"/bin/sh".into(), &["-c", "sleep 3 & printf done"],
+            Duration::from_secs(1), &epoch, 1,
+        ).unwrap();
+        assert_eq!(output, "done");
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
     #[test]
     fn native_agent_tools_load_the_installed_tmk_schema_contract() {
         let schema=load_agent_schema().expect("source/package tmk CLI should provide its schema");

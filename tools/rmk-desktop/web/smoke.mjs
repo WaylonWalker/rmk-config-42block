@@ -11,6 +11,7 @@ const chrome = spawn(process.env.TMK_CHROMIUM || 'chromium', ['--headless', '--n
   '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--allow-file-access-from-files',
   '--remote-debugging-pipe', '--user-data-dir=' + profile, 'about:blank'],
   { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+const chromeClosed = new Promise(resolve => chrome.once('close', resolve));
 let serial = 0, data = '', sessionId;
 const requests = new Map(), errors = [];
 chrome.stdio[4].on('data', (chunk) => {
@@ -256,7 +257,13 @@ try {
   console.log('Chromium passed typed telemetry, identity refusal, disconnect, offline, desktop result navigation and touch interaction');
 
 } finally {
-  chrome.kill();
-  await new Promise(resolve => chrome.once('exit', resolve));
-  await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  if (chrome.exitCode === null && chrome.signalCode === null) {
+    try {
+      await send('Browser.close', {}, true);
+    } catch {
+      chrome.kill();
+    }
+  }
+  await chromeClosed;
+  await rm(profile, { recursive: true, force: true, maxRetries: 12, retryDelay: 150 });
 }
