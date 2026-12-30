@@ -16,7 +16,7 @@ use std::{
     io::{BufRead, BufReader, Read},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::{Arc, atomic::{AtomicU64, Ordering}, mpsc::{self, Receiver, Sender}},
+    sync::{Arc, atomic::{AtomicU64, Ordering}, mpsc::{self, Receiver, Sender, SyncSender}},
     thread,
     time::{Duration, Instant},
 };
@@ -307,6 +307,16 @@ enum Event {
     AgentSchema(Option<(PathBuf, AgentSchema)>),
 }
 
+// Preserve owner and identity transitions in order while limiting the
+// snapshots a stalled window can queue.
+const EVENT_QUEUE_LIMIT: usize = 256;
+const FRAME_EVENT_LIMIT: usize = 64;
+const FRAME_EVENT_BUDGET: Duration = Duration::from_millis(4);
+
+fn event_channel() -> (SyncSender<Event>, Receiver<Event>) {
+    mpsc::sync_channel(EVENT_QUEUE_LIMIT)
+}
+
 // A single serial worker owns all backend process lifetimes. No second USB
 // claimant exists: layout process is reaped before the watch child starts.
 fn capture(backend: &PathBuf, args: &[&str], timeout: Duration, epoch: &AtomicU64, generation: u64) -> Result<String, String> {
@@ -368,7 +378,7 @@ fn verify_empty_owner(helper:&PathBuf,epoch:&AtomicU64,generation:u64)->Result<(
     if !registry.profiles.is_empty()||owner.configured||owner.active{return Err("A keyboard owner is already configured or in use. Refresh boards and select its owner.".into())}
     Ok(())
 }
-fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, epoch: Arc<AtomicU64>,latest_refresh:Arc<AtomicU64>,ctx:egui::Context) {
+fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Event>, epoch: Arc<AtomicU64>,latest_refresh:Arc<AtomicU64>,ctx:egui::Context) {
     let mut child = None;
     loop {
         match requests.recv_timeout(Duration::from_millis(150)) {
@@ -574,7 +584,7 @@ struct Desktop {
     layer_usage: analytics::LayerUsage,
     agent_cli: Option<PathBuf>,
     agent_schema: Option<AgentSchema>,
-    route_tx:Sender<Event>,
+    route_tx:SyncSender<Event>,
     latest_route:Arc<AtomicU64>,
     route_seq:u64,
     training:TrainingState,
@@ -599,7 +609,7 @@ impl Desktop {
     fn new(backend: PathBuf, socket: Option<PathBuf>, profile:Option<String>,ctx:egui::Context) -> Self {
         let helper=if socket.is_none(){find_owner_helper(&backend)}else{None};
         let (tx, requests) = mpsc::channel();
-        let (events, rx) = mpsc::channel();
+        let (events, rx) = event_channel();
         let route_tx=events.clone();
         let schema_tx = events.clone();
         let schema_ctx = ctx.clone();
@@ -1186,9 +1196,11 @@ impl Desktop {
         self.selected = None;
         let _ = self.tx.send(Request::Stop);
     }
-    fn drain(&mut self) {
+    fn drain(&mut self) -> bool {
         self.maintenance.drain();
-        while let Ok(event) = self.rx.try_recv() {
+        let started = Instant::now();
+        for _ in 0..FRAME_EVENT_LIMIT {
+            let Ok(event) = self.rx.try_recv() else { return false };
             match event {
                 Event::Devices(g, result) if g == self.generation => {
                     self.busy = false;
@@ -1283,13 +1295,21 @@ impl Desktop {
                 }
                 _ => {}
             }
+            if started.elapsed() >= FRAME_EVENT_BUDGET {
+                return true;
+            }
         }
+        true
     }
 }
+
 impl Drop for Desktop {
     fn drop(&mut self) {
         self.epoch.fetch_add(1, Ordering::AcqRel);
         let _ = self.tx.send(Request::Shutdown);
+        let (_, closed) = event_channel();
+        // Unblock a background sender before joining the worker.
+        drop(std::mem::replace(&mut self.rx, closed));
         if let Some(w) = self.worker.take() { let _ = w.join(); }
     }
 }
@@ -1663,7 +1683,7 @@ impl Desktop {
 }
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.drain();
+        let backlog = self.drain();
         let usage_key = self.status.as_ref().filter(|status| status.connected).map(|status| format!(
             "{}|{}|{}|{}", self.generation, status.device.as_deref().unwrap_or(""),
             status.owner_identity.as_deref().unwrap_or("direct"), status.session_generation.unwrap_or(0)));
@@ -1678,7 +1698,7 @@ impl eframe::App for Desktop {
             self.socket.as_ref().and_then(|p|p.to_str())==Some(e.socket.as_str())&&s.transport.as_deref()==Some("usb")));
         #[cfg(not(target_os="linux"))]
         let bound_owner=false;
-        ctx.request_repaint_after(Duration::from_millis(150));
+        ctx.request_repaint_after(Duration::from_millis(if backlog { 8 } else { 150 }));
         // ---- Instrument rail: identity · viewing/live · link lamp ---------
         let connected = self.status.as_ref().is_some_and(|s| s.connected);
         let live_layer = self.status.as_ref().filter(|s| s.connected).and_then(|s| s.layer);
@@ -2159,7 +2179,7 @@ mod tests {
     }
     fn test_viewer()->(Desktop,Receiver<Request>){
         let (tx,requests)=mpsc::channel();
-        let (_events,rx)=mpsc::channel();
+        let (_events,rx)=event_channel();
         let d=Desktop{tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],errors:vec![],
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
@@ -2335,10 +2355,30 @@ mod tests {
         assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
     }
     #[test]
+    fn frame_budget_preserves_fifo_and_terminal_identity_under_flood(){
+        let (mut d,requests)=test_viewer();
+        let (events,rx)=event_channel();d.rx=rx;
+        for n in 0..EVENT_QUEUE_LIMIT-2{
+            let mut status=enrolled_status("rynk:abc",7,"usb");
+            status.wpm=Some(n as u16);
+            events.send(Event::Status(1,status)).unwrap();
+        }
+        let wrong=enrolled_status("rynk:other",8,"usb");
+        events.send(Event::Status(1,wrong)).unwrap();
+        events.send(Event::Ended(1)).unwrap();
+        assert!(matches!(events.try_send(Event::Ended(1)),Err(mpsc::TrySendError::Full(_))));
+        assert!(d.drain()); // one frame never consumes the whole queue
+        assert_eq!(d.status.as_ref().unwrap().owner_identity.as_deref(),Some("rynk:abc"));
+        for _ in 0..32{if !d.drain(){break;}}
+        assert!(d.layout.is_none()&&d.status.is_none()&&!d.monitoring);
+        assert!(requests.try_iter().any(|r|matches!(r,Request::Stop)));
+    }
+
+    #[test]
     fn terminal_stream_events_clear_live_and_cancel_pending_layout(){
         for invalid in [true,false] {
             let (mut d,requests)=test_viewer();
-            let (events,rx)=mpsc::channel();d.rx=rx;
+            let (events,rx)=event_channel();d.rx=rx;
             d.apply_shared_status(enrolled_status("rynk:abc",1,"usb"));
             let _=requests.try_recv();
             d.apply_shared_layout(1,Ok(enrolled_layout("rynk:abc",1,"usb")));
@@ -2367,7 +2407,7 @@ mod tests {
         for invalid in [true,false]{
             let fixture=TestBackend::new(if invalid{"invalid.sh"}else{"eof.sh"});
             let path=fixture.path.clone();
-            let (tx,requests)=mpsc::channel();let (events,rx)=mpsc::channel();
+            let (tx,requests)=mpsc::channel();let (events,rx)=event_channel();
             let epoch=Arc::new(AtomicU64::new(1));let e=epoch.clone();
             let executable=path.clone();
             let w=thread::spawn(move||worker(executable,requests,events,e,Arc::new(AtomicU64::new(0)),egui::Context::default()));
@@ -2702,7 +2742,7 @@ mod tests {
     fn worker_layout_then_status_and_shutdown_fixture() {
         let fixture=TestBackend::new("direct.sh");
         let path=fixture.path.clone();
-        let (tx,requests)=mpsc::channel(); let (events,rx)=mpsc::channel();
+        let (tx,requests)=mpsc::channel(); let (events,rx)=event_channel();
         let epoch=Arc::new(AtomicU64::new(1)); let other=Arc::clone(&epoch);
         let executable=path.clone();
         let child=thread::spawn(move ||worker(executable,requests,events,other,Arc::new(AtomicU64::new(7)),egui::Context::default()));
@@ -2733,7 +2773,7 @@ mod tests {
         let fixture=TestBackend::new("shared.sh");
         let path=fixture.path.clone();
         let log=PathBuf::from(format!("{}.log",path.display()));
-        let (tx,requests)=mpsc::channel(); let (events,rx)=mpsc::channel();
+        let (tx,requests)=mpsc::channel(); let (events,rx)=event_channel();
         let epoch=Arc::new(AtomicU64::new(1)); let other=Arc::clone(&epoch);
         let executable=path.clone();
         let child=thread::spawn(move ||worker(executable,requests,events,other,Arc::new(AtomicU64::new(7)),egui::Context::default()));
@@ -2785,7 +2825,7 @@ mod tests {
     #[test]
     fn paired_ble_worker_pins_os_id_and_actual_read_serial(){
         let fixture=TestBackend::new("paired.sh");
-        let (tx,requests)=mpsc::channel();let (events,rx)=mpsc::channel();
+        let (tx,requests)=mpsc::channel();let (events,rx)=event_channel();
         let epoch=Arc::new(AtomicU64::new(1));let other=Arc::clone(&epoch);
         let path=fixture.path.clone();
         let child=thread::spawn(move||worker(path,requests,events,other,Arc::new(AtomicU64::new(0)),egui::Context::default()));
@@ -2830,7 +2870,7 @@ mod tests {
     #[test]
     fn stale_empty_registry_refuses_paired_ble_before_backend_open(){
         let backend=TestBackend::new("paired.sh");let helper=TestBackend::new("stale.sh");
-        let (tx,requests)=mpsc::channel();let (events,rx)=mpsc::channel();
+        let (tx,requests)=mpsc::channel();let (events,rx)=event_channel();
         let epoch=Arc::new(AtomicU64::new(1));let other=Arc::clone(&epoch);
         let path=backend.path.clone();
         let child=thread::spawn(move||worker(path,requests,events,other,Arc::new(AtomicU64::new(0)),egui::Context::default()));

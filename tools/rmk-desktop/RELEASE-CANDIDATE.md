@@ -9,19 +9,23 @@ public firmware catalog and native installer are unchanged.
 
 | Area | Local result |
 | --- | --- |
-| Native desktop | Locked release build, 55 Workbench tests, 18 guarded editor state tests |
+| Native desktop | Locked release build, 56 Workbench tests, 18 guarded editor state tests |
 | Native owner/status | Locked release build, 43 status/owner tests, 15 edit identity tests |
 | Native package and launcher | Local candidate installed in a temporary home. The real launcher found two synthetic same-product enrollments, followed only the pinned socket from USB to BLE, and cleared the board when offline. |
-| Native setup and editing | Actual Xvfb windows exercised first-run Bluetooth without USB, stale socket recovery, search and route training, and one guarded simulated apply. |
+| Native setup and editing | Actual Xvfb windows exercised first-run Bluetooth without USB, stale socket recovery, search and route training, one guarded simulated apply, and an offline transition during a synthetic status flood and slow layout. |
 | CLI and installer | 48 CLI/helper tests and 21 owner helper tests. Installer fixtures passed clean installation, migration, upgrade, rollback, archive refusal and guarded uninstall. `tmk skill show` matches the checked-in skill. |
 | Browser | Locked WASM release build, 5 pinned codec tests, and Chromium chooser, telemetry, wrong-identity refusal, transport loss, manual disconnect, offline fallback and spatial search at desktop and mobile widths. HID responses were synthetic. |
+
+The native event queue preserves identity and status order and limits the work per frame.
+The stress fixture checks that Disconnect cancels both synthetic child processes
+and that the window renders offline while they are under load.
 
 The installed fixture test uses the real package, launcher and socket client
 against fake owners. Xvfb and Chromium screenshots below show actual rendering.
 They contain test data and do not establish physical Bluetooth compatibility.
 
 - [Native before](../../artifacts/tmk-workbench/before/1440x900.png) and [native PortaJohn candidate](../../artifacts/tmk-workbench/candidate/native-installed-portajohn.png)
-- [Native offline](../../artifacts/tmk-workbench/candidate/native-installed-offline.png) and [native trainer](../../artifacts/tmk-workbench/candidate/native-trainer.png)
+- [Native offline](../../artifacts/tmk-workbench/candidate/native-installed-offline.png) [native trainer](../../artifacts/tmk-workbench/candidate/native-trainer.png) and [native stress fixture](../../artifacts/tmk-workbench/candidate/native-stress-offline.png)
 - [Browser desktop](../../artifacts/tmk-workbench/candidate/browser-desktop.png), [mobile](../../artifacts/tmk-workbench/candidate/browser-mobile.png) and [browser WebHID fixture](../../artifacts/tmk-workbench/candidate/browser-webhid-fixture.png)
 
 ## Reproduce
