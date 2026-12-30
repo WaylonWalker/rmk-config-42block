@@ -136,13 +136,40 @@ With the matching installed owner helper, Your Boards lists explicitly enrolled 
 
 After upgrading, an existing read-only owner is not interrupted automatically. **Restart selected owner** explicitly restarts only the verified selected profile to load the newly installed backend, preserving login enablement and other owners. If stopped, use the separately labeled **Start & enable at login**. A v0.1 owner lacks the new pinned Waybar protocol until restarted.
 
+## Typing practice and WPM history
+
+Choose **Practice** to type a short passage with live WPM and accuracy. Workbench
+highlights matching bindings on the displayed layer from text entered in the
+practice field. This is a binding preview. The browser uses its synthetic keymap
+for practice. The desktop uses the current layout and its reported layer.
+
+Choose **WPM history** to see owner-reported typing speed for the selected
+keyboard. Use **5 min**, **Hour**, **Day**, or **Week**, drag across the chart, or
+enter a range under **Select time window**. **Include idle** counts reported
+idle and sleep as zero WPM. Disconnects, missing telemetry, and long sampling
+gaps remain gaps in either mode.
+
+The desktop records five-second WPM aggregates while Workbench is open. It
+keeps up to a week available per verified board under
+`$XDG_STATE_HOME/tmk-workbench/wpm-v1` (default `~/.local/state/tmk-workbench/wpm-v1`).
+Legacy connections without a verified identity have session-only history.
+Saved aggregates contain timestamps, duration and WPM totals. Practice text is
+cleared when you leave practice and is never added to history.
+
 ## Experimental guarded single-key editor (Linux USB source build)
 
-The normal installed owner remains read-only. The editor requires a separately and deliberately started identity-bound USB owner, using a matching source-built backend and desktop (not the existing v0.2.0 installer). A different owner for this board cannot run concurrently; the GUI does not stop it, start an edit owner, or change service settings. Use independently verified exact product and non-default Rynk serial from your spare keyboard's USB identity. In a terminal, deliberately launch the matching backend:
+Choose **Edit access** in the header, key inspector, or session details for
+the current blocker and the next step. The enrolled owner supports browsing on
+USB and Bluetooth. For editing, use a separately started identity-bound USB
+owner and matching source builds of the backend and desktop. Verify the exact
+product and non-default Rynk serial on a spare keyboard. If its enrolled owner
+is running, temporarily stop only that board’s profile with
+`tmk-rmk-owner stop --profile PROFILE_ID`. The guide offers the selected
+profile's command when available. Run the source-built backend in a terminal:
 
 ```sh
-rmk-status --serve --socket "$XDG_RUNTIME_DIR/tmk-rmk/edit.sock" \\
-  --allow-key-edits --exact-device --transport usb \\
+rmk-status --serve --socket "$XDG_RUNTIME_DIR/tmk-rmk/edit.sock" \
+  --allow-key-edits --exact-device --transport usb \
   --device 'EXACT_PRODUCT' --bound-edit-serial 'rynk:EXACT_SERIAL'
 ```
 
@@ -152,4 +179,10 @@ Then open the matching desktop with the explicit socket:
 rmk-desktop --socket "$XDG_RUNTIME_DIR/tmk-rmk/edit.sock"
 ```
 
-Pick a physical key in the default layout and a preview layer. **Edit this key** appears eligible only for the fresh locked capture, exact owner and ordinary single-HID action. Choose the replacement, check the preview, then explicitly confirm and hold the displayed physical challenge keys. One change is acknowledged only after exact readback and verified relock. If interrupted, do not retry; re-read the same verified board and lock first. BLE editing and physical persistence testing remain outstanding. CI uses a synthetic local owner only; no hardware edit has been claimed.
+Pick an ordinary physical key on the default layout and the layer you want to
+edit. Choose **Edit this key**, pick the replacement, and choose **Check change**.
+Review the diff, choose **Confirm & hold keys**, then hold the two highlighted
+physical keys together. The owner checks the change, reads it back and verifies
+the relock. If interrupted, re-read the same verified board and lock before
+attempting another edit. The physical challenge keys themselves are protected.
+CI exercises this path with a synthetic owner.

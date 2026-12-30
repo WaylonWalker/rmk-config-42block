@@ -501,9 +501,10 @@ impl PanelState {
     }
 
     fn transfer_locked(&self, ui: &mut egui::Ui) {
-        ui.add_enabled(false, egui::Button::new("Transfer firmware · disabled"));
-        ui.label(RichText::new("No transfer command exists in the native contract. First-flash review can never authorize or start a write.")
-            .font(FontId::proportional(11.0)).color(super::MUTED));
+        ui.collapsing("Firmware transfer availability", |ui| {
+            ui.label(RichText::new("Workbench can review the first-flash plan. The native CLI currently exposes no firmware transfer operation.")
+                .font(FontId::proportional(11.0)).color(super::MUTED));
+        });
     }
 }
 

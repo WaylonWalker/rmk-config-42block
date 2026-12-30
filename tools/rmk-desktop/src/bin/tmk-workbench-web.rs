@@ -18,6 +18,9 @@ mod case_reference;
 mod portable;
 
 #[cfg(target_arch = "wasm32")]
+#[path = "../practice.rs"]
+mod practice;
+#[cfg(target_arch = "wasm32")]
 #[path = "../training_view.rs"]
 mod training_view;
 
@@ -50,6 +53,8 @@ struct BrowserWorkbench {
     routes: Vec<serde_json::Value>,
     route: usize,
     zoom: f32,
+    practice_open: bool,
+    practice: practice::Practice,
     live: Option<web_live::LivePanel>,
 }
 
@@ -119,6 +124,8 @@ impl BrowserWorkbench {
             routes: Vec::new(),
             route: 0,
             zoom: 1.,
+            practice_open: false,
+            practice: practice::Practice::default(),
             live: web_live::LivePanel::mount(&cc.egui_ctx),
         }
     }
@@ -202,6 +209,21 @@ impl eframe::App for BrowserWorkbench {
                             bench::workbench_identity(ui, "PortaJohn");
                             ui.add_space(4.);
                             bench::etch(ui, "SYNTHETIC DEMO");
+                            if ui
+                                .add(
+                                    egui::Button::new("Practice")
+                                        .selected(self.practice_open)
+                                        .min_size(egui::vec2(0., if touch { 44. } else { 26. })),
+                                )
+                                .clicked()
+                            {
+                                self.practice_open = !self.practice_open;
+                                if self.practice_open {
+                                    self.practice.begin();
+                                } else {
+                                    self.practice.clear();
+                                }
+                            }
                             if let Some(live) = &self.live {
                                 live.draw(ui);
                             }
@@ -210,7 +232,7 @@ impl eframe::App for BrowserWorkbench {
                 );
             });
 
-        if touch && self.selected.is_some() {
+        if touch && !self.practice_open && self.selected.is_some() {
             let desired = if self.routes.is_empty() { 114. } else { 286. };
             let height = (ctx.screen_rect().height() * 0.46).min(desired);
             egui::TopBottomPanel::bottom("selected_key_sheet")
@@ -245,6 +267,12 @@ impl eframe::App for BrowserWorkbench {
                     .inner_margin(egui::Margin::symmetric(if touch { 8 } else { 18 }, 8)),
             )
             .show(ctx, |ui| {
+                if self.practice_open {
+                    let variant = &self.layout.variants[self.layout.default_variant];
+                    self.practice
+                        .draw(ui, variant, &self.keymap, self.layer, Some(DEMO_PRODUCT));
+                    return;
+                }
                 let width = ui.available_width().min(1540.);
                 ui.vertical_centered(|ui| {
                     ui.allocate_ui_with_layout(

@@ -326,6 +326,11 @@ impl LivePanel {
                     false,
                     "Time since the last complete status sample",
                 );
+                ui.hyperlink_to(
+                    "Desktop edit guide",
+                    concat!("https://github.com/WaylonWalker/rmk-config-42block/blob/main/",
+                        "tools/rmk-desktop/README.md#experimental-guarded-single-key-editor-linux-usb-source-build"),
+                );
                 return;
             }
         };
