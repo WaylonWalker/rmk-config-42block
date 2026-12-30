@@ -30,6 +30,7 @@ struct Status {
     layer: u8,
     battery: String,
     usb: &'static str,
+    sampled_at_ms: f64,
     bluetooth_links: usize,
 }
 
@@ -45,11 +46,11 @@ struct Link {
 impl Link {
     fn show(&self, state: State) {
         let (button, disabled, announcement) = match &state {
-            State::Ready => ("Connect for live status", false, ""),
-            State::Connecting => ("Opening keyboard…", true, "Opening Rynk WebHID"),
+            State::Ready => ("Connect", false, ""),
+            State::Connecting => ("Opening…", true, "Opening Rynk WebHID"),
             State::Live(_) => ("Disconnect", false, "Keyboard connected for live status"),
-            State::Closing => ("Disconnecting…", true, "Closing keyboard connection"),
-            State::Offline(reason) => ("Connect for live status", false, *reason),
+            State::Closing => ("Closing…", true, "Closing keyboard connection"),
+            State::Offline(reason) => ("Connect", false, *reason),
         };
         self.button.set_text_content(Some(button));
         self.hint
@@ -147,6 +148,7 @@ impl Link {
                     layer,
                     battery,
                     usb,
+                    sampled_at_ms: js_sys::Date::now(),
                     bluetooth_links,
                 })
             }
@@ -272,29 +274,58 @@ impl LivePanel {
             State::Closing => "Closing live status…",
             State::Offline(reason) => reason,
             State::Live(status) => {
-                ui.horizontal_wrapped(|ui| {
-                    crate::bench::lamp(ui, true, false, "LIVE · WEBHID");
-                    ui.label(RichText::new(&status.product).strong());
-                    if status.serial_suffix != "—" {
-                        ui.label(
-                            RichText::new(format!("ID …{}", status.serial_suffix))
-                                .small()
-                                .color(crate::bench::DIM),
-                        );
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(format!("Layer {}", status.layer));
-                    ui.label(format!("Battery {}", status.battery));
-                    ui.label(format!("USB {}", status.usb));
-                    ui.label(format!("Bluetooth links {}", status.bluetooth_links));
-                });
-                ui.label(
-                    RichText::new("Live readings are separate from the demo keymap below.")
-                        .small()
-                        .color(crate::bench::DIM),
+                use crate::bench::{StatusIcon, status_badge};
+                let age = ((js_sys::Date::now() - status.sampled_at_ms).max(0.) / 1000.) as u64;
+                status_badge(
+                    ui,
+                    StatusIcon::Bluetooth,
+                    &format!("{} · HID", status.product),
+                    true,
+                    &format!(
+                        "Read-only WebHID management · {} · ID …{}",
+                        status.product, status.serial_suffix
+                    ),
                 );
-                ui.separator();
+                status_badge(
+                    ui,
+                    StatusIcon::Layer,
+                    &format!("L{}", status.layer),
+                    true,
+                    "Reported live layer. The keyboard shown below is demo data.",
+                );
+                status_badge(
+                    ui,
+                    StatusIcon::Battery,
+                    &status.battery,
+                    false,
+                    "Reported battery",
+                );
+                status_badge(
+                    ui,
+                    StatusIcon::Usb,
+                    &format!("USB {}", status.usb),
+                    false,
+                    "Reported USB state",
+                );
+                status_badge(
+                    ui,
+                    StatusIcon::Bluetooth,
+                    &format!("BLE {}", status.bluetooth_links),
+                    false,
+                    "Reported Bluetooth connections",
+                );
+                let freshness = if age < 4 {
+                    "Just now".into()
+                } else {
+                    format!("{age}s ago")
+                };
+                status_badge(
+                    ui,
+                    StatusIcon::Freshness,
+                    &freshness,
+                    false,
+                    "Time since the last complete status sample",
+                );
                 return;
             }
         };

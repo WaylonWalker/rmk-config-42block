@@ -233,7 +233,7 @@ fn challenge(ui:&mut egui::Ui,positions:&[(u8,u8)],geometry:Option<(&Variant,&Ke
     if let Some((v,k))=geometry{
         muted(ui,"Default physical geometry · labels from base layer, use positions");
         egui::ScrollArea::vertical().max_height(180.).show(ui,|ui|{
-            let _=keyboard(ui,v,Some(k),0,None,&matches,false);
+            let _=keyboard(ui,v,Some(k),0,None,&matches);
         });
     }
 }

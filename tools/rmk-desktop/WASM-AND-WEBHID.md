@@ -25,7 +25,7 @@ chromium --user-data-dir="$(mktemp -d)" --allow-file-access-from-files \
 
 For a hardware evaluation, open the bundle in a secure context, pair the
 keyboard in the operating system, close any other tool configuring that board,
-and choose **Connect for live status**. Explicitly select the intended
+and choose **Connect**. Explicitly select the intended
 keyboard in the browser picker. Chrome and Edge on supported desktop systems
 can expose WebHID. Safari and Firefox retain the offline demo. The operating
 system and browser must expose the vendor HID collection for the chosen board.

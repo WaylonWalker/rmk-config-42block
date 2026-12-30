@@ -18,9 +18,15 @@ mod case_reference;
 mod portable;
 
 #[cfg(target_arch = "wasm32")]
-use eframe::egui::{self, FontId, RichText};
+#[path = "../training_view.rs"]
+mod training_view;
+
 #[cfg(target_arch = "wasm32")]
-use portable::{Keymap, Layout, SearchState, layer_title, render_keyboard, search_view};
+use eframe::egui::{self, RichText};
+#[cfg(target_arch = "wasm32")]
+use portable::{
+    Keymap, Layout, SearchState, face_at, layer_chip, layer_title, render_keyboard, search_view,
+};
 #[cfg(target_arch = "wasm32")]
 use serde_json::json;
 #[cfg(target_arch = "wasm32")]
@@ -40,7 +46,10 @@ struct BrowserWorkbench {
     keymap: Keymap,
     search: SearchState,
     layer: usize,
-    selected: Option<(usize, usize)>,
+    selected: Option<(usize, usize, usize)>,
+    routes: Vec<serde_json::Value>,
+    route: usize,
+    zoom: f32,
     live: Option<web_live::LivePanel>,
 }
 
@@ -99,7 +108,6 @@ impl BrowserWorkbench {
             layer_names: LAYER_NAMES.iter().map(|name| (*name).to_owned()).collect(),
         };
         let mut search = SearchState::default();
-        search.query = "to:symbols".into();
         search.ensure_index(layout.default_variant, variant, &keymap);
         search.refresh();
         Self {
@@ -108,185 +116,273 @@ impl BrowserWorkbench {
             search,
             layer: 0,
             selected: None,
+            routes: Vec::new(),
+            route: 0,
+            zoom: 1.,
             live: web_live::LivePanel::mount(&cc.egui_ctx),
         }
+    }
+    fn select(&mut self, layer: usize, row: usize, col: usize) {
+        self.layer = layer;
+        self.selected = Some((layer, row, col));
+        self.search.previewing = false;
+        self.route = 0;
+        self.routes.clear();
+        // The demo shows the known momentary paths encoded in its own fixture.
+        // Browser telemetry never supplies geometry or a route.
+        if layer != 1 || face_at(&self.keymap, layer, row, col) != "Enter" {
+            return;
+        }
+        let variant = &self.layout.variants[self.layout.default_variant];
+        let target = json!({"layer":layer,"row":row,"col":col});
+        for (i, setup) in variant.keys.iter().take(2).enumerate() {
+            let key = json!({"layer":0,"row":setup.row,"col":setup.col});
+            self.routes.push(json!({"steps":[
+                {"gesture":if i == 0 { "hold" } else { "hold_wait_for_layer" }, "activates_layer":1,"key":key},
+                {"gesture":"press_release","key":target,"complete_target_before_setup_release":true},
+                {"gesture":"release","key":key}
+            ]}));
+        }
+    }
+
+    fn selection_panel(&mut self, ui: &mut egui::Ui, touch: bool) {
+        let Some((layer, row, col)) = self.selected else {
+            return;
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(face_at(&self.keymap, layer, row, col))
+                    .font(bench::display(18.))
+                    .color(bench::LIME),
+            );
+            ui.label(
+                RichText::new(format!("L{layer} {}", layer_title(&self.keymap, layer)))
+                    .font(bench::mono(12.))
+                    .color(bench::DIM),
+            );
+            if ui
+                .add(
+                    egui::Button::new("Close")
+                        .min_size(egui::vec2(48., if touch { 44. } else { 26. })),
+                )
+                .clicked()
+            {
+                self.selected = None;
+                self.routes.clear();
+            }
+        });
+        if let Some(route) = self.routes.get(self.route) {
+            training_view::route_picker(ui, self.routes.len(), &mut self.route, touch);
+            let route = self.routes.get(self.route).unwrap_or(route);
+            training_view::steps(ui, route, Some(&self.keymap), touch);
+        }
+        training_view::binding_details(ui, &self.keymap, layer, row, col);
     }
 }
 
 #[cfg(target_arch = "wasm32")]
 impl eframe::App for BrowserWorkbench {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let touch = ctx.screen_rect().width() < 700.;
         egui::TopBottomPanel::top("browser_identity")
             .frame(
                 egui::Frame::new()
-                    .fill(bench::CASE)
-                    .inner_margin(egui::Margin::symmetric(20, 14)),
+                    .fill(bench::PLATE)
+                    .inner_margin(egui::Margin::symmetric(12, 8)),
             )
             .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new("TMK")
-                            .font(bench::display(25.))
-                            .color(bench::LIME),
-                    );
-                    ui.label(
-                        RichText::new("DEVICE WORKBENCH")
-                            .font(bench::mono_bold(10.))
-                            .color(bench::DIM),
-                    );
-                    ui.add_space(12.);
-                    ui.label(
-                        RichText::new("SYNTHETIC DEMO")
-                            .font(bench::mono_bold(10.))
-                            .color(bench::CYAN),
-                    );
-                });
+                let controls = if self.live.is_some() { 115. } else { 0. };
+                let width = (ui.available_width() - controls).max(1.);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width, 0.),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(width);
+                        ui.horizontal_wrapped(|ui| {
+                            bench::workbench_identity(ui, "PortaJohn");
+                            ui.add_space(4.);
+                            bench::etch(ui, "SYNTHETIC DEMO");
+                            if let Some(live) = &self.live {
+                                live.draw(ui);
+                            }
+                        });
+                    },
+                );
             });
+
+        if touch && self.selected.is_some() {
+            let desired = if self.routes.is_empty() { 114. } else { 286. };
+            let height = (ctx.screen_rect().height() * 0.46).min(desired);
+            egui::TopBottomPanel::bottom("selected_key_sheet")
+                .exact_height(height)
+                .frame(bench::panel(egui::Margin::symmetric(12, 6)).corner_radius(
+                    egui::CornerRadius {
+                        nw: 12,
+                        ne: 12,
+                        sw: 0,
+                        se: 0,
+                    },
+                ))
+                .show(ctx, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.vertical_centered(|ui| {
+                        let (handle, _) =
+                            ui.allocate_exact_size(egui::vec2(28., 3.), egui::Sense::hover());
+                        ui.painter().rect_filled(handle, 2., bench::ETCH);
+                    });
+                    egui::ScrollArea::vertical()
+                        .id_salt("mobile-selected-content")
+                        .auto_shrink([false, false])
+                        .max_height(ui.available_height())
+                        .show(ui, |ui| self.selection_panel(ui, true));
+                });
+        }
 
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(bench::CASE)
-                    .inner_margin(egui::Margin::symmetric(18, 14)),
+                    .inner_margin(egui::Margin::symmetric(if touch { 8 } else { 18 }, 8)),
             )
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("browser-workbench-scroll")
-                    .show(ui, |ui| {
-                        ui.set_max_width(ui.available_width().min(1240.));
-                        if let Some(live) = &self.live {
-                            live.draw(ui);
-                        }
-                        ui.horizontal_wrapped(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(
-                                    RichText::new("PortaJohn · 42 keys")
-                                        .font(bench::display(21.))
-                                        .color(bench::INK),
-                                );
-                                ui.label(
-                                    RichText::new(
-                                        "Choose a layer or find a key across all 12 layers.",
-                                    )
-                                    .font(FontId::proportional(12.))
-                                    .color(bench::DIM),
-                                );
-                            });
-                        });
-                        ui.add_space(12.);
-
-                        let variant_index = self.layout.default_variant;
-                        let variant = &self.layout.variants[variant_index];
-                        self.search
-                            .ensure_index(variant_index, variant, &self.keymap);
-                        let compact = ui.available_width() < 720.;
-                        if let Some(hit) = search_view(
-                            ui,
-                            &mut self.search,
-                            compact,
-                            variant,
-                            Some(DEMO_PRODUCT),
-                            false,
-                        ) {
-                            self.layer = hit.layer;
-                            self.selected = Some((hit.row, hit.col));
-                        }
-                        ui.add_space(10.);
-
-                        egui::Frame::new()
-                            .fill(bench::PLATE)
-                            .stroke(egui::Stroke::new(1.0_f32, bench::ETCH_SOFT))
-                            .inner_margin(egui::Margin::symmetric(10, 8))
-                            .corner_radius(6)
-                            .show(ui, |ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    bench::etch(ui, "LAYERS");
-                                    for layer in 0..self.keymap.layers {
-                                        let label = format!(
-                                            "L{layer} {}",
-                                            layer_title(&self.keymap, layer)
-                                        );
-                                        let button = egui::Button::new(
-                                            RichText::new(label).font(bench::mono(11.)),
-                                        )
-                                        .selected(self.layer == layer)
-                                        .min_size(egui::vec2(0., if compact { 28. } else { 22. }));
-                                        if ui.add(button).clicked() {
-                                            self.layer = layer;
-                                            self.selected = None;
+                let width = ui.available_width().min(1540.);
+                ui.vertical_centered(|ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(width, ui.available_height()),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(width);
+                            if let Some(hit) = search_view(ui, &mut self.search, touch) {
+                                self.select(hit.layer, hit.row, hit.col);
+                            }
+                            let preview = self
+                                .search
+                                .preview()
+                                .map(|hit| (hit.layer, hit.row, hit.col));
+                            let layer = preview.map(|(layer, _, _)| layer).unwrap_or(self.layer);
+                            egui::ScrollArea::horizontal()
+                                .id_salt("demo-layers")
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        for i in 0..self.keymap.layers {
+                                            if layer_chip(
+                                                ui,
+                                                &layer_title(&self.keymap, i),
+                                                layer == i,
+                                                false,
+                                                touch,
+                                            ) {
+                                                self.layer = i;
+                                                self.selected = None;
+                                                self.routes.clear();
+                                                self.search.previewing = false;
+                                            }
                                         }
+                                    })
+                                });
+                            if let Some((layer, _, _)) = preview {
+                                bench::etch(
+                                    ui,
+                                    &format!(
+                                        "SEARCH PREVIEW · {}",
+                                        layer_title(&self.keymap, layer)
+                                    ),
+                                );
+                            }
+                            if touch {
+                                ui.horizontal(|ui| {
+                                    bench::etch(ui, "BOARD ZOOM");
+                                    if ui
+                                        .add_enabled(
+                                            self.zoom > 1.,
+                                            egui::Button::new("−").min_size(egui::vec2(44., 44.)),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.zoom = (self.zoom / 1.3).max(1.);
+                                    }
+                                    if ui
+                                        .add(
+                                            egui::Button::new(format!(
+                                                "{}%",
+                                                (self.zoom * 100.).round() as u32
+                                            ))
+                                            .min_size(egui::vec2(58., 44.)),
+                                        )
+                                        .on_hover_text("Reset board zoom")
+                                        .clicked()
+                                    {
+                                        self.zoom = 1.;
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            self.zoom < 2.6,
+                                            egui::Button::new("+").min_size(egui::vec2(44., 44.)),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.zoom = (self.zoom * 1.3).min(2.6);
                                     }
                                 });
+                            }
+                            if !touch && self.selected.is_some() {
+                                bench::panel(egui::Margin::same(8))
+                                    .show(ui, |ui| self.selection_panel(ui, false));
+                            }
+                            let selected = preview
+                                .or(self.selected)
+                                .filter(|(l, _, _)| *l == layer)
+                                .map(|(_, row, col)| (row, col));
+                            let marks = training_view::route_marks(if preview.is_none() {
+                                self.routes.get(self.route)
+                            } else {
+                                None
                             });
-                        ui.add_space(8.);
-
-                        let variant = &self.layout.variants[variant_index];
-                        let matches = self
-                            .search
-                            .hits
-                            .iter()
-                            .filter(|hit| hit.layer == self.layer)
-                            .map(|hit| (hit.row, hit.col))
-                            .collect::<Vec<_>>();
-                        let board_width = ui.available_width().min(872.);
-                        let picked = ui
-                            .vertical_centered(|ui| {
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(board_width, 0.),
-                                    egui::Layout::top_down(egui::Align::Min),
-                                    |ui| {
+                            let mut picked = None;
+                            let stage = egui::ScrollArea::vertical()
+                                .id_salt("browser-workbench-stage")
+                                .show(ui, |ui| {
+                                    let variant =
+                                        &self.layout.variants[self.layout.default_variant];
+                                    let draw = |ui: &mut egui::Ui| {
                                         render_keyboard(
                                             ui,
                                             variant,
                                             Some(&self.keymap),
-                                            self.layer,
-                                            self.selected,
-                                            &matches,
-                                            false,
-                                            Some(DEMO_PRODUCT),
+                                            layer,
+                                            selected,
                                             &[],
+                                            true,
+                                            Some(DEMO_PRODUCT),
+                                            &marks,
                                         )
-                                    },
-                                )
-                                .inner
-                            })
-                            .inner;
-                        if let Some(key) = picked {
-                            self.selected = Some(key);
-                        }
-                        ui.add_space(6.);
-                        if let Some((row, col)) = self.selected {
-                            egui::Frame::new()
-                                .fill(bench::PLATE)
-                                .stroke(egui::Stroke::new(1.0_f32, bench::ETCH_SOFT))
-                                .inner_margin(egui::Margin::symmetric(12, 8))
-                                .corner_radius(5)
-                                .show(ui, |ui| {
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label(
-                                            RichText::new("SELECTED")
-                                                .font(bench::mono_bold(9.))
-                                                .color(bench::FAINT),
-                                        );
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{} · L{} {} · R{row} C{col}",
-                                                portable::face_at(
-                                                    &self.keymap,
-                                                    self.layer,
-                                                    row,
-                                                    col
-                                                ),
-                                                self.layer,
-                                                layer_title(&self.keymap, self.layer)
-                                            ))
-                                            .font(bench::mono_bold(11.))
-                                            .color(bench::LIME),
-                                        );
-                                    });
+                                    };
+                                    if touch && self.zoom > 1. {
+                                        let full_width = ui.available_width() * self.zoom;
+                                        egui::ScrollArea::horizontal()
+                                            .id_salt("zoomed-board")
+                                            .auto_shrink([false, true])
+                                            .show(ui, |ui| {
+                                                ui.set_width(full_width);
+                                                picked = draw(ui);
+                                            });
+                                    } else {
+                                        picked = draw(ui);
+                                    }
                                 });
-                        }
-                    });
+                            if touch
+                                && let Some(gesture) = ui.input(|input| input.multi_touch())
+                                && stage.inner_rect.contains(gesture.center_pos)
+                            {
+                                self.zoom = (self.zoom * gesture.zoom_delta).clamp(1., 2.6);
+                            }
+                            if let Some((row, col)) = picked {
+                                self.select(layer, row, col);
+                            }
+                        },
+                    );
+                });
             });
     }
 }

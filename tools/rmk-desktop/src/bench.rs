@@ -179,25 +179,6 @@ pub fn etch(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).font(mono(10.5)).color(FAINT));
 }
 
-/// A status lamp: painted dot + label, never color alone (text carries state).
-pub fn lamp(ui: &mut egui::Ui, live: bool, busy: bool, text: &str) {
-    let color = if live { LIME } else if busy { DIM } else { FAINT };
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.;
-        let (r, _) = ui.allocate_exact_size(Vec2::new(10., 14.), egui::Sense::hover());
-        let c = r.center();
-        if live {
-            ui.painter().circle_filled(c, 4., color);
-        } else if busy {
-            ui.painter().circle_filled(c, 4., Color32::from_rgba_unmultiplied(154, 163, 167, 70));
-            ui.painter().circle_stroke(c, 4., Stroke::new(1.25_f32, color));
-        } else {
-            ui.painter().circle_stroke(c, 4., Stroke::new(1.25_f32, color));
-        }
-        ui.label(RichText::new(text).font(mono_bold(12.)).color(color));
-    });
-}
-
 /// Primary lime action button.
 pub fn primary(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
     ui.add_enabled(enabled, egui::Button::new(RichText::new(label).font(display(14.)).color(if enabled { LIME_INK } else { DIM }))
@@ -208,4 +189,74 @@ pub fn primary(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
 pub fn ghost(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
     ui.add_enabled(enabled, egui::Button::new(RichText::new(label).font(FontId::proportional(13.)).color(INK))
         .fill(PLATE_RAISE).stroke(Stroke::new(1.0_f32, ETCH_SOFT)).min_size(Vec2::new(0., 32.))).clicked()
+}
+
+pub const CASE_EDGE: Color32 = Color32::from_rgb(101, 111, 117);
+
+pub fn panel(margin: egui::Margin) -> egui::Frame {
+    egui::Frame::new().fill(PLATE).stroke(Stroke::new(1_f32, ETCH_SOFT))
+        .corner_radius(6).inner_margin(margin)
+}
+
+pub fn number_mark(p: &egui::Painter, center: Pos2, radius: f32, number: u8, target: bool) {
+    p.circle_filled(center, radius, if target { LIME } else { CASE });
+    p.circle_stroke(center, radius, Stroke::new(1.25_f32, LIME));
+    p.text(center, egui::Align2::CENTER_CENTER, number.to_string(),
+        mono_bold((radius * 1.14).max(8.)), if target { LIME_INK } else { LIME });
+}
+
+#[derive(Clone, Copy)]
+pub enum StatusIcon { Battery, Layer, Usb, Bluetooth, Freshness }
+
+pub fn status_badge(ui: &mut egui::Ui, icon: StatusIcon, label: &str, live: bool, description: &str) {
+    let color = if live { LIME } else { DIM };
+    panel(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.;
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.), egui::Sense::hover());
+            let p = ui.painter();
+            let center = rect.center();
+            let point = |x, y| center + Vec2::new(x, y);
+            let stroke = Stroke::new(1.2_f32, color);
+            match icon {
+                StatusIcon::Battery => {
+                    let body = Rect::from_min_max(point(-6., -3.5), point(4., 3.5));
+                    p.rect_stroke(body, 1., stroke, egui::StrokeKind::Inside);
+                    p.line_segment([point(6., -1.6), point(6., 1.6)], stroke);
+                }
+                StatusIcon::Layer => {
+                    p.add(Shape::closed_line(
+                        vec![point(-6., -1.), point(0., -5.), point(6., -1.), point(0., 3.)], stroke,
+                    ));
+                    p.add(Shape::line(vec![point(-6., 2.), point(0., 6.), point(6., 2.)], stroke));
+                }
+                StatusIcon::Usb => {
+                    p.add(Shape::line(vec![point(0., 6.), point(0., -5.), point(-2., -3.)], stroke));
+                    p.line_segment([point(0., -5.), point(2., -3.)], stroke);
+                    p.add(Shape::line(vec![point(0., 3.), point(-4., 0.), point(-4., -2.)], stroke));
+                    p.add(Shape::line(vec![point(0., 1.), point(4., -1.), point(4., -4.)], stroke));
+                }
+                StatusIcon::Bluetooth => {
+                    p.add(Shape::line(vec![point(-4., -3.), point(4., 3.), point(0., 6.),
+                        point(0., -6.), point(4., -3.), point(-4., 3.)], stroke));
+                }
+                StatusIcon::Freshness => {
+                    p.circle_stroke(center, 5.5, stroke);
+                    p.add(Shape::line(vec![point(0., -3.), center, point(2.5, 1.5)], stroke));
+                }
+            }
+            ui.label(RichText::new(label).font(mono(11.)).color(if live { LIME } else { INK }));
+        });
+    }).response.on_hover_text(description);
+}
+
+pub fn workbench_identity(ui: &mut egui::Ui, board: &str) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("TMK").font(display(22.)).color(LIME));
+        ui.add_space(4.);
+        ui.vertical(|ui| {
+            etch(ui, "WORKBENCH");
+            ui.label(RichText::new(board).font(display(17.)).color(INK));
+        });
+    });
 }

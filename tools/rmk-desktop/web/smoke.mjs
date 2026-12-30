@@ -38,6 +38,15 @@ async function click(x, y) {
     await send('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: 1 });
   }
 }
+async function tap(x, y) {
+  await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+  await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+}
+async function key(key, code, virtual) {
+  for (const type of ['keyDown', 'keyUp']) {
+    await send('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: virtual });
+  }
+}
 async function png() {
   return (await send('Page.captureScreenshot', { format: 'png' })).data;
 }
@@ -187,25 +196,67 @@ try {
   }
   if (!loaded) throw new Error('WASM canvas did not finish booting');
   if (!await evaluate('document.getElementById("tmk-live-toolbar").hidden')) throw new Error('Unsupported browser showed live controls');
+  await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await wait(200);
   const before = await png();
   await writeFile(out + '-desktop.png', Buffer.from(before, 'base64'));
-  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 100, y: 260 });
+  await click(230, 80);
+  await wait(150);
+  await send('Input.insertText', { text: 'to:symbols' });
   await wait(200);
-  const hover = await png();
-  if (before === hover) throw new Error('hover did not redraw the results');
-  await click(100, 260);
+  const firstResult = await png();
+  await key('ArrowDown', 'ArrowDown', 40);
   await wait(200);
-  const clicked = await png();
-  if (hover === clicked || before === clicked) throw new Error('result did not select a binding');
-  await writeFile(out + '-selection.png', Buffer.from(clicked, 'base64'));
+  const keyboardPreview = await png();
+  if (before === firstResult || firstResult === keyboardPreview) throw new Error('Result preview did not move');
+  await writeFile(out + '-search.png', Buffer.from(keyboardPreview, 'base64'));
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 160, y: 108 });
+  await wait(200);
+  if (keyboardPreview === await png()) throw new Error('Pointer hover did not move board preview');
+  await key('Enter', 'Enter', 13);
+  await wait(200);
+  await writeFile(out + '-selection.png', Buffer.from(await png(), 'base64'));
+
+  await send('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false });
+  await send('Page.navigate', { url });
+  await until('document.getElementById("boot")?.hidden === true', 'Wide WASM view did not boot');
+  await wait(200);
+  await writeFile(out + '-wide.png', Buffer.from(await png(), 'base64'));
+
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-  await wait(300);
-  const { result } = await send('Runtime.evaluate', { expression: '[innerWidth, document.getElementById("tmk-canvas").clientWidth]', returnByValue: true });
-  if (result.value.some(width => width !== 390) || errors.length) throw new Error(JSON.stringify({ size: result.value, errors }));
-  await writeFile(out + '-phone.png', Buffer.from(await png(), 'base64'));
-  console.log('Chromium passed chooser, typed telemetry, manual and transport disconnect, identity refusal, offline fallback, spatial search and mobile layout');
+  await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 2 });
+  await send('Page.navigate', { url });
+  await until('document.getElementById("boot")?.hidden === true', 'Mobile WASM view did not boot');
+  await wait(250);
+  const size = await evaluate('[innerWidth, document.getElementById("tmk-canvas").clientWidth]');
+  if (size.some(width => width !== 390) || errors.length) throw new Error(JSON.stringify({ size, errors }));
+  const phone = await png();
+  await writeFile(out + '-phone.png', Buffer.from(phone, 'base64'));
+  await tap(214, 185);
+  await wait(200);
+  const zoom = await png();
+  if (zoom === phone) throw new Error('Touch zoom did not redraw');
+  await writeFile(out + '-zoom.png', Buffer.from(zoom, 'base64'));
+  await tap(154, 185); // reset
+  await tap(76, 137); // Symbols chip
+  await tap(269, 310); // Enter on the actual CAD geometry
+  await wait(250);
+  const sheet = await png();
+  await writeFile(out + '-sheet.png', Buffer.from(sheet, 'base64'));
+  if (sheet === phone) throw new Error('Touch selection did not redraw');
+  await tap(202, 642); // alternate hold key
+  await wait(250);
+  const alternative = await png();
+  if (alternative === sheet) throw new Error('The alternate route did not change the board and steps');
+  await writeFile(out + '-alternate.png', Buffer.from(alternative, 'base64'));
+  await tap(169, 593); // close the sheet
+  await wait(200);
+  if (alternative === await png()) throw new Error('Closing the sheet did not clear selection');
+  if (errors.length) throw new Error(JSON.stringify(errors));
+  console.log('Chromium passed typed telemetry, identity refusal, disconnect, offline, desktop result navigation and touch interaction');
+
 } finally {
   chrome.kill();
   await new Promise(resolve => chrome.once('exit', resolve));
-  await rm(profile, { recursive: true, force: true });
+  await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }

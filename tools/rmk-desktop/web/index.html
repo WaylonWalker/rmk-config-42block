@@ -10,14 +10,13 @@
       * { box-sizing: border-box; }
       html, body { margin: 0; min-width: 320px; width: 100%; height: 100%; overflow: hidden; }
       body { background: #141619; display: grid; grid-template-rows: auto minmax(0, 1fr); }
-      #tmk-live-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px;
-        padding: 8px 18px; border-bottom: 1px solid #3a4046; color: #c5cccd; font-size: 12px; }
+      #tmk-live-toolbar { position: absolute; z-index: 1; top: 9px; right: 12px; }
       #tmk-live-toolbar[hidden] { display: none; }
-      #tmk-live-connect { background: #d5f25a; color: #141819; border: none; padding: 8px 12px;
+      #tmk-live-connect { background: #21252a; color: #e8eae6; border: 1px solid #3a4046; padding: 8px 12px; min-height: 40px;
         border-radius: 4px; font: 600 13px ui-monospace, monospace; cursor: pointer; }
       #tmk-live-connect:focus-visible { outline: 2px solid #e8eae6; outline-offset: 3px; }
       #tmk-live-connect:disabled { opacity: .65; cursor: default; }
-      #tmk-live-announcement { position: absolute; width: 1px; height: 1px; overflow: hidden;
+      #tmk-live-announcement, #tmk-live-hint { position: absolute; width: 1px; height: 1px; overflow: hidden;
         clip-path: inset(50%); white-space: nowrap; }
       #tmk-canvas { grid-row: 2; display: block; width: 100%; height: 100%; outline: none; touch-action: manipulation; }
       #boot { position: fixed; inset: 0; display: grid; place-items: center; color: #d5f25a; letter-spacing: .12em; }
@@ -27,7 +26,8 @@
   <body>
     <div id="boot">LOADING TMK WORKBENCH DEMO</div>
     <div id="tmk-live-toolbar" hidden>
-      <button id="tmk-live-connect" type="button">Connect for live status</button>
+      <button id="tmk-live-connect" type="button" aria-describedby="tmk-live-hint"
+        title="Open read-only status for an already paired keyboard. Close other configuration sessions first.">Connect</button>
       <span id="tmk-live-hint">Choose an already paired keyboard with no other configuration session open.</span>
       <span id="tmk-live-announcement" role="status"></span>
     </div>
