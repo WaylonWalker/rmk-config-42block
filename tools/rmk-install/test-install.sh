@@ -5,6 +5,7 @@ python3 -B "$here/test_cli.py"
 python3 -B "$here/test_direct_layer.py" -v
 python3 -B "$here/test_skill_install.py"
 python3 -B "$here/test_keymap_inventory.py"
+python3 -B "$here/test_macro_references.py" -v
 python3 -B "$here/test-bootloader-discovery.py"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 source_sha=1111111111111111111111111111111111111111

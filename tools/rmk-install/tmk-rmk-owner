@@ -1018,7 +1018,7 @@ def enrolled_layout(profile):
     print(line,flush=True)
 
 
-def inventory_projector():
+def inventory_projector(macro=False):
     # The unified CLI already checks current managed package/owner/module.
     # A direct owner invocation also verifies the exact module bytes without
     # importing through an ambient PYTHONPATH or writing bytecode.
@@ -1046,7 +1046,7 @@ def inventory_projector():
         raise ValueError("Inventory helper checksum mismatch")
     module=types.ModuleType("tmk_inventory_verified")
     exec(compile(source,str(HERE/"keymap_inventory.py"),"exec"),module.__dict__)
-    return module.project_inventory
+    return module.project_macro_references if macro else module.project_inventory
 
 
 def inventory_snapshot(value,config,project):
@@ -1072,6 +1072,22 @@ def enrolled_inventory(profile):
     line=json.dumps(result,separators=(",",":"),allow_nan=False)
     if len(line.encode("utf-8"))>1024*1024:
         raise ValueError("Inventory exceeds bounded output")
+    print(line,flush=True)
+
+
+def enrolled_macro_references(profile,slot,limit):
+    project=inventory_projector(macro=True)
+    value,config=enrolled_layout_value(profile)
+    view=layout_snapshot(value,config);caps=view["capabilities"];km=view["keymap"]
+    result=project(value["keymap"].get("actions"),view["layout"]["keys"],km["rows"],km["cols"],
+                   km["layers"],caps["max_macros"],caps["macro_space_size"],slot,limit)
+    if all_configs().get(profile)!=config:
+        raise ValueError("Selected enrollment changed")
+    result.update({k:view[k] for k in ("profile_id","device","transport","session_generation","access")})
+    result["identity_verified"]=True
+    line=json.dumps(result,separators=(",",":"),allow_nan=False)
+    if len(line.encode("utf-8"))>1024*1024:
+        raise ValueError("Macro reference output exceeds bound")
     print(line,flush=True)
 
 
@@ -1379,6 +1395,10 @@ def main():
     layout_parser.add_argument("--profile",required=True)
     inventory_parser=sub.add_parser("inventory",help="Read selected physical inventory, typed refs only; no macro contents")
     inventory_parser.add_argument("--profile",type=validate_profile,required=True)
+    macro_parser=sub.add_parser("macro-references",help="Read direct physical references to one explicit macro slot; never read macro contents")
+    macro_parser.add_argument("--profile",type=validate_profile,required=True)
+    macro_parser.add_argument("--slot",type=int,required=True)
+    macro_parser.add_argument("--limit",type=int,default=100)
     verify_parser=sub.add_parser("verify-firmware",help="Verify explicit enrolled USB model dimensions and exact compiled physical layout; read-only")
     verify_parser.add_argument("--profile",type=validate_profile,required=True)
     verify_parser.add_argument("--model",choices=tuple(FIRMWARE_LAYOUTS),required=True)
@@ -1430,6 +1450,10 @@ def main():
             return 0
         if args.command == "inventory":
             enrolled_inventory(args.profile)
+            return 0
+        if args.command == "macro-references":
+            if not (0<=args.slot<=254 and 1<=args.limit<=500):raise ValueError("Invalid macro slot or limit")
+            enrolled_macro_references(args.profile,args.slot,args.limit)
             return 0
         if args.command == "verify-firmware":
             print(json.dumps(enrolled_firmware_verify(args.profile,args.model,args.expected_generation),separators=(",",":"),allow_nan=False),flush=True)

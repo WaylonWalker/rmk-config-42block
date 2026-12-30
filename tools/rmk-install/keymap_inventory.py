@@ -111,3 +111,26 @@ def project_inventory(actions, keys, rows, cols, layers, max_macros, macro_space
             "directly_referenced_slots":sorted(all_refs["macro"])},
         "directly_referenced_layers":sorted(all_refs["layer"]),
         "free_layers":None,"limitations":LIMITATIONS.copy()}
+
+
+def project_macro_references(actions, keys, rows, cols, layers, max_macros, macro_space_size, slot, limit=100):
+    # Reuse the current inventory's physical geometry/dimension/type gates.
+    if not uint(max_macros,255) or not uint(slot,max_macros-1) or not uint(limit,500) or limit==0:
+        raise ValueError("Invalid explicit macro slot or result limit")
+    project_inventory(actions,keys,rows,cols,layers,max_macros,macro_space_size)
+    positions=sorted((k["row"],k["col"]) for k in keys)
+    out=[];total=0
+    for layer in range(layers):
+        for row,col in positions:
+            _,children,_=classify(actions[(layer*rows+row)*cols+col])
+            for role,action in children:
+                found,_=references(action,layers,max_macros)
+                if ("macro","TriggerMacro",slot) in found:
+                    total+=1
+                    if len(out)<limit:
+                        out.append({"layer":layer,"row":row,"col":col,"role":role})
+    return {"schema":1,"scope":"physical_direct_macro_references","slot":slot,
+            "declared_slots":max_macros,"compiled_layer_count":layers,"rows":rows,"columns":cols,
+            "physical_key_count_per_layer":len(positions),"total":total,"truncated":total>len(out),
+            "matches":out,"contents_read":False,"occupancy":None,"physically_verified":False,
+            "device_writes":False,"limitations":LIMITATIONS.copy()}
