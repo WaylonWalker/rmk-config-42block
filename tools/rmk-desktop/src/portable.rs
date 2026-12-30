@@ -376,7 +376,8 @@ pub(crate) fn render_keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Opti
     if let Some(case) = reference {
         p.add(Shape::closed_line(case.points().map(map).collect(), Stroke::new(1.5_f32, bench::KEY_EDGE)));
         p.text(plate_rect.left_top() + Vec2::new(12., 9.), egui::Align2::LEFT_TOP,
-            case.display_label.clone(), bench::mono(10.), bench::DIM);
+            if width < 470. { "CAD case outline" } else { &case.display_label },
+            bench::mono(10.), bench::DIM);
     } else if let Some(k) = keymap {
         p.text(plate_rect.left_top() + Vec2::new(12., 9.), egui::Align2::LEFT_TOP,
             format!("NO VERIFIED {} CASE OUTLINE", product.unwrap_or("MODEL").to_ascii_uppercase()),
@@ -429,7 +430,13 @@ pub(crate) fn render_keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Opti
         } else {
             let face = compact(&face);
             let base = (scale * 0.30).clamp(7., 16.);
-            let font = base.min((key.rect.w*scale*0.82)/(face.chars().count().max(1) as f32*0.62)).max(6.);
+            let room = key.rect.w * scale * 0.78;
+            let font = base.min(room / (face.chars().count().max(1) as f32 * 0.62));
+            let (face, font) = if font < 6. && face.chars().count() > 3 {
+                (face.chars().take(3).collect::<String>(), base.min(room / 1.86))
+            } else {
+                (face, font)
+            };
             p.text(center, egui::Align2::CENTER_CENTER, face, bench::mono_bold(font), legend_color);
         }
         let key_box = Rect::from_points(&a.map(map));
@@ -532,7 +539,7 @@ pub(crate) fn search_view(ui:&mut egui::Ui,state:&mut SearchState,is_compact:boo
 fn search_result_rows(ui:&mut egui::Ui,state:&mut SearchState,rows:&[(usize,bool)],next:bool,prev:bool,
     is_compact:bool,chosen:&mut Option<SearchHit>) {
     // Virtualize every result, not only the first N keys.
-    let results_height=if is_compact { 52. } else { 118. };
+    let results_height=if is_compact { 80. } else { 118. };
     let mut area=egui::ScrollArea::vertical().id_salt("search-results")
         .max_height(results_height).min_scrolled_height(results_height);
     if next||prev {

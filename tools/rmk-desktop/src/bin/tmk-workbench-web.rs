@@ -127,7 +127,7 @@ impl eframe::App for BrowserWorkbench {
                     );
                     ui.add_space(12.);
                     ui.label(
-                        RichText::new("OFFLINE DEMO · SYNTHETIC KEYMAP")
+                        RichText::new("SYNTHETIC DEMO")
                             .font(bench::mono_bold(10.))
                             .color(bench::CYAN),
                     );
