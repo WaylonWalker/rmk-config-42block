@@ -1029,6 +1029,47 @@ def layer_plan_result(a):
         return {**base,"error_code":"LAYER_PLAN_UNAVAILABLE_OR_MALFORMED"}
 
 
+BINDING_INSPECT_FILES={"tmk":MAX,"tmk-rmk-owner":MAX}
+
+
+def validate_binding_inspect(d,profile_id,position):
+    fields={"schema","profile_id","device","transport","session_generation","position","compiled_layer_count",
+            "status","expected_old_layer_action","expected_old_hid","identity_verified","access",
+            "effective_binding_inferred","plan_eligibility_checked","device_writes","apply_authorized"}
+    need(set(d)==fields and type(d.get("schema")) is int and d["schema"]==1 and d["profile_id"]==profile_id,
+         "Unexpected binding inspection fields")
+    need(clean_text(d["device"]) is not None and d["transport"] in ("usb","ble") and
+         type(d["session_generation"]) is int and 0<=d["session_generation"]<=2**64-1 and
+         d["identity_verified"] is True and d["access"]=="read-only","Unverified binding inspection")
+    need(json.dumps(d["position"],sort_keys=True)==json.dumps(position,sort_keys=True) and
+         type(d["compiled_layer_count"]) is int and position["layer"]<d["compiled_layer_count"]<=255,
+         "Unexpected binding position")
+    need(all(d[k] is False for k in ("effective_binding_inferred","plan_eligibility_checked","device_writes","apply_authorized")),
+         "Unexpected binding authority")
+    old,hid=d["expected_old_layer_action"],d["expected_old_hid"]
+    if d["status"]=="supported":
+        action=layer_plan_spec(old,True)
+        target=layer_target(action)
+        need(target is None or target<d["compiled_layer_count"],"Invalid layer expectation")
+        need(hid==(old[4:] if old.startswith("Hid:") else None),"Inconsistent HID expectation")
+    else:
+        need(d["status"]=="unsupported" and old is None and hid is None,"Unsupported binding exposed")
+    return d
+
+
+def binding_inspect(a):
+    position={"layer":a.layer,"row":a.row,"col":a.col}
+    try:
+        check_owner_capability_package(BINDING_INSPECT_FILES)
+        d=small_json([OWNER,"binding-inspect","--profile",a.profile,"--layer",a.layer,"--row",a.row,"--col",a.col],timeout=60)
+        return validate_binding_inspect(d,a.profile,position)
+    except (ValueError,OSError,TypeError,KeyError,subprocess.SubprocessError,argparse.ArgumentTypeError):
+        return {"schema":1,"profile_id":a.profile,"position":position,"status":"refused",
+                "error_code":"BINDING_INSPECTION_UNAVAILABLE_OR_MALFORMED","identity_verified":False,
+                "expected_old_layer_action":None,"expected_old_hid":None,"effective_binding_inferred":False,
+                "plan_eligibility_checked":False,"device_writes":False,"apply_authorized":False}
+
+
 def native_schema():
     # Actual implemented operations only, not the larger agent API proposal.
     operations=[
@@ -1057,6 +1098,9 @@ def native_schema():
     ]
     if skill_available():operations.extend(skill_operations)
     else:unavailable.extend(row[0] for row in skill_operations)
+    if owner_capability_available(BINDING_INSPECT_FILES):
+        operations.append(("config.inspect-binding",["tmk","config","inspect-binding","--profile","ID","--layer","L","--row","R","--col","C","--json"],"sensitive-read","enrolled-profile"))
+    else:unavailable.append("config.inspect-binding")
     if owner_capability_available(LAYER_PLAN_FILES):
         operations.append(("config.layer-plan",["tmk","config","layer-plan","--profile","ID","--layer","L","--row","R","--col","C","--expect","OLD_ACTION","--set","NEW_ACTION","--json"],"read-guard-check","enrolled-usb-profile"))
     else:unavailable.append("config.layer-plan")
@@ -1117,6 +1161,8 @@ Use `tmk find --profile ID --to-layer Symbols --json` to locate configured direc
 When `macro.references` is advertised, `tmk macro references --profile ID --slot N --json` lists exact configured physical layer/row/column references to one explicit macro slot (including TapHold tap/hold and Sticky roles). `--limit COUNT` bounds output. Roles are syntactic binding references, not proven triggers or routes; no contents, occupancy, free-slot or execution claim. A zero count does not prove the macro is empty or inaccessible.
 
 5. `tmk events --profile ID` is best-effort observed firmware status (layer, WPM, battery, connection etc.), not a complete event log and never raw key logging. The current firmware does not push per-key events; WPM is not a key-use count. Do not infer or create a key heat map. Monitor transport and actual output may differ. Do not attempt matrix capture.
+When `config.inspect-binding` is advertised, run `tmk config inspect-binding --profile ID --layer L --row R --col C --json` for one explicit physical coordinate. It returns the exact configured, allowlisted `expected_old_hid` for an ordinary plan or `expected_old_layer_action` for an existing-layer plan (No, Transparent, LayerOn:INDEX, Hid:NAME); unsupported values return null. Never parse display labels or infer an effective layer. The read does not check plan eligibility, prove physical behavior, or authorize apply. Re-run the normal guarded plan with the expected value and review the resulting diff separately.
+
 6. For an ordinary key diff on the exact enrolled USB owner, use `tmk config plan --profile ID --layer L --row R --col C --expect OLD_HID --set NEW_HID --json`. Supply exact expected old and new ordinary HID values, not parsed display labels. This reuses the guarded eligibility check but creates no token, does not arm a physical unlock, and never changes the keyboard. Show the exact diff and eligibility or fixed rejection code. Config writes, macro/layer creation, explicit enrollment, full action/combo route solving, flashing and MCP are not implemented in this slice. Never bypass native guards by clicking, calling direct Rynk, opening another transport, simulating physical unlock or running a raw write; explain the unsupported feature. User authorization and physical confirmation will still be needed when write operations land.
 6a. For an existing-layer action, use `tmk config layer-plan --profile ID --layer L --row R --col C --expect OLD_ACTION --set NEW_ACTION --json` only when `config.layer-plan` appears in the runtime registry. The new value must be No, Transparent or LayerOn:INDEX; the expected old value may also be Hid:NAME (ordinary HID only). This checks one exact physical position and current compiled bounds on the selected verified USB owner, not layer allocation. Show warnings: changing a hold may remove a route, Transparent falls through, No blocks fallback, and indirect references and reachability are unverified. No layer apply path exists even when eligible. Do not create or use an edit token.\n\n7. Package upgrades/uninstall require explicit operation-specific user authorization and the reviewed managed installer. Do not automatically run --yes, replace unrelated files, restart owners or stop another client's session.
 8. When firmware operations are present in the runtime schema, use `tmk firmware catalog --json` and `tmk firmware model ID --json` to review exact pinned experimental firmware. Ask the user to choose the exact physical model manually; controller, bootloader, and similar product names do not identify wiring. `tmk firmware verify ID FILE --json` checks an explicitly selected local UF2; `verify-release MANIFEST SUMS` checks explicit local release metadata; `boot-info INFO_UF2.TXT` checks metadata text only. None download or flash.
@@ -1183,6 +1229,9 @@ def parse(argv):
             fwp.add_argument("manifest",type=pathlib.Path);fwp.add_argument("checksums",type=pathlib.Path)
     cfg=sub.add_parser("config",help="Read-only guarded configuration plan")
     cs=cfg.add_subparsers(dest="config_command",required=True)
+    bi=cs.add_parser("inspect-binding",help="Read one exact configured binding as an allowlisted old value; no plan or apply");bi.add_argument("--profile",type=profile,required=True)
+    for coord in ("layer","row","col"):bi.add_argument("--"+coord,type=bounded_index,required=True)
+    bi.add_argument("--json",action="store_true")
     cp=cs.add_parser("plan",help="Check one ordinary key diff without token, unlock or write");cp.add_argument("--profile",type=profile,required=True)
     for coord in ("layer","row","col"):cp.add_argument("--"+coord,type=bounded_index,required=True)
     cp.add_argument("--expect",type=ordinary_hid_name,required=True);cp.add_argument("--set",dest="new_name",type=ordinary_hid_name,required=True);cp.add_argument("--json",action="store_true")
@@ -1307,6 +1356,8 @@ def main(argv=None):
             if a.paths:add_access_paths(d,result,a.query,"hold" if a.to_layer is not None else a.gesture)
             write_json(result);return 0
         if a.command=="config":
+            if a.config_command=="inspect-binding":
+                result=binding_inspect(a);write_json(result);return 1 if result["status"]=="refused" else 0
             result=layer_plan_result(a) if a.config_command=="layer-plan" else config_plan(a)
             write_json(result);return 0 if result["eligible"] else 1
         if a.command=="firmware":

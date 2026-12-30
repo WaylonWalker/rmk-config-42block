@@ -1254,6 +1254,54 @@ def ordinary_name(value):
     raise ValueError("Unsupported ordinary HID spelling")
 
 
+def binding_expectation(raw, layers):
+    # Exact configured value, never an effective/fallthrough binding.
+    # Mirror the existing plan grammar, not display labels or raw actions.
+    if raw in ("No","Transparent"):
+        return raw,None
+    if not isinstance(raw,dict) or set(raw)!={"Single"}:
+        return None,None
+    action=raw["Single"]
+    if not isinstance(action,dict):
+        return None,None
+    if set(action)=={"LayerOn"}:
+        target=action["LayerOn"]
+        if type(target) is int and 0<=target<layers:
+            return "LayerOn:"+str(target),None
+    if set(action)=={"Key"}:
+        key=action["Key"]
+        if isinstance(key,dict) and set(key)=={"Hid"}:
+            try:
+                hid=ordinary_name(key["Hid"])
+                return "Hid:"+hid,hid
+            except ValueError:
+                pass
+    return None,None
+
+
+def enrolled_binding_inspect(profile, layer, row, col):
+    if not profile or any(type(v) is not int or not 0<=v<=255 for v in (layer,row,col)):
+        raise ValueError("Invalid explicit binding coordinate")
+    value,config=enrolled_layout_value(profile)
+    clean=layout_snapshot(value,config)
+    km=clean["keymap"];rows,cols,layers=(km[k] for k in ("rows","cols","layers"))
+    if not 0<=layer<layers or not any((k["row"],k["col"])==(row,col) for k in clean["layout"]["keys"]):
+        raise ValueError("No exact physical binding position")
+    actions=value["keymap"].get("actions")
+    if not isinstance(actions,list) or len(actions)!=rows*cols*layers:
+        raise ValueError("No complete typed keymap")
+    old,hid=binding_expectation(actions[(layer*rows+row)*cols+col],layers)
+    if all_configs().get(profile)!=config:
+        raise ValueError("Selected enrollment changed")
+    return {"schema":1,"profile_id":profile,"device":clean["device"],
+            "transport":clean["transport"],"session_generation":clean["session_generation"],
+            "position":{"layer":layer,"row":row,"col":col},"compiled_layer_count":layers,
+            "status":"supported" if old is not None else "unsupported","expected_old_layer_action":old,
+            "expected_old_hid":hid,"identity_verified":True,"access":"read-only",
+            "effective_binding_inferred":False,"plan_eligibility_checked":False,
+            "device_writes":False,"apply_authorized":False}
+
+
 def plan_snapshot(value,config,position,expected,new):
     if not isinstance(value,dict) or value.get("owner_identity")!=config["owner_identity"] or value.get("device")!=config["device"] or value.get("transport")!="usb":
         raise ValueError("Selected enrolled USB identity unverified")
@@ -1404,6 +1452,9 @@ def main():
     verify_parser.add_argument("--model",choices=tuple(FIRMWARE_LAYOUTS),required=True)
     verify_parser.add_argument("--expected-generation",type=int,required=True,
                                help="Fresh exact session generation from the explicitly selected live USB owner")
+    binding_parser=sub.add_parser("binding-inspect",help="Read one explicit configured binding as a plan-compatible expectation; no apply")
+    binding_parser.add_argument("--profile",type=validate_profile,required=True)
+    for coord in ("layer","row","col"):binding_parser.add_argument("--"+coord,type=int,required=True)
     plan_parser=sub.add_parser("config-plan",help="Read-only single ordinary key eligibility; no apply or unlock")
     plan_parser.add_argument("--profile",required=True)
     for coord in ("layer","row","col"):plan_parser.add_argument("--"+coord,type=int,required=True)
@@ -1460,6 +1511,9 @@ def main():
             return 0
         if args.command == "layer-plan":
             print(json.dumps(enrolled_layer_plan(args.profile,args.layer,args.row,args.col,args.expect,args.new_name),separators=(",",":"),allow_nan=False))
+            return 0
+        if args.command == "binding-inspect":
+            print(json.dumps(enrolled_binding_inspect(args.profile,args.layer,args.row,args.col),separators=(",",":"),allow_nan=False),flush=True)
             return 0
         if args.command == "config-plan":
             print(json.dumps(enrolled_plan(args.profile,args.layer,args.row,args.col,args.expect,args.new_name),separators=(",",":"),allow_nan=False))
@@ -1553,7 +1607,7 @@ def main():
             print(json.dumps({"schema":1,"profile_id":args.profile,"identity_verified":False,"ok":False,"stage":"plan",
                               "eligible":False,"error_code":"OWNER_UNAVAILABLE_OR_NOT_USB","write_attempted":False,"apply_authorized":False}),flush=True)
             return 0
-        elif args.command in ("telemetry","layout","inventory"):
+        elif args.command in ("telemetry","layout","inventory","binding-inspect"):
             print("Selected TMK owner unavailable; no fallback or device claim.",file=sys.stderr)
             return 1
         elif args.command == "open-pinned":
