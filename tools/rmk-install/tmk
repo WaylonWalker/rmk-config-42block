@@ -38,6 +38,41 @@ def small_json(argv, timeout=15):
 def clean_text(v):
     return v if isinstance(v,str)and v.isprintable()and len(v)<=128 else None
 
+def setup_state(raw,pid):
+    """Project only local owner readiness, never identity/socket or raw errors."""
+    need(isinstance(raw,dict) and raw.get("profile_id")==pid,"Malformed setup status")
+    fields=("configured","service_available","active","enabled")
+    need(all(type(raw.get(k)) is bool for k in fields) and "error" in raw,"Malformed setup status")
+    need(raw["service_available"] or not(raw["active"] or raw["enabled"]),"Inconsistent service state")
+    need(raw["error"] is None or isinstance(raw["error"],str),"Malformed setup error")
+    out={"schema":1,"operation":"setup.inspect","profile_id":pid,**{k:raw[k] for k in fields},
+         "error_present":raw["error"] is not None,"socket_state":"not_checked",
+         "device_connection_verified":False,"device_writes":False,"service_changes":False,
+         "enrollment_changes":False,"recovery_authorized":False}
+    if out["error_present"]:next_step="review_local_owner"
+    elif not out["service_available"]:next_step="check_user_service"
+    elif out["configured"]:next_step="read_live_status" if out["active"] else "review_owner_start_with_user"
+    elif pid!="default":next_step="select_existing_profile"
+    elif out["active"] or out["enabled"]:next_step="review_existing_owner"
+    else:next_step="open_guided_setup"
+    out["next_step"]=next_step
+    return out
+
+def setup_inspect(pid,check_stale=False):
+    out=setup_state(small_json([OWNER,"status","--profile",pid]),pid)
+    if not check_stale:return out
+    need(pid=="default" and not out["configured"] and out["service_available"] and not out["active"] and not out["enabled"] and not out["error_present"],
+         "Stale socket inspection requires first setup of the inactive default owner")
+    raw=small_json([OWNER,"inspect-stale"],timeout=30)
+    fresh=setup_state(raw,pid)
+    need(not fresh["configured"] and fresh["service_available"] and not fresh["active"] and not fresh["enabled"] and not fresh["error_present"],
+         "Default owner changed during inspection")
+    recovery=raw.get("socket_recovery")
+    need(isinstance(recovery,dict) and recovery.get("state") in ("absent","live","stale"),"Unverified stale socket state")
+    fresh["socket_state"]=recovery["state"]
+    fresh["next_step"]={"absent":"open_guided_setup","live":"review_existing_owner","stale":"review_stale_socket_in_gui"}[recovery["state"]]
+    return fresh
+
 def devices():
     payload=small_json([OWNER,"list"])
     need(not payload.get("error")and isinstance(payload.get("profiles"),list),"Board registry unavailable; open tmk gui")
@@ -1123,6 +1158,7 @@ def native_schema():
         ("skill.reference",["tmk","--skill"],"read","package"),
         ("skill.show",["tmk","skill","show"],"read","package"),
         ("devices",["tmk","devices","--json"],"read","registry"),
+        ("setup.inspect",["tmk","setup","inspect","--profile","ID","--json"],"read-local-owner","explicit-profile"),
         ("status",["tmk","status","--profile","ID","--json"],"read","enrolled-profile"),
         ("inspect",["tmk","inspect","--profile","ID","--json"],"read","enrolled-profile"),
         ("layout.get",["tmk","layout","get","--profile","ID","--json"],"sensitive-read","enrolled-profile"),
@@ -1135,7 +1171,7 @@ def native_schema():
         ("upgrade",["tmk","upgrade","--version","VERSION"],"explicit-confirmation","package"),
         ("uninstall",["tmk","uninstall"],"explicit-confirmation","package")
     ]
-    optional={"macro.references":["--limit COUNT"],"gui":["--x11"],"find":["--layer INDEX_OR_NAME","--to-layer INDEX_OR_NAME","--row INDEX","--col INDEX","--limit COUNT","--paths","--gesture tap|hold"]}
+    optional={"setup.inspect":["--check-stale"],"macro.references":["--limit COUNT"],"gui":["--x11"],"find":["--layer INDEX_OR_NAME","--to-layer INDEX_OR_NAME","--row INDEX","--col INDEX","--limit COUNT","--paths","--gesture tap|hold"]}
     unavailable=[]
     skill_operations=[
         ("skill.install.plan",["tmk","skill","install","--dest","ABSOLUTE_DIR","--plan","--json"],"read-local-path","explicit-home-skill-directory"),
@@ -1198,6 +1234,8 @@ description: Inspect local TMK RMK keyboards through native CLI discovery, statu
 ---
 # TMK agent skill — read-only slice v1
 
+For setup diagnostics, `tmk setup inspect --profile ID --json` reports local owner readiness without claiming a keyboard or revealing serial/socket details. For first setup of the inactive unconfigured default owner only, explicitly add `--check-stale` to inspect the default socket; a stale observation never authorizes recovery. Use the GUI for explicit enrollment or reviewed recovery. Owner readiness is not a live device connection.
+
 1. Run `tmk --version-json` and `tmk schema --json`; only the machine command registry is authoritative.
 2. Run `tmk devices --json`; ask the user to select an exact enrolled profile if ambiguous. Do not select by name alone or change the pin. Read `tmk status --profile ID --json` and `tmk inspect --profile ID --json` for live support. Offline/null telemetry is not live.
 3. Use `tmk layout get --profile ID --json` locally to inspect the default physical key geometry and per-layer binding labels. Labels correspond to physical keys in returned order, not unused matrix cells. These are display labels, not wire actions. Do not expose the user's layout or private data externally.
@@ -1239,6 +1277,8 @@ def parse(argv):
     sub=p.add_subparsers(dest="command")
     g=sub.add_parser("gui");g.add_argument("--profile",type=profile);g.add_argument("--x11",action="store_true",help="Explicit X11/XWayland compatibility launch")
     d=sub.add_parser("devices",help="List explicitly enrolled boards");d.add_argument("--json",action="store_true")
+    setup=sub.add_parser("setup",help="Inspect local owner readiness; no changes");setup_sub=setup.add_subparsers(dest="setup_command",required=True)
+    setup_view=setup_sub.add_parser("inspect",help="Inspect exact profile local owner readiness");setup_view.add_argument("--profile",type=profile,required=True);setup_view.add_argument("--check-stale",action="store_true",help="Explicit first-setup inactive default socket probe; no recovery");setup_view.add_argument("--json",action="store_true")
     sc=sub.add_parser("schema",help="List actual CLI operations");sc.add_argument("--json",action="store_true")
     sk=sub.add_parser("skill",help="Read or explicitly install the bundled native agent skill");ss=sk.add_subparsers(dest="skill_command",required=True);ss.add_parser("show",help="Print the packaged native agent skill",description="Print the packaged skill text without filesystem or device access")
     si=ss.add_parser("install",help="Plan or confirm one reviewed local skill file",description="Write only the packaged skill file to one explicit home directory after a separate reviewed plan");si.add_argument("--dest",required=True,type=pathlib.Path);sg=si.add_mutually_exclusive_group(required=True);sg.add_argument("--plan",action="store_true");sg.add_argument("--confirm");si.add_argument("--json",action="store_true")
@@ -1302,6 +1342,8 @@ def parse(argv):
     examples={
         ("gui",):"tmk gui\n  tmk gui --profile default",
         ("devices",):"tmk devices\n  tmk devices --json",
+        ("setup",):"tmk setup inspect --profile default --json",
+        ("setup","inspect"):"tmk setup inspect --profile default --json\n  tmk setup inspect --profile default --check-stale --json",
         ("schema",):"tmk schema --json",
         ("skill",):"tmk skill show\n  tmk skill install --dest /home/me/.config/opencode/skills/tmk-agent --plan --json",
         ("skill","show"):"tmk skill show",
@@ -1379,6 +1421,10 @@ def main(argv=None):
                 for r in rows:print(f"{r['profile_id']}  {r['alias'] or r['device'] or 'Unknown'}  {'active' if r['active'] else 'stopped'}"+("  [pinned]"if r['pinned']else""))
                 if not rows:print("No enrolled board. Open tmk gui to enroll.")
             return 0
+        if a.command=="setup":
+            try:write_json(setup_inspect(a.profile,a.check_stale));return 0
+            except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError):
+                write_json({"schema":1,"operation":"setup.inspect","profile_id":a.profile,"status":"refused","error_code":"SETUP_INSPECTION_UNAVAILABLE_OR_MALFORMED","device_connection_verified":False,"device_writes":False,"service_changes":False,"enrollment_changes":False,"recovery_authorized":False});return 1
         if a.command=="schema":
             write_json(native_schema());return 0
         if a.command=="skill":

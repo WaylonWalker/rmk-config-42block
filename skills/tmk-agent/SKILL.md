@@ -4,6 +4,8 @@ description: Inspect local TMK RMK keyboards through native CLI discovery, statu
 ---
 # TMK agent skill — read-only slice v1
 
+For setup diagnostics, `tmk setup inspect --profile ID --json` reports local owner readiness without claiming a keyboard or revealing serial/socket details. For first setup of the inactive unconfigured default owner only, explicitly add `--check-stale` to inspect the default socket; a stale observation never authorizes recovery. Use the GUI for explicit enrollment or reviewed recovery. Owner readiness is not a live device connection.
+
 1. Run `tmk --version-json` and `tmk schema --json`; only the machine command registry is authoritative.
 2. Run `tmk devices --json`; ask the user to select an exact enrolled profile if ambiguous. Do not select by name alone or change the pin. Read `tmk status --profile ID --json` and `tmk inspect --profile ID --json` for live support. Offline/null telemetry is not live.
 3. Use `tmk layout get --profile ID --json` locally to inspect the default physical key geometry and per-layer binding labels. Labels correspond to physical keys in returned order, not unused matrix cells. These are display labels, not wire actions. Do not expose the user's layout or private data externally.
