@@ -2142,6 +2142,7 @@ mod tests {
             Event::Devices(g,_)=>format!("Devices({g})"),
             Event::Owner(g,_)=>format!("Owner({g})"),Event::Registry(g,_)=>format!("Registry({g})"),
             Event::Route(id,result)=>format!("Route({id}, {})",result.is_ok()),
+            Event::AgentSchema(schema) => format!("AgentSchema({})", schema.is_some()),
         }
     }
     fn test_viewer()->(Desktop,Receiver<Request>){
