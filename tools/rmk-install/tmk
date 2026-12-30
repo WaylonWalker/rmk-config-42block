@@ -257,11 +257,40 @@ def inspect_layout(d):
         "default_layer":(d.get("route_model") or {}).get("default_layer"),"binding_path_model_available":isinstance(d.get("route_model"),dict)}
 
 
-def find_bindings(d,query,layer,row,col,limit):
+def direct_layer_targets(d, target):
+    """Exact configured direct activations; not inferred from display labels."""
+    names=d["keymap"]["layer_names"];layers=len(names);keys=d["layout"]["keys"]
+    need(all(isinstance(name,str) for name in names),"Invalid typed layer names")
+    if re.fullmatch(r"[0-9]+",target):
+        index=int(target);need(index<layers,"Target layer index outside layout")
+    else:
+        matches=[i for i,name in enumerate(names) if name.casefold()==target.casefold()]
+        need(len(matches)==1,"Target layer name not found or ambiguous");index=matches[0]
+    model=d.get("route_model")
+    need(isinstance(model,dict) and type(model.get("schema")) is int and model["schema"]==1,"Typed layer activation projection unavailable")
+    kinds=model.get("kinds")
+    need(isinstance(kinds,list) and len(kinds)==layers and all(isinstance(row,list) and len(row)==len(keys) for row in kinds),"Invalid typed layer activation projection")
+    gestures={"single":"hold","tap_hold":"hold_wait_for_resolution","toggle":"tap_to_toggle","toggle_only":"tap_to_toggle_only","one_shot":"tap_to_arm_layer"}
+    found={}
+    for layer,actions in enumerate(kinds):
+        for n,action in enumerate(actions):
+            need(isinstance(action,dict),"Invalid typed layer action")
+            if "activation" not in action:continue
+            activation=action["activation"];kind=action.get("kind")
+            need(isinstance(kind,str) and kind in gestures and isinstance(activation,dict) and set(activation)=={"layer","builtin_tri"} and type(activation.get("layer")) is int and 0<=activation["layer"]<layers and type(activation.get("builtin_tri")) is bool,"Invalid typed direct activation")
+            need(not activation["builtin_tri"] or (kind in ("single","tap_hold") and layers>3 and activation["layer"] in (1,2)),"Invalid built-in tri-layer activation")
+            need(kind=="tap_hold" or action.get("target_gesture")==gestures[kind],"Inconsistent typed direct activation gesture")
+            if activation["layer"]==index:
+                found[(layer,n)]={"target_layer":index,"target_layer_name":names[index],"gesture":gestures[kind],"builtin_tri":activation["builtin_tri"]}
+    return index,found
+
+
+def find_bindings(d,query,layer,row,col,limit,to_layer=None):
     keys=d["layout"]["keys"];km=d["keymap"];names=km["layer_names"]
     q=query.casefold() if query is not None else None
     need(query is None or (query.strip() and len(query)<=128 and query.isprintable()),"Search query must be printable and at most 128 characters")
-    need(any(v is not None for v in (query,layer,row,col)),"Use a literal query or an exact coordinate/layer filter")
+    need(any(v is not None for v in (query,layer,row,col,to_layer)),"Use a literal query, exact coordinate/layer filter, or direct target layer")
+    target,direct=direct_layer_targets(d,to_layer) if to_layer is not None else (None,{})
     if layer is None:
         layers=range(len(names))
     elif re.fullmatch(r"[0-9]+",layer):
@@ -277,14 +306,17 @@ def find_bindings(d,query,layer,row,col,limit):
         for n,key in enumerate(keys):
             if (row is not None and key["row"]!=row) or (col is not None and key["col"]!=col):
                 continue
+            if target is not None and (i,n) not in direct:continue
             label=km["binding_labels"][i][n]
             if q is not None and q not in label.casefold():
                 continue
             total+=1
             if len(matches)<limit:
                 matches.append({"layer":i,"layer_name":names[i],"row":key["row"],"col":key["col"],"label":label,"rect":key["rect"],"r":key["r"],"rect2":key["rect2"]})
+                if target is not None:matches[-1]["direct_layer_access"]=direct[(i,n)]
     return {"schema":1,"profile_id":d["profile_id"],"device":d["device"],"session_generation":d["session_generation"],
-            "search_semantics":"literal case-insensitive display-label substring; exact layer/row/column filters; not action execution",
+            "search_semantics":("typed direct layer activation; exact target; conditional model, not reachability or execution" if target is not None else "literal case-insensitive display-label substring; exact layer/row/column filters; not action execution"),
+            **({"target_layer":target,"target_layer_name":names[target],"physically_verified":False} if target is not None else {}),
             "total":total,"truncated":total>len(matches),"matches":matches}
 
 
@@ -390,7 +422,7 @@ def add_access_paths(d,result,query,gesture=None):
                 unsupported=gesture_name in ("unsupported_target_action","tap_or_hold_unknown")
                 route={"status":"unknown_target_gesture" if unsupported else "candidate","physically_verified":False,
                        "start_layer":default,"active_layers_at_binding":sorted(active),"steps":steps,
-                       "persistent_layers_after_target":sorted(toggled),
+                       ("persistent_layers_before_target" if "target_layer" in result else "persistent_layers_after_target"):sorted(toggled),
                        "assumptions":["Start with only the reported default layer active."]}
                 if oneshot is not None:route["one_shot_after_target"]="action_dependent"
                 if any(step["gesture"]=="hold_wait_for_layer" for step in setup):
@@ -976,7 +1008,7 @@ def native_schema():
         ("upgrade",["tmk","upgrade","--version","VERSION"],"explicit-confirmation","package"),
         ("uninstall",["tmk","uninstall"],"explicit-confirmation","package")
     ]
-    optional={"gui":["--x11"],"find":["--layer INDEX_OR_NAME","--row INDEX","--col INDEX","--limit COUNT","--paths","--gesture tap|hold"]}
+    optional={"gui":["--x11"],"find":["--layer INDEX_OR_NAME","--to-layer INDEX_OR_NAME","--row INDEX","--col INDEX","--limit COUNT","--paths","--gesture tap|hold"]}
     unavailable=[]
     skill_operations=[
         ("skill.install.plan",["tmk","skill","install","--dest","ABSOLUTE_DIR","--plan","--json"],"read-local-path","explicit-home-skill-directory"),
@@ -1038,6 +1070,8 @@ description: Inspect local TMK RMK keyboards through native CLI discovery, statu
 2. Run `tmk devices --json`; ask the user to select an exact enrolled profile if ambiguous. Do not select by name alone or change the pin. Read `tmk status --profile ID --json` and `tmk inspect --profile ID --json` for live support. Offline/null telemetry is not live.
 3. Use `tmk layout get --profile ID --json` locally to inspect the default physical key geometry and per-layer binding labels. Labels correspond to physical keys in returned order, not unused matrix cells. These are display labels, not wire actions. Do not expose the user's layout or private data externally.
 4. When present in the runtime registry, `tmk inventory --profile ID --json` returns typed physical No/Transparent/assigned/unknown counts and direct layer/macro-slot references. It does not read macro contents, establish occupancy, free slots/layers or actual execution. Keep this configuration summary local.\n\nUse `tmk find --profile ID --query Enter --json` for literal case-insensitive label matches; optional exact `--layer INDEX_OR_NAME`, `--row INDEX`, `--col INDEX`, `--limit COUNT`. Inspect additional filters if truncated. Add `--paths` for bounded candidate routes from the reported default. Each match keeps `access_path` and adds `access_paths` alternatives with ordered gestures, physical coordinates, source layers and geometry. The planner models momentary `LayerOn` holds, hold-side TapHold, release-triggered `LayerToggle`, `LayerToggleOnly`, `OneShotLayer`, explicit built-in tri-layer, and direct macro-trigger keypresses without expanding macro bodies. Add `--gesture tap|hold` only with `--paths` to select an ambiguous TapHold target branch. Routes are conditional, never physically verified, and assume no preexisting held or persistent layer state. One-shot routes stay armed across layer setup keys and require the target action before the configured timeout; mixed one-shot/toggle paths are not expanded. `not_found_within_model` is not global unreachability; missing default/projection is `unknown`. Never synthesize keypresses or use a route as proof of hardware behavior.
+Use `tmk find --profile ID --to-layer Symbols --json` to locate configured direct typed activation keys for a target layer (exact name/index). `--layer` filters where bindings live; `--to-layer` filters where they directly lead. Add `--paths` for the candidate physical route to that activation key; layer-hold branch is selected automatically, so omit `--gesture`. Toggles may deactivate an already active layer; one-shot is conditional. The route reports persistent layers before the target, not a post-activation prediction. No macro expansion, implicit tri-layer synthesis, or guaranteed physical reachability. Missing typed projection refuses instead of guessing display labels.
+
 5. `tmk events --profile ID` is best-effort observed firmware status (layer, WPM, battery, connection etc.), not a complete event log and never raw key logging. The current firmware does not push per-key events; WPM is not a key-use count. Do not infer or create a key heat map. Monitor transport and actual output may differ. Do not attempt matrix capture.
 6. For an ordinary key diff on the exact enrolled USB owner, use `tmk config plan --profile ID --layer L --row R --col C --expect OLD_HID --set NEW_HID --json`. Supply exact expected old and new ordinary HID values, not parsed display labels. This reuses the guarded eligibility check but creates no token, does not arm a physical unlock, and never changes the keyboard. Show the exact diff and eligibility or fixed rejection code. Config writes, macro/layer creation, explicit enrollment, full action/combo route solving, flashing and MCP are not implemented in this slice. Never bypass native guards by clicking, calling direct Rynk, opening another transport, simulating physical unlock or running a raw write; explain the unsupported feature. User authorization and physical confirmation will still be needed when write operations land.
 6a. For an existing-layer action, use `tmk config layer-plan --profile ID --layer L --row R --col C --expect OLD_ACTION --set NEW_ACTION --json` only when `config.layer-plan` appears in the runtime registry. The new value must be No, Transparent or LayerOn:INDEX; the expected old value may also be Hid:NAME (ordinary HID only). This checks one exact physical position and current compiled bounds on the selected verified USB owner, not layer allocation. Show warnings: changing a hold may remove a route, Transparent falls through, No blocks fallback, and indirect references and reachability are unverified. No layer apply path exists even when eligible. Do not create or use an edit token.\n\n7. Package upgrades/uninstall require explicit operation-specific user authorization and the reviewed managed installer. Do not automatically run --yes, replace unrelated files, restart owners or stop another client's session.
@@ -1073,7 +1107,7 @@ def parse(argv):
     inv=sub.add_parser("inventory",help="Read typed physical layer/macro-reference counts; no macro contents");inv.add_argument("--profile",type=profile,required=True);inv.add_argument("--json",action="store_true")
     ins=sub.add_parser("inspect",help="Read exact owner layout capabilities");ins.add_argument("--profile",type=profile,required=True);ins.add_argument("--json",action="store_true")
     lay=sub.add_parser("layout",help="Read exact owner default physical layout");ls=lay.add_subparsers(dest="layout_command",required=True);lg=ls.add_parser("get",help="Read physical key geometry and display-only bindings",description="Read one exact enrolled owner's default physical layout; no keymap write or second device connection");lg.add_argument("--profile",type=profile,required=True);lg.add_argument("--json",action="store_true")
-    f=sub.add_parser("find",help="Literal display-label search over physical positions");f.add_argument("--profile",type=profile,required=True);f.add_argument("--query",type=search_text);f.add_argument("--layer",type=search_text);f.add_argument("--row",type=bounded_index);f.add_argument("--col",type=bounded_index);f.add_argument("--limit",type=result_limit,default=100);f.add_argument("--paths",action="store_true",help="Bounded candidate routes and alternatives from observed default; not a guarantee");f.add_argument("--gesture",choices=("tap","hold"),help="Select an ambiguous TapHold target branch; requires --paths");f.add_argument("--json",action="store_true")
+    f=sub.add_parser("find",help="Literal display-label search over physical positions");f.add_argument("--profile",type=profile,required=True);f.add_argument("--query",type=search_text);f.add_argument("--layer",type=search_text);f.add_argument("--to-layer",type=search_text,help="Exact target layer of typed direct activation, not where the binding lives");f.add_argument("--row",type=bounded_index);f.add_argument("--col",type=bounded_index);f.add_argument("--limit",type=result_limit,default=100);f.add_argument("--paths",action="store_true",help="Bounded candidate routes and alternatives from observed default; not a guarantee");f.add_argument("--gesture",choices=("tap","hold"),help="Select an ambiguous TapHold target branch; requires --paths");f.add_argument("--json",action="store_true")
     fw=sub.add_parser("firmware",help="Read-only firmware catalog, local verification and explicit bootloader discovery")
     fs=fw.add_subparsers(dest="firmware_command",required=True)
     for name,help_text in (
@@ -1213,11 +1247,12 @@ def main(argv=None):
         if a.command=="layout":
             write_json(read_layout(a.profile));return 0
         if a.command=="find":
-            need(any(v is not None for v in (a.query,a.layer,a.row,a.col)),"Use --query or an exact coordinate/layer filter")
+            need(any(v is not None for v in (a.query,a.layer,a.row,a.col,a.to_layer)),"Use --query, --to-layer or an exact coordinate/layer filter")
             need(not a.paths or a.limit<=100,"Use --limit 1–100 with --paths")
             need(a.gesture is None or a.paths,"Use --gesture with --paths")
-            d=read_layout(a.profile);result=find_bindings(d,a.query,a.layer,a.row,a.col,a.limit)
-            if a.paths:add_access_paths(d,result,a.query,a.gesture)
+            need(a.to_layer is None or a.gesture is None,"--to-layer already selects the exact activation gesture; omit --gesture")
+            d=read_layout(a.profile);result=find_bindings(d,a.query,a.layer,a.row,a.col,a.limit,a.to_layer)
+            if a.paths:add_access_paths(d,result,a.query,"hold" if a.to_layer is not None else a.gesture)
             write_json(result);return 0
         if a.command=="config":
             result=layer_plan_result(a) if a.config_command=="layer-plan" else config_plan(a)
