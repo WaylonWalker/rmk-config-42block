@@ -2,6 +2,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 python3 -B "$here/test_cli.py"
+python3 -B "$here/test_direct_layer.py" -v
 python3 -B "$here/test_skill_install.py"
 python3 -B "$here/test_keymap_inventory.py"
 python3 -B "$here/test-bootloader-discovery.py"
