@@ -54,6 +54,7 @@ impl Task {
 }
 
 struct TaskResult {
+    revision: u64,
     task: Task,
     result: Result<(Value, String), String>,
 }
@@ -62,6 +63,7 @@ pub(super) struct PanelState {
     tx: Sender<TaskResult>,
     rx: Receiver<TaskResult>,
     busy: bool,
+    review_revision: u64,
     models: Vec<Model>,
     release_tag: Option<String>,
     selected_model: Option<String>,
@@ -85,6 +87,7 @@ impl Default for PanelState {
             tx,
             rx,
             busy: false,
+            review_revision: 0,
             models: Vec::new(),
             release_tag: None,
             selected_model: None,
@@ -104,9 +107,34 @@ impl Default for PanelState {
 }
 
 impl PanelState {
+    // An edit invalidates a displayed or in-flight review, even if the
+    // user changes a field back before its asynchronous response arrives.
+    fn review_inputs_changed(&mut self) {
+        self.review_revision = self.review_revision.wrapping_add(1);
+        self.plan = None;
+        self.message = None;
+    }
+
+    fn current_first_flash(&self, task: &Task) -> bool {
+        let Task::FirstFlash { model, file, candidate, snapshot } = task else {
+            return true;
+        };
+        self.selected_model.as_deref() == Some(model.as_str())
+            && self.file_path.trim() == file.as_str()
+            && self.selected_candidate.as_deref() == Some(candidate.as_str())
+            && self.candidates.iter().filter(|item| item.id.as_str() == candidate.as_str()).count() == 1
+            && self.discovery_raw.is_some()
+            && self.snapshot_path.trim() == snapshot.as_str()
+            && self.saved_snapshot.as_deref() == Some(Path::new(snapshot))
+    }
+
     pub(super) fn drain(&mut self) {
         while let Ok(result) = self.rx.try_recv() {
             self.busy = false;
+            if result.revision != self.review_revision || !self.current_first_flash(&result.task) {
+                // Do not present a previous review (or its error) as current.
+                continue;
+            }
             match result.result {
                 Ok((value, raw)) => self.apply_result(result.task, value, raw),
                 Err(error) => {
@@ -189,7 +217,14 @@ impl PanelState {
                 Err(error) => self.message = Some((error, true)),
             },
             Task::FirstFlash { model, candidate, .. } => {
-                let valid = value.get("status").and_then(Value::as_str) == Some("reviewed-read-only")
+                let valid = value.get("schema").and_then(Value::as_u64) == Some(1)
+                    && value.get("operation").and_then(Value::as_str) == Some("first-flash-plan")
+                    && value.get("status").and_then(Value::as_str) == Some("reviewed-read-only")
+                    && value.get("read_only").and_then(Value::as_bool) == Some(true)
+                    && value.get("device_writes").and_then(Value::as_bool) == Some(false)
+                    && value.get("exact_local_asset_verified").and_then(Value::as_bool) == Some(true)
+                    && value.get("structure_verified").and_then(Value::as_bool) == Some(true)
+                    && value.get("selected_public_snapshot_equal").and_then(Value::as_bool) == Some(true)
                     && value.get("model_id").and_then(Value::as_str) == Some(&model)
                     && value.get("candidate_id").and_then(Value::as_str) == Some(&candidate)
                     && value.get("release_tag").and_then(Value::as_str) == Some(EXPECTED_RELEASE)
@@ -223,17 +258,23 @@ impl PanelState {
                 return;
             }
         };
+        // Starting a new review invalidates any prior displayed result.
+        if matches!(&task, Task::Catalog | Task::Bootloaders | Task::FirstFlash { .. }) {
+            self.review_inputs_changed();
+        }
         let cli = cli.to_path_buf();
         let tx = self.tx.clone();
+        let revision = self.review_revision;
         self.busy = true;
         self.message = Some((format!("Running native {operation} review…"), false));
         thread::spawn(move || {
             let result = run_json(&cli, &args, operation);
-            let _ = tx.send(TaskResult { task, result });
+            let _ = tx.send(TaskResult { revision, task, result });
         });
     }
 
     fn save_discovery(&mut self) {
+        self.review_inputs_changed();
         let Some(raw) = self.discovery_raw.as_deref() else {
             self.message = Some(("Inspect a mounted bootloader before saving a snapshot".into(), true));
             return;
@@ -315,17 +356,20 @@ impl PanelState {
                         egui::ComboBox::from_id_salt("maintenance-model-select")
                             .selected_text(label)
                             .show_ui(ui, |ui| {
+                                let mut changed = false;
                                 for model in &self.models {
                                     if ui.selectable_value(
                                         &mut self.selected_model,
                                         Some(model.id.clone()),
                                         format!("{} · {}", model.id, model.product),
                                     ).changed() {
-                                        self.model_detail = None;
-                                        self.verification = None;
-                                        self.plan = None;
-                                        self.message = None;
+                                        changed = true;
                                     }
+                                }
+                                if changed {
+                                    self.model_detail = None;
+                                    self.verification = None;
+                                    self.review_inputs_changed();
                                 }
                             });
                         if self.selected_model.is_some() {
@@ -380,21 +424,28 @@ impl PanelState {
                             egui::ComboBox::from_id_salt("maintenance-candidate-select")
                                 .selected_text(self.selected_candidate.clone().unwrap_or_else(|| "Choose candidate…".into()))
                                 .show_ui(ui, |ui| {
+                                    let mut changed = false;
                                     for candidate in &self.candidates {
                                         let label = format!("{} · {} · {} · {}", candidate.id, candidate.board,
                                             candidate.version, if candidate.writable { "mounted read/write" } else { "mounted read-only" });
                                         if ui.selectable_value(&mut self.selected_candidate, Some(candidate.id.clone()), label).changed() {
-                                            self.saved_snapshot = None;
-                                            self.plan = None;
+                                            changed = true;
                                         }
+                                    }
+                                    if changed {
+                                        self.saved_snapshot = None;
+                                        self.review_inputs_changed();
                                     }
                                 });
                         });
                         ui.horizontal_wrapped(|ui| {
                             step(ui, "05", "Reviewed snapshot");
-                            ui.add(egui::TextEdit::singleline(&mut self.snapshot_path)
+                            if ui.add(egui::TextEdit::singleline(&mut self.snapshot_path)
                                 .hint_text("Absolute path for a new local JSON snapshot")
-                                .desired_width(360.0));
+                                .desired_width(360.0)).changed() {
+                                self.saved_snapshot = None;
+                                self.review_inputs_changed();
+                            }
                             if ui.add_enabled(!self.busy && self.discovery_raw.is_some() && self.selected_candidate.is_some()
                                 && Path::new(self.snapshot_path.trim()).is_absolute(), egui::Button::new("Save redacted snapshot"))
                                 .clicked() {
@@ -474,14 +525,14 @@ impl PanelState {
             .find(|path| path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("uf2"))) {
             self.file_path = path.to_string_lossy().into_owned();
             self.verification = None;
-            self.plan = None;
+            self.review_inputs_changed();
         }
         let changed = ui.add(egui::TextEdit::singleline(&mut self.file_path)
             .hint_text("Drop a .uf2 here or enter its absolute path")
             .desired_width(520.0)).changed();
         if changed {
             self.verification = None;
-            self.plan = None;
+            self.review_inputs_changed();
         }
     }
 
@@ -677,6 +728,83 @@ fn safe_label(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn review_fixture() -> (PanelState, Task) {
+        let mut state = PanelState::default();
+        state.selected_model = Some("tmk-sam".into());
+        state.file_path = "/fixture/selected.uf2".into();
+        state.selected_candidate = Some("fixture-candidate".into());
+        state.candidates.push(Candidate { id: "fixture-candidate".into(), board: "nRF52840-nicenano".into(), version: "0.9.2".into(), writable: true });
+        state.discovery_raw = Some("fixture".into());
+        state.snapshot_path = "/fixture/snapshot.json".into();
+        state.saved_snapshot = Some(PathBuf::from("/fixture/snapshot.json"));
+        let task = Task::FirstFlash { model: "tmk-sam".into(), file: state.file_path.clone(),
+            candidate: "fixture-candidate".into(), snapshot: state.snapshot_path.clone() };
+        (state, task)
+    }
+
+    fn fixture_receipt() -> Value {
+        serde_json::json!({"schema":1,"operation":"first-flash-plan","status":"reviewed-read-only",
+            "read_only":true,"device_writes":false,"exact_local_asset_verified":true,"structure_verified":true,
+            "selected_public_snapshot_equal":true,"model_id":"tmk-sam","candidate_id":"fixture-candidate",
+            "release_tag":EXPECTED_RELEASE,"flash_authorized":false,"transfer_attempted":false,
+            "reusable_authorization":false})
+    }
+
+    fn finish(state: &mut PanelState, task: Task, revision: u64, value: Value) {
+        state.busy = true;
+        state.tx.send(TaskResult { revision, task, result: Ok((value, String::new())) }).unwrap();
+        state.drain();
+        assert!(!state.busy);
+    }
+
+    #[test]
+    fn current_review_accepted_and_edit_clears_it() {
+        let (mut state, task) = review_fixture();
+        finish(&mut state, task, 0, fixture_receipt());
+        assert!(state.plan.is_some());
+        state.review_inputs_changed();
+        assert!(state.plan.is_none());
+    }
+
+    #[test]
+    fn edited_then_restored_selection_cannot_revive_pending_review() {
+        let (mut state, task) = review_fixture();
+        state.file_path = "/fixture/other.uf2".into();
+        state.review_inputs_changed();
+        state.file_path = "/fixture/selected.uf2".into();
+        state.review_inputs_changed();
+        finish(&mut state, task, 0, fixture_receipt());
+        assert!(state.plan.is_none());
+    }
+
+    #[test]
+    fn changed_fields_or_missing_candidate_reject_result_even_without_revision_change() {
+        for field in 0..6 {
+            let (mut state, task) = review_fixture();
+            match field {
+                0 => state.selected_model = Some("other".into()),
+                1 => state.file_path = "/fixture/other.uf2".into(),
+                2 => state.selected_candidate = Some("other".into()),
+                3 => state.snapshot_path = "/fixture/other.json".into(),
+                4 => state.saved_snapshot = None,
+                _ => state.candidates.clear(),
+            }
+            finish(&mut state, task, 0, fixture_receipt());
+            assert!(state.plan.is_none(), "field {field}");
+        }
+    }
+
+    #[test]
+    fn incomplete_or_non_read_only_receipt_not_displayed() {
+        for key in ["read_only", "exact_local_asset_verified", "structure_verified", "selected_public_snapshot_equal"] {
+            let (mut state, task) = review_fixture();
+            let mut value = fixture_receipt();
+            value[key] = Value::Bool(false);
+            finish(&mut state, task, 0, value);
+            assert!(state.plan.is_none(), "field {key}");
+        }
+    }
 
     #[test]
     fn first_flash_args_are_direct_tokens_with_explicit_selections() {

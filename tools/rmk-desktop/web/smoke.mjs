@@ -4,16 +4,31 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
-const [url, out] = process.argv.slice(2);
-if (!url || !out) throw new Error('Usage: node smoke.mjs FILE_URL SCREENSHOT_PREFIX');
+const [url, out, mode] = process.argv.slice(2);
+if (!url || !out || (mode && mode !== '--startup-only')) throw new Error('Usage: node smoke.mjs FILE_URL SCREENSHOT_PREFIX [--startup-only]');
+const startupOnly = mode === '--startup-only';
 const profile = await mkdtemp(join(tmpdir(), 'tmk-browser-'));
 const chrome = spawn(process.env.TMK_CHROMIUM || 'chromium', ['--headless', '--no-sandbox', '--use-gl=angle',
   '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--allow-file-access-from-files',
   '--remote-debugging-pipe', '--user-data-dir=' + profile, 'about:blank'],
-  { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+  { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] });
 const chromeClosed = new Promise(resolve => chrome.once('close', resolve));
 let serial = 0, data = '', sessionId;
 const requests = new Map(), errors = [];
+let stopped, stderr = '';
+chrome.stderr.setEncoding('utf8');
+chrome.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-8192); });
+function failure(reason) {
+  return new Error(reason + (stderr ? '\nChromium stderr (tail):\n' + stderr : ''));
+}
+function failPending(reason) {
+  stopped = reason;
+  for (const pending of requests.values()) pending.reject(failure(reason));
+}
+chrome.once('error', error => failPending('Chromium launch failed: ' + error.message));
+chrome.once('exit', (code, signal) => failPending('Chromium exited: ' + (signal || code)));
+chrome.stdio[3].on('error', error => failPending('Chromium CDP write pipe: ' + error.message));
+chrome.stdio[4].on('error', error => failPending('Chromium CDP read pipe: ' + error.message));
 chrome.stdio[4].on('data', (chunk) => {
   data += chunk;
   let delimiter;
@@ -21,14 +36,16 @@ chrome.stdio[4].on('data', (chunk) => {
     const message = JSON.parse(data.slice(0, delimiter));
     data = data.slice(delimiter + 1);
     if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.text);
-    requests.get(message.id)?.(message);
+    requests.get(message.id)?.resolve(message);
   }
 });
-async function send(method, params = {}, browser = false) {
+async function send(method, params = {}, browser = false, timeout = 4500) {
+  if (stopped) throw failure(stopped);
   const id = ++serial;
   const response = await new Promise((resolve, reject) => {
-    const deadline = setTimeout(() => reject(new Error(method + ' timed out')), 4500);
-    requests.set(id, (message) => { clearTimeout(deadline); requests.delete(id); resolve(message); });
+    const done = callback => value => { clearTimeout(deadline); requests.delete(id); callback(value); };
+    const deadline = setTimeout(() => done(reject)(failure(method + ' timed out')), timeout);
+    requests.set(id, { resolve: done(resolve), reject: done(reject) });
     chrome.stdio[3].write(JSON.stringify({ id, method, params, ...(!browser && sessionId ? { sessionId } : {}) }) + '\0');
   });
   if (response.error) throw new Error(JSON.stringify(response.error));
@@ -158,10 +175,25 @@ async function clickConnect() {
 }
 
 try {
-  const { targetInfos } = await send('Target.getTargets', {}, true);
-  ({ sessionId } = await send('Target.attachToTarget', { targetId: targetInfos.find(t => t.type === 'page').targetId, flatten: true }, true));
+  // Single protocol readiness handshake. Only the cold startup has a longer
+  // deadline; subsequent CDP commands retain their normal per-command limit.
+  const version = await send('Browser.getVersion', {}, true, 25000);
+  if (!version.product || !version.protocolVersion) throw failure('Chromium returned invalid CDP readiness');
+  const startupDeadline = Date.now() + 5000;
+  let target;
+  do {
+    const { targetInfos } = await send('Target.getTargets', {}, true, Math.min(4500, Math.max(1, startupDeadline - Date.now())));
+    target = targetInfos.find(t => t.type === 'page');
+    if (!target && Date.now() < startupDeadline) await wait(50);
+  } while (!target && Date.now() < startupDeadline);
+  if (!target) throw failure('Chromium did not create an initial page target');
+  ({ sessionId } = await send('Target.attachToTarget', { targetId: target.targetId, flatten: true }, true));
   await send('Runtime.enable');
   await send('Page.enable');
+  if (startupOnly) {
+    if (await evaluate('document.location.href') !== 'about:blank') throw failure('Unexpected startup page');
+    console.log('Chromium CDP ready; initial page attached and evaluated');
+  } else {
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   const fixtureMode = await send('Page.addScriptToEvaluateOnNewDocument', { source: "(" + fakeHid.toString() + ")()" });
   await send('Page.navigate', { url });
@@ -256,6 +288,7 @@ try {
   if (errors.length) throw new Error(JSON.stringify(errors));
   console.log('Chromium passed typed telemetry, identity refusal, disconnect, offline, desktop result navigation and touch interaction');
 
+  }
 } finally {
   if (chrome.exitCode === null && chrome.signalCode === null) {
     try {
@@ -264,6 +297,13 @@ try {
       chrome.kill();
     }
   }
-  await chromeClosed;
+  // Browser.close can acknowledge before shutdown completes. Bound the
+  // process wait too, and kill only this test's Chromium if necessary.
+  let closed = false;
+  await Promise.race([chromeClosed.then(() => { closed = true; }), wait(3000, undefined, { ref: false })]);
+  if (!closed) {
+    chrome.kill('SIGKILL');
+    await chromeClosed;
+  }
   await rm(profile, { recursive: true, force: true, maxRetries: 12, retryDelay: 150 });
 }

@@ -181,7 +181,7 @@ jobs:
             xdotool windowfocus --sync "$win"
             # This rendered control is clickable while the synthetic layout
             # has not yet answered, proving UI input/paint remains responsive.
-            timeout 6 python3 "$3" "$win" desktop-dist/responsive-before.png "Disconnect viewer"
+            timeout 6 python3 "$3" "$win" desktop-dist/responsive-before.png "Disconnect viewer" --left-rail
             for _ in $(seq 1 40); do
               if ! kill -0 "$child" 2>/dev/null && ! kill -0 "$monitor" 2>/dev/null; then break; fi
               sleep .1

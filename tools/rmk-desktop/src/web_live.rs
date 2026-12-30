@@ -37,6 +37,7 @@ struct Status {
 struct Link {
     state: RefCell<State>,
     generation: Cell<u64>,
+    mounted: Cell<bool>,
     button: Element,
     announcement: Element,
     hint: Element,
@@ -45,6 +46,7 @@ struct Link {
 
 impl Link {
     fn show(&self, state: State) {
+        if !self.mounted.get() { return; }
         let (button, disabled, announcement) = match &state {
             State::Ready => ("Connect", false, ""),
             State::Connecting => ("Opening…", true, "Opening Rynk WebHID"),
@@ -72,7 +74,7 @@ impl Link {
     }
 
     fn require_generation(&self, generation: u64) -> Result<(), Error> {
-        if self.generation.get() == generation {
+        if self.mounted.get() && self.generation.get() == generation {
             Ok(())
         } else {
             Err(Error::Stale)
@@ -80,7 +82,9 @@ impl Link {
     }
 
     async fn read(self: &Rc<Self>, chooser: js_sys::Promise, generation: u64) {
-        let chosen = match JsFuture::from(chooser).await {
+        let chosen_result = JsFuture::from(chooser).await;
+        if self.require_generation(generation).is_err() { return; }
+        let chosen = match chosen_result {
             Ok(devices) => js_sys::Array::from(&devices),
             Err(_) => {
                 self.show(State::Offline(
@@ -98,17 +102,23 @@ impl Link {
         let device = chosen.get(0);
         let session = async {
             let identity = WebHidAdapter::identity_of(&device)?;
-            WebHidAdapter::connect(device, identity).await
+            WebHidAdapter::connect(device, identity, || self.require_generation(generation).is_ok()).await
         }
         .await;
         let mut adapter = match session {
             Ok(adapter) => adapter,
             Err(error) => {
-                self.show(State::Offline(error_message(&error)));
+                if self.require_generation(generation).is_ok() {
+                    self.show(State::Offline(error_message(&error)));
+                }
                 return;
             }
         };
 
+        if self.require_generation(generation).is_err() {
+            let _ = adapter.disconnect().await;
+            return;
+        }
         let lost = Rc::new(Cell::new(false));
         let signal = Rc::clone(&lost);
         let link = Rc::downgrade(self);
@@ -167,8 +177,11 @@ impl Link {
             pause_between_samples().await;
         }
         drop(listener);
-        adapter.disconnect().await;
-        if lost.get() {
+        let closed = adapter.disconnect().await;
+        if !self.mounted.get() { return; }
+        if closed.is_err() {
+            self.show(State::Offline("Previous keyboard handle may still be closing. Wait before reconnecting."));
+        } else if lost.get() {
             self.show(State::Offline(
                 "Live status ended. Check Bluetooth and reconnect.",
             ));
@@ -232,6 +245,7 @@ impl LivePanel {
         let link = Rc::new(Link {
             state: RefCell::new(State::Ready),
             generation: Cell::new(0),
+            mounted: Cell::new(true),
             button,
             announcement,
             hint,
@@ -341,6 +355,7 @@ impl LivePanel {
 
 impl Drop for LivePanel {
     fn drop(&mut self) {
+        self.link.mounted.set(false);
         self.link
             .generation
             .set(self.link.generation.get().wrapping_add(1));
