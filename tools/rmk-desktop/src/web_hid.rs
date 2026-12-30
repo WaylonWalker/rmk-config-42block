@@ -156,6 +156,17 @@ pub struct Pending {
 }
 
 impl Pending {
+    /// Browser exchange disposition: 0 = unrelated frame, 1 = exact reply,
+    /// 2 = malformed/stale. Payload is still decoded only by the normal Rust path.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn disposition(self, bytes: &[u8]) -> u8 {
+        match self.accept(self.generation, bytes) {
+            Ok(_) => 1,
+            Err(Error::WrongCommand | Error::WrongSequence) => 0,
+            Err(_) => 2,
+        }
+    }
+
     pub fn accept(self, generation: u64, bytes: &[u8]) -> Result<Vec<u8>, Error> {
         if generation != self.generation {
             return Err(Error::Stale);
@@ -454,7 +465,7 @@ pub mod browser {
           throw error;
         }
       }
-      export async function rynkExchange(device, reports, timeoutMs, maxBytes, reportId, reportSize) {
+      export async function rynkExchange(device, reports, timeoutMs, maxBytes, reportId, reportSize, disposition) {
         if (!device.opened) throw new Error('Device is disconnected');
         let resolveReport, rejectReport;
         const result = new Promise((resolve, reject) => { resolveReport=resolve; rejectReport=reject; });
@@ -467,7 +478,16 @@ pub mod browser {
           if (data.byteLength !== reportSize) { rejectReport(new Error('Unexpected Rynk report size')); return; }
           for (let i=0;i<data.byteLength;i++) {
             const b=data.getUint8(i);
-            if (b===0) { if (bytes.length) { resolveReport(new Uint8Array([...bytes,0])); return; } }
+            if (b===0) {
+              if (!bytes.length) continue;
+              const frame = new Uint8Array([...bytes,0]);
+              bytes = [];
+              // The first frame can be an unsolicited topic or old response.
+              // Keep parsing this report and wait for the exact command/seq.
+              const decision = disposition(frame);
+              if (decision===1) { resolveReport(frame); return; }
+              if (decision!==0) { rejectReport(new Error('Malformed Rynk frame')); return; }
+            }
             else { if (bytes.length >= maxBytes) { rejectReport(new Error('Rynk report limit exceeded')); return; } bytes.push(b); }
           }
         };
@@ -506,6 +526,7 @@ pub mod browser {
             max_bytes: u32,
             report_id: u8,
             report_size: usize,
+            disposition: &js_sys::Function,
         ) -> js_sys::Promise;
     }
 
@@ -642,6 +663,9 @@ pub mod browser {
             for chunk in chunks {
                 reports.push(&js_sys::Uint8Array::from(&chunk[..]));
             }
+            let classify = Closure::<dyn FnMut(js_sys::Uint8Array) -> u8>::new(move |frame: js_sys::Uint8Array| {
+                pending.disposition(&frame.to_vec())
+            });
             let result = JsFuture::from(exchange(
                 &self.device,
                 &reports,
@@ -649,6 +673,7 @@ pub mod browser {
                 MAX_FRAME_SIZE as u32,
                 REPORT_ID,
                 REPORT_SIZE,
+                classify.as_ref().unchecked_ref(),
             ))
             .await
             .map_err(|_| Error::TimedOut)?;
@@ -746,6 +771,17 @@ mod tests {
         let wrong = reply(Command::GetCurrentLayer, 8, &[3]);
         assert_eq!(pending.accept(7, &wrong), Err(Error::WrongSequence));
         assert_eq!(pending.accept(7, &f), Ok(vec![3]));
+    }
+    #[test]
+    fn disposition_ignores_other_command_and_sequence_but_not_bad_framing() {
+        let pending = Pending { generation: 1, sequence: 255, command: Command::GetCurrentLayer };
+        assert_eq!(pending.disposition(&reply(Command::GetCurrentLayer, 254, &[0, 4])), 0);
+        assert_eq!(pending.disposition(&reply(Command::GetBatteryStatus, 255, &[0, 1, 1, 1, 87])), 0);
+        assert_eq!(pending.disposition(&reply(Command::GetCurrentLayer, 255, &[0, 4])), 1);
+        assert_eq!(pending.disposition(&[4, 1, 0]), 2);
+        let wrapped = Pending { sequence: 0, ..pending };
+        assert_eq!(wrapped.disposition(&reply(Command::GetCurrentLayer, 255, &[0, 4])), 0);
+        assert_eq!(wrapped.disposition(&reply(Command::GetCurrentLayer, 0, &[0, 4])), 1);
     }
     #[test]
     fn typed_status_payloads_decode_exactly() {
