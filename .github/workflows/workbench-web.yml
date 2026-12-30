@@ -1,23 +1,21 @@
-name: Deploy TMK Workbench demo
+name: Build TMK Workbench browser candidate
 
 on:
-  push:
-    branches: [main]
+  pull_request:
     paths:
       - 'tools/rmk-desktop/**'
       - '.github/workflows/workbench-web.yml'
   workflow_dispatch:
 
 concurrency:
-  group: workbench-pages
-  cancel-in-progress: false
+  group: workbench-browser-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
   bundle:
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -32,20 +30,7 @@ jobs:
         run: cargo install wasm-bindgen-cli --version 0.2.131 --locked
       - name: Build static demo
         run: bash tools/rmk-desktop/web/build.sh
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-artifact@v4
         with:
+          name: tmk-workbench-browser-candidate
           path: tools/rmk-desktop/web-dist
-
-  deploy:
-    needs: bundle
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - id: deployment
-        uses: actions/deploy-pages@v4

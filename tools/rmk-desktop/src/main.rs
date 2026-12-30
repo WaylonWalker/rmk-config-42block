@@ -1824,7 +1824,9 @@ impl eframe::App for Desktop {
                     }
                 }
             }
-            if let Some(hit)=training_hit {self.request_training_route(hit,None);}
+            if let Some(hit) = training_hit.filter(|_| self.selected_profile.is_some()) {
+                self.request_training_route(hit, None);
+            }
             if let Some(hit)=self.training.hit.clone() {
                 let is_tap_hold=self.layout.as_ref().and_then(|reply|reply.keymap.as_ref())
                     .and_then(|keymap|keymap.action(hit.layer,hit.row,hit.col)).is_some_and(|action|action.get("TapHold").is_some());

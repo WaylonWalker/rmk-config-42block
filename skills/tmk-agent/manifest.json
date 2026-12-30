@@ -299,12 +299,13 @@
         "--row INDEX",
         "--col INDEX",
         "--limit COUNT",
-        "--paths"
+        "--paths",
+        "--gesture tap|hold"
       ],
       "path_guidance_draft": {
         "state": "merged-source-51-unreleased",
         "flag": "--paths",
-        "meaning": "bounded candidate momentary layer access, not full route verification"
+        "meaning": "bounded candidate routes from the reported default layer with ordered steps and alternatives; conditional and not physically verified"
       }
     },
     {

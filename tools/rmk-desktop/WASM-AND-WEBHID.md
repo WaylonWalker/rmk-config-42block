@@ -15,9 +15,9 @@ cargo install wasm-bindgen-cli --version 0.2.131 --locked
 bash tools/rmk-desktop/web/build.sh
 ```
 
-Publish the generated `tools/rmk-desktop/web-dist/` directory as static files.
-The main branch publishes only this bundle to GitHub Pages. For a local
-Chromium smoke run, use a separate browser profile:
+The browser candidate workflow uploads `tools/rmk-desktop/web-dist/` as a
+build artifact for review. For a local Chromium smoke run, use a separate
+browser profile:
 
 ```sh
 chromium --user-data-dir="$(mktemp -d)" --allow-file-access-from-files \
