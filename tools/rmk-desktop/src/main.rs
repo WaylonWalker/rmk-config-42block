@@ -1663,8 +1663,14 @@ impl eframe::App for Desktop {
         let live_layer = self.status.as_ref().filter(|s| s.connected).and_then(|s| s.layer);
         let km = self.layout.as_ref().and_then(|r| r.keymap.as_ref());
         let name_of = |i: usize| km.and_then(|k| k.layer_names.get(i)).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("L{i}"));
-        let viewing = self.preview_layer.or(live_layer).unwrap_or(0);
+        let viewing_layer = self.preview_layer.or(live_layer);
         let following = self.preview_layer.is_none();
+        let format_layer = |index| {
+            let name = name_of(index);
+            let number = format!("L{index}");
+            if name == number { number } else { format!("{number} {name}") }
+        };
+        let reported_offline = self.status.as_ref().is_some_and(|status| !status.connected);
         let board = self.selected.as_ref().map(|d| d.name.clone())
             .or_else(|| self.status.as_ref().and_then(|s| s.device.clone()))
             .unwrap_or_else(|| if self.socket.is_some() { "Shared keyboard".into() } else { "No board selected".into() });
@@ -1686,12 +1692,12 @@ impl eframe::App for Desktop {
                 ui.add_space(10.);
                 ui.vertical(|ui| {
                     ui.label(RichText::new(if following { "VIEWING · FOLLOWING LIVE" } else { "VIEWING" }).font(bench::mono(9.)).color(bench::FAINT));
-                    ui.label(RichText::new(format!("L{} {}", viewing, name_of(viewing))).font(bench::mono_bold(15.)).color(if following { ACCENT } else { INK }));
+                    ui.label(RichText::new(viewing_layer.map(format_layer).unwrap_or_else(|| "—".into())).font(bench::mono_bold(15.)).color(if following { ACCENT } else { INK }));
                 });
                 ui.add_space(14.);
                 ui.vertical(|ui| {
                     ui.label(RichText::new("LIVE ON BOARD").font(bench::mono(9.)).color(bench::FAINT));
-                    ui.label(RichText::new(live_layer.map(|i| format!("L{} {}", i, name_of(i))).unwrap_or_else(|| "—".into())).font(bench::mono(13.)).color(MUTED));
+                    ui.label(RichText::new(live_layer.map(format_layer).unwrap_or_else(|| "—".into())).font(bench::mono(13.)).color(MUTED));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     bench::lamp(ui, connected, self.busy, &lamp_text);
@@ -1723,7 +1729,13 @@ impl eframe::App for Desktop {
                         let name=p.alias.as_deref().or(p.device.as_deref()).unwrap_or("Board");
                         let live=if selected{self.status.as_ref().filter(|s|s.connected).and_then(|s|s.transport.as_deref()).map(str::to_uppercase)}else{None};
                         let service_active=if selected{self.owner_state.as_ref().map(|s|s.active).unwrap_or(p.active)}else{p.active};
-                        let detail=live.as_deref().unwrap_or(if service_active{"owner running"}else{"owner stopped"});
+                        let detail = live.as_deref().unwrap_or(if selected && reported_offline {
+                            "keyboard offline"
+                        } else if service_active {
+                            "owner running"
+                        } else {
+                            "owner stopped"
+                        });
                         let label=format!("{}{}\n{detail}",if pinned{"• "}else{""},name);
                         if ui.add_enabled(!self.busy,egui::Button::new(RichText::new(label).font(FontId::proportional(12.)).color(if selected{ACCENT}else{INK}))
                             .fill(if selected{bench::LIME_DEEP}else{bench::PLATE_RAISE}).stroke(if selected{Stroke::new(1.0_f32,ACCENT)}else{Stroke::new(1.0_f32,bench::ETCH_SOFT)}).min_size(Vec2::new(176.,40.))).clicked(){self.select_board(id);}
@@ -1738,13 +1750,31 @@ impl eframe::App for Desktop {
             if let Some(path) = self.socket.clone() {
                 bench::etch(ui, "MANAGEMENT LINK");
                 ui.add_space(4.);
-                let link_state = if self.monitoring { if connected { format!("{transport} · live") } else { "connecting…".into() } } else { "viewer stopped".into() };
+                let link_state = if connected {
+                    format!("{transport} · live")
+                } else if !self.monitoring {
+                    "viewer stopped".into()
+                } else if reported_offline {
+                    "keyboard offline".into()
+                } else {
+                    "connecting…".into()
+                };
                 ui.label(RichText::new(link_state).font(bench::mono_bold(12.)).color(if connected{ACCENT}else{MUTED}));
                 ui.label(RichText::new(if self.owner_state.as_ref().is_some_and(|o|o.enabled){"starts at login"}else{"not enabled at login"}).font(bench::mono(10.)).color(bench::FAINT));
                 ui.add_space(6.);
                 if self.monitoring {
                     if bench::ghost(ui,"Disconnect viewer",true) { self.disconnect(); }
-                    if bench::ghost(ui,"Re-read layout",!self.busy) { self.clear_layout(); self.refresh_shared(); }
+                    if reported_offline {
+                        ui.label(RichText::new("Waiting for the enrolled keyboard.").small().color(MUTED));
+                        if self.helper.is_some() {
+                            if bench::ghost(ui, "Check owner", !self.busy) { self.check_owner(); }
+                        } else if bench::ghost(ui, "Reconnect to owner", !self.busy) {
+                            self.connect_shared();
+                        }
+                    } else if bench::ghost(ui,"Re-read layout",connected && !self.busy) {
+                        self.clear_layout();
+                        self.refresh_shared();
+                    }
                 } else {
                     if self.helper.is_some(){
                         // An ended subscription doesn't prove whether the

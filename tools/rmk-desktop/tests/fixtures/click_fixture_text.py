@@ -5,16 +5,16 @@ import io
 import subprocess
 import sys
 from collections import defaultdict
-from pathlib import Path
 
 window, image, phrase = sys.argv[1:]
 subprocess.run(["import","-window",window,image],check=True)
 # OCR is only a test locator. The original rendered PNG is retained unchanged.
 wanted=phrase.lower().split()
 seen=[]
-for invert in [False,True]:
-    pixels = subprocess.check_output(["convert",image,"-resize","200%","-colorspace","Gray",*(["-negate"] if invert else []),"png:-"])
-    tsv = subprocess.check_output(["tesseract","stdin","stdout","--psm","11","tsv"],input=pixels,stderr=subprocess.DEVNULL).decode()
+for scale, mode, invert in [(2, 11, False), (2, 11, True), (2.5, 3, False), (2.5, 6, False)]:
+    # A larger page layout pass recognizes dark text inside the lime action buttons.
+    pixels = subprocess.check_output(["convert",image,"-resize",f"{scale * 100:g}%","-colorspace","Gray",*(["-negate"] if invert else []),"png:-"])
+    tsv = subprocess.check_output(["tesseract","stdin","stdout","--psm",str(mode),"tsv"],input=pixels,stderr=subprocess.DEVNULL).decode()
     lines = defaultdict(list)
     for row in csv.DictReader(io.StringIO(tsv),delimiter="\t"):
         if row["text"].strip():
@@ -27,7 +27,7 @@ for invert in [False,True]:
                 continue
             x0=min(int(x["left"]) for x in group);x1=max(int(x["left"])+int(x["width"]) for x in group)
             y0=min(int(x["top"]) for x in group);y1=max(int(x["top"])+int(x["height"]) for x in group)
-            subprocess.run(["xdotool","mousemove","--window",window,str((x0+x1)//4),str((y0+y1)//4),"click","1"],check=True)
+            subprocess.run(["xdotool","mousemove","--window",window,str(round((x0+x1)/(2*scale))),str(round((y0+y1)/(2*scale))),"click","1"],check=True)
             print("Clicked rendered",phrase)
             sys.exit(0)
 raise SystemExit("Could not locate "+phrase+"; OCR: "+str(seen))
