@@ -149,6 +149,10 @@ jobs:
           export PATH="$temp/fakebin:$PATH"
           bash tools/rmk-install/install.sh --from-dir "$PWD/release-dist" --version "$version" --non-interactive
           test "$("$HOME/.local/bin/tmk-rmk" --version)" = "$version"
+          if [[ "$version" != v0.3.1 ]]; then
+            test "$("$HOME/.local/bin/tmk" --version)" = "$version"
+            "$HOME/.local/bin/tmk" schema --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert {"find", "inventory", "firmware.verify-device", "config.layer-plan", "skill.install.plan"} <= {op["id"] for op in d["operations"]}'
+          fi
           "$HOME/.local/bin/tmk-rmk" --version-json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["source_revision"]==sys.argv[1] and d["version"]==sys.argv[2]' "$revision" "$version"
           "$HOME/.local/bin/rmk-status" --transport usb --device __ci_release_nonexistent__ --exact-device | python3 -c 'import json,sys; assert not json.load(sys.stdin)["connected"]'
           "$HOME/.local/bin/tmk-rmk-owner" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["configured"] and not d["active"]'
@@ -170,8 +174,9 @@ jobs:
           bash tools/rmk-install/verify-legacy-upgrade.sh "$PWD/release-dist" "$version" "$temp"
           # Actual v0.2 public release: retain all enrolled profiles, pin and service state.
           bash tools/rmk-install/verify-v02-upgrade.sh "$PWD/release-dist" "$version" "$temp" v0.2.0
-          # Latest public v0.3: prove launcher migration and preserve all profiles.
+          # Preserve profiles through both v0.3 launcher generations.
           bash tools/rmk-install/verify-v02-upgrade.sh "$PWD/release-dist" "$version" "$temp/v03" v0.3.0
+          bash tools/rmk-install/verify-v02-upgrade.sh "$PWD/release-dist" "$version" "$temp/v031" v0.3.1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
