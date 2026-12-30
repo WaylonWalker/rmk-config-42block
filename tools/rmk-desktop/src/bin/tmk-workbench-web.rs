@@ -169,7 +169,7 @@ impl eframe::App for BrowserWorkbench {
                             .ensure_index(variant_index, variant, &self.keymap);
                         let compact = ui.available_width() < 720.;
                         if let Some(hit) =
-                            search_view(ui, &mut self.search, compact, variant, Some(DEMO_PRODUCT))
+                            search_view(ui, &mut self.search, compact, variant, Some(DEMO_PRODUCT), false)
                         {
                             self.layer = hit.layer;
                             self.selected = Some((hit.row, hit.col));
@@ -227,6 +227,7 @@ impl eframe::App for BrowserWorkbench {
                                             &matches,
                                             false,
                                             Some(DEMO_PRODUCT),
+                                            &[],
                                         )
                                     },
                                 )

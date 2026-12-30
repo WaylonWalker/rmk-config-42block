@@ -1285,7 +1285,6 @@ struct TrainingState {
     overlay:bool,
     gesture:Option<String>,
 }
-#[derive(Clone)]
 fn route_marks(training:&TrainingState)->Vec<RouteMark>{
     let Some(route)=training.routes.get(training.selected_route) else{return Vec::new()};
     let Some(steps)=route.get("steps").and_then(serde_json::Value::as_array) else{return Vec::new()};
