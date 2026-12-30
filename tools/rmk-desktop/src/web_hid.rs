@@ -414,7 +414,7 @@ pub mod browser {
     //! bindings through wasm-bindgen. Minimum Cargo features: existing optional
     //! `wasm-bindgen` and `wasm-bindgen-futures`, enabled by the app's `web` feature.
     use super::*;
-    use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
+    use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
     use wasm_bindgen_futures::JsFuture;
 
     #[wasm_bindgen(inline_js = r#"
@@ -433,6 +433,12 @@ pub mod browser {
           timer = setTimeout(() => reject(new Error('Rynk WebHID timed out')), timeoutMs);
         });
         return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+      }
+      export function rynkWatchDisconnect(device, callback) {
+        const hid = navigator.hid;
+        const onDisconnect = event => { if (event.device === device) callback(); };
+        hid.addEventListener('disconnect', onDisconnect);
+        return () => hid.removeEventListener('disconnect', onDisconnect);
       }
       export function rynkPause(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
       export async function rynkDisconnect(device) {
@@ -484,6 +490,8 @@ pub mod browser {
         fn secure_available() -> bool;
         #[wasm_bindgen(catch, js_name=rynkBeginChooser)]
         fn begin_chooser(usage_page: u16, usage: u16) -> Result<js_sys::Promise, JsValue>;
+        #[wasm_bindgen(js_name=rynkWatchDisconnect)]
+        fn watch_disconnect(device: &JsValue, callback: &js_sys::Function) -> js_sys::Function;
         #[wasm_bindgen(js_name=rynkPause)]
         fn pause(ms: u32) -> js_sys::Promise;
         #[wasm_bindgen(js_name=rynkOpen)]
@@ -516,6 +524,17 @@ pub mod browser {
 
     pub async fn pause_between_samples() {
         let _ = JsFuture::from(pause(1500)).await;
+    }
+
+    pub struct DisconnectListener {
+        remove: js_sys::Function,
+        _callback: Closure<dyn FnMut()>,
+    }
+
+    impl Drop for DisconnectListener {
+        fn drop(&mut self) {
+            let _ = self.remove.call0(&JsValue::UNDEFINED);
+        }
     }
 
     /// The chooser returns browser device objects. Identity strings are held
@@ -574,7 +593,16 @@ pub mod browser {
             }
             Ok(adapter)
         }
-        pub async fn check_identity(&mut self) -> Result<String, Error> {
+        pub fn on_disconnect(&self, callback: impl FnMut() + 'static) -> DisconnectListener {
+            let callback = Closure::<dyn FnMut()>::new(callback);
+            let remove = watch_disconnect(&self.device, callback.as_ref().unchecked_ref());
+            DisconnectListener {
+                remove,
+                _callback: callback,
+            }
+        }
+
+        pub async fn check_identity(&mut self) -> Result<(String, String), Error> {
             let info = self.get_device_info().await?;
             verify_identity(&info, &self.identity)?;
             if let Some(previous) = &self.reported
@@ -583,8 +611,19 @@ pub mod browser {
                 return Err(Error::IdentityMismatch);
             }
             let product = info.product_name.clone();
+            // Keep the full protocol serial within this session. The UI can
+            // distinguish identical product names with a short local hint.
+            let serial = info
+                .serial_number
+                .strip_prefix("rynk:")
+                .ok_or(Error::IdentityMismatch)?;
+            let suffix = if serial.len() > 4 {
+                serial[serial.len() - 4..].to_owned()
+            } else {
+                "—".into()
+            };
             self.reported = Some(info);
-            Ok(product)
+            Ok((product, suffix))
         }
         pub async fn disconnect(&mut self) {
             self.generation = self.generation.wrapping_add(1);

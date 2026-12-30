@@ -908,7 +908,7 @@ impl Desktop {
     fn show_onboarding(&mut self,ui:&mut egui::Ui){
                 ui.heading(RichText::new("Connect your keyboard").size(32.).strong().color(INK));
                 ui.add_space(12.);
-                ui.label("Use Bluetooth right away, or link USB once for automatic switching.");
+                ui.label("Use Bluetooth for this session, or link the keyboard once for automatic switching.");
                 let recovery=self.owner_state.as_ref().and_then(|s|s.socket_recovery.clone());
                 let blocked=self.owner_state.as_ref().and_then(|s|s.error.as_deref()).is_some_and(|e|e.contains("Selected owner socket already exists"));
                 if self.first_run_recovery()&&(blocked||recovery.is_some()){
@@ -930,7 +930,7 @@ impl Desktop {
                     if ui.add_enabled(!self.busy,egui::Button::new("Check owner")).clicked(){self.check_owner();}
                 }else if self.owner_state.as_ref().is_some_and(|s|s.service_available){
                     if ui.add_enabled(!self.busy,egui::Button::new("Scan devices")).clicked(){self.discover();}
-                    ui.add_space(8.);ui.label(RichText::new("1 / Choose Bluetooth").size(20.).strong());
+                    ui.add_space(8.);ui.label(RichText::new("Bluetooth for this session").size(20.).strong());
                     ui.label(RichText::new("Pair and connect in system Bluetooth settings. Compatible Rynk keyboards appear here.").color(MUTED));
                     for (i,d) in self.devices.iter().enumerate().filter(|(_,d)|d.eligible_ble()){
                         let text=format!("{}\n{}",d.name,d.ble_id.as_deref().unwrap_or(""));
@@ -942,13 +942,12 @@ impl Desktop {
                         let chosen=self.enrollment_ble.and_then(|i|self.devices.get(i)).filter(|d|d.eligible_ble()).or_else(||if eligible.len()==1{eligible.first().copied()}else{None}).cloned();
                         if ui.add_enabled(!self.busy&&chosen.is_some(),egui::Button::new(RichText::new("Use Bluetooth now").color(BG).strong().size(17.)).fill(ACCENT).min_size(Vec2::new(260.,44.))).clicked(){if let Some(d)=chosen.clone(){self.connect_paired_ble(d);}}
                         if let Some(d)=chosen.as_ref(){ui.label(RichText::new(format!("{} · read-only, this session",d.name)).color(INK));}
-                        ui.label(RichText::new("No USB or setup needed to read layout and status.").color(MUTED));
+
                     }
                     ui.separator();
-                    ui.label(RichText::new("OPTIONAL / AUTO SWITCHING").small().strong().color(MUTED));
+                    ui.label(RichText::new("Set up automatic switching").size(20.).strong());
                     if self.adding_board{ui.label(RichText::new("Existing boards keep running. Link a new board once using USB; temporary Bluetooth reading is for first setup only.").small().color(MUTED));}
-                    ui.add_space(8.);ui.label(RichText::new("2 / Connect USB once").size(20.).strong());
-                    ui.label(RichText::new("Leave Bluetooth connected, plug in a USB data cable, then scan again.").color(MUTED));
+                    ui.label(RichText::new("Keep Bluetooth connected and scan with a USB data cable plugged in.").color(MUTED));
                     for (i,d) in self.devices.iter().enumerate().filter(|(_,d)|d.eligible_usb()){
                         let text=format!("{} · {}",d.name,d.usb_serial.as_deref().unwrap_or(""));
                         if ui.selectable_label(self.enrollment_usb==Some(i),text).clicked(){self.enrollment_usb=Some(i);self.enrollment_confirmed=false;}
@@ -960,12 +959,25 @@ impl Desktop {
                     if self.adding_board{
                         ui.label("Board label");ui.text_edit_singleline(&mut self.enrollment_alias);
                     }
-                    ui.label(RichText::new("3 / Review and link").size(20.).strong());
-                    if let (Some(u),Some(b))=(self.enrollment_usb.and_then(|i|self.devices.get(i)),self.enrollment_ble.and_then(|i|self.devices.get(i))){ui.label(RichText::new(format!("{} ↔ {}",u.name,b.name)).small().color(INK));}
-                    ui.checkbox(&mut self.enrollment_confirmed,"Both entries are the same physical keyboard.");
-                    if ui.add_enabled(!self.busy&&self.recovery_allows_setup()&&self.enrollment_usb.is_some()&&self.enrollment_ble.is_some()&&self.enrollment_confirmed&&(!self.adding_board||!self.enrollment_alias.trim().is_empty()),
-                        egui::Button::new("Enroll, start & enable at login")).clicked(){self.enroll_selected();}
-                    ui.label(RichText::new("Starts the read-only owner now and at sign-in. After it is live, unplug USB.").color(MUTED));
+                    if let (Some(usb), Some(ble)) = (
+                        self.enrollment_usb.and_then(|i| self.devices.get(i)),
+                        self.enrollment_ble.and_then(|i| self.devices.get(i)),
+                    ) {
+                        ui.label(RichText::new("Review the link").font(bench::display(16.)).color(INK));
+                        ui.label(RichText::new(format!("{} ↔ {}", usb.name, ble.name)).small().color(INK));
+                        ui.checkbox(&mut self.enrollment_confirmed, "Both entries are the same physical keyboard.");
+                        let ready = !self.busy && self.recovery_allows_setup()
+                            && self.enrollment_confirmed
+                            && (!self.adding_board || !self.enrollment_alias.trim().is_empty());
+                        if ui.add_enabled(ready, egui::Button::new("Enroll, start & enable at login")).clicked() {
+                            self.enroll_selected();
+                        }
+                        ui.label(RichText::new("Starts the read-only owner now and at sign-in. Unplug USB after it is live.").color(MUTED));
+                    } else if self.devices.iter().any(Device::eligible_usb)
+                        && self.devices.iter().any(Device::eligible_ble)
+                    {
+                        ui.label(RichText::new("Select the USB and Bluetooth entries for the same keyboard.").color(MUTED));
+                    }
                 } else{
                     ui.label(RichText::new(if self.busy{"Checking owner service…"}else{"Automatic owner service unavailable. Check setup."}).color(MUTED));
                     if ui.add_enabled(!self.busy,egui::Button::new("Retry owner check")).clicked(){self.check_owner();}

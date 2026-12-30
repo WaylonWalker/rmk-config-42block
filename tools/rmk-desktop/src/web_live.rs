@@ -26,6 +26,7 @@ enum State {
 #[derive(Clone)]
 struct Status {
     product: String,
+    serial_suffix: String,
     layer: u8,
     battery: String,
     usb: &'static str,
@@ -37,6 +38,7 @@ struct Link {
     generation: Cell<u64>,
     button: Element,
     announcement: Element,
+    hint: Element,
     ctx: egui::Context,
 }
 
@@ -50,6 +52,12 @@ impl Link {
             State::Offline(reason) => ("Connect for live status", false, *reason),
         };
         self.button.set_text_content(Some(button));
+        self.hint
+            .set_text_content(Some(if matches!(state, State::Live(_)) {
+                "Keyboard management · Read-only"
+            } else {
+                "Choose an already paired keyboard with no other configuration session open."
+            }));
         if disabled {
             let _ = self.button.set_attribute("disabled", "");
         } else {
@@ -70,7 +78,7 @@ impl Link {
         }
     }
 
-    async fn read(&self, chooser: js_sys::Promise, generation: u64) {
+    async fn read(self: &Rc<Self>, chooser: js_sys::Promise, generation: u64) {
         let chosen = match JsFuture::from(chooser).await {
             Ok(devices) => js_sys::Array::from(&devices),
             Err(_) => {
@@ -100,10 +108,22 @@ impl Link {
             }
         };
 
+        let lost = Rc::new(Cell::new(false));
+        let signal = Rc::clone(&lost);
+        let link = Rc::downgrade(self);
+        let listener = adapter.on_disconnect(move || {
+            if let Some(link) = link.upgrade()
+                && link.generation.get() == generation
+            {
+                signal.set(true);
+                link.generation.set(generation.wrapping_add(1));
+                link.show(State::Closing);
+            }
+        });
         let mut failure = None;
         while self.generation.get() == generation {
             let snapshot = async {
-                let product = adapter.check_identity().await?;
+                let (product, serial_suffix) = adapter.check_identity().await?;
                 self.require_generation(generation)?;
                 let layer = adapter.get_current_layer().await?;
                 self.require_generation(generation)?;
@@ -123,6 +143,7 @@ impl Link {
                     .count();
                 Ok(Status {
                     product,
+                    serial_suffix,
                     layer,
                     battery,
                     usb,
@@ -143,8 +164,13 @@ impl Link {
             }
             pause_between_samples().await;
         }
+        drop(listener);
         adapter.disconnect().await;
-        if let Some(reason) = failure {
+        if lost.get() {
+            self.show(State::Offline(
+                "Live status ended. Check Bluetooth and reconnect.",
+            ));
+        } else if let Some(reason) = failure {
             // Keep the chooser disabled until the old handle has closed.
             if self.generation.get() == generation {
                 self.show(State::Offline(reason));
@@ -200,11 +226,13 @@ impl LivePanel {
         let button = document.get_element_by_id("tmk-live-connect")?;
         let announcement = document.get_element_by_id("tmk-live-announcement")?;
         let toolbar = document.get_element_by_id("tmk-live-toolbar")?;
+        let hint = document.get_element_by_id("tmk-live-hint")?;
         let link = Rc::new(Link {
             state: RefCell::new(State::Ready),
             generation: Cell::new(0),
             button,
             announcement,
+            hint,
             ctx: ctx.clone(),
         });
         let controlled = Rc::clone(&link);
@@ -247,6 +275,13 @@ impl LivePanel {
                 ui.horizontal_wrapped(|ui| {
                     crate::bench::lamp(ui, true, false, "LIVE · WEBHID");
                     ui.label(RichText::new(&status.product).strong());
+                    if status.serial_suffix != "—" {
+                        ui.label(
+                            RichText::new(format!("ID …{}", status.serial_suffix))
+                                .small()
+                                .color(crate::bench::DIM),
+                        );
+                    }
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.label(format!("Layer {}", status.layer));
