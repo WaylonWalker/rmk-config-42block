@@ -553,6 +553,7 @@ mod tests {
         assert_eq!(f.writes.get(),1);assert!(f.locked.get());assert_eq!(f.locks.get(),1);
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn bound_owner_fixture_reuses_exact_guarded_setter_once() {
         use crate::edit_identity::{Identity,SocketBinding,PreviewRequest,ApplyRequest,Request};
