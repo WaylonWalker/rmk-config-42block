@@ -452,16 +452,31 @@ pub mod browser {
         return () => hid.removeEventListener('disconnect', onDisconnect);
       }
       export function rynkPause(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
+      // A deadline rejects the caller, not the browser operation. Keep the
+      // same device reserved until the underlying open/close really settles.
+      const lifecycleBusy = new WeakSet();
       export async function rynkDisconnect(device) {
-        if (device.opened) await deadline(device.close(), 4000);
+        if (lifecycleBusy.has(device)) throw new Error('Rynk WebHID lifecycle pending');
+        if (!device.opened) return;
+        lifecycleBusy.add(device);
+        const closing = Promise.resolve().then(() => device.close())
+          .finally(() => lifecycleBusy.delete(device));
+        await deadline(closing, 4000);
+        if (device.opened) throw new Error('Rynk WebHID handle still open');
       }
       export async function rynkOpen(device, usagePage, usage) {
-        if (device.opened || !device.collections.some(c => c.usagePage === usagePage && c.usage === usage))
+        if (lifecycleBusy.has(device) || device.opened || !device.collections.some(c => c.usagePage === usagePage && c.usage === usage))
           throw new Error('Cannot open this Rynk WebHID collection');
-        const opening = device.open();
-        try { await deadline(opening, 4000); }
-        catch (error) {
-          opening.then(() => rynkDisconnect(device)).catch(() => {});
+        lifecycleBusy.add(device);
+        const opening = Promise.resolve().then(() => device.open());
+        try {
+          await deadline(opening, 4000);
+          if (!device.opened) throw new Error('Rynk WebHID handle did not open');
+          lifecycleBusy.delete(device);
+        } catch (error) {
+          // Never let late cleanup race a newer open on this same object.
+          opening.then(() => device.opened ? device.close() : undefined)
+            .catch(() => {}).finally(() => lifecycleBusy.delete(device));
           throw error;
         }
       }
@@ -590,7 +605,7 @@ pub mod browser {
                 product_name,
             })
         }
-        pub async fn connect(device: JsValue, expected: Identity) -> Result<Self, Error> {
+        pub async fn connect(device: JsValue, expected: Identity, current: impl Fn() -> bool) -> Result<Self, Error> {
             JsFuture::from(open_device(&device, USAGE_PAGE, USAGE))
                 .await
                 .map_err(|_| Error::Disconnected)?;
@@ -602,14 +617,16 @@ pub mod browser {
                 reported: None,
             };
             let checked = async {
+                if !current() { return Err(Error::Stale); }
                 if adapter.get_version().await? != (0, 3) {
                     return Err(Error::Device("Firmware must speak Rynk 0.3".into()));
                 }
+                if !current() { return Err(Error::Stale); }
                 adapter.check_identity().await
             }
             .await;
             if let Err(error) = checked {
-                adapter.disconnect().await;
+                let _ = adapter.disconnect().await;
                 return Err(error);
             }
             Ok(adapter)
@@ -646,9 +663,10 @@ pub mod browser {
             self.reported = Some(info);
             Ok((product, suffix))
         }
-        pub async fn disconnect(&mut self) {
+        pub async fn disconnect(&mut self) -> Result<(), Error> {
             self.generation = self.generation.wrapping_add(1);
-            let _ = JsFuture::from(close_device(&self.device)).await;
+            JsFuture::from(close_device(&self.device)).await
+                .map(|_| ()).map_err(|_| Error::Disconnected)
         }
         async fn call(&mut self, command: Command) -> Result<Response, Error> {
             let pending = Pending {

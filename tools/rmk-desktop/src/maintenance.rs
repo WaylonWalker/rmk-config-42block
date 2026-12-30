@@ -356,16 +356,20 @@ impl PanelState {
                         egui::ComboBox::from_id_salt("maintenance-model-select")
                             .selected_text(label)
                             .show_ui(ui, |ui| {
+                                let mut changed = false;
                                 for model in &self.models {
                                     if ui.selectable_value(
                                         &mut self.selected_model,
                                         Some(model.id.clone()),
                                         format!("{} · {}", model.id, model.product),
                                     ).changed() {
-                                        self.model_detail = None;
-                                        self.verification = None;
-                                        self.review_inputs_changed();
+                                        changed = true;
                                     }
+                                }
+                                if changed {
+                                    self.model_detail = None;
+                                    self.verification = None;
+                                    self.review_inputs_changed();
                                 }
                             });
                         if self.selected_model.is_some() {
@@ -420,13 +424,17 @@ impl PanelState {
                             egui::ComboBox::from_id_salt("maintenance-candidate-select")
                                 .selected_text(self.selected_candidate.clone().unwrap_or_else(|| "Choose candidate…".into()))
                                 .show_ui(ui, |ui| {
+                                    let mut changed = false;
                                     for candidate in &self.candidates {
                                         let label = format!("{} · {} · {} · {}", candidate.id, candidate.board,
                                             candidate.version, if candidate.writable { "mounted read/write" } else { "mounted read-only" });
                                         if ui.selectable_value(&mut self.selected_candidate, Some(candidate.id.clone()), label).changed() {
-                                            self.saved_snapshot = None;
-                                            self.review_inputs_changed();
+                                            changed = true;
                                         }
+                                    }
+                                    if changed {
+                                        self.saved_snapshot = None;
+                                        self.review_inputs_changed();
                                     }
                                 });
                         });
