@@ -38,6 +38,11 @@ jobs:
         run: |
           cargo +stable test --locked --release --target x86_64-unknown-linux-gnu
           cargo +stable build --locked --release --target x86_64-unknown-linux-gnu
+      - name: Build Rust browser edition
+        working-directory: tools/rmk-desktop
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo +stable build --locked --release --target wasm32-unknown-unknown --features web --bin tmk-workbench-web
       - name: Build exact host status tool
         working-directory: tools/rmk-status
         run: cargo +stable build --locked --release --target x86_64-unknown-linux-gnu

@@ -1,20 +1,20 @@
 //! Display-only reference from source-verified model outlines. A product name alone
 //! never authorizes an outline: verify every reported switch center and yaw.
-use super::Variant;
+use crate::portable::Variant;
 use eframe::egui::Pos2;
 use serde::Deserialize;
 use std::sync::OnceLock;
 
 #[derive(Deserialize)]
-pub(super) struct CaseReference {
-    pub(super) display_label: String,
+pub(crate) struct CaseReference {
+    pub(crate) display_label: String,
     outline: Vec<[f32;2]>,
     keys: Vec<ReferenceKey>,
 }
 #[derive(Deserialize)]
 struct ReferenceKey{row:usize,col:usize,x:f32,y:f32,r:f32}
 impl CaseReference {
-    pub(super) fn points(&self)->impl Iterator<Item=Pos2>+'_ {
+    pub(crate) fn points(&self)->impl Iterator<Item=Pos2>+'_ {
         self.outline.iter().map(|[x,y]|Pos2::new(*x,*y))
     }
     fn matches(&self,variant:&Variant)->bool{
@@ -29,7 +29,7 @@ impl CaseReference {
             })
     }
 }
-pub(super) fn for_layout(product:Option<&str>,variant:&Variant)->Option<&'static CaseReference>{
+pub(crate) fn for_layout(product:Option<&str>,variant:&Variant)->Option<&'static CaseReference>{
     // A matching electrical matrix alone is never evidence for a case.
     static PORTA:OnceLock<Option<CaseReference>>=OnceLock::new();
     static SAM:OnceLock<Option<CaseReference>>=OnceLock::new();
@@ -44,7 +44,7 @@ pub(super) fn for_layout(product:Option<&str>,variant:&Variant)->Option<&'static
 #[cfg(test)]
 mod tests{
     use super::*;
-    use crate::Layout;
+    use crate::portable::Layout;
     #[test]
     fn reference_requires_exact_model_and_all_authored_geometry(){
         let mut layout:Layout=serde_json::from_str(include_str!("../tests/fixtures/42-source-layout.json")).unwrap();

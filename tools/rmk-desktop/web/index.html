@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#141619" />
+    <title>TMK Workbench · Browser Demo</title>
+    <style>
+      :root { color-scheme: dark; font-family: ui-monospace, monospace; background: #141619; }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; min-width: 320px; width: 100%; height: 100%; overflow: hidden; }
+      body { background: #141619; }
+      #tmk-canvas { display: block; width: 100%; height: 100%; outline: none; touch-action: manipulation; }
+      #boot { position: fixed; inset: 0; display: grid; place-items: center; color: #d5f25a; letter-spacing: .12em; }
+      #boot[hidden] { display: none; }
+    </style>
+  </head>
+  <body>
+    <div id="boot">LOADING TMK WORKBENCH DEMO</div>
+    <canvas id="tmk-canvas" aria-label="TMK Workbench synthetic keyboard demo"></canvas>
+    <script type="module">
+      import init from "./tmk_workbench_web.js";
+      const boot = document.getElementById("boot");
+      init().catch((error) => {
+        boot.textContent = "DEMO FAILED TO START · SEE BROWSER CONSOLE";
+        console.error(error);
+      });
+    </script>
+  </body>
+</html>
