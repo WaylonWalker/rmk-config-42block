@@ -1302,6 +1302,34 @@ def enrolled_binding_inspect(profile, layer, row, col):
             "device_writes":False,"apply_authorized":False}
 
 
+def enrolled_layer_inspect(profile, layer):
+    # Exactly one existing owner layout read; no per-key call or second claim.
+    if not profile or type(layer) is not int or not 0<=layer<=255:
+        raise ValueError("Invalid explicit layer")
+    value,config=enrolled_layout_value(profile)
+    clean=layout_snapshot(value,config)
+    km=clean["keymap"];rows,cols,layers=(km[k] for k in ("rows","cols","layers"))
+    keys=clean["layout"]["keys"]
+    if not 0<=layer<layers or not 1<=len(keys)<=500:
+        raise ValueError("Layer or physical key count outside supported bounds")
+    actions=value["keymap"].get("actions")
+    if not isinstance(actions,list) or len(actions)!=rows*cols*layers:
+        raise ValueError("No complete typed keymap")
+    bindings=[]
+    for key in keys:
+        row,col=key["row"],key["col"]
+        old,hid=binding_expectation(actions[(layer*rows+row)*cols+col],layers)
+        bindings.append({"row":row,"col":col,"status":"supported" if old is not None else "unsupported",
+                         "expected_old_layer_action":old,"expected_old_hid":hid})
+    if all_configs().get(profile)!=config:
+        raise ValueError("Selected enrollment changed")
+    return {"schema":1,"profile_id":profile,"device":clean["device"],"transport":clean["transport"],
+            "session_generation":clean["session_generation"],"layer":layer,"compiled_layer_count":layers,
+            "rows":rows,"columns":cols,"physical_key_count":len(keys),"bindings":bindings,
+            "status":"ok","identity_verified":True,"access":"read-only","effective_binding_inferred":False,
+            "plan_eligibility_checked":False,"device_writes":False,"apply_authorized":False}
+
+
 def plan_snapshot(value,config,position,expected,new):
     if not isinstance(value,dict) or value.get("owner_identity")!=config["owner_identity"] or value.get("device")!=config["device"] or value.get("transport")!="usb":
         raise ValueError("Selected enrolled USB identity unverified")
@@ -1455,6 +1483,9 @@ def main():
     binding_parser=sub.add_parser("binding-inspect",help="Read one explicit configured binding as a plan-compatible expectation; no apply")
     binding_parser.add_argument("--profile",type=validate_profile,required=True)
     for coord in ("layer","row","col"):binding_parser.add_argument("--"+coord,type=int,required=True)
+    layer_inspect_parser=sub.add_parser("layer-inspect",help="Read one explicit physical layer as allowlisted configured binding expectations")
+    layer_inspect_parser.add_argument("--profile",type=validate_profile,required=True)
+    layer_inspect_parser.add_argument("--layer",type=int,required=True)
     plan_parser=sub.add_parser("config-plan",help="Read-only single ordinary key eligibility; no apply or unlock")
     plan_parser.add_argument("--profile",required=True)
     for coord in ("layer","row","col"):plan_parser.add_argument("--"+coord,type=int,required=True)
@@ -1511,6 +1542,9 @@ def main():
             return 0
         if args.command == "layer-plan":
             print(json.dumps(enrolled_layer_plan(args.profile,args.layer,args.row,args.col,args.expect,args.new_name),separators=(",",":"),allow_nan=False))
+            return 0
+        if args.command == "layer-inspect":
+            print(json.dumps(enrolled_layer_inspect(args.profile,args.layer),separators=(",",":"),allow_nan=False),flush=True)
             return 0
         if args.command == "binding-inspect":
             print(json.dumps(enrolled_binding_inspect(args.profile,args.layer,args.row,args.col),separators=(",",":"),allow_nan=False),flush=True)
@@ -1607,7 +1641,7 @@ def main():
             print(json.dumps({"schema":1,"profile_id":args.profile,"identity_verified":False,"ok":False,"stage":"plan",
                               "eligible":False,"error_code":"OWNER_UNAVAILABLE_OR_NOT_USB","write_attempted":False,"apply_authorized":False}),flush=True)
             return 0
-        elif args.command in ("telemetry","layout","inventory","binding-inspect"):
+        elif args.command in ("telemetry","layout","inventory","binding-inspect","layer-inspect"):
             print("Selected TMK owner unavailable; no fallback or device claim.",file=sys.stderr)
             return 1
         elif args.command == "open-pinned":
