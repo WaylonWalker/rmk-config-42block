@@ -4,6 +4,9 @@ on:
     paths:
       - 'tools/firmware-catalog/**'
       - '.github/workflows/firmware-catalog.yml'
+      - 'tools/rmk-desktop/assets/wiring/**'
+      - 'tools/rmk-desktop/tests/verify_wiring_sources.py'
+      - 'tools/rmk-install/bootloader-discovery.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -19,6 +22,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Verify local enrollment evidence (offline fixtures only; no transfer authority)
+        run: python -B tools/firmware-catalog/test_local_admission.py -v
       - name: Verify exact prior green run and prepare candidate locally
         env:
           GH_TOKEN: ${{ github.token }}
