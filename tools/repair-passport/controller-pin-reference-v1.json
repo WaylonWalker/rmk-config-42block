@@ -1,0 +1,26 @@
+{
+  "schema": "tmk.controller-pin-reference.v1",
+  "controller": "nrf52840-supermini-nicenano-compatible",
+  "authority": "nominal nice!nano Pro Micro user GPIO reference; exact clone and pin usage require physical verification",
+  "source": "https://github.com/zmkfirmware/zmk/blob/main/app/module/boards/nicekeyboards/nice_nano/arduino_pro_micro_pins.dtsi",
+  "pins": [
+    "P0_02",
+    "P0_06",
+    "P0_08",
+    "P0_09",
+    "P0_10",
+    "P0_11",
+    "P0_17",
+    "P0_20",
+    "P0_22",
+    "P0_24",
+    "P0_29",
+    "P0_31",
+    "P1_00",
+    "P1_04",
+    "P1_06",
+    "P1_11",
+    "P1_13",
+    "P1_15"
+  ]
+}

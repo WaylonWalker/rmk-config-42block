@@ -1,0 +1,14 @@
+name: Repair passport offline validation
+on:
+  push:
+    branches: [dot/tmk-repair-passport-source-20261231]
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Test source-pinned offline repair recipes
+        run: python3 -m unittest discover -s tools/repair-passport -p 'test_*.py' -v
