@@ -26,6 +26,18 @@ case "${0##*/}" in
     elif [ "$#" = 12 ] && [ "$8" = "--expected-serial" ] && [ "$9" = "rynk:fixture" ] && [ "${10}" = "--expected-product" ] && [ "${11}" = "fixture" ] && [ "${12}" = "--watch" ]; then
       printf '%s\n' '{"connected":true,"device":"fixture","transport":"ble","direct_serial":"rynk:fixture"}'; cat >/dev/null
     else exit 13; fi;;
+  temp-edit.sh|temp-edit-mismatch.sh)
+    printf '%s\n' "$*" >> "$0.log"
+    if [ "$#" = 12 ] && [ "$1" = "--serve" ] && [ "$2" = "--socket" ] && [ "$4" = "--allow-key-edits" ] && [ "$5" = "--exact-device" ] && [ "$6" = "--transport" ] && [ "$7" = "usb" ] && [ "$8" = "--device" ] && [ "$9" = "tmk-sam" ] && [ "${10}" = "--bound-edit-serial" ] && [ "${11}" = "rynk:sam-fixture" ] && [ "${12}" = "--temporary-bound-edit" ]; then
+      : > "$3"
+      trap 'rm -f "$3"; printf "%s\n" closed > "$0.closed"' EXIT
+      cat >/dev/null
+      exit 0
+    fi
+    [ "$1" = "--socket" ] && [ -f "$2" ] || exit 12
+    serial=rynk:sam-fixture; [ "${0##*/}" != temp-edit-mismatch.sh ] || serial=rynk:wrong
+    printf '%s\n' '{"connected":true,"device":"tmk-sam","transport":"usb","owner_identity":"'"$serial"'","session_generation":1,"guarded_single_hid_enabled":true,"edit_session":{"socket":"'"$2"'","product":"tmk-sam","serial":"'"$serial"'","vendor_id":19531,"product_id":17987,"instance":"12121212121212121212121212121212","generation":1}}'
+    if [ "${3:-}" = "--watch" ]; then exec sleep 30; fi;;
   selected-usb.sh|usb-mismatch.sh|usb-owned.sh)
     if [ "$*" = "list" ]; then
       serial=rynk:other; [ "${0##*/}" != usb-owned.sh ] || serial=rynk:sam-fixture

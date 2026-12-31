@@ -282,6 +282,7 @@ enum Target {
     Shared(PathBuf),
     PairedBle(Device,PathBuf),
     SelectedUsb(Device,PathBuf),
+    GuardedUsb(Device,PathBuf,PathBuf),
 }
 impl Target {
     fn backend_args(&self) -> Result<Vec<&str>, String> {
@@ -292,7 +293,7 @@ impl Target {
             Self::PairedBle(_,_) => Err("Select a paired Bluetooth identity".into()),
             Self::SelectedUsb(d,_) if d.eligible_usb() && d.usb_serial.as_deref().is_some_and(valid_owner_serial) => Ok(vec!["--transport","usb","--device",d.name.as_str(),"--exact-device","--selected-usb-serial",d.usb_serial.as_deref().unwrap_or("")]),
             Self::SelectedUsb(_,_) => Err("Select an exact enumerated USB identity".into()),
-            Self::Shared(path) => Ok(vec!["--socket", path.to_str().ok_or("Shared socket path must be UTF-8")?]),
+            Self::GuardedUsb(_,_,path)|Self::Shared(path) => Ok(vec!["--socket", path.to_str().ok_or("Shared socket path must be UTF-8")?]),
         }
     }
 }
@@ -474,18 +475,55 @@ fn verify_usb_unowned(helper:&PathBuf,selected:&Device,epoch:&AtomicU64,generati
     if identities.is_empty(){verify_empty_owner(helper,epoch,generation)?;}
     Ok(())
 }
+// The temporary bound owner is not a service. Only close its private parent
+// pipe; never kill it while a physical unlock/write/readback/relock may be active.
+fn stop_temporary_edit(child:&mut Option<(u64,Child)>){
+    if let Some((_,mut owner))=child.take(){drop(owner.stdin.take());thread::spawn(move||{let _=owner.wait();});}
+}
+fn start_temporary_edit(backend:&PathBuf,d:&Device,helper:&PathBuf,path:&PathBuf,epoch:&AtomicU64,generation:u64)->Result<Child,String>{
+    verify_usb_unowned(helper,d,epoch,generation)?;
+    if epoch.load(Ordering::Acquire)!=generation{return Err("Edit session cancelled".into())}
+    let serial=d.usb_serial.as_deref().filter(|s|valid_owner_serial(s)).ok_or("Invalid selected serial")?;
+    let socket=path.to_str().ok_or("Edit socket must be UTF-8")?;
+    if path.symlink_metadata().is_ok(){return Err("Edit socket already exists; no takeover attempted".into())}
+    let args=["--serve","--socket",socket,"--allow-key-edits","--exact-device","--transport","usb","--device",d.name.as_str(),"--bound-edit-serial",serial,"--temporary-bound-edit"];
+    let owner=Command::new(backend).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e|format!("Cannot start temporary edit session: {e}"))?;
+    // The backend reserves the same exact serial lease before opening USB.
+    // Wait for matching live protocol identity before a shared watch is started.
+    let mut pending=Some((generation,owner));
+    let deadline=Instant::now()+Duration::from_secs(25);
+    while Instant::now()<deadline && epoch.load(Ordering::Acquire)==generation{
+        if pending.as_mut().is_some_and(|(_,c)|!matches!(c.try_wait(),Ok(None))){break}
+        if path.exists(){
+            if let Ok(status)=capture(backend,&["--socket",socket],Duration::from_secs(3),epoch,generation)
+                .and_then(|s|serde_json::from_str::<Status>(&s).map_err(|e|e.to_string())){
+                if status.connected{
+                    let matches=status.transport.as_deref()==Some("usb")&&status.device.as_deref()==Some(d.name.as_str())&&status.owner_identity.as_deref()==Some(serial)&&
+                        status.guarded_single_hid_enabled==Some(true)&&status.edit_session.as_ref().is_some_and(|s|s.valid()&&s.socket==socket&&s.product==d.name&&s.serial==serial&&status.session_generation==Some(s.generation));
+                    if !matches{stop_temporary_edit(&mut pending);return Err("Temporary edit owner identity mismatch; no editor opened".into())}
+                    if let Err(e)=verify_usb_unowned(helper,d,epoch,generation){stop_temporary_edit(&mut pending);return Err(e)}
+                    return Ok(pending.take().unwrap().1)
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    stop_temporary_edit(&mut pending);
+    Err("Cannot open guarded USB session. Check the exact selected keyboard and close other configurators for it; no edit attempted.".into())
+}
 fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Event>, epoch: Arc<AtomicU64>,latest_refresh:Arc<AtomicU64>,ctx:egui::Context) {
     let mut child = None;
+    let mut temporary_edit=None;
     loop {
         match requests.recv_timeout(Duration::from_millis(150)) {
             Ok(Request::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                stop(&mut child);
+                stop(&mut child);stop_temporary_edit(&mut temporary_edit);
                 break;
             }
-            Ok(Request::Stop) => stop(&mut child),
+            Ok(Request::Stop) => {stop(&mut child);stop_temporary_edit(&mut temporary_edit);},
             Ok(Request::Discover(generation)) => {
                 if epoch.load(Ordering::Acquire) != generation { continue; }
-                stop(&mut child);
+                stop(&mut child);stop_temporary_edit(&mut temporary_edit);
                 let r = capture(&backend, &["--list"], Duration::from_secs(20), &epoch, generation)
                     .and_then(|s| serde_json::from_str::<Discovery>(&s).map_err(|e| e.to_string()));
                 let _ = events.send(Event::Devices(generation, r));
@@ -538,7 +576,13 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Even
             }
             Ok(Request::Connect(generation, target)) => {
                 if epoch.load(Ordering::Acquire) != generation { continue; }
-                stop(&mut child);
+                stop(&mut child);stop_temporary_edit(&mut temporary_edit);
+                if let Target::GuardedUsb(d,helper,path)=&target {
+                    match start_temporary_edit(&backend,d,helper,path,&epoch,generation){
+                        Ok(owner)=>temporary_edit=Some((generation,owner)),
+                        Err(e)=>{let _=events.send(Event::InvalidStatus(generation,e));continue}
+                    }
+                }
                 if let Target::PairedBle(_,helper)=&target {
                     if let Err(e)=verify_empty_owner(helper,&epoch,generation){let _=events.send(Event::InvalidStatus(generation,e));continue}
                 }
@@ -617,12 +661,14 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Even
                         });
                         child = Some((generation, c));
                     }
-                    Err(e) => { let _ = events.send(Event::Error(generation, format!("Cannot start monitor: {e}"))); }
+                    Err(e) => { if matches!(target,Target::GuardedUsb(..)){stop_temporary_edit(&mut temporary_edit);let _=events.send(Event::InvalidStatus(generation,format!("Cannot start guarded monitor: {e}")));}else{let _=events.send(Event::Error(generation, format!("Cannot start monitor: {e}")));} }
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         if child.as_ref().is_some_and(|(g,_)| epoch.load(Ordering::Acquire) != *g) { stop(&mut child); }
+        if temporary_edit.as_ref().is_some_and(|(g,_)|epoch.load(Ordering::Acquire)!=*g){stop_temporary_edit(&mut temporary_edit)}
+        if let Some((generation,c))=temporary_edit.as_mut(){if !matches!(c.try_wait(),Ok(None)){let g=*generation;stop_temporary_edit(&mut temporary_edit);let _=events.send(Event::Ended(g));}}
         if let Some((generation, c)) = child.as_mut() {
             if matches!(c.try_wait(), Ok(Some(_)) | Err(_)) {
                 let _ = events.send(Event::Ended(*generation));
@@ -711,6 +757,7 @@ struct Desktop {
     enrollment_confirmed:bool,
     ephemeral_ble:bool,
     ephemeral_usb:bool,
+    ephemeral_edit:Option<(String,String)>,
     ephemeral_serial:Option<String>,
     refresh_seq:u64,
     pending_refresh:Option<u64>,
@@ -773,7 +820,7 @@ impl Desktop {
         let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), errors: Vec::new(),
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
-            enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
+            enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
             status: None, layer_usage: analytics::LayerUsage::default(), wpm_history: wpm_history::History::default(), status_received: None, device_rail: false, practice_open: false, practice: practice::Practice::default(), agent_cli: None, agent_schema: None,
             route_tx,latest_route,route_seq:0,training:TrainingState::default(),
             maintenance: maintenance::PanelState::default(), wiring_guide: wiring_guide::PanelState::default(), layout: None, layout_error: None, layout_stale: false, busy: false,
@@ -803,6 +850,7 @@ impl Desktop {
         self.layer_usage.reset();
         self.wpm_history.reset_observation();
         #[cfg(target_os="linux")] {self.editor.observe(None);self.editor_highlight=None;}
+        if self.ephemeral_edit.take().is_some(){self.socket=None;}
         self.ephemeral_ble=false;self.ephemeral_usb=false;self.ephemeral_serial=None;
         self.generation += 1;
         self.epoch.store(self.generation, Ordering::Release);
@@ -854,6 +902,7 @@ impl Desktop {
         });
     }
     fn owner_action(&mut self,action:OwnerAction){
+        if self.ephemeral_edit.is_some(){return}
         let Some(helper)=self.helper.clone() else{return};
         self.busy=true;
         let sent=self.tx.send(Request::Owner(self.generation,helper,action));
@@ -1083,6 +1132,27 @@ impl Desktop {
         self.busy=true;self.monitoring=true;
         let _=self.tx.send(Request::Connect(self.generation,Target::SelectedUsb(d,self.helper.as_ref().unwrap().clone())));
     }
+    #[cfg(target_os="linux")]
+    fn can_start_guarded_usb(&self)->bool{
+        self.ephemeral_usb&&!self.busy&&self.socket.is_none()&&self.helper.is_some()&&self.selected_profile.is_none()&&
+        self.selected.as_ref().is_some_and(|d|d.eligible_usb()&&self.ephemeral_serial.as_ref()==d.usb_serial.as_ref()&&d.usb_serial.as_deref().is_some_and(valid_owner_serial)&&
+            self.status.as_ref().is_some_and(|s|s.connected&&s.transport.as_deref()==Some("usb")&&s.device.as_deref()==Some(d.name.as_str())&&s.direct_serial==d.usb_serial)&&
+            self.layout.as_ref().is_some_and(|r|r.connected&&r.transport.as_deref()==Some("usb")&&r.device.as_deref()==Some(d.name.as_str())&&r.direct_serial==d.usb_serial))
+    }
+    #[cfg(target_os="linux")]
+    fn start_guarded_usb(&mut self){
+        if !self.can_start_guarded_usb(){return}
+        let d=self.selected.as_ref().unwrap().clone();let helper=self.helper.as_ref().unwrap().clone();
+        let Some(runtime)=std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p|p.is_absolute())else{self.errors.push("Private XDG runtime directory unavailable".into());return};
+        let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d|d.as_nanos()).unwrap_or(0);
+        if nonce==0{return}
+        let path=runtime.join("tmk-rmk").join(format!("gui-edit-{}-{:x}.sock",std::process::id(),nonce));
+        // Capture explicit selected identity before invalidating read-only layout.
+        let serial=d.usb_serial.as_ref().unwrap().clone();
+        self.reset_session();self.selected=Some(d.clone());self.socket=Some(path.clone());self.ephemeral_edit=Some((d.name.clone(),serial));
+        self.busy=true;self.monitoring=true;
+        if self.tx.send(Request::Connect(self.generation,Target::GuardedUsb(d,helper,path))).is_err(){self.reset_session();self.errors.push("Editor worker unavailable".into())}
+    }
     fn needs_onboarding(&self)->bool{
         self.helper.is_some()&&self.socket.is_none()&&!self.ephemeral_ble&&!self.ephemeral_usb&&
         !(self.registry.as_ref().is_some_and(|r|!r.profiles.is_empty())&&self.owner_state.is_none()&&!self.adding_board)
@@ -1216,6 +1286,11 @@ impl Desktop {
         let _=self.tx.send(Request::RefreshShared(self.generation,id,path));
     }
     fn apply_shared_status(&mut self,status:Status){
+        if let Some((product,serial))=self.ephemeral_edit.as_ref(){
+            if !status.connected||status.transport.as_deref()!=Some("usb")||status.device.as_ref()!=Some(product)||status.owner_identity.as_ref()!=Some(serial)||status.guarded_single_hid_enabled!=Some(true){
+                self.stop_mismatch(status.error.unwrap_or("Guarded USB session disconnected or identity changed. Reconnect explicitly.".into()));return
+            }
+        }
         if let Some(serial)=status.owner_identity.as_deref(){
             let Some(product)=status.device.as_deref().filter(|p|!p.is_empty()) else{
                 self.stop_mismatch("Enrolled status has no product identity".into());return
@@ -1295,7 +1370,7 @@ impl Desktop {
     }
     #[cfg(target_os="linux")]
     fn bound_edit_owner(&self) -> bool {
-        self.helper.is_none() && self.status.as_ref().is_some_and(|status| {
+        (self.helper.is_none()||self.ephemeral_edit.is_some()) && self.status.as_ref().is_some_and(|status| {
             status.connected && status.transport.as_deref() == Some("usb")
                 && status.guarded_single_hid_enabled == Some(true)
                 && status.edit_session.as_ref().is_some_and(|session| {
@@ -1339,7 +1414,7 @@ impl Desktop {
 
     #[cfg(target_os="linux")]
     fn editor_selection(&self,pos:editor_state::Position)->Option<editor_state::Selection>{
-        if self.helper.is_some()||self.layout_stale||self.pending_refresh.is_some()||
+        if (self.helper.is_some()&&self.ephemeral_edit.is_none())||self.layout_stale||self.pending_refresh.is_some()||
             self.editor_layout_revision==0||self.editor_layout_revision==u64::MAX{return None}
         let socket=self.socket.as_ref()?;
         let status=self.status.as_ref().filter(|s|s.connected&&s.guarded_single_hid_enabled==Some(true)&&s.transport.as_deref()==Some("usb"))?;
@@ -1426,7 +1501,7 @@ impl Desktop {
     }
     #[cfg(all(target_os="linux",feature="first-flash-beta"))]
     fn firmware_transfer_quiescent(&self,backlog:bool)->bool{
-        !backlog&&!self.busy&&!self.ephemeral_usb&&self.firmware_mutations.clear()&&
+        !backlog&&!self.busy&&!self.ephemeral_usb&&self.ephemeral_edit.is_none()&&self.firmware_mutations.clear()&&
         self.pending_enrollment.is_none()&&self.pending_refresh.is_none()&&
         !self.training.pending&&!self.editor.active()&&!self.edit_guide_open&&
         self.maintenance.transfer_quiescent()
@@ -1872,7 +1947,7 @@ impl Desktop {
                 }
                 ui.add_space(4.);
                 let note = if bound_owner {
-                    "Manual identity-bound USB owner. Select a physical key to check edit eligibility. No automatic owner start, stop or mode change. Edits require a fresh locked capture and explicit physical confirmation."
+                    "Guarded USB session. Select a physical key to edit. Changes require a fresh locked capture, explicit preview and physical confirmation. Disconnect ends this temporary session."
                 } else if self.socket.is_some() {
                     "An enrolled owner follows the same physical keyboard across USB and paired Bluetooth. Once LIVE, you can unplug USB. Search and layout refresh automatically. Waybar can subscribe too. This viewer never starts a direct device connection or replaces the owner."
                 } else if self.ephemeral_usb {
@@ -2021,7 +2096,7 @@ impl eframe::App for Desktop {
                     if !registry.service_available{ui.label(RichText::new("User service unavailable").font(FontId::proportional(11.)).color(ERR));}
                     if bench::ghost(ui,"Add another board",!self.busy&&registry.service_available&&has_profiles){self.add_board();}
                 }
-                if bench::ghost(ui,"Refresh boards",!self.busy&&!self.ephemeral_ble&&!self.ephemeral_usb){self.owner_action(OwnerAction::List);}
+                if bench::ghost(ui,"Refresh boards",!self.busy&&!self.ephemeral_ble&&!self.ephemeral_usb&&self.ephemeral_edit.is_none()){self.owner_action(OwnerAction::List);}
                 ui.add_space(8.);ui.separator();ui.add_space(8.);
             }
             if let Some(path) = self.socket.clone() {
@@ -2308,10 +2383,11 @@ impl eframe::App for Desktop {
                 let position = self.selected_key.and_then(|(layer, row, col)| Some(editor_state::Position {
                     layer: u8::try_from(layer).ok()?, row: u8::try_from(row).ok()?, col: u8::try_from(col).ok()?,
                 }));
-                let (close, next) = edit_access::guide(ctx, self.edit_access(position), self.selected_profile.as_deref());
+                let (close, next) = edit_access::guide(ctx, self.edit_access(position), self.selected_profile.as_deref(),self.can_start_guarded_usb());
                 self.edit_guide_open = !close;
                 match next {
                     Some(edit_access::Next::Devices) => self.device_rail = true,
+                    Some(edit_access::Next::StartGuarded) => self.start_guarded_usb(),
                     Some(edit_access::Next::Refresh) => self.refresh_shared(),
                     Some(edit_access::Next::DefaultLayout) => {
                         if let Some(layout) = self.layout.as_ref().and_then(|reply| reply.layout.as_ref()) {
@@ -2478,7 +2554,7 @@ mod tests {
         let d=Desktop{tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],errors:vec![],
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
-            enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
+            enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
             status:None,layer_usage:analytics::LayerUsage::default(),wpm_history:wpm_history::History::default(),status_received:None,device_rail:false,practice_open:false,practice:practice::Practice::default(),agent_cli:None,agent_schema:None,route_tx:_events.clone(),latest_route:Arc::new(AtomicU64::new(0)),route_seq:0,training:TrainingState::default(),maintenance:maintenance::PanelState::default(),wiring_guide:wiring_guide::PanelState::default(),layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
             preview_layer:None,search:SearchState::default(),selected_key:None,
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
@@ -3207,6 +3283,44 @@ mod tests {
         d.disconnect();let _=requests.try_recv();assert!(!d.ephemeral_usb);
         d.devices.push(u.clone());assert!(!d.can_inspect_usb(&u));d.devices.pop();
         d.registry.as_mut().unwrap().profiles[0].owner_identity=u.usb_serial.clone();assert!(!d.can_inspect_usb(&u));
+    }
+    #[cfg(target_os="linux")]
+    #[test]
+    fn temporary_guarded_edit_requires_live_selected_usb_identity_and_clears_session(){
+        let (mut d,_)=test_viewer();d.socket=None;d.helper=Some("/fixture/helper".into());d.ephemeral_usb=true;
+        d.selected=Some(temporary_usb_fixture());d.ephemeral_serial=Some("rynk:sam-fixture".into());
+        d.status=Some(serde_json::from_value(serde_json::json!({"connected":true,"device":"tmk-sam","transport":"usb","direct_serial":"rynk:sam-fixture"})).unwrap());
+        d.layout=Some(serde_json::from_value(serde_json::json!({"connected":true,"device":"tmk-sam","transport":"usb","direct_serial":"rynk:sam-fixture"})).unwrap());
+        assert!(d.can_start_guarded_usb());assert_eq!(d.edit_access(None),edit_access::Access::ReadOnly);
+        d.status.as_mut().unwrap().direct_serial=Some("rynk:wrong".into());assert!(!d.can_start_guarded_usb());
+        d.ephemeral_usb=false;d.ephemeral_edit=Some(("tmk-sam".into(),"rynk:sam-fixture".into()));d.socket=Some("/tmp/test.sock".into());
+        let (mut state,_)=test_viewer();state.socket=d.socket.clone();state.ephemeral_edit=d.ephemeral_edit.clone();
+        state.apply_shared_status(serde_json::from_value(serde_json::json!({"connected":true,"device":"tmk-sam","transport":"usb","owner_identity":"rynk:wrong","guarded_single_hid_enabled":true})).unwrap());
+        assert!(state.socket.is_none());assert!(state.ephemeral_edit.is_none());
+        d.reset_session();assert!(d.socket.is_none());assert!(d.ephemeral_edit.is_none());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn guarded_usb_worker_uses_exact_owner_and_closes_parent_pipe_without_service_mutation(){
+        for (backend_name,serial_matches) in [("temp-edit.sh",true),("temp-edit-mismatch.sh",false)]{
+            let backend=TestBackend::new(backend_name);let helper=TestBackend::new("selected-usb.sh");
+            let socket=backend.dir.join("temporary.sock");
+            let(tx,requests)=mpsc::channel();let(events,rx)=event_channel();
+            let epoch=Arc::new(AtomicU64::new(1));let e=Arc::clone(&epoch);let path=backend.path.clone();
+            let worker_thread=thread::spawn(move||worker(path,requests,events,e,Arc::new(AtomicU64::new(0)),egui::Context::default()));
+            tx.send(Request::Connect(1,Target::GuardedUsb(temporary_usb_fixture(),helper.path.clone(),socket.clone()))).unwrap();
+            let event=rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            if serial_matches{assert!(matches!(event,Event::Status(1,s) if s.owner_identity.as_deref()==Some("rynk:sam-fixture")));}
+            else{assert!(matches!(event,Event::InvalidStatus(1,e) if e.contains("identity mismatch")));}
+            epoch.store(2,Ordering::Release);tx.send(Request::Shutdown).unwrap();worker_thread.join().unwrap();
+            let deadline=Instant::now()+Duration::from_secs(3);
+            while socket.exists()&&Instant::now()<deadline{thread::sleep(Duration::from_millis(20));}
+            assert!(!socket.exists());assert!(backend.path.with_extension("sh.closed").exists());
+            let log=std::fs::read_to_string(backend.path.with_extension("sh.log")).unwrap();
+            assert!(log.contains("--allow-key-edits --exact-device --transport usb --device tmk-sam --bound-edit-serial rynk:sam-fixture --temporary-bound-edit"));
+            assert_eq!(log.contains("--watch"),serial_matches);
+            assert!(!log.contains("--stop"));assert!(!log.contains("enroll"));
+        }
     }
     #[cfg(unix)]
     #[test]

@@ -222,10 +222,11 @@ fn bind_layout_identity(answer:&mut Value,session:&gate::Session,capture:Option<
 }
 async fn bound_session<D:RynkDevice>(device:D,transport:&'static str,independent:&gate::Identity,labels:&[String],
     state:&watch::Sender<Status>,layouts:&mut mpsc::Receiver<OwnerRequest>,editing:&AtomicBool,
-    bound:&mut BoundState,path:&Path,uid:u32,clock:&Instant)->Result<(),String>{
+    bound:&mut BoundState,path:&Path,uid:u32,clock:&Instant,shutdown:&AtomicBool)->Result<(),String>{
     let (client,mut driver)=tokio::time::timeout(HANDSHAKE_TIMEOUT,device.connect()).await
         .map_err(|_|"Bound Rynk handshake timed out")?.map_err(|e|e.to_string())?;
     let work=async {
+        if shutdown.load(Ordering::Acquire){return Ok(())}
         let info=required(client.get_device_info()).await?;
         let reported=info_identity(&serde_json::to_value(info).map_err(|e|e.to_string())?)?;
         let session=bound.start(independent,&reported)?;
@@ -234,7 +235,11 @@ async fn bound_session<D:RynkDevice>(device:D,transport:&'static str,independent
             edit_session:Some(session.clone()),guarded_single_hid_enabled:Some(true),..Status::default()};
         refresh_live(&client, &mut status, labels, |status| publish(state, status.clone())).await?;
         let mut tick=tokio::time::interval(RESYNC);tick.tick().await;
-        loop {tokio::select! {
+        let mut parent_tick=tokio::time::interval(Duration::from_millis(100));
+        loop {
+            if shutdown.load(Ordering::Acquire){return Ok(())}
+            tokio::select! {
+            _=parent_tick.tick()=>{},
             topic=client.next_topic()=>{status.topic(topic,labels);publish(state,status.clone());},
             _=tick.tick()=>{refresh(&client,&mut status,labels).await?;publish(state,status.clone());},
             req=layouts.recv()=>match req {
@@ -266,7 +271,7 @@ async fn bound_session<D:RynkDevice>(device:D,transport:&'static str,independent
                         return Err("Fresh bound protocol identity mismatch; restarting session".into())
                     }
                     let (answer,reconnect)=during_topics(&client,labels,state,&mut status,
-                        bound.process(&client,req.request,peer_uid,&socket,editing,clock,||reply.is_closed())).await;
+                        bound.process(&client,req.request,peer_uid,&socket,editing,clock,||reply.is_closed()||shutdown.load(Ordering::Acquire))).await;
                     if reply.send(answer).is_err(){bound.invalidate();}
                     if reconnect{return Err("Bound apply uncertain or lock unverified; reconnecting read-only state".into())}
                 },
@@ -281,19 +286,21 @@ async fn bound_session<D:RynkDevice>(device:D,transport:&'static str,independent
     tokio::select! {e=driver.run(&client)=>Err(e.to_string()),result=work=>result}
 }
 async fn bound_owner_loop(opt:&Options,state:watch::Sender<Status>,mut layouts:mpsc::Receiver<OwnerRequest>,editing:Arc<AtomicBool>,
-    mut bound:BoundState,path:&Path,uid:u32){
+    mut bound:BoundState,path:&Path,uid:u32,shutdown:Arc<AtomicBool>){
     let labels=layer_names();let clock=Instant::now();
     let selection=opt.bound_edit.as_ref().expect("bound mode");
     loop {
+        if shutdown.load(Ordering::Acquire){return}
         bound.clear();
         let result=match selection.discover().await {
-            Ok(Some((Device::Usb(d),i)))=>bound_session(d,"usb",&i,&labels,&state,&mut layouts,&editing,&mut bound,path,uid,&clock).await,
+            Ok(Some((Device::Usb(d),i)))=>bound_session(d,"usb",&i,&labels,&state,&mut layouts,&editing,&mut bound,path,uid,&clock,&shutdown).await,
             Ok(Some((Device::Ble(_),_)))=>Err("Bound BLE editing is not enabled".into()),
             Ok(None)=>Ok(()),Err(e)=>Err(e)
         };
         bound.clear();
         let error=result.err();publish(&state,Status::disconnected(opt,error.clone()));
         while let Ok(req)=layouts.try_recv(){req.disconnected(opt.device.clone(),error.clone().unwrap_or_else(||"Bound keyboard disconnected".into()));}
+        if opt.temporary_bound_edit || shutdown.load(Ordering::Acquire){return}
         let delay=tokio::time::sleep(RETRY);tokio::pin!(delay);
         loop {tokio::select! {_=&mut delay=>break,req=layouts.recv()=>match req {
             Some(req)=>req.disconnected(opt.device.clone(),error.clone().unwrap_or_else(||"Bound keyboard disconnected".into())),
@@ -313,10 +320,15 @@ pub(super) async fn serve(opt:&Options)->Result<(),String>{
     let bound=BoundState::new(live_socket(path,uid)?,gate::owner_instance_nonce()?)?;
     let (state,rx)=watch::channel(Status::disconnected(opt,None));let (tx,requests)=mpsc::channel(4);
     let (stop_tx,mut stop_rx)=mpsc::channel(1);let editing=Arc::new(AtomicBool::new(false));
+    let shutdown=Arc::new(AtomicBool::new(false));
+    if opt.temporary_bound_edit {
+        let parent_closed=shutdown.clone();
+        std::thread::spawn(move||{let _=std::io::copy(&mut std::io::stdin(),&mut std::io::sink());parent_closed.store(true,Ordering::Release);});
+    }
     eprintln!("Manual identity-bound RMK edit owner listening on {}",path.display());
     tokio::select! {
         r=bound_accept(listener,uid,rx,tx,stop_tx,editing.clone())=>r,
-        _=bound_owner_loop(opt,state,requests,editing,bound,path,uid)=>Ok(()),
+        _=bound_owner_loop(opt,state,requests,editing,bound,path,uid,shutdown)=>Ok(()),
         _=stop_rx.recv()=>Ok(())
     }
 }

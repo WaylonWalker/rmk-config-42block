@@ -38,6 +38,7 @@ impl Access {
 
 pub(crate) enum Next {
     Devices,
+    StartGuarded,
     Refresh,
     DefaultLayout,
 }
@@ -46,6 +47,7 @@ pub(crate) fn guide(
     ctx: &egui::Context,
     access: Access,
     profile: Option<&str>,
+    can_start_guarded:bool,
 ) -> (bool, Option<Next>) {
     let mut close = false;
     let mut next = None;
@@ -60,39 +62,24 @@ pub(crate) fn guide(
             .max_height((ctx.screen_rect().height() - 155.).max(105.))
             .show(ui, |ui| {
                 if matches!(access, Access::Offline | Access::ConnectUsb | Access::ReadOnly) {
-                    step(ui, "Use a spare keyboard over USB", "Verify its exact USB product and Rynk serial. Close other direct sessions for this board.");
-                    if let Some(profile) = profile {
-                        ui.label("If this board’s enrolled owner is running, stop that profile temporarily.");
-                        command(ui, &format!("tmk-rmk-owner stop --profile {profile}"), "Copy stop command");
+                    if can_start_guarded {
+                        step(ui,"Edit this exact USB keyboard","Start a temporary guarded edit session for the already selected device. No enrollment, no other owner stops, no firmware flash.");
                     } else {
-                        ui.label("If an owner is already running for this board, stop that exact owner before starting the edit session.");
+                        step(ui,"Connect your keyboard over USB","Inspect the exact USB device first. Close a separate configurator only if it is using this same device.");
+                        if profile.is_some(){ui.label("The existing enrolled owner stays read-only; the temporary editor cannot take over a running or enrolled identity.");}
                     }
-                    step(ui, "Start a guarded session", "Use matching source builds of rmk-status and rmk-desktop. Replace both identity placeholders before running the owner command.");
-                    ui.collapsing("Terminal commands", |ui| {
-                        command(ui, concat!(
-                            "rmk-status --serve --socket \"$XDG_RUNTIME_DIR/tmk-rmk/edit.sock\" \\\n",
-                            "  --allow-key-edits --exact-device --transport usb \\\n",
-                            "  --device 'EXACT_PRODUCT' --bound-edit-serial 'rynk:EXACT_SERIAL'"
-                        ), "Copy owner command");
-                        ui.label("With the owner running, open Workbench in a second terminal.");
-                        command(ui, "rmk-desktop --socket \"$XDG_RUNTIME_DIR/tmk-rmk/edit.sock\"", "Copy Workbench command");
-                    });
                     ui.add_space(8.);
                 }
                 step(ui, "Check the proposed change", "Select a key, choose Edit this key, pick a replacement, then choose Check change.");
                 step(ui, "Confirm on the keyboard", "Review the change, choose Confirm & hold keys, then hold the two highlighted physical keys together. Workbench verifies the change and the keyboard lock.");
-                if let Some(profile) = profile.filter(|_| matches!(access, Access::Offline | Access::ConnectUsb | Access::ReadOnly)) {
-                    ui.collapsing("Return to your normal owner", |ui| {
-                        ui.label("Close the edit window and stop the manual owner. Restart the enrolled profile if you want to restore automatic USB and Bluetooth switching.");
-                        command(ui, &format!("tmk-rmk-owner start --profile {profile}"), "Copy restart command");
-                    });
-                }
+
             });
         ui.add_space(8.);
         ui.horizontal_wrapped(|ui| {
             close = bench::ghost(ui, "Close", true);
             let offer = match access {
-                Access::Offline | Access::ConnectUsb => Some(("Open Devices", Next::Devices)),
+                Access::ReadOnly if can_start_guarded => Some(("Start guarded edit session", Next::StartGuarded)),
+                Access::Offline | Access::ConnectUsb | Access::ReadOnly => Some(("Open Devices", Next::Devices)),
                 Access::Refresh | Access::Relock => Some(("Re-read layout", Next::Refresh)),
                 Access::DefaultLayout => Some(("Use default layout", Next::DefaultLayout)),
                 _ => None,
@@ -116,9 +103,3 @@ fn step(ui: &mut egui::Ui, label: &str, description: &str) {
     ui.add_space(4.);
 }
 
-fn command(ui: &mut egui::Ui, command: &str, copy: &str) {
-    ui.add(egui::Label::new(RichText::new(command).font(bench::mono(11.))).wrap());
-    if bench::ghost(ui, copy, true) {
-        ui.ctx().copy_text(command.to_owned());
-    }
-}
