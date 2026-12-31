@@ -597,7 +597,9 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Even
                                             if tx.send(Event::Status(generation, s)).is_err() { break; }
                                             // Wake egui as soon as the owner publishes a new layer/status.
                                             // The regular frame timer remains for local sample accounting.
-                                            status_ctx.request_repaint();
+                                            // Coalesce burst telemetry to one UI repaint per ~16ms;
+                                            // device status is delivered unchanged through the bounded queue.
+                                            status_ctx.request_repaint_after(Duration::from_millis(16));
                                         }
                                         Err(e) => { let _ = tx.send(Event::InvalidStatus(generation, format!("Invalid status JSON: {e}"))); break; }
                                     },
@@ -1922,7 +1924,7 @@ impl eframe::App for Desktop {
         let bound_owner = self.bound_edit_owner();
         #[cfg(not(target_os="linux"))]
         let bound_owner=false;
-        ctx.request_repaint_after(Duration::from_millis(if backlog { 8 } else { 150 }));
+        ctx.request_repaint_after(frame_poll_interval(backlog, ctx.input(|i| i.focused)));
         // ---- Instrument rail: identity · viewing/live · link lamp ---------
         let connected = self.status.as_ref().is_some_and(|s| s.connected);
         let live_layer = self.status.as_ref().filter(|s| s.connected).and_then(|s| s.layer);
@@ -2357,12 +2359,38 @@ fn parse_launch(args: Vec<std::ffi::OsString>) -> Result<(PathBuf, Option<PathBu
     if socket.is_some()&&profile.is_some(){return Err("Choose an enrolled profile OR an explicit socket".into())}
     Ok((backend.or_else(|| std::env::var_os("RMK_STATUS_BIN").map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("rmk-status")), socket,profile))
 }
+// Match winit 0.30.13 Linux backend selection, not XDG_SESSION_TYPE:
+// an available nonempty native Wayland display/socket takes precedence over
+// X11. The explicit --x11 launcher removes both native Wayland variables.
+// See emilk/egui#8631: a blocking EGL vsync swap may miss compositor pings
+// when another workspace is visible. Until the pinned eframe is upgraded,
+// avoid its blocking native Wayland swap interval, leave X11/other OS alone.
+fn wayland_session(display: Option<&str>, socket: Option<&str>) -> bool {
+    display.filter(|v| !v.is_empty()).or(socket).is_some_and(|v| !v.is_empty())
+}
+fn native_vsync() -> bool {
+    #[cfg(target_os="linux")]
+    {
+        !wayland_session(std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
+            std::env::var("WAYLAND_SOCKET").ok().as_deref())
+    }
+    #[cfg(not(target_os="linux"))]
+    { true }
+}
+// Keep event/worker polling bounded when unfocused; never suspend the
+// event loop, sleep inside update, or infer that focus means visibility.
+fn frame_poll_interval(backlog: bool, focused: bool) -> Duration {
+    Duration::from_millis(if backlog { 8 } else if focused { 150 } else { 350 })
+}
 fn main() -> eframe::Result<()> {
     let (backend, socket,profile) = match parse_launch(std::env::args_os().skip(1).collect()) {
         Ok(args) => args,
         Err(e) => { eprintln!("{e}\nUsage: rmk-desktop [--backend PATH] [--socket PATH | --profile ID]"); std::process::exit(2); }
     };
-    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default()
+    let vsync = native_vsync();
+    #[cfg(target_os="linux")]
+    eprintln!("TMK render pacing: {}", if vsync {"X11/default swap interval"} else {"native Wayland nonblocking swap interval"});
+    let options = eframe::NativeOptions { vsync, viewport: egui::ViewportBuilder::default()
         .with_app_id("com.ticklemykeys.rmk")
         .with_inner_size([1120., 900.])
         .with_min_inner_size([760., 520.]), ..Default::default() };
@@ -2386,6 +2414,23 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_wayland_selection_matches_winit_and_x11_launcher() {
+        assert!(wayland_session(Some("wayland-0"),None));
+        assert!(wayland_session(None,Some("12")));
+        assert!(wayland_session(Some(""),Some("12")));
+        assert!(!wayland_session(None,None));
+        assert!(!wayland_session(Some(""),Some("")));
+        assert!(!wayland_session(None,Some("")));
+    }
+    #[test]
+    fn repaint_poll_remains_bounded_when_unfocused_or_draining() {
+        assert_eq!(frame_poll_interval(false,true),Duration::from_millis(150));
+        assert_eq!(frame_poll_interval(false,false),Duration::from_millis(350));
+        for focus in [false,true] {
+            assert_eq!(frame_poll_interval(true,focus),Duration::from_millis(8));
+        }
+    }
     #[cfg(target_os = "linux")]
     #[test]
     fn backend_capture_does_not_wait_for_a_descendant_to_close_inherited_pipes() {
