@@ -26,6 +26,20 @@ case "${0##*/}" in
     elif [ "$#" = 12 ] && [ "$8" = "--expected-serial" ] && [ "$9" = "rynk:fixture" ] && [ "${10}" = "--expected-product" ] && [ "${11}" = "fixture" ] && [ "${12}" = "--watch" ]; then
       printf '%s\n' '{"connected":true,"device":"fixture","transport":"ble","direct_serial":"rynk:fixture"}'; cat >/dev/null
     else exit 13; fi;;
+  selected-usb.sh|usb-mismatch.sh|usb-owned.sh)
+    if [ "$*" = "list" ]; then
+      serial=rynk:other; [ "${0##*/}" != usb-owned.sh ] || serial=rynk:sam-fixture
+      printf '%s\n' '{"profiles":[{"configured":true,"profile_id":"board-aaaaaaaaaaaa","device":"fixture-owner","owner_identity":"'"$serial"'","service_available":true,"active":true,"enabled":true,"socket":"/tmp/tmk-rmk/board-aaaaaaaaaaaa.sock"}],"service_available":true}'
+      exit 0
+    fi
+    [ "$#" = 8 ] && [ "$1" = "--transport" ] && [ "$2" = "usb" ] && [ "$3" = "--device" ] && [ "$4" = "tmk-sam" ] && [ "$5" = "--exact-device" ] && [ "$6" = "--selected-usb-serial" ] && [ "$7" = "rynk:sam-fixture" ] || exit 12
+    printf '%s\n' "$*" >> "$0.log"
+    case "$8" in
+      --layout)
+        if [ "${0##*/}" = usb-mismatch.sh ]; then printf '%s\n' '{"connected":true,"device":"tmk-sam","transport":"usb","direct_serial":"rynk:wrong"}'; else printf '%s\n' '{"connected":true,"device":"tmk-sam","transport":"usb","direct_serial":"rynk:sam-fixture"}'; fi;;
+      --watch) printf '%s\n' '{"connected":true,"device":"tmk-sam","transport":"usb","direct_serial":"rynk:sam-fixture"}'; cat >/dev/null;;
+      *) exit 13;;
+    esac;;
   shared.sh|invalid.sh|eof.sh)
     [ "$#" = 3 ] && [ "$1" = "--socket" ] && [ "$2" = "/tmp/test-owner.sock" ] || exit 12
     printf '%s\n' "$*" >> "$0.log"
