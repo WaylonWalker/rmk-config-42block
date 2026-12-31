@@ -212,6 +212,7 @@ jobs:
           path: desktop-dist/
           if-no-files-found: warn
       - name: Build and smoke isolated native flash preview (draft candidate only)
+        id: flash_preview
         if: >-
           success() && github.event_name == 'pull_request' &&
           github.event.pull_request.draft == true &&
@@ -302,11 +303,46 @@ jobs:
           # Click only the panel-opening button; never scan or transfer.
           locator="$PWD/tools/rmk-desktop/tests/fixtures/click_fixture_text.py"
           out="$PWD/flash-preview-dist"
-          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 OMP_THREAD_LIMIT=1 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+          diag="$PWD/flash-preview-diagnostics"
+          env LC_ALL=C.UTF-8 LANG=C.UTF-8 LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 OMP_THREAD_LIMIT=1 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
             "$1" >"$2/preview-smoke.log" 2>&1 &
             app=$!
-            trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
             win=
+            phase=window-readiness
+            # Diagnostics only: keep every existing readiness and locator
+            # assertion and the original timeout. Capture before killing the
+            # actual isolated launcher so a live-but-unmatched window is visible.
+            redact(){ sed -E "s#/(home|Users)/[^ /]+#/<runner-home>#g;s#/tmp/(tmk-flash-preview\\.[[:alnum:]]+|tmp\\.[[:alnum:]]+)#/tmp/<isolated>#g"; }
+            finish(){
+              rc=$?
+              trap - EXIT
+              set +e
+              if ((rc!=0)); then
+                mkdir -p "$4"
+                printf "Preview failed at %s (exit %s)\n" "$phase" "$rc" | tee "$4/failure.txt"
+                printf "Window title charmap: " >> "$4/failure.txt"; locale charmap >> "$4/failure.txt" 2>&1
+                if ! kill -0 "$app" 2>/dev/null; then
+                  wait "$app"; app_rc=$?
+                  printf "Launcher exited: %s\n" "$app_rc" | tee -a "$4/failure.txt"
+                fi
+                xwininfo -root -tree 2>&1 | redact > "$4/window-tree.txt"
+                import -window root "$4/root-window.png" 2>/dev/null
+                if test -f "$2/preview-smoke.log"; then
+                  redact < "$2/preview-smoke.log" > "$4/launcher-redacted.log"
+                  tail -n 80 "$4/launcher-redacted.log"
+                fi
+                tail -n 100 "$4/window-tree.txt"
+                for name in preview-before.png flash-panel.png flash-panel-ocr.txt; do
+                  if test -f "$2/$name"; then
+                    if [[ "$name" == *.txt ]]; then redact < "$2/$name" > "$4/$name"; else cp "$2/$name" "$4/$name"; fi
+                  fi
+                done
+              fi
+              kill "$app" 2>/dev/null || true
+              wait "$app" 2>/dev/null || true
+              exit "$rc"
+            }
+            trap finish EXIT
             for i in $(seq 1 60); do
               kill -0 "$app"
               win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}" || true)
@@ -314,14 +350,16 @@ jobs:
               sleep .25
             done
             test -n "$win"
+            phase=panel-button-locator
             timeout 20 python3 "$3" "$win" "$2/preview-before.png" "Experimental local firmware"
+            phase=panel-render-and-ocr
             sleep .5
             import -window "$win" "$2/flash-panel.png"
             convert "$2/flash-panel.png" -resize 200% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null > "$2/flash-panel-ocr.txt"
             grep -Eqi "Local source beta|Experimental local firmware transfer" "$2/flash-panel-ocr.txt"
             grep -Eqi "Choose the actual physical keyboard|Choose model|Scan mounted bootloaders" "$2/flash-panel-ocr.txt"
             kill -0 "$app"
-          ' _ "$bundle/launch-preview.sh" "$out" "$locator"
+          ' _ "$bundle/launch-preview.sh" "$out" "$locator" "$diag"
           # Preserve executable modes inside deterministic tar; Actions zip
           # extraction alone is not executable-mode preserving.
           tar --format=ustar --owner=0 --group=0 --numeric-owner --mtime="@0" -czf "$out/tmk-flash-preview-linux-x86_64.tar.gz" -C "$work" tmk-flash-preview
@@ -338,3 +376,15 @@ jobs:
           name: tmk-native-flash-preview-linux-x86_64
           path: flash-preview-dist/
           if-no-files-found: error
+      - name: Upload isolated preview failure diagnostics only
+        if: >-
+          failure() && steps.flash_preview.outcome == 'failure' &&
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.draft == true &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.head.ref == 'codex/dot-tmk-firmware-setup-integration-20261230'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tmk-native-flash-preview-failure-diagnostics
+          path: flash-preview-diagnostics/
+          if-no-files-found: warn
