@@ -57,6 +57,31 @@ KeyAction entries and debug labels are parallel in flat order
 raw values; never coerce debug labels into write commands. This is stored
 configuration metadata, not the user's typing activity.
 
+## Temporary USB inspection (Rynk 0.4 beta)
+
+When `tmk schema --json` advertises the two commands, an already-flashed,
+unenrolled board can be inspected without a service or persistent enrollment.
+
+```sh
+tmk usb discover --json
+# After explicit selection of the exact unique product and serial:
+tmk usb inspect --product PRODUCT --serial SERIAL --json
+```
+
+Discovery describes local USB identity only; it never proves a physical model.
+Keep identifiers local. Inspection rechecks the registry and exact descriptor,
+then uses the matching backend's temporary read-only serial lease. The
+one-shot snapshot returns physical electrical coordinates, layer names,
+display-only labels and passive lock state; no serial echo, raw actions,
+matrix state, content of macros, owner generation, write token, or unlock
+coordinates. It does not reconnect. An already enrolled or ambiguous identity
+is refused before a temporary connection. An existing owner is never stopped.
+Use the enrolled profile commands for persistent live status, route finding,
+macro references and guarded plans. Do not infer a default layer when absent.
+Rynk protocol mismatch reports exact firmware/host versions if present. Use a
+matching tool; never reset or erase to recover a version mismatch. Reset,
+bootloader entry, writes and flash are not available via this API.
+
 ## Shared owner (Waybar + desktop + agents)
 
 Direct USB configuration is exclusive. Use a single owner with explicit device

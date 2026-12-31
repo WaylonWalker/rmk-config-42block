@@ -58,6 +58,7 @@ enum EditCli { Preview(edit::Position,String), Apply(String) }
 const HELP: &str = "\
 rmk-status [--transport auto|usb|ble] [--device NAME] [--watch] [--waybar] [--list] [--layout] [--exact-device] [--socket PATH] [--serve|--stop] [--allow-key-edits] [--follow-serial SERIAL --ble-id JSON]\n\
 Read-only by default. Auto prefers USB; BLE uses already-connected devices.\n\
+Rynk wire protocol 0.4 (matching firmware required).\n\
 --device NAME   Select a product or BLE profile name (e.g. shortblock or shortblock_1)\n\
 --exact-device  Match exact advertised name; requires --device and explicit usb/ble transport\n\
 --socket PATH   Use the opt-in local shared session; never falls back to direct USB/BLE\n\
