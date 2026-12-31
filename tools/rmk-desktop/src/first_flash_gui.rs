@@ -37,6 +37,7 @@ struct Pending{kind:Busy,rx:Receiver<Work>,cancelled:bool}
 pub(super)struct PanelState{
     pub(super)open:bool,
     model:Option<Firmware>,
+    guide_model:Option<Firmware>,
     candidates:Vec<Volume>,
     selected:Option<usize>,
     local_file:String,
@@ -63,6 +64,23 @@ impl PanelState{
         self.pending.as_ref().is_some_and(|p|p.kind==Busy::Transfer)
     }
     fn busy(&self)->bool{self.pending.is_some()}
+    pub(super)fn can_accept_wiring_handoff(&self)->bool{
+        // Never replace an open review, worker or outstanding transfer result.
+        !self.open&&!self.busy()&&self.acknowledged.is_none()
+            &&self.status!="Transfer outcome unknown. Stop; use verified manual recovery."
+    }
+    pub(super)fn from_wiring_guide(&mut self,id:&str)->bool{
+        if !self.can_accept_wiring_handoff()
+            || !matches!(id,"shortblock"|"portajohn"|"wyatt-macro15"){return false}
+        let Ok(model)=first_flash::select_model(id)else{return false};
+        if !first_flash::transfer_model_allowed(model){return false}
+        // A guide selection is a suggestion, NOT a flash model or confirmation.
+        // Discard all previous review inputs even if the same board was selected.
+        self.invalidate_review();self.model=None;self.guide_model=Some(model);
+        self.candidates.clear();self.selected=None;self.local_file.clear();
+        self.status="Confirm the exact physical model to begin a new review.";
+        self.open=true;true
+    }
     fn invalidate_review(&mut self){
         self.plan=None;self.confirmation=Confirmation::default();self.acknowledged=None;
         if let Some(p)=self.pending.as_mut(){if p.kind!=Busy::Transfer{p.cancelled=true;}}
@@ -74,7 +92,7 @@ impl PanelState{
         if self.plan.is_some()||self.pending.is_some(){
             self.invalidate_review();self.status="Review discarded";
         }
-        self.selected=None;self.candidates.clear();self.open=false;
+        self.selected=None;self.candidates.clear();self.guide_model=None;self.open=false;
     }
     fn spawn(&mut self,ctx:&egui::Context,kind:Busy,job:impl FnOnce()->Work+Send+'static)->bool{
         if self.pending.is_some(){return false}
@@ -204,13 +222,19 @@ impl PanelState{
         ui.add_enabled_ui(!busy,|ui|{
             let mut selected_model=self.model;
             ui.label("1 · Choose the actual physical keyboard");
+            if let Some(suggested)=self.guide_model {
+                ui.label(format!("Wiring guide selected {}. Confirm that this is the physical board.",suggested.id));
+                if ui.button(format!("Choose {}",suggested.id)).clicked(){
+                    selected_model=Some(suggested);self.guide_model=None;
+                }
+            }
             egui::ComboBox::from_id_salt("native-flash-model")
                 .selected_text(selected_model.map_or("Choose model",|m|m.id))
                 .show_ui(ui,|ui|if let Ok(models)=first_flash::firmware(){
                     for &model in models{ui.selectable_value(&mut selected_model,Some(model),model.id);}
                 });
             if selected_model!=self.model{
-                self.model=selected_model;self.invalidate_review();self.selected=None;self.candidates.clear();
+                self.model=selected_model;self.guide_model=None;self.invalidate_review();self.selected=None;self.candidates.clear();
                 self.status="Choose recognized controller and exact firmware";
             }
             if self.model.is_some_and(|m|m.id=="tmk-sam"){
@@ -292,6 +316,32 @@ mod tests{
         p.poll();assert_eq!(p.acknowledged,Some(17));assert!(p.status.contains("uncertain"));assert!(!p.status.contains("private"));assert!(!p.can_transfer(true));
         let(tx,rx)=mpsc::sync_channel(1);p.pending=Some(Pending{kind:Busy::Transfer,rx,cancelled:false});drop(tx);
         p.poll();assert!(p.status.contains("unknown"));assert_eq!(p.acknowledged,None);assert!(!p.can_transfer(true));
+    }
+    #[test]fn wiring_handoff_is_suggestion_only_and_clears_old_inputs(){
+        let mut p=PanelState::default();
+        p.model=Some(first_flash::select_model("portajohn").unwrap());
+        p.local_file="/tmp/old.uf2".into();p.confirmation.physical=true;
+        p.confirmation.recovery=true;p.confirmation.phrase="old".into();
+        assert!(p.from_wiring_guide("shortblock"));
+        assert!(p.open);assert!(p.model.is_none());assert_eq!(p.guide_model.unwrap().id,"shortblock");
+        assert!(p.local_file.is_empty());assert!(p.selected.is_none());assert!(p.candidates.is_empty());
+        assert!(p.pending.is_none());assert!(p.plan.is_none());assert!(!p.confirmation.physical);
+        assert!(!p.confirmation.recovery);assert!(p.confirmation.phrase.is_empty());
+        assert!(!p.can_review());assert!(!p.can_transfer(true));
+        // Existing open panel is not replaced by another suggestion.
+        assert!(!p.from_wiring_guide("portajohn"));
+        p.cancel_or_close();assert!(p.guide_model.is_none());
+    }
+    #[test]fn wiring_handoff_refuses_held_busy_or_uncertain(){
+        let mut p=PanelState::default();
+        for id in ["tmk-sam","ironhorse","experimental","unknown"]{assert!(!p.from_wiring_guide(id));}
+        let(_tx,rx)=mpsc::sync_channel(1);p.pending=Some(Pending{kind:Busy::Transfer,rx,cancelled:false});
+        assert!(!p.from_wiring_guide("shortblock"));assert!(p.active_transfer());
+        p.pending=None;p.acknowledged=Some(3);
+        assert!(!p.from_wiring_guide("shortblock"));assert_eq!(p.acknowledged,Some(3));
+        p.acknowledged=None;p.status="Transfer outcome unknown. Stop; use verified manual recovery.";
+        assert!(!p.from_wiring_guide("shortblock"));assert!(p.status.contains("unknown"));
+        assert!(!p.open);
     }
     #[test]fn invalid_local_path_and_sam_never_enable_review(){
         let mut p=PanelState::default();p.model=Some(first_flash::select_model("tmk-sam").unwrap());

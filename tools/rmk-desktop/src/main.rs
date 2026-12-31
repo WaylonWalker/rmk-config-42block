@@ -2233,7 +2233,15 @@ impl eframe::App for Desktop {
                 });
             });
         });
-        self.wiring_guide.show(ctx);
+        #[cfg(not(all(target_os="linux",feature="first-flash-beta")))]
+        let _=self.wiring_guide.show(ctx);
+        #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+        {
+            let can_continue=self.firmware_transfer.can_accept_wiring_handoff();
+            if let Some(id)=self.wiring_guide.show(ctx,can_continue){
+                if self.firmware_transfer.from_wiring_guide(&id){self.wiring_guide.open=false;}
+            }
+        }
         let active_layer=self.status.as_ref().filter(|status|status.connected).and_then(|status|status.layer);
         let active_name=self.status.as_ref().and_then(|status|status.layer_name.as_deref());
         self.training.overlay=training_overlay(ctx,&self.training,active_layer,active_name);

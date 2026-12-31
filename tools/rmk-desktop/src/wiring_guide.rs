@@ -109,11 +109,24 @@ fn load(guide: &str, matrix: &str, catalog: &str) -> Result<Data, &'static str> 
     Ok(Data { guide:g,matrix:m })
 }
 
+#[cfg(all(target_os="linux",feature="first-flash-beta"))]
+fn setup_model_id(model: &Model) -> Option<&str> {
+    (model.wiring_status=="source_matched_physical_unverified"
+        && matches!(model.id.as_str(),"shortblock"|"portajohn"|"wyatt-macro15"))
+        .then_some(model.id.as_str())
+}
+
 #[derive(Default)]
 pub struct PanelState { pub open: bool, model: Option<usize>, step: usize, underside: bool, data: Option<Result<Data,&'static str>> }
 impl PanelState {
-    pub fn show(&mut self, ctx: &egui::Context) {
-        if !self.open { return; }
+    pub fn show(&mut self, ctx: &egui::Context,
+        #[cfg(all(target_os="linux",feature="first-flash-beta"))] can_continue: bool,
+    ) -> Option<String> {
+        if !self.open { return None; }
+        #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+        let mut chosen=None;
+        #[cfg(not(all(target_os="linux",feature="first-flash-beta")))]
+        let chosen=None;
         let mut open=self.open;
         if self.data.is_none(){self.data=Some(load(GUIDE,MATRIX,CATALOG));}
         egui::Window::new("Wiring guide").open(&mut open).default_width(610.)
@@ -189,9 +202,20 @@ impl PanelState {
             }); }
             ui.hyperlink_to("Separate power / reset schematic","https://ticklemykeys.com/assembly/power-reset-reference.svg");
             if !held {ui.hyperlink_to("Public manual first flash instructions (reference only)","https://ticklemykeys.com/workbench/#first-flash");}
+            #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+            if let Some(id)=setup_model_id(model) {
+                ui.label("Experimental firmware setup · review only. Choose your actual model again in the next panel.");
+                if ui.add_enabled(can_continue,egui::Button::new("Continue to firmware setup")).clicked(){
+                    chosen=Some(id.to_owned());
+                }
+                if !can_continue {
+                    ui.label("Finish or close the existing firmware setup first. No active or uncertain transfer is replaced.");
+                }
+            }
             ui.collapsing("Wiring reference license",|ui|{ui.label(LICENSE);});
         });
         self.open=open;
+        chosen
     }
 }
 #[cfg(test)]
@@ -204,6 +228,12 @@ mod tests {
         let sam=d.guide.boards.iter().find(|b|b.id=="tmk-sam").unwrap();
         assert_eq!(sam.wiring_status,"hold_population_mismatch");
         assert!(d.guide.boards.iter().filter(|b|["ironhorse","experimental"].contains(&b.id.as_str())).all(|b|b.wiring_reference_id.is_none()));
+    }
+    #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+    #[test] fn setup_link_only_source_matched_models() {
+        let d=load(GUIDE,MATRIX,CATALOG).unwrap();
+        let allowed: Vec<_>=d.guide.boards.iter().filter_map(setup_model_id).collect();
+        assert_eq!(allowed,vec!["shortblock","portajohn","wyatt-macro15"]);
     }
     #[test] fn fail_closed_on_mismatch() {
         assert!(load(&GUIDE.replace("hold_population_mismatch","source_matched_physical_unverified"),MATRIX,CATALOG).is_err());
