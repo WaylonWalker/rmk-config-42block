@@ -4,6 +4,8 @@ description: Inspect local TMK RMK keyboards through native CLI discovery, statu
 ---
 # TMK agent skill — read-only slice v1
 
+For an already-flashed USB board without enrollment, check the runtime registry for `usb.discover` and `usb.inspect`. Run `tmk usb discover --json` locally; ask the user to select the exact unique product/serial if ambiguous. With explicit selection, run `tmk usb inspect --product PRODUCT --serial SERIAL --json` for one temporary read-only snapshot: physical matrix coordinates and per-layer display-only labels, passive lock, and actual default layer if available. It never enrolls, adds a profile, starts/stops a service, unlocks, claims a second owner, or infers the physical model. It refuses enrolled serials and wrong identity, never reconnects, and never falls back to name-only selection. Keep the serial and config local. This is Rynk 0.4 only: if the backend reports mismatch, use the exact compatible host/firmware, do not reset/flash automatically. Enrolled commands below remain unchanged; direct USB search can use the returned local labels. Reset and bootloader entry are not agent CLI operations.
+
 For setup diagnostics, `tmk setup inspect --profile ID --json` reports local owner readiness without claiming a keyboard or revealing serial/socket details. For first setup of the inactive unconfigured default owner only, explicitly add `--check-stale` to inspect the default socket; a stale observation never authorizes recovery. Use the GUI for explicit enrollment or reviewed recovery. Owner readiness is not a live device connection.
 
 1. Run `tmk --version-json` and `tmk schema --json`; only the machine command registry is authoritative.

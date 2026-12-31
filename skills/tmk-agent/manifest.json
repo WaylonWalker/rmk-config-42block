@@ -73,6 +73,36 @@
       "output": "opaque profile entries"
     },
     {
+      "id": "usb.discover",
+      "argv": [
+        "tmk",
+        "usb",
+        "discover",
+        "--json"
+      ],
+      "state": "conditional-source-only-rynk04-beta",
+      "access": "read-local-identities",
+      "scope": "temporary-usb-discovery",
+      "output": "local product and serial descriptors; no device claim"
+    },
+    {
+      "id": "usb.inspect",
+      "argv": [
+        "tmk",
+        "usb",
+        "inspect",
+        "--product",
+        "PRODUCT",
+        "--serial",
+        "SERIAL",
+        "--json"
+      ],
+      "state": "conditional-source-only-rynk04-beta",
+      "access": "sensitive-read",
+      "scope": "explicit-unenrolled-usb-identity",
+      "output": "one identity-verified local physical-coordinate label snapshot; no enrollment or writes"
+    },
+    {
       "id": "status",
       "argv": [
         "tmk",
