@@ -11,6 +11,7 @@ mod first_flash_transfer;
 mod first_flash_gui;
 mod portable;
 mod practice;
+mod key_course;
 mod training_view;
 mod wpm_history;
 #[cfg(target_os="linux")]
@@ -721,6 +722,8 @@ struct Desktop {
     device_rail: bool,
     practice_open: bool,
     practice: practice::Practice,
+    game_open: bool,
+    game: key_course::GameView,
     agent_cli: Option<PathBuf>,
     agent_schema: Option<AgentSchema>,
     route_tx:SyncSender<Event>,
@@ -774,7 +777,7 @@ impl Desktop {
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
-            status: None, layer_usage: analytics::LayerUsage::default(), wpm_history: wpm_history::History::default(), status_received: None, device_rail: false, practice_open: false, practice: practice::Practice::default(), agent_cli: None, agent_schema: None,
+            status: None, layer_usage: analytics::LayerUsage::default(), wpm_history: wpm_history::History::default(), status_received: None, device_rail: false, practice_open: false, practice: practice::Practice::default(), game_open:false, game:key_course::GameView::default(), agent_cli: None, agent_schema: None,
             route_tx,latest_route,route_seq:0,training:TrainingState::default(),
             maintenance: maintenance::PanelState::default(), wiring_guide: wiring_guide::PanelState::default(), layout: None, layout_error: None, layout_stale: false, busy: false,
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
@@ -798,6 +801,7 @@ impl Desktop {
         this
     }
     fn reset_session(&mut self) {
+        self.game_open=false;self.game.clear();
         self.latest_route.fetch_add(1,Ordering::AcqRel);
         self.training=TrainingState::default();
         self.layer_usage.reset();
@@ -1893,6 +1897,7 @@ impl eframe::App for Desktop {
         {
             self.firmware_transfer.poll();
             if self.firmware_transfer.active_transfer(){
+                self.game_open=false;self.game.clear();
                 // Critically before drain(): processing queued events can
                 // enqueue owner/editor/maintenance actions.
                 self.firmware_transfer.show(ctx,false);
@@ -1916,6 +1921,22 @@ impl eframe::App for Desktop {
         // Older owners deliberately deduplicate identical periodic reports.
         let wpm = if usage_sleeping == Some(true) { Some(0) } else { usage_wpm };
         self.wpm_history.observe(serial.or(usage_key.as_deref()), serial, wpm, now);
+        if self.game_open {
+            // Full in-window test surface. No editor/search/overlay shortcut
+            // handling when the course is active. Live map data is optional
+            // and is only a configured-output guide, never physical input.
+            let challenge = if !self.layout_stale && self.status.as_ref().is_some_and(|s|s.connected) {
+                self.layout.as_ref().and_then(|reply| {
+                    let variant=reply.layout.as_ref()?.variants.get(self.variant)?;
+                    let map=reply.keymap.as_ref()?;
+                    let layer=self.status.as_ref()?.layer?;
+                    Some(key_course::Challenge::from_map(variant,map,layer))
+                }).unwrap_or_default()
+            } else {key_course::Challenge::default()};
+            if self.game.draw(ctx,challenge) {self.game_open=false;self.game.clear();ctx.request_repaint();}
+            if backlog {ctx.request_repaint_after(Duration::from_millis(8));}
+            return;
+        }
         #[cfg(target_os="linux")]
         let mut open_edit=None;
         #[cfg(target_os="linux")]
@@ -1976,6 +1997,15 @@ impl eframe::App for Desktop {
                     if ui.button(format!("{mode} · Edit access")).clicked() { self.edit_guide_open = true; }
                     #[cfg(not(target_os="linux"))]
                     bench::etch(ui, mode);
+                    let game_allowed=!self.wiring_guide.open;
+                    #[cfg(target_os="linux")]
+                    let game_allowed=game_allowed&&!self.editor.active()&&!self.edit_guide_open;
+                    #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+                    let game_allowed=game_allowed&&!self.firmware_transfer.open;
+                    if ui.add_enabled(game_allowed,egui::Button::new("Key course")).clicked(){
+                        self.practice_open=false;self.practice.clear();
+                        self.game.clear();self.game_open=true;ctx.request_repaint();
+                    }
                     if has_board && km.is_some() && ui.selectable_label(self.practice_open, "Practice").clicked() {
                         self.practice_open = !self.practice_open;
                         if self.practice_open { self.practice.begin(); } else { self.practice.clear(); }
@@ -2479,7 +2509,7 @@ mod tests {
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
-            status:None,layer_usage:analytics::LayerUsage::default(),wpm_history:wpm_history::History::default(),status_received:None,device_rail:false,practice_open:false,practice:practice::Practice::default(),agent_cli:None,agent_schema:None,route_tx:_events.clone(),latest_route:Arc::new(AtomicU64::new(0)),route_seq:0,training:TrainingState::default(),maintenance:maintenance::PanelState::default(),wiring_guide:wiring_guide::PanelState::default(),layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
+            status:None,layer_usage:analytics::LayerUsage::default(),wpm_history:wpm_history::History::default(),status_received:None,device_rail:false,practice_open:false,practice:practice::Practice::default(),game_open:false,game:key_course::GameView::default(),agent_cli:None,agent_schema:None,route_tx:_events.clone(),latest_route:Arc::new(AtomicU64::new(0)),route_seq:0,training:TrainingState::default(),maintenance:maintenance::PanelState::default(),wiring_guide:wiring_guide::PanelState::default(),layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
             preview_layer:None,search:SearchState::default(),selected_key:None,
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
             firmware_transfer:first_flash_gui::PanelState::default(),
