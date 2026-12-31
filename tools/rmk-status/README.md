@@ -3,7 +3,7 @@
 A small native **read-only by default** Linux status client for the project's experimental RMK
 firmware. Uses the upstream Rynk host libraries pinned to the exact firmware
 revision `c803cdf737f6f0b3395a7a0021434176a7009082` (protocol 0.4 beta), not a
-second implementation of the wire protocol. No firmware changes required.
+second implementation of the wire protocol. Matching 0.4 firmware is required for this beta; existing 0.3 firmware must use the previous client.
 
 It reads the actual current layer, selected BLE profile, input transport, charge
 state, battery level (when measured), estimated WPM, sleep state, and lock LEDs.

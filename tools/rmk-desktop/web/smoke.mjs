@@ -83,7 +83,7 @@ async function until(expression, message) {
 }
 
 function fakeHid() {
-  const trace = { requests: [], chosen: 0, closed: 0, wrongIdentity: false };
+  const trace = { requests: [], chosen: 0, closed: 0, wrongIdentity: false, protocolMinor: 4, oldConnection: false };
   window.fixtureTrace = trace;
 
   function readCobs(encoded) {
@@ -135,11 +135,12 @@ function fakeHid() {
         ...string('TMK'), ...string(trace.wrongIdentity ? 'different' : 'TMK fixture'),
         ...string('rynk:ci-fixture')];
       const replies = {
-        1: [0, 0, 3],
+        1: [0, 0, trace.protocolMinor],
         10: info,
         0x801: [0, 3],
         0x803: [0, 1, 1, 1, 87],
-        0x702: [0, 3, 1, 1, 1, 0, 1],
+        0x702: trace.oldConnection ? [0, 3, 1, 1, 1, 0, 1] : [0, 3, 1, 1, 1, 1, 0, 1],
+        0x806: [0, 1],
       };
       if (!replies[command]) throw new Error('Outside the read-only allowlist');
       const response = makeCobs([...request, ...replies[command]]);
@@ -201,9 +202,9 @@ try {
 
   if (await evaluate('fixtureTrace.requests.length !== 0')) throw new Error('Unprompted device read');
   await clickConnect();
-  await until('fixtureTrace.requests.includes(0x702) && document.getElementById("tmk-live-connect").textContent === "Disconnect"', 'Live status never arrived');
-  const reads = await evaluate('fixtureTrace.requests.slice(0, 6)');
-  if (reads.join() !== '1,10,10,2049,2051,1794') throw new Error('Unexpected read sequence: ' + reads);
+  await until('fixtureTrace.requests.includes(0x806) && document.getElementById("tmk-live-connect").textContent === "Disconnect"', 'Live status never arrived');
+  const reads = await evaluate('fixtureTrace.requests.slice(0, 7)');
+  if (reads.join() !== '1,10,10,2049,2051,1794,2054') throw new Error('Unexpected read sequence: ' + reads);
   await wait(250);
   await writeFile(out + '-live.png', Buffer.from(await png(), 'base64'));
 
@@ -218,6 +219,20 @@ try {
   await clickConnect();
   await until('document.getElementById("tmk-live-announcement").textContent.includes("matching Rynk identity")', 'Wrong identity was accepted');
   if ((await evaluate('fixtureTrace.requests.slice(' + previous + ')')).join() !== '1,10') throw new Error('Telemetry attempted after identity mismatch');
+
+  // The 0.x wire changes are incompatible: reject 0.3 before reading identity or telemetry.
+  await evaluate('fixtureTrace.wrongIdentity = false; fixtureTrace.protocolMinor = 3');
+  let beforeMismatch = await evaluate('fixtureTrace.requests.length');
+  await clickConnect();
+  await until('document.getElementById("tmk-live-announcement").textContent.includes("Keyboard uses Rynk 0.3; this Workbench uses 0.4")', 'Old protocol was accepted or unclear');
+  if ((await evaluate('fixtureTrace.requests.slice(' + beforeMismatch + ')')).join() !== '1') throw new Error('Read after version mismatch');
+  if (!(await evaluate('document.getElementById("tmk-live-announcement").textContent.includes("Do not reset or erase")'))) throw new Error('Missing safe mismatch guidance');
+  // Even a matching probe must not permit an old connection payload.
+  await evaluate('fixtureTrace.protocolMinor = 4; fixtureTrace.oldConnection = true');
+  beforeMismatch = await evaluate('fixtureTrace.requests.length');
+  await clickConnect();
+  await until('document.getElementById("tmk-live-announcement").textContent.includes("unexpected status")', 'Old connection payload was accepted');
+  if ((await evaluate('fixtureTrace.requests.slice(' + beforeMismatch + ')')).join() !== '1,10,10,2049,2051,1794') throw new Error('Read after malformed 0.4 connection reply');
 
   await send('Page.removeScriptToEvaluateOnNewDocument', fixtureMode);
   await send('Page.addScriptToEvaluateOnNewDocument', { source: "Object.defineProperty(navigator, 'hid', { value: undefined });" });

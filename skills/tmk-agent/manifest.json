@@ -3,7 +3,7 @@
   "status": "source-design-only",
   "baseline": "6086d42488c2a54651cfd7c1e1c651f5626c1501",
   "wire": {
-    "version": "0.3",
+    "version": "0.4",
     "commit": "c803cdf737f6f0b3395a7a0021434176a7009082"
   },
   "runtime_rule": "Runtime tmk schema --json is authoritative. Merged source and integration drafts are unreleased; conditional operations may be unavailable. Proposed argv is not runnable until runtime advertised.",
