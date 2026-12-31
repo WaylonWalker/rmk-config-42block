@@ -211,3 +211,130 @@ jobs:
           name: rmk-desktop-linux-x86_64
           path: desktop-dist/
           if-no-files-found: warn
+      - name: Build and smoke isolated native flash preview (draft candidate only)
+        if: >-
+          success() && github.event_name == 'pull_request' &&
+          github.event.pull_request.draft == true &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.head.ref == 'codex/dot-tmk-firmware-setup-integration-20261230'
+        shell: bash
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          # The ordinary native build, tests, smoke and desktop-dist upload
+          # have completed. Do NOT overwrite that artifact or invoke release packaging.
+          (cd desktop-dist && sha256sum -c SHA256SUMS)
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          [[ "$PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$PR_HEAD_REF" = codex/dot-tmk-firmware-setup-integration-20261230
+          # A preview with any actual approved spare is forbidden. The native
+          # feature fixtures already verify the empty admission gate.
+          grep -Fx 'const APPROVED_SPARES:&[ApprovedSpare]=&[];' tools/rmk-desktop/src/first_flash_transfer.rs
+          (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --features first-flash-beta --bin rmk-desktop)
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          bundle="$work/tmk-flash-preview"
+          mkdir -p "$bundle" flash-preview-dist
+          install -m 755 tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$bundle/rmk-desktop-preview"
+          install -m 755 desktop-dist/rmk-status "$bundle/rmk-status"
+          install -m 644 tools/rmk-desktop/assets/wiring/LICENSE "$bundle/TMK-WIRING-LICENSE.txt"
+          install -m 644 tools/rmk-desktop/docs/first-flash-gui-private.md "$bundle/FIRST-FLASH-README.md"
+          install -m 644 tools/rmk-desktop/Cargo.lock "$bundle/Cargo-desktop.lock"
+          install -m 644 tools/rmk-status/Cargo.lock "$bundle/Cargo-status.lock"
+          python3 tools/rmk-install/make-notices.py "$bundle/THIRD_PARTY_NOTICES.txt"
+          test -s "$bundle/THIRD_PARTY_NOTICES.txt"
+          for binary in "$bundle/rmk-desktop-preview" "$bundle/rmk-status"; do
+            readelf -h "$binary" | grep -Eq 'Machine:.*(X86-64|x86-64|Advanced Micro Devices X86-64)'
+          done
+          glibc_min=$({ readelf --version-info "$bundle/rmk-desktop-preview"; readelf --version-info "$bundle/rmk-status"; } | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sed 's/^GLIBC_//' | sort -Vu | tail -n1)
+          [[ "$glibc_min" =~ ^[0-9]+\.[0-9]+$ ]]
+          cat > "$bundle/launch-preview.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          root=$(cd -- "$(dirname -- "$0")" && pwd)
+          (($#==0)) || { echo 'Preview takes no arguments'; exit 2; }
+          (cd "$root" && sha256sum -c SHA256SUMS)
+          profile=$(mktemp -d "${TMPDIR:-/tmp}/tmk-flash-preview.XXXXXXXX")
+          child=
+          cleanup(){
+            if [[ -n "$child" ]]; then kill "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true; fi
+            rm -rf -- "$profile"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          # Isolate app state without stealing the existing graphical session.
+          # Preserve XDG_RUNTIME_DIR for Wayland and existing X authorization.
+          if [[ -z "${XAUTHORITY:-}" && -n "${HOME:-}" && -f "$HOME/.Xauthority" ]]; then export XAUTHORITY="$HOME/.Xauthority"; fi
+          export HOME="$profile/home" XDG_CONFIG_HOME="$profile/config" XDG_DATA_HOME="$profile/data" XDG_CACHE_HOME="$profile/cache" XDG_STATE_HOME="$profile/state"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$profile/socket"
+          unset TMK_CLI TMK_RMK_SOCKET
+          # A fresh nonexistent private socket forces shared-viewer mode with
+          # no owner helper lookup, service startup or direct runtime claimant.
+          # Native bootloader inspection is available only on its explicit button.
+          "$root/rmk-desktop-preview" --backend "$root/rmk-status" --socket "$profile/socket/preview.sock" &
+          child=$!
+          set +e
+          wait "$child"
+          code=$?
+          child=
+          exit "$code"
+          SH
+          chmod 755 "$bundle/launch-preview.sh"
+          python3 - "$bundle" "$glibc_min" <<'PY'
+          import hashlib,json,os,sys
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          files={p.name:{"bytes":p.stat().st_size,"sha256":hashlib.sha256(p.read_bytes()).hexdigest()} for p in sorted(root.iterdir())}
+          metadata={"schema":"tmk-native-flash-preview.v1","platform":"linux-x86_64","glibc_min":sys.argv[2],
+                    "source_revision":os.environ["GITHUB_SHA"],"reviewed_pr_head":os.environ["PR_HEAD_SHA"],
+                    "pr_head_ref":os.environ["PR_HEAD_REF"],"workflow_run_id":os.environ["GITHUB_RUN_ID"],
+                    "workflow_run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"feature":"first-flash-beta",
+                    "approved_spare_count":0,"sam_flash_hold":True,"production_qualified":False,
+                    "installer_included":False,"release_publication":False,"files":files}
+          (root/"preview-manifest.json").write_text(json.dumps(metadata,indent=2)+"\n")
+          PY
+          (cd "$bundle" && sha256sum rmk-desktop-preview rmk-status launch-preview.sh TMK-WIRING-LICENSE.txt FIRST-FLASH-README.md Cargo-desktop.lock Cargo-status.lock THIRD_PARTY_NOTICES.txt preview-manifest.json > SHA256SUMS)
+          # Smoke the SAME isolated launcher and actual feature-enabled UI.
+          # Click only the panel-opening button; never scan or transfer.
+          locator="$PWD/tools/rmk-desktop/tests/fixtures/click_fixture_text.py"
+          out="$PWD/flash-preview-dist"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 OMP_THREAD_LIMIT=1 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+            "$1" >"$2/preview-smoke.log" 2>&1 &
+            app=$!
+            trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+            win=
+            for i in $(seq 1 60); do
+              kill -0 "$app"
+              win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}" || true)
+              test -n "$win" && break
+              sleep .25
+            done
+            test -n "$win"
+            timeout 20 python3 "$3" "$win" "$2/preview-before.png" "Experimental local firmware"
+            sleep .5
+            import -window "$win" "$2/flash-panel.png"
+            convert "$2/flash-panel.png" -resize 200% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null > "$2/flash-panel-ocr.txt"
+            grep -Eqi "Local source beta|Experimental local firmware transfer" "$2/flash-panel-ocr.txt"
+            grep -Eqi "Choose the actual physical keyboard|Choose model|Scan mounted bootloaders" "$2/flash-panel-ocr.txt"
+            kill -0 "$app"
+          ' _ "$bundle/launch-preview.sh" "$out" "$locator"
+          # Preserve executable modes inside deterministic tar; Actions zip
+          # extraction alone is not executable-mode preserving.
+          tar --format=ustar --owner=0 --group=0 --numeric-owner --mtime="@0" -czf "$out/tmk-flash-preview-linux-x86_64.tar.gz" -C "$work" tmk-flash-preview
+          (cd "$out" && sha256sum tmk-flash-preview-linux-x86_64.tar.gz > tmk-flash-preview-linux-x86_64.tar.gz.sha256)
+          cp "$bundle/preview-manifest.json" "$out/"
+      - name: Upload isolated flash UI preview artifact (not a release)
+        if: >-
+          success() && github.event_name == 'pull_request' &&
+          github.event.pull_request.draft == true &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.head.ref == 'codex/dot-tmk-firmware-setup-integration-20261230'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tmk-native-flash-preview-linux-x86_64
+          path: flash-preview-dist/
+          if-no-files-found: error
