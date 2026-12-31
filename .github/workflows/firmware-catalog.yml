@@ -7,6 +7,8 @@ on:
       - 'tools/rmk-desktop/assets/wiring/**'
       - 'tools/rmk-desktop/tests/verify_wiring_sources.py'
       - 'tools/rmk-install/bootloader-discovery.py'
+      - 'tools/rmk-install/hardware_reference.py'
+      - 'tools/rmk-install/test_hardware_reference.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,6 +24,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Verify explicit hardware source reference (offline only; no physical identity)
+        run: python3 -B tools/rmk-install/test_hardware_reference.py -v
       - name: Verify local enrollment evidence (offline fixtures only; no transfer authority)
         run: python -B tools/firmware-catalog/test_local_admission.py -v
       - name: Verify guided enrollment projection (offline synthetic fixture)
