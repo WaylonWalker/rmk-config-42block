@@ -1,7 +1,7 @@
 # Standalone SAM Rynk 0.4 Workbench beta
 This bundle is for temporary read-only inspection of an already-flashed SAM, on
-a Linux desktop with the existing TMK owner unit installed. It does not install,
-update, start, or enable services. Existing owner state stays in place.
+a Linux desktop with the existing TMK owner unit installed. It ships the two existing unit templates only as read-only identity reference bytes;
+it does not install, update, start, or enable services. Existing owner state stays in place.
 Extract into a new folder, read this file, and run:
 
     chmod +x start-workbench.sh rmk-desktop rmk-status tmk-rmk-owner owner-inspect-source
