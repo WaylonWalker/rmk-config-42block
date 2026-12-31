@@ -33,10 +33,14 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=2 update
           sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr
+      - name: Verify immutable wiring source bundle
+        run: python3 tools/rmk-desktop/tests/verify_wiring_sources.py
       - name: Test and build native desktop
         working-directory: tools/rmk-desktop
         run: |
           cargo +stable test --locked --release --target x86_64-unknown-linux-gnu
+          # Compile and test gated local transfer host; all write tests use fake or disposable fixtures only.
+          cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --features first-flash-beta --bin tmk-first-flash-host
           cargo +stable build --locked --release --target x86_64-unknown-linux-gnu
       - name: Build Rust browser edition
         working-directory: tools/rmk-desktop
@@ -155,6 +159,7 @@ jobs:
           rm -rf "$training_root"
           cp "$bin" "$backend" desktop-dist/
           cp tools/rmk-desktop/{Cargo.lock,README.md} desktop-dist/
+          cp tools/rmk-desktop/assets/wiring/LICENSE desktop-dist/TMK-WIRING-LICENSE.txt
           cp tools/rmk-status/waybar.jsonc desktop-dist/
           (cd desktop-dist && sha256sum rmk-desktop rmk-status > SHA256SUMS)
       - name: Native UI responds during slow layout and status flood

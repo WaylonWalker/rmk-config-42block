@@ -1,0 +1,187 @@
+{
+  "schema": "tmk-first-setup-guide-proposal-v1",
+  "status": "private_review_candidate_not_released",
+  "source_site_commit": "6cede4b60fe3dc21290b494d9e4a9ccb5db61b82",
+  "scope": "Read-only presentation and checklist. Never grants flash permission or infers model from bootloader, device name, or USB ID.",
+  "catalog": {
+    "url": "https://ticklemykeys.com/firmware/catalog-v1.json",
+    "sha256": "f8c31e0557eee142f33e6c8993106992933286041bc6d0f112ad26fc814f9164",
+    "release": "2026.12.28.1",
+    "source": "9ca386e2621d68d08f4c95d253207379e59290c4"
+  },
+  "matrix": {
+    "url": "https://ticklemykeys.com/assembly/matrix-reference.json",
+    "sha256": "1a40724ed2654d97bf8d3821f55ed5a4b9c126bb7d72346ea6f85a8a2e82487c",
+    "receipt": "https://ticklemykeys.com/assembly/source-receipt.json",
+    "source": "cc3cbf5afe8882e3327595b1a185615b19165164"
+  },
+  "power_reset": {
+    "site": "https://ticklemykeys.com/assembly/power-reset-reference.svg",
+    "source": "https://github.com/ticklemykeys/keyboards/blob/88309ffe04c9328426e639007643185365dbbb19/docs/assembly/power-reset-reference.md",
+    "scope": "Concept only: actual controller revision, charger, pack, pad and polarity documentation required. Genuine nice!nano documentation only for confirmed matching board. No live continuity tests; no unknown-pad short."
+  },
+  "workbench": {
+    "guide": "https://ticklemykeys.com/workbench/#first-flash",
+    "current_documented_tools": "v0.3.1",
+    "first_flash": "manual USB UF2, no public in-app flashing"
+  },
+  "boards": [
+    {
+      "id": "shortblock",
+      "display": "Shortblock",
+      "intended_positions": 42,
+      "controller_assumption": "nrf52840-adafruit-compatible-uf2-assumed",
+      "firmware_entry": "shortblock",
+      "wiring_reference_id": "42-key",
+      "wiring_status": "source_matched_physical_unverified",
+      "wiring_link": "https://ticklemykeys.com/assembly/#wire-42-key",
+      "schematic_link": "https://ticklemykeys.com/assembly/diagrams/42-key.svg",
+      "source_config": "https://github.com/WaylonWalker/rmk-config-42block/blob/9ca386e2621d68d08f4c95d253207379e59290c4/keyboard.toml",
+      "source_blob": "34f594efdbe2c89f9127a80057c42231f961e431",
+      "stop_reason": null,
+      "flash_action": "none",
+      "physical_compatibility": "unverified"
+    },
+    {
+      "id": "portajohn",
+      "display": "PortaJohn",
+      "intended_positions": 42,
+      "controller_assumption": "nrf52840-adafruit-compatible-uf2-assumed",
+      "firmware_entry": "portajohn",
+      "wiring_reference_id": "42-key",
+      "wiring_status": "source_matched_physical_unverified",
+      "wiring_link": "https://ticklemykeys.com/assembly/#wire-42-key",
+      "schematic_link": "https://ticklemykeys.com/assembly/diagrams/42-key.svg",
+      "source_config": "https://github.com/WaylonWalker/rmk-config-42block/blob/9ca386e2621d68d08f4c95d253207379e59290c4/keyboard.toml",
+      "source_blob": "34f594efdbe2c89f9127a80057c42231f961e431",
+      "stop_reason": null,
+      "flash_action": "none",
+      "physical_compatibility": "unverified"
+    },
+    {
+      "id": "ironhorse",
+      "display": "Ironhorse \u00b7 standalone",
+      "intended_positions": 42,
+      "controller_assumption": "nrf52840-adafruit-compatible-uf2-assumed",
+      "firmware_entry": "ironhorse",
+      "wiring_reference_id": null,
+      "wiring_status": "no_reviewed_model_specific_guide",
+      "wiring_link": null,
+      "schematic_link": null,
+      "source_config": "https://github.com/WaylonWalker/rmk-config-42block/blob/9ca386e2621d68d08f4c95d253207379e59290c4/keyboard.toml",
+      "source_blob": null,
+      "stop_reason": "Reversed column transform; optional View not supported; do not reuse normal 42-key position map.",
+      "flash_action": "none",
+      "physical_compatibility": "unverified"
+    },
+    {
+      "id": "wyatt-macro15",
+      "display": "Wyatt 3\u00d75 \u00b7 15 keys",
+      "intended_positions": 15,
+      "controller_assumption": "nrf52840-adafruit-compatible-uf2-assumed",
+      "firmware_entry": "wyatt-macro15",
+      "wiring_reference_id": "wyatt-macro15",
+      "wiring_status": "source_matched_physical_unverified",
+      "wiring_link": "https://ticklemykeys.com/assembly/#wire-wyatt-macro15",
+      "schematic_link": "https://ticklemykeys.com/assembly/diagrams/wyatt-macro15.svg",
+      "source_config": "https://github.com/WaylonWalker/rmk-config-42block/blob/9ca386e2621d68d08f4c95d253207379e59290c4/variants/wyatt-macro15.toml",
+      "source_blob": "1724b1e7a12165d24de38c57259b54cbb620f1d5",
+      "stop_reason": "Do not use historical calibration shield GPIOs; verify actual board has 15 positions and matching nets.",
+      "flash_action": "none",
+      "physical_compatibility": "unverified"
+    },
+    {
+      "id": "tmk-sam",
+      "display": "TMK SAM Rev 1 (21 intended positions)",
+      "intended_positions": 21,
+      "controller_assumption": "nrf52840-adafruit-compatible-uf2-assumed",
+      "firmware_entry": "tmk-sam",
+      "wiring_reference_id": "tmk-sam-rev1",
+      "wiring_status": "hold_population_mismatch",
+      "wiring_link": "https://ticklemykeys.com/assembly/#wire-tmk-sam-rev1",
+      "schematic_link": "https://ticklemykeys.com/assembly/diagrams/tmk-sam-rev1.svg",
+      "source_config": "https://github.com/WaylonWalker/rmk-config-42block/blob/9ca386e2621d68d08f4c95d253207379e59290c4/variants/tmk-sam.toml",
+      "source_blob": "a8385ea43fb5dac65e7f3279e29b8b213eae9d34",
+      "stop_reason": "Reported 18-key board vs authored 21 intended positions; identify actual switch population and continuity before any firmware selection.",
+      "flash_action": "none",
+      "physical_compatibility": "unverified"
+    },
+    {
+      "id": "experimental",
+      "display": "42block-RMK \u00b7 experimental",
+      "intended_positions": 42,
+      "controller_assumption": "nrf52840-adafruit-compatible-uf2-assumed",
+      "firmware_entry": "experimental",
+      "wiring_reference_id": null,
+      "wiring_status": "no_reviewed_model_specific_guide",
+      "wiring_link": null,
+      "schematic_link": null,
+      "source_config": "https://github.com/WaylonWalker/rmk-config-42block/blob/9ca386e2621d68d08f4c95d253207379e59290c4/keyboard.toml",
+      "source_blob": null,
+      "stop_reason": "Legacy experimental identity, not a named build guide.",
+      "flash_action": "none",
+      "physical_compatibility": "unverified"
+    }
+  ],
+  "steps": [
+    {
+      "id": "choose_model",
+      "title": "Which board did you build?",
+      "kind": "manual_selection",
+      "required": "Select exact board and actual switch count. Never auto-select from device name/controller."
+    },
+    {
+      "id": "controller",
+      "title": "Identify your controller",
+      "kind": "manual_verification",
+      "required": "Confirm manufacturer, PCB revision, actual schematic, MCU and exact bootloader compatibility. Keep battery disconnected."
+    },
+    {
+      "id": "wire",
+      "title": "One wire at a time",
+      "kind": "source_matrix",
+      "required": "Use matrix reference positions and wire_order, verified GPIO-to-pad mapping from actual controller documentation, row2col=false (column \u2192 switch \u2192 diode anode \u2192 banded cathode \u2192 row). R0 rear, C0 typing left; underside mirror columns only. Isolate controller, USB and battery for passive continuity per net. Stop on mismatch."
+    },
+    {
+      "id": "verify",
+      "title": "Check the wiring before power",
+      "kind": "passive_check",
+      "required": "All populated cells, independent rows/columns, no adjacent-net short, reset open/closed only if actual documented pads, pack disconnected."
+    },
+    {
+      "id": "prepare",
+      "title": "Prepare recovery and firmware",
+      "kind": "manual_review",
+      "required": "Preserve known-good recovery UF2. Verify selected published experimental UF2 exact SHA256, size and supported application range from current catalog. Do not proceed for held/missing map or unknown hardware."
+    },
+    {
+      "id": "bootloader",
+      "title": "Use USB bootloader",
+      "kind": "manual_only",
+      "required": "Follow exact controller documentation; genuine nice!nano supports two reset taps on documented reset. Clone remains unverified. Never short unknown pads."
+    },
+    {
+      "id": "flash",
+      "title": "Copy the selected UF2",
+      "kind": "manual_only",
+      "required": "Public v0.3.1 does not flash. Owner manually verifies exact destination volume and copies application UF2 only; no automatic writes or bootloader replacement."
+    },
+    {
+      "id": "test",
+      "title": "Test all keys over USB",
+      "kind": "manual_test",
+      "required": "Battery disconnected. Confirm expected identity and all populated positions, press/release and no cross-net activation. Stop on mismatch. Then optional BLE and Rynk read-only connection."
+    },
+    {
+      "id": "battery",
+      "title": "Battery later",
+      "kind": "independent_gate",
+      "required": "Only after exact approved board/pack/charger and polarity checks, protected mechanical clearance/strain relief. No inference from indicators or plug shape."
+    }
+  ],
+  "contract": {
+    "join": "Join selected board id to exact catalog entries[].id and wiring_reference_id to matrix boards[].id; preserve source bytes, verify both pinned digests; fail closed on unknown IDs, duplicates, mismatches, schema/digest failure, hold or missing map.",
+    "render": "Render one row/column step at a time from matrix.wire_order and actual populated positions, not inferred rectangular grid. Checklist is local/read-only; no confirmation or authorization by checkbox.",
+    "not_release": "No release of these proposed steps in app. Current published guide describes manual flash only. No need for network/backend to inspect pinned offline copies when app bundles verified source bytes."
+  }
+}

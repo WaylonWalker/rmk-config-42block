@@ -2,6 +2,7 @@ mod analytics;
 mod bench;
 mod case_reference;
 mod maintenance;
+mod wiring_guide;
 mod portable;
 mod practice;
 mod training_view;
@@ -663,6 +664,7 @@ struct Desktop {
     route_seq:u64,
     training:TrainingState,
     maintenance: maintenance::PanelState,
+    wiring_guide: wiring_guide::PanelState,
     layout: Option<LayoutReply>,
     layout_error: Option<String>,
     layout_stale: bool,
@@ -706,7 +708,7 @@ impl Desktop {
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
             status: None, layer_usage: analytics::LayerUsage::default(), wpm_history: wpm_history::History::default(), status_received: None, device_rail: false, practice_open: false, practice: practice::Practice::default(), agent_cli: None, agent_schema: None,
             route_tx,latest_route,route_seq:0,training:TrainingState::default(),
-            maintenance: maintenance::PanelState::default(), layout: None, layout_error: None, layout_stale: false, busy: false,
+            maintenance: maintenance::PanelState::default(), wiring_guide: wiring_guide::PanelState::default(), layout: None, layout_error: None, layout_stale: false, busy: false,
             monitoring: false, variant: 0, preview_layer: None, search: SearchState::default(), selected_key: None,
             #[cfg(target_os="linux")]
             editor:editor_dialog::Dialog::default(),
@@ -1977,6 +1979,7 @@ impl eframe::App for Desktop {
         }
         // ---- Work surface: search · layers · plate · inspector · details --
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(18, 14))).show(ctx, |ui| {
+            if bench::ghost(ui,"Wiring guide",true){self.wiring_guide.open=true;}
             if self.needs_onboarding(){
                 egui::ScrollArea::vertical().show(ui,|ui|{ui.set_max_width(560.);self.show_onboarding(ui);for e in &self.errors{ui.label(RichText::new(e).color(ERR));}});
                 return;
@@ -2157,6 +2160,7 @@ impl eframe::App for Desktop {
                 });
             });
         });
+        self.wiring_guide.show(ctx);
         let active_layer=self.status.as_ref().filter(|status|status.connected).and_then(|status|status.layer);
         let active_name=self.status.as_ref().and_then(|status|status.layer_name.as_deref());
         self.training.overlay=training_overlay(ctx,&self.training,active_layer,active_name);
@@ -2305,7 +2309,7 @@ mod tests {
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
-            status:None,layer_usage:analytics::LayerUsage::default(),wpm_history:wpm_history::History::default(),status_received:None,device_rail:false,practice_open:false,practice:practice::Practice::default(),agent_cli:None,agent_schema:None,route_tx:_events.clone(),latest_route:Arc::new(AtomicU64::new(0)),route_seq:0,training:TrainingState::default(),maintenance:maintenance::PanelState::default(),layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
+            status:None,layer_usage:analytics::LayerUsage::default(),wpm_history:wpm_history::History::default(),status_received:None,device_rail:false,practice_open:false,practice:practice::Practice::default(),agent_cli:None,agent_schema:None,route_tx:_events.clone(),latest_route:Arc::new(AtomicU64::new(0)),route_seq:0,training:TrainingState::default(),maintenance:maintenance::PanelState::default(),wiring_guide:wiring_guide::PanelState::default(),layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
             preview_layer:None,search:SearchState::default(),selected_key:None,
             #[cfg(target_os="linux")]
             editor:editor_dialog::Dialog::default(),
