@@ -4,7 +4,7 @@
 
 use crate::{first_flash::{self,Firmware,Volume},first_flash_transfer::{self,Outcome,Plan}};
 use eframe::egui;
-use std::{path::{PathBuf,Component},sync::mpsc::{self,Receiver,TryRecvError},thread};
+use std::{path::{Path,PathBuf,Component},sync::mpsc::{self,Receiver,TryRecvError},thread};
 
 #[derive(Default)]
 struct Confirmation{physical:bool,recovery:bool,phrase:String}
@@ -31,6 +31,21 @@ enum Work{
 }
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum Busy{Scan,Review,Transfer}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum ReviewBlocker{Busy,ChooseModel,ModelHold,ChooseController,ReadOnlyController,ChooseFile,AbsoluteFile}
+impl ReviewBlocker{
+    fn message(self)->&'static str{
+        match self{
+            Self::Busy=>"Wait for the current local check.",
+            Self::ChooseModel=>"Choose your physical keyboard first.",
+            Self::ModelHold=>"This model is held. Confirm its physical wiring before proceeding.",
+            Self::ChooseController=>"Scan, then choose the mounted controller yourself.",
+            Self::ReadOnlyController=>"Choose a writable mounted bootloader; no transfer was started.",
+            Self::ChooseFile=>"Enter the path to the extracted UF2 file.",
+            Self::AbsoluteFile=>"Use an absolute path without parent-directory segments.",
+        }
+    }
+}
 struct Pending{kind:Busy,rx:Receiver<Work>,cancelled:bool}
 
 #[derive(Default)]
@@ -119,10 +134,31 @@ impl PanelState{
         let path=PathBuf::from(&self.local_file);
         (path.is_absolute()&&!path.components().any(|p|matches!(p,Component::ParentDir))).then_some(path)
     }
-    fn can_review(&self)->bool{
-        !self.busy()&&self.model.is_some_and(first_flash::transfer_model_allowed)&&
-        self.selected.and_then(|i|self.candidates.get(i)).is_some_and(|v|v.mount.writable)&&self.file().is_some()
+    fn change_model(&mut self,selected:Option<Firmware>){
+        if self.busy()||selected==self.model{return}
+        self.model=selected;self.guide_model=None;self.invalidate_review();
+        self.selected=None;self.candidates.clear();self.local_file.clear();
+        self.status="Choose recognized controller and exact firmware";
     }
+    // Same review gate, split into an actionable, read-only explanation.
+    // A path or filename is never firmware identity; Plan verifies bytes.
+    fn review_blocker(&self)->Option<ReviewBlocker>{
+        if self.busy(){return Some(ReviewBlocker::Busy)}
+        let Some(model)=self.model else{return Some(ReviewBlocker::ChooseModel)};
+        if !first_flash::transfer_model_allowed(model){return Some(ReviewBlocker::ModelHold)}
+        let Some(volume)=self.selected.and_then(|i|self.candidates.get(i)) else{
+            return Some(ReviewBlocker::ChooseController)
+        };
+        if !volume.mount.writable{return Some(ReviewBlocker::ReadOnlyController)}
+        if self.local_file.is_empty(){return Some(ReviewBlocker::ChooseFile)}
+        if self.file().is_none(){return Some(ReviewBlocker::AbsoluteFile)}
+        None
+    }
+    fn local_file_is_zip(&self)->bool{
+        Path::new(&self.local_file).extension().and_then(|e|e.to_str())
+            .is_some_and(|e|e.eq_ignore_ascii_case("zip"))
+    }
+    fn can_review(&self)->bool{self.review_blocker().is_none()}
     fn review(&mut self,ctx:&egui::Context){
         if !self.can_review(){return}
         let (Some(model),Some(volume),Some(file))=(self.model,self.selected.and_then(|i|self.candidates.get(i)).cloned(),self.file())else{return};
@@ -233,10 +269,7 @@ impl PanelState{
                 .show_ui(ui,|ui|if let Ok(models)=first_flash::firmware(){
                     for &model in models{ui.selectable_value(&mut selected_model,Some(model),model.id);}
                 });
-            if selected_model!=self.model{
-                self.model=selected_model;self.guide_model=None;self.invalidate_review();self.selected=None;self.candidates.clear();
-                self.status="Choose recognized controller and exact firmware";
-            }
+            self.change_model(selected_model);
             if self.model.is_some_and(|m|m.id=="tmk-sam"){
                 ui.colored_label(crate::ERR,"SAM HOLD: populated switches and wiring not confirmed.");
             }
@@ -251,7 +284,12 @@ impl PanelState{
             });
             if selection!=self.selected{self.selected=selection;self.invalidate_review();}
             ui.label("3 · Exact local UF2 file (absolute path)");
+            if let Some(model)=self.model.filter(|m|first_flash::transfer_model_allowed(*m)){
+                ui.label(egui::RichText::new(format!("Expected: {} · {} bytes · CI draft run {}",model.file,model.blocks*512,first_flash::RUN)).small());
+            }
             if ui.add(egui::TextEdit::singleline(&mut self.local_file).hint_text("/path/to/reviewed.uf2")).changed(){self.invalidate_review();}
+            if let Some(blocker)=self.review_blocker(){ui.label(egui::RichText::new(blocker.message()).small());}
+            else if self.local_file_is_zip(){ui.label(egui::RichText::new("ZIP download? Extract the exact UF2 locally; this panel does not extract archives.").small());}
             if ui.add_enabled(self.can_review(),egui::Button::new("Review exact file and controller")).clicked(){self.review(ctx);}
         });
         if busy{ui.spinner();}
@@ -342,6 +380,46 @@ mod tests{
         p.acknowledged=None;p.status="Transfer outcome unknown. Stop; use verified manual recovery.";
         assert!(!p.from_wiring_guide("shortblock"));assert!(p.status.contains("unknown"));
         assert!(!p.open);
+    }
+    fn controller_fixture(writable:bool)->Volume{
+        Volume{
+            mount:first_flash::Mount{id:1,major:8,minor:1,path:PathBuf::from("/fixture/mount"),writable},
+            usb:first_flash::UsbIdentity{parent:PathBuf::from("/fixture/usb"),bus:1,device:2,serial:None,parent_inode:(1,2)},
+            info:first_flash::BootInfo{board:"fixture".into(),bootloader:"fixture".into(),model:None,softdevice:None},
+        }
+    }
+    #[test]fn review_blocker_explains_existing_gate_without_expanding_it(){
+        let mut p=PanelState::default();
+        assert_eq!(p.review_blocker(),Some(ReviewBlocker::ChooseModel));
+        p.model=Some(first_flash::select_model("tmk-sam").unwrap());
+        assert_eq!(p.review_blocker(),Some(ReviewBlocker::ModelHold));
+        p.model=Some(first_flash::select_model("shortblock").unwrap());
+        assert_eq!(p.review_blocker(),Some(ReviewBlocker::ChooseController));
+        p.candidates.push(controller_fixture(false));p.selected=Some(0);
+        assert_eq!(p.review_blocker(),Some(ReviewBlocker::ReadOnlyController));
+        p.candidates[0].mount.writable=true;
+        assert_eq!(p.review_blocker(),Some(ReviewBlocker::ChooseFile));
+        p.local_file="relative.uf2".into();
+        assert_eq!(p.review_blocker(),Some(ReviewBlocker::AbsoluteFile));
+        p.local_file="/fixture/download.ZIP".into();
+        assert!(p.local_file_is_zip());assert!(p.can_review());
+        // Advisory only: exact content remains the verifier's responsibility.
+        p.local_file="/fixture/renamed.bin".into();
+        assert!(!p.local_file_is_zip());assert!(p.can_review());assert!(!p.can_transfer(true));
+        let(_tx,rx)=mpsc::sync_channel(1);p.pending=Some(Pending{kind:Busy::Scan,rx,cancelled:false});
+        assert_eq!(p.review_blocker(),Some(ReviewBlocker::Busy));assert!(!p.can_review());
+    }
+    #[test]fn changing_model_discards_old_local_file_and_review_inputs(){
+        let mut p=PanelState::default();let short=first_flash::select_model("shortblock").unwrap();
+        let porta=first_flash::select_model("portajohn").unwrap();p.model=Some(short);
+        p.local_file="/fixture/old.uf2".into();p.candidates.push(controller_fixture(true));p.selected=Some(0);
+        p.confirmation.physical=true;p.confirmation.recovery=true;p.confirmation.phrase="old".into();
+        p.change_model(Some(porta));assert_eq!(p.model,Some(porta));assert!(p.local_file.is_empty());
+        assert!(p.candidates.is_empty());assert!(p.selected.is_none());assert!(p.plan.is_none());
+        assert!(!p.confirmation.physical);assert!(!p.confirmation.recovery);assert!(p.confirmation.phrase.is_empty());
+        p.local_file="/fixture/new.uf2".into();p.change_model(Some(porta));assert_eq!(p.local_file,"/fixture/new.uf2");
+        let(_tx,rx)=mpsc::sync_channel(1);p.pending=Some(Pending{kind:Busy::Review,rx,cancelled:false});
+        p.change_model(Some(short));assert_eq!(p.model,Some(porta));assert_eq!(p.local_file,"/fixture/new.uf2");
     }
     #[test]fn invalid_local_path_and_sam_never_enable_review(){
         let mut p=PanelState::default();p.model=Some(first_flash::select_model("tmk-sam").unwrap());
