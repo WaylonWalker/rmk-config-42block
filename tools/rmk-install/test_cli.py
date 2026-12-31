@@ -547,7 +547,7 @@ class Unit(unittest.TestCase):
    self.make_firmware_fixture(td)
    available=schema()
    ids={o["id"] for o in available["operations"]}
-   self.assertTrue({"firmware.catalog","firmware.model","firmware.verify","firmware.verify-release","firmware.boot-info","firmware.bootloaders","firmware.first-flash-plan"}<=ids)
+   self.assertTrue({"firmware.catalog","firmware.model","firmware.verify","firmware.verify-artifact","firmware.verify-release","firmware.boot-info","firmware.bootloaders","firmware.first-flash-plan"}<=ids)
    self.assertIn("flash",available["unimplemented"])
    r=run("firmware","catalog","--json");self.assertEqual(r.returncode,0,r.stderr)
    self.assertEqual(len(json.loads(r.stdout)["result"]["entries"]),6)
@@ -557,6 +557,10 @@ class Unit(unittest.TestCase):
    self.assertEqual(json.loads(r.stdout)["status"],"refused")
    bad=td/"bad file.uf2";bad.write_bytes(b"wrong")
    r=run("firmware","verify","tmk-sam",str(bad),"--json");self.assertEqual(r.returncode,1)
+   for artifact in (td/"missing.zip",bad):
+    r=run("firmware","verify-artifact","tmk-sam",str(artifact),"--json")
+    self.assertEqual(r.returncode,1);row=json.loads(r.stdout)
+    self.assertFalse(row["flash_authorized"]);self.assertFalse(row["extraction_performed"]);self.assertNotIn(str(artifact),r.stdout+r.stderr)
    source=json.loads((td/"catalog-source.json").read_text())
    base="https://github.com/"+source["source_repository"]+"/releases/download/"+source["proposed_release_tag"]
    manifest=dict(source,publication_status="published-experimental",release_asset_base=base)
@@ -670,5 +674,68 @@ class Unit(unittest.TestCase):
    self.assertIn("firmware.catalog",ids);self.assertIn("firmware.first-flash-plan",d["unavailable"])
    r=run(*args);self.assertEqual(r.returncode,1);self.assertNotIn("must-not-run",r.stdout+r.stderr)
    self.assertFalse((td/"__pycache__").exists())
+
+ def test_artifact_router_redacted_exact_receipt(self):
+  from types import SimpleNamespace
+  raw=(P.parent/"firmware-catalog"/"catalog-source.json").read_bytes()
+  catalog=json.loads(raw);entry=next(e for e in catalog["entries"] if e["id"]=="tmk-sam")
+  receipt={"schema":1,"release_tag":catalog["proposed_release_tag"],"source_revision":catalog["source_sha"],"workflow_run_id":catalog["workflow_run_id"],"operation":"verify-artifact","device_writes":False,"network_used":False,"result":{"model_id":"tmk-sam","expected_product":entry["product"],"zip_sha256":entry["artifact"]["zip_sha256"],"zip_bytes":entry["artifact"]["zip_size_bytes"],"uf2_sha256":entry["uf2"]["sha256"],"uf2_bytes":entry["uf2"]["size_bytes"],"exact_archive_verified":True,"exact_asset_verified":True,"structure_verified":True,"cargo_lock_verified":True,"checksum_sidecar_verified":True,"physical_compatibility":"unverified","physical_model_selection":"manual-required","sam_flash_hold":True,"release_publication_verified":False,"flash_authorized":False,"extraction_performed":False}}
+  def run(d):
+   with patch.object(cli,"checked_firmware_helpers"),patch.object(cli,"checked_local_file",return_value=raw) as read,patch.object(cli.subprocess,"run",return_value=SimpleNamespace(returncode=0,stdout=json.dumps(d).encode())) as call,contextlib.redirect_stdout(io.StringIO()) as out:
+    code=cli.main(["firmware","verify-artifact","tmk-sam","/private/local.zip","--json"])
+    read.assert_called_once_with(cli.HERE/"catalog-source.json",65536)
+    self.assertEqual(call.call_args.args[0][-3:],["verify-artifact","tmk-sam","/private/local.zip"])
+    return code,json.loads(out.getvalue())
+  self.assertEqual(run(receipt),(0,receipt))
+  for k,v in (("flash_authorized",True),("extraction_performed",True),("sam_flash_hold",False),("model_id","portajohn"),("expected_product","portajohn"),("zip_bytes",True),("zip_sha256","a"*64),("uf2_sha256","b"*64),("zip_bytes",entry["artifact"]["zip_size_bytes"]+1),("uf2_bytes",entry["uf2"]["size_bytes"]+512),("private_path","/private/evil")):
+   code,row=run({**receipt,"result":{**receipt["result"],k:v}});self.assertEqual(code,1);self.assertFalse(row["flash_authorized"]);self.assertNotIn("/private",json.dumps(row))
+  for k,v in (("source_revision","0"*40),("workflow_run_id",52408585853),("release_tag","tmk-firmware-2099.01.01.1")):
+   self.assertEqual(run({**receipt,k:v})[0],1)
+  for bad in (raw+b" ",b"{}"):
+   with patch.object(cli,"checked_firmware_helpers"),patch.object(cli,"checked_local_file",return_value=bad),patch.object(cli.subprocess,"run") as call,contextlib.redirect_stdout(io.StringIO()) as out:
+    self.assertEqual(cli.main(["firmware","verify-artifact","tmk-sam","/private/local.zip","--json"]),1)
+    call.assert_not_called();self.assertFalse(json.loads(out.getvalue())["flash_authorized"])
+  with patch.object(cli,"firmware_available",return_value=True),patch.object(cli,"skill_available",return_value=False),patch.object(cli,"owner_capability_available",return_value=False):
+   self.assertIn("firmware.verify-artifact",[x["id"] for x in cli.native_schema()["operations"]])
+  with patch.object(cli,"firmware_available",return_value=False),patch.object(cli,"skill_available",return_value=False),patch.object(cli,"owner_capability_available",return_value=False):
+   self.assertIn("firmware.verify-artifact",cli.native_schema()["unavailable"])
+  self.assertIn("firmware verify-artifact",cli.AGENT_SKILL)
+
+
+ def test_first_flash_zip_router_exact_pin_and_sam_hold(self):
+  from types import SimpleNamespace
+  raw=(P.parent/"firmware-catalog"/"catalog-source.json").read_bytes()
+  catalog=json.loads(raw);entry=next(e for e in catalog["entries"] if e["id"]=="tmk-sam")
+  model="tmk-sam";cid="mount-11-usb-1-7"
+  args=["firmware","first-flash-plan",model,"/private/local.zip","--candidate",cid,"--observed-snapshot","/private/snapshot.json","--artifact-zip","--json"]
+  receipt={"schema":1,"operation":"first-flash-plan","status":"reviewed-read-only",
+           "read_only":True,"device_writes":False,"network_used":False,
+           "model_selection":"explicit-user-required","model_id":model,"expected_product":entry["product"],
+           "release_tag":catalog["proposed_release_tag"],"source_revision":catalog["source_sha"],
+           "uf2_sha256":entry["uf2"]["sha256"],"uf2_bytes":entry["uf2"]["size_bytes"],
+           "exact_local_asset_verified":True,"structure_verified":True,
+           "candidate_id":cid,"mount_writable":True,"reviewed_bootloader_profile":"239a:00b3 / nRF52840-nicenano / FAT USB MSC",
+           "selected_public_snapshot_equal":True,"physical_keyboard_model":None,"physical_compatibility":"unverified",
+           "continuous_physical_identity_proven":False,"bootloader_to_runtime_identity_verified":False,
+           "runtime_wiring_verified":False,"recovery_verified":False,"flash_authorized":False,
+           "transfer_attempted":False,"reusable_authorization":False,"recovery_route":"/private/path","note":"private-serial",
+           "artifact_format":"ci-zip","zip_sha256":entry["artifact"]["zip_sha256"],"zip_bytes":entry["artifact"]["zip_size_bytes"],
+           "exact_archive_verified":True,"cargo_lock_verified":True,"checksum_sidecar_verified":True,
+           "extraction_performed":False,"release_publication_verified":False,"sam_flash_hold":True}
+  def run(d):
+   with patch.object(cli,"checked_firmware_helpers"),patch.object(cli,"checked_local_file",return_value=raw) as read,patch.object(cli.subprocess,"run",return_value=SimpleNamespace(returncode=0,stdout=json.dumps(d).encode())) as call,contextlib.redirect_stdout(io.StringIO()) as out:
+    code=cli.main(args)
+    read.assert_called_once_with(cli.HERE/"catalog-source.json",65536)
+    self.assertEqual(call.call_args.args[0][-1],"--artifact-zip")
+    self.assertNotIn("/private",out.getvalue())
+    return code,json.loads(out.getvalue())
+  code,result=run(receipt);self.assertEqual(code,0);self.assertTrue(result["sam_flash_hold"]);self.assertFalse(result["flash_authorized"])
+  with patch.object(cli,"firmware_available",return_value=True),patch.object(cli,"skill_available",return_value=False),patch.object(cli,"owner_capability_available",return_value=False):
+   plan=next(x for x in cli.native_schema()["operations"] if x["id"]=="firmware.first-flash-plan")
+   self.assertIn("--artifact-zip",plan["optional_flags"])
+  for k,v in (("zip_sha256","a"*64),("uf2_sha256","b"*64),("zip_bytes",entry["artifact"]["zip_size_bytes"]+1),
+              ("sam_flash_hold",False),("extraction_performed",True),("release_publication_verified",True),
+              ("artifact_format","uf2"),("flash_authorized",True),("extra","/private/path")):
+   code,result=run({**receipt,k:v});self.assertEqual(code,1);self.assertFalse(result["flash_authorized"])
 
 if __name__=="__main__":unittest.main()

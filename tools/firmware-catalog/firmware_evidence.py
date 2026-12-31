@@ -3,7 +3,7 @@
 Shared by CI verification and the packaged native preflight; no subprocess,
 network, staging, or device interface.
 """
-import hashlib, json, re, struct
+import hashlib, io, json, re, stat, struct, zipfile, zlib
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parent
@@ -44,3 +44,40 @@ def validate(data,entry):
         need(not any(block[288:508]) and struct.unpack_from("<I",block,508)[0]==0x0AB16F30,f"UF2 padding/magic {i}")
     sp,reset=struct.unpack_from("<II",data,32)
     need(0x20000000<=sp<=0x20040000 and reset&1 and START<=(reset&~1)<u["end_exclusive"],"Cortex M vector table")
+
+def validate_archive(raw,entry,lock_sha):
+    """Validate exact pinned CI ZIP bytes in memory; never extract or reopen."""
+    artifact=entry["artifact"]; u=entry["uf2"]
+    need(type(raw) is bytes and type(artifact["zip_size_bytes"]) is int
+         and 0<len(raw)==artifact["zip_size_bytes"]<=2_000_000,"exact bounded archive size")
+    need(digest(raw)==artifact["zip_sha256"] and valid_sha(lock_sha),"ZIP or lock pin mismatch")
+    expected={u["member"],"dist/SHA256SUMS","Cargo.lock"}
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            infos=z.infolist()
+            need(len(infos)==3 and {i.filename for i in infos}==expected,
+                 "unexpected or duplicate ZIP members")
+            by_name={i.filename:i for i in infos}
+            limits={u["member"]:u["size_bytes"],"dist/SHA256SUMS":4096,"Cargo.lock":1_500_000}
+            for i in infos:
+                mode=stat.S_IFMT(i.external_attr>>16)
+                need(i.orig_filename==i.filename and not i.is_dir() and not i.external_attr&0x10
+                     and mode in (0,stat.S_IFREG) and not i.flag_bits&1
+                     and i.compress_type in (zipfile.ZIP_STORED,zipfile.ZIP_DEFLATED)
+                     and type(i.file_size) is int and 0<i.file_size<=min(limits[i.filename],1_500_000),
+                     "unsafe ZIP member")
+            need(by_name[u["member"]].file_size==u["size_bytes"],"wrong UF2 member size")
+            def read_member(name):
+                info=by_name[name]
+                with z.open(info) as f:
+                    data=f.read(info.file_size+1)
+                    need(len(data)==info.file_size and not f.read(1),"incomplete ZIP member")
+                    return data
+            data=read_member(u["member"])
+            need(read_member("dist/SHA256SUMS").decode("utf-8").strip().split()==[u["sha256"],u["member"]],
+                 "CI checksum sidecar mismatch")
+            need(digest(read_member("Cargo.lock"))==lock_sha,"exact compiled Cargo.lock")
+    except (zipfile.BadZipFile,zipfile.LargeZipFile,RuntimeError,NotImplementedError,EOFError,zlib.error) as exc:
+        raise ValueError("Invalid reviewed ZIP structure") from exc
+    validate(data,entry)
+    return data

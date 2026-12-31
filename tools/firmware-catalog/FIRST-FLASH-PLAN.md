@@ -35,6 +35,15 @@ snapshot (never on the device), then:
 tmk firmware first-flash-plan MODEL /path/to/selected.uf2 --candidate CANDIDATE_ID --observed-snapshot /path/to/reviewed-snapshot.json --json
 ```
 
+For an explicitly selected downloaded CI artifact ZIP, use the same plan with
+`--artifact-zip` and the exact local ZIP instead of a UF2. The format is never
+inferred from the filename. The offline ZIP verifier reads the container once,
+validates the pinned ZIP size/hash, exact UF2 member, checksum sidecar and
+Cargo.lock, and validates the same in-memory UF2 bytes between the two scanner
+observations. No extraction or staging is performed. The archive receipt
+adds its exact digest/size and explicit SAM flash HOLD; it is not proof of
+release publication, physical identity, wiring or authority to transfer.
+
 The managed router bounds the process and verifies the checksum-covered exact
 firmware verifier, discovery and plan siblings before invocation. This is not
 an independently signed package or a transfer authorization.

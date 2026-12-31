@@ -86,7 +86,7 @@ def selected_row(snapshot, candidate_id):
     return row, json.dumps(row, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
-def plan(model, candidate_id, file, observed_snapshot, discover):
+def plan(model, candidate_id, file, observed_snapshot, discover, *, artifact_zip=False):
     """Use exactly the existing offline verifier and read-only live scanner.
 
     discover is an internal callable supplied by the source CLI (or fixture).
@@ -100,7 +100,9 @@ def plan(model, candidate_id, file, observed_snapshot, discover):
     _, observed = selected_row(observed_snapshot, candidate_id)
     _, before = selected_row(discover(), candidate_id)
     preflight.need(before == observed, "Reviewed candidate snapshot changed")
-    verified = preflight.local_verify(catalog, model, file)
+    preflight.need(type(artifact_zip) is bool, "Explicit file format required")
+    verified = (preflight.local_verify_artifact(catalog, model, file) if artifact_zip
+                else preflight.local_verify(catalog, model, file))
     preflight.need(verified.get("model_id") == entry["id"]
                    and verified.get("uf2_sha256") == entry["uf2"]["sha256"]
                    and verified.get("uf2_bytes") == entry["uf2"]["size_bytes"]
@@ -109,9 +111,25 @@ def plan(model, candidate_id, file, observed_snapshot, discover):
                    and verified.get("flash_authorized") is False
                    and verified.get("physical_compatibility") == "unverified",
                    "Exact local asset review failed")
+    archive_fields = {}
+    if artifact_zip:
+        preflight.need(type(verified.get("zip_bytes")) is int
+                       and verified["zip_bytes"] == entry["artifact"]["zip_size_bytes"]
+                       and verified.get("zip_sha256") == entry["artifact"]["zip_sha256"]
+                       and all(verified.get(k) is True for k in ("exact_archive_verified","cargo_lock_verified","checksum_sidecar_verified"))
+                       and all(verified.get(k) is False for k in ("extraction_performed","release_publication_verified"))
+                       and verified.get("physical_model_selection") == "manual-required"
+                       and verified.get("sam_flash_hold") is (model == "tmk-sam"),
+                       "Exact local archive review failed")
+        archive_fields = {"artifact_format":"ci-zip", "zip_sha256":verified["zip_sha256"],
+                          "zip_bytes":verified["zip_bytes"], "exact_archive_verified":True,
+                          "cargo_lock_verified":True, "checksum_sidecar_verified":True,
+                          "extraction_performed":False,"release_publication_verified":False,
+                          "sam_flash_hold":model=="tmk-sam"}
     fresh, after = selected_row(discover(), candidate_id)
     preflight.need(after == before, "Candidate snapshot changed during UF2 verification")
     return {
+        **archive_fields,
         "schema": 1, "operation": "first-flash-plan",
         "status": "reviewed-read-only", "read_only": True,
         "device_writes": False, "network_used": False,
@@ -146,6 +164,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("model")
     p.add_argument("file", type=Path)
+    p.add_argument("--artifact-zip", action="store_true", help="Review exact local CI ZIP in memory; no extraction or flash")
     p.add_argument("--candidate", required=True)
     p.add_argument("--observed-snapshot", required=True, type=Path)
     a = p.parse_args(argv)
@@ -154,7 +173,7 @@ def main(argv=None):
         observed = read_snapshot(a.observed_snapshot)
         scanner = discovery_module()
         result = plan(a.model, a.candidate, a.file, observed,
-                      lambda: scanner.scan(scanner.LinuxProbe()))
+                      lambda: scanner.scan(scanner.LinuxProbe()), artifact_zip=a.artifact_zip)
         print(json.dumps(result, separators=(",", ":"), allow_nan=False))
         return 0
     except (OSError, ValueError, KeyError, TypeError, ImportError, RecursionError):

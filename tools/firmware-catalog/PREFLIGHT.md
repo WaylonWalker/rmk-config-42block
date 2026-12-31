@@ -54,3 +54,7 @@ are CI-compiled and structurally verified, **not physically qualified**.
 Running the regression suite with `TMK_UF2_FIXTURE_DIR=/path/to/exact-artifacts`
 verifies all six real UF2 binaries and refuses the 30 cross-model matches.
 No binary is committed to source.
+
+## Optional exact CI artifact ZIP check (source-only proposal)
+
+Use `tmk firmware verify-artifact MODEL ZIP --json` only when the runtime registry advertises it, with an explicitly selected exact model and local CI ZIP. This reads the exact pinned archive once, requires the three reviewed members, their bounds and types, exact compiled Cargo.lock and UF2 checksum sidecar, and the existing exact UF2 parser. No extraction, download, publication check, USB or device operation. An accepted archive is not permission to flash. SAM’s actual populated switches and wiring remain HOLD.

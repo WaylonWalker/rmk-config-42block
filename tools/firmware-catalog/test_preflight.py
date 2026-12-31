@@ -6,6 +6,9 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+import copy, struct, warnings, zipfile, stat
+from unittest.mock import patch
+import firmware_evidence as e
 
 import preflight as p
 
@@ -135,6 +138,86 @@ class Fixture(unittest.TestCase):
                     if model["id"] == "tmk-sam":
                         self.assertIn("Flash HOLD", row["result"]["expected_layout"]["caveat"])
 
+
+def sample_uf2():
+    block=bytearray(512)
+    struct.pack_into("<8I",block,0,0x0A324655,0x9E5D5157,0x2000,e.START,256,0,1,e.FAMILY)
+    struct.pack_into("<II",block,32,0x20001000,e.START+1)
+    struct.pack_into("<I",block,508,0x0AB16F30)
+    return bytes(block)
+
+def sample():
+    data=sample_uf2(); lock=b"synthetic lock"
+    entry={"id":"tmk-sam","product":"tmk-sam","layout":{"intended_positions":21,"caveat":"old"},
+           "artifact":{},"uf2":{"asset":"tmk-sam-rmk.uf2","member":"dist/tmk-sam-rmk.uf2",
+           "sha256":e.digest(data),"size_bytes":512,"blocks":1,"start_address":e.START,
+           "allowed_end_exclusive":e.END,"end_exclusive":e.START+256}}
+    files=[(entry["uf2"]["member"],data),("dist/SHA256SUMS",(e.digest(data)+"  "+entry["uf2"]["member"]+"\n").encode()),("Cargo.lock",lock)]
+    return entry,files,e.digest(lock)
+
+def archive(files,kind=None):
+    buf=io.BytesIO()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore",UserWarning)
+        with zipfile.ZipFile(buf,"w",compression=zipfile.ZIP_DEFLATED) as z:
+            for name,data in files:
+                i=zipfile.ZipInfo(name); i.compress_type=zipfile.ZIP_DEFLATED
+                if kind and name=="Cargo.lock":i.create_system=3;i.external_attr=kind<<16
+                z.writestr(i,data)
+    return buf.getvalue()
+
+def pin(entry,raw):
+    entry=copy.deepcopy(entry)
+    entry["artifact"]={"zip_size_bytes":len(raw),"zip_sha256":e.digest(raw)}
+    return entry
+
+class Artifact(unittest.TestCase):
+    def test_exact_uf2_sidecar_and_lock_from_same_zip_bytes(self):
+        entry,files,lock=sample();raw=archive(files);entry=pin(entry,raw)
+        self.assertEqual(e.validate_archive(raw,entry,lock),sample_uf2())
+        for key,val in (("zip_size_bytes",len(raw)+1),("zip_sha256","0"*64)):
+            bad=copy.deepcopy(entry);bad["artifact"][key]=val
+            with self.assertRaises(ValueError):e.validate_archive(raw,bad,lock)
+        with self.assertRaises(ValueError):e.validate_archive(raw,entry,"0"*64)
+        self.assertEqual(e.digest(e.validate_archive(raw,entry,lock)),entry["uf2"]["sha256"])
+
+    def test_repin_synthetic_malformed_archives(self):
+        entry,files,lock=sample()
+        corrupted=bytearray(files[0][1]);corrupted[0]=0
+        variants=[
+            archive(files+[files[0]]),archive([("../evil",files[0][1]),*files[1:]]),
+            archive(files+[("other.uf2",files[0][1])]),archive(files[1:]),
+            archive([files[0],("dist/SHA256SUMS",b"bad"),files[2]]),
+            archive([files[0],files[1],("Cargo.lock",b"bad")]),
+            archive([("dist/tmk-sam-rmk.uf2",bytes(corrupted)),*files[1:]]),
+            archive(files,stat.S_IFLNK),archive(files,stat.S_IFIFO),
+            archive([files[0],("dist/SHA256SUMS",b"X"*4097),files[2]]),
+            archive(files)[:-16]]
+        encrypted=bytearray(archive(files))
+        offset=encrypted.index(b"PK\x01\x02"); flags=struct.unpack_from("<H",encrypted,offset+8)[0]
+        struct.pack_into("<H",encrypted,offset+8,flags|1);variants.append(bytes(encrypted))
+        for raw in variants:
+            with self.subTest(size=len(raw)):
+                with self.assertRaises(ValueError):e.validate_archive(raw,pin(entry,raw),lock)
+
+    def test_preflight_uses_explicit_local_path_and_redacted_manual_hold(self):
+        entry,files,lock=sample();raw=archive(files);entry=pin(entry,raw)
+        catalog={"entries":[entry],"cargo_lock_sha256":lock}
+        out=io.StringIO()
+        with patch.object(p,"source_catalog",return_value=catalog),patch.object(p,"read_regular",return_value=raw) as read,contextlib.redirect_stdout(out):
+            self.assertEqual(p.preflight(["verify-artifact","tmk-sam","/private/local.zip"]),0)
+        read.assert_called_once_with(Path("/private/local.zip"),len(raw),len(raw))
+        row=json.loads(out.getvalue());self.assertNotIn("/private",out.getvalue())
+        self.assertEqual(row["result"]["zip_sha256"],entry["artifact"]["zip_sha256"])
+        self.assertTrue(row["result"]["sam_flash_hold"])
+        for key in ("flash_authorized","extraction_performed","release_publication_verified"):self.assertFalse(row["result"][key])
+        self.assertFalse(row["device_writes"]);self.assertFalse(row["network_used"])
+        for bad in ("SAM","wyatt-macro15"):
+            out=io.StringIO()
+            with patch.object(p,"source_catalog",return_value=catalog),patch.object(p,"read_regular",return_value=raw) as read,contextlib.redirect_stdout(out):
+                self.assertEqual(p.preflight(["verify-artifact",bad,"/private/local.zip"]),1)
+            read.assert_not_called();self.assertNotIn("/private",out.getvalue())
+            self.assertFalse(json.loads(out.getvalue())["flash_authorized"])
 
 if __name__ == "__main__":
     unittest.main()
