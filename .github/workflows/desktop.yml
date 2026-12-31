@@ -41,6 +41,7 @@ jobs:
           cargo +stable test --locked --release --target x86_64-unknown-linux-gnu
           # Compile and test gated local transfer host; all write tests use fake or disposable fixtures only.
           cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --features first-flash-beta --bin tmk-first-flash-host
+          cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --features first-flash-beta --bin rmk-desktop
           cargo +stable build --locked --release --target x86_64-unknown-linux-gnu
       - name: Build Rust browser edition
         working-directory: tools/rmk-desktop

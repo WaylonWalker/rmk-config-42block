@@ -3,6 +3,12 @@ mod bench;
 mod case_reference;
 mod maintenance;
 mod wiring_guide;
+#[cfg(all(target_os="linux",feature="first-flash-beta"))]
+mod first_flash;
+#[cfg(all(target_os="linux",feature="first-flash-beta"))]
+mod first_flash_transfer;
+#[cfg(all(target_os="linux",feature="first-flash-beta"))]
+mod first_flash_gui;
 mod portable;
 mod practice;
 mod training_view;
@@ -465,7 +471,17 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Even
                 let _ = events.send(Event::Devices(generation, r));
             }
             Ok(Request::Owner(generation,helper,action))=>{
-                if epoch.load(Ordering::Acquire)!=generation{continue}
+                if epoch.load(Ordering::Acquire)!=generation{
+                    // No side effect was attempted. Under the transfer feature
+                    // settle the queued operation even when generation is stale.
+                    #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+                    {
+                        let _=if matches!(action,OwnerAction::List|OwnerAction::Pin(_)){
+                            events.send(Event::Registry(generation,Err("Obsolete queued operation".into())))
+                        }else{events.send(Event::Owner(generation,Err("Obsolete queued operation".into())))};
+                    }
+                    continue
+                }
                 // Explicit GUI selection invokes the local helper as argv;
                 // no shell and no direct Rynk transport claim.
                 let raw=capture(&helper,&action.args(),Duration::from_secs(60),&epoch,generation);
@@ -479,7 +495,11 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Even
             }
             #[cfg(target_os="linux")]
             Ok(Request::Edit(generation,path,request))=>{
-                if epoch.load(Ordering::Acquire)!=generation {continue}
+                if epoch.load(Ordering::Acquire)!=generation {
+                    #[cfg(feature="first-flash-beta")]
+                    let _=events.send(Event::Edit(generation,request.request_id(),Err("Obsolete queued operation".into())));
+                    continue
+                }
                 let id=request.request_id();
                 let result=editor_transport::exchange(&path,&request,||epoch.load(Ordering::Acquire)!=generation);
                 let _=events.send(Event::Edit(generation,id,result));
@@ -621,6 +641,18 @@ impl SharedIdentity {
     }
 }
 
+// Track actual queued/running owner/editor operations independently of UI
+// busy or generation; reset_session must not clear unresolved mutations.
+#[cfg(all(target_os="linux",feature="first-flash-beta"))]
+struct FirmwareMutationFence(Option<usize>);
+#[cfg(all(target_os="linux",feature="first-flash-beta"))]
+impl Default for FirmwareMutationFence{fn default()->Self{Self(Some(0))}}
+#[cfg(all(target_os="linux",feature="first-flash-beta"))]
+impl FirmwareMutationFence{
+    fn submitted(&mut self){self.0=self.0.and_then(|n|n.checked_add(1));}
+    fn settled(&mut self){self.0=self.0.and_then(|n|n.checked_sub(1));}
+    fn clear(&self)->bool{self.0==Some(0)}
+}
 struct Desktop {
     tx: Sender<Request>,
     rx: Receiver<Event>,
@@ -665,6 +697,10 @@ struct Desktop {
     training:TrainingState,
     maintenance: maintenance::PanelState,
     wiring_guide: wiring_guide::PanelState,
+    #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+    firmware_transfer: first_flash_gui::PanelState,
+    #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+    firmware_mutations: FirmwareMutationFence,
     layout: Option<LayoutReply>,
     layout_error: Option<String>,
     layout_stale: bool,
@@ -709,6 +745,10 @@ impl Desktop {
             status: None, layer_usage: analytics::LayerUsage::default(), wpm_history: wpm_history::History::default(), status_received: None, device_rail: false, practice_open: false, practice: practice::Practice::default(), agent_cli: None, agent_schema: None,
             route_tx,latest_route,route_seq:0,training:TrainingState::default(),
             maintenance: maintenance::PanelState::default(), wiring_guide: wiring_guide::PanelState::default(), layout: None, layout_error: None, layout_stale: false, busy: false,
+            #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+            firmware_transfer: first_flash_gui::PanelState::default(),
+            #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+            firmware_mutations:FirmwareMutationFence::default(),
             monitoring: false, variant: 0, preview_layer: None, search: SearchState::default(), selected_key: None,
             #[cfg(target_os="linux")]
             editor:editor_dialog::Dialog::default(),
@@ -784,7 +824,10 @@ impl Desktop {
     fn owner_action(&mut self,action:OwnerAction){
         let Some(helper)=self.helper.clone() else{return};
         self.busy=true;
-        let _=self.tx.send(Request::Owner(self.generation,helper,action));
+        let sent=self.tx.send(Request::Owner(self.generation,helper,action));
+        #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+        if sent.is_ok(){self.firmware_mutations.submitted();}
+        let _=sent;
     }
     fn check_owner(&mut self){
         let action=self.selected_profile.clone().map(OwnerAction::ProfileStatus).unwrap_or(OwnerAction::Status);
@@ -1308,9 +1351,13 @@ impl Desktop {
             Some(editor_dialog::Action::Send(request))=>{
                 if let Some(path)=self.socket.clone(){
                     let id=request.request_id();
-                    if self.tx.send(Request::Edit(self.generation,path,request)).is_err(){
+
+                    let sent=self.tx.send(Request::Edit(self.generation,path,request));
+                    if sent.is_err(){
                         self.receive_edit(id,Err("Owner worker unavailable".into()));
                     }
+                    #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+                    if sent.is_ok(){self.firmware_mutations.submitted();}
                 }
             },
             Some(editor_dialog::Action::Refresh)=>{self.clear_layout();self.refresh_shared();}
@@ -1322,11 +1369,24 @@ impl Desktop {
         self.selected = None;
         let _ = self.tx.send(Request::Stop);
     }
+    #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+    fn firmware_transfer_quiescent(&self,backlog:bool)->bool{
+        !backlog&&!self.busy&&self.firmware_mutations.clear()&&
+        self.pending_enrollment.is_none()&&self.pending_refresh.is_none()&&
+        !self.training.pending&&!self.editor.active()&&!self.edit_guide_open&&
+        self.maintenance.transfer_quiescent()
+    }
     fn drain(&mut self) -> bool {
         self.maintenance.drain();
         let started = Instant::now();
         for _ in 0..FRAME_EVENT_LIMIT {
             let Ok(event) = self.rx.try_recv() else { return false };
+            // Consume completion before generation filtering, including stale
+            // operations; never clear this fence merely because UI busy changed.
+            #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+            if matches!(&event,Event::Owner(..)|Event::Registry(..)|Event::Edit(..)){
+                self.firmware_mutations.settled();
+            }
             match event {
                 Event::Devices(g, result) if g == self.generation => {
                     self.busy = false;
@@ -1771,6 +1831,17 @@ impl Desktop {
 }
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+
+        #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+        {
+            self.firmware_transfer.poll();
+            if self.firmware_transfer.active_transfer(){
+                // Critically before drain(): processing queued events can
+                // enqueue owner/editor/maintenance actions.
+                self.firmware_transfer.show(ctx,false);
+                return;
+            }
+        }
         let backlog = self.drain();
         let usage_key = self.status.as_ref().filter(|status| status.connected).map(|status| format!(
             "{}|{}|{}|{}", self.generation, status.device.as_deref().unwrap_or(""),
@@ -1980,6 +2051,8 @@ impl eframe::App for Desktop {
         // ---- Work surface: search · layers · plate · inspector · details --
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(18, 14))).show(ctx, |ui| {
             if bench::ghost(ui,"Wiring guide",true){self.wiring_guide.open=true;}
+            #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+            if bench::ghost(ui,"Experimental local firmware",true){self.firmware_transfer.open=true;}
             if self.needs_onboarding(){
                 egui::ScrollArea::vertical().show(ui,|ui|{ui.set_max_width(560.);self.show_onboarding(ui);for e in &self.errors{ui.label(RichText::new(e).color(ERR));}});
                 return;
@@ -2187,6 +2260,14 @@ impl eframe::App for Desktop {
             }
             self.show_editor(ctx);
         }
+        #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+        {
+            // Last interaction in frame: compute guard after any other UI
+            // actions have enqueued work. Starting a transfer ends the frame.
+            let quiescent=self.firmware_transfer_quiescent(backlog);
+            self.firmware_transfer.show(ctx,quiescent);
+            if self.firmware_transfer.active_transfer(){return;}
+        }
     }
 }
 fn parse_launch(args: Vec<std::ffi::OsString>) -> Result<(PathBuf, Option<PathBuf>,Option<String>), String> {
@@ -2302,6 +2383,30 @@ mod tests {
             Event::AgentSchema(schema) => format!("AgentSchema({})", schema.is_some()),
         }
     }
+    #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+    #[test]
+    fn firmware_transfer_waits_for_owner_completion_even_after_generation_reset(){
+        let (mut d,requests)=test_viewer();
+        d.helper=Some("/fixture/tmk-rmk-owner".into());
+        d.socket=None;d.monitoring=false;
+        assert!(d.firmware_transfer_quiescent(false));
+        let old=d.generation;
+        d.owner_action(OwnerAction::Start);
+        assert!(matches!(requests.try_recv().unwrap(),Request::Owner(..)));
+        assert!(!d.firmware_transfer_quiescent(false));
+        d.reset_session(); // busy/generation change is NOT operation completion
+        assert!(!d.busy);assert!(!d.firmware_transfer_quiescent(false));
+        // Worker completion is drained even for a now-obsolete generation.
+        assert!(d.route_tx.send(Event::Owner(old,Err("fixture obsolete".into()))).is_ok());
+        assert!(!d.drain());assert!(d.firmware_mutations.clear());
+        assert!(d.firmware_transfer_quiescent(false));
+        assert!(!d.firmware_transfer_quiescent(true)); // bounded backlog
+        d.busy=true;assert!(!d.firmware_transfer_quiescent(false));d.busy=false;
+        d.pending_refresh=Some(1);assert!(!d.firmware_transfer_quiescent(false));d.pending_refresh=None;
+        d.edit_guide_open=true;assert!(!d.firmware_transfer_quiescent(false));d.edit_guide_open=false;
+        // Unmatched completion poisons the fence, never grants a write.
+        d.firmware_mutations.settled();assert!(!d.firmware_transfer_quiescent(false));
+    }
     fn test_viewer()->(Desktop,Receiver<Request>){
         let (tx,requests)=mpsc::channel();
         let (_events,rx)=event_channel();
@@ -2311,6 +2416,10 @@ mod tests {
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
             status:None,layer_usage:analytics::LayerUsage::default(),wpm_history:wpm_history::History::default(),status_received:None,device_rail:false,practice_open:false,practice:practice::Practice::default(),agent_cli:None,agent_schema:None,route_tx:_events.clone(),latest_route:Arc::new(AtomicU64::new(0)),route_seq:0,training:TrainingState::default(),maintenance:maintenance::PanelState::default(),wiring_guide:wiring_guide::PanelState::default(),layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
             preview_layer:None,search:SearchState::default(),selected_key:None,
+            #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+            firmware_transfer:first_flash_gui::PanelState::default(),
+            #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+            firmware_mutations:FirmwareMutationFence::default(),
             #[cfg(target_os="linux")]
             editor:editor_dialog::Dialog::default(),
             #[cfg(target_os="linux")]

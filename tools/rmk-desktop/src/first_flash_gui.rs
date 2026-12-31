@@ -1,0 +1,301 @@
+//! Private Linux-only feature-gated GUI coordinator for the native transfer.
+//! No shell/TTY/agent RPC; no live scan until explicit click. The shared
+//! native sink remains denied by its empty reviewed-spare admission table.
+
+use crate::{first_flash::{self,Firmware,Volume},first_flash_transfer::{self,Outcome,Plan}};
+use eframe::egui;
+use std::{path::{PathBuf,Component},sync::mpsc::{self,Receiver,TryRecvError},thread};
+
+#[derive(Default)]
+struct Confirmation{physical:bool,recovery:bool,phrase:String}
+impl Confirmation{
+    fn matches(&self,expected:&str)->bool{
+        self.physical&&self.recovery&&!expected.is_empty()&&self.phrase==expected
+    }
+}
+
+// One-shot move of an already reviewed plan; never clone or serialize it.
+// A visible enabled-button action is the only caller, but this repeats the
+// actual admission and exact phrase checks before consuming it.
+fn consume_confirmed<T>(slot:&mut Option<T>,confirmation:&mut Confirmation,
+    admitted:bool,expected:&str)->Option<(T,Confirmation)>{
+    if !admitted||!confirmation.matches(expected){return None}
+    let plan=slot.take()?;
+    Some((plan,std::mem::take(confirmation)))
+}
+
+enum Work{
+    Scan(Result<Vec<Volume>,()>),
+    Review(Result<Plan,()>),
+    Transfer(Outcome),
+}
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum Busy{Scan,Review,Transfer}
+struct Pending{kind:Busy,rx:Receiver<Work>,cancelled:bool}
+
+#[derive(Default)]
+pub(super)struct PanelState{
+    pub(super)open:bool,
+    model:Option<Firmware>,
+    candidates:Vec<Volume>,
+    selected:Option<usize>,
+    local_file:String,
+    plan:Option<Plan>,
+    confirmation:Confirmation,
+    pending:Option<Pending>,
+    status:&'static str,
+    acknowledged:Option<usize>,
+}
+
+fn review_plan(model:Firmware,selected:Volume,file:PathBuf)->Result<Plan,()>{
+    if !first_flash::transfer_model_allowed(model){return Err(())}
+    let id=first_flash::candidate_id(&selected);
+    let before=first_flash::select_candidate(&id).map_err(|_|())?;
+    if before!=selected{return Err(())}
+    let plan=Plan::prepare(model,before.clone(),&file).map_err(|_|())?;
+    let after=first_flash::select_candidate(&id).map_err(|_|())?;
+    if after!=before{return Err(())}
+    Ok(plan)
+}
+
+impl PanelState{
+    pub(super)fn active_transfer(&self)->bool{
+        self.pending.as_ref().is_some_and(|p|p.kind==Busy::Transfer)
+    }
+    fn busy(&self)->bool{self.pending.is_some()}
+    fn invalidate_review(&mut self){
+        self.plan=None;self.confirmation=Confirmation::default();self.acknowledged=None;
+        if let Some(p)=self.pending.as_mut(){if p.kind!=Busy::Transfer{p.cancelled=true;}}
+    }
+    fn cancel_or_close(&mut self){
+        // Never cancel/kill a started copy. Close handling is blocked while
+        // its worker owns the consumed plan and its actual result is pending.
+        if self.active_transfer(){return}
+        if self.plan.is_some()||self.pending.is_some(){
+            self.invalidate_review();self.status="Review discarded";
+        }
+        self.selected=None;self.candidates.clear();self.open=false;
+    }
+    fn spawn(&mut self,ctx:&egui::Context,kind:Busy,job:impl FnOnce()->Work+Send+'static)->bool{
+        if self.pending.is_some(){return false}
+        let(sender,rx)=mpsc::sync_channel(1);let ctx=ctx.clone();
+        // No unbounded jobs or process-level helper. One worker owns one
+        // captured input. Cancelled read-only results remain inert; retain the worker slot until it exits.
+        if thread::Builder::new().name("tmk-native-flash".into()).spawn(move||{
+            let _=sender.send(job());
+            ctx.request_repaint();
+        }).is_err(){
+            self.status="Could not start local worker";return false
+        }
+        self.pending=Some(Pending{kind,rx,cancelled:false});true
+    }
+    fn scan(&mut self,ctx:&egui::Context){
+        if self.busy()||!self.model.is_some_and(first_flash::transfer_model_allowed){return}
+        self.invalidate_review();self.candidates.clear();self.selected=None;
+        if self.spawn(ctx,Busy::Scan,||Work::Scan(first_flash::discover().map(|d|d.volumes).map_err(|_|()))){
+            self.status="Checking recognized mounted controllers…";
+        }
+    }
+    fn file(&self)->Option<PathBuf>{
+        if self.local_file.is_empty()||self.local_file.len()>4096{return None}
+        let path=PathBuf::from(&self.local_file);
+        (path.is_absolute()&&!path.components().any(|p|matches!(p,Component::ParentDir))).then_some(path)
+    }
+    fn can_review(&self)->bool{
+        !self.busy()&&self.model.is_some_and(first_flash::transfer_model_allowed)&&
+        self.selected.and_then(|i|self.candidates.get(i)).is_some_and(|v|v.mount.writable)&&self.file().is_some()
+    }
+    fn review(&mut self,ctx:&egui::Context){
+        if !self.can_review(){return}
+        let (Some(model),Some(volume),Some(file))=(self.model,self.selected.and_then(|i|self.candidates.get(i)).cloned(),self.file())else{return};
+        self.invalidate_review();
+        if self.spawn(ctx,Busy::Review,move||Work::Review(review_plan(model,volume,file))){
+            self.status="Verifying exact local firmware and selected bootloader…";
+        }
+    }
+    fn can_transfer(&self,host_quiescent:bool)->bool{
+        if self.busy()||!host_quiescent{return false}
+        self.plan.as_ref().is_some_and(|p| first_flash::transfer_model_allowed(p.model())&&
+            first_flash_transfer::approved_spare(p.model(),p.volume())&&
+            self.confirmation.matches(&p.phrase()))
+    }
+    fn transfer(&mut self,ctx:&egui::Context,host_quiescent:bool){
+        // Visible button only. Do not start on a close-request frame.
+        if !self.can_transfer(host_quiescent)||ctx.input(|i|i.viewport().close_requested()){return}
+        let Some(reviewed)=self.plan.as_ref()else{return};
+        let admitted=first_flash_transfer::approved_spare(reviewed.model(),reviewed.volume());
+        let expected=reviewed.phrase();
+        let Some((plan,confirmation))=consume_confirmed(&mut self.plan,&mut self.confirmation,admitted&&host_quiescent,&expected)else{return};
+        if self.spawn(ctx,Busy::Transfer,move||Work::Transfer(
+            plan.execute_mounted(&confirmation.phrase,confirmation.physical,confirmation.recovery))){
+            self.status="Copying verified bytes. Keep this window open. Do not unplug.";
+        }else{
+            // Plan was consumed/dropped; an explicit new review is required.
+            self.status="Transfer worker did not start. Review again.";
+        }
+    }
+    pub(super)fn poll(&mut self){
+        let Some(pending)=self.pending.as_ref()else{return};
+        let kind=pending.kind;let cancelled=pending.cancelled;
+        let result=pending.rx.try_recv();
+        if matches!(&result,Err(TryRecvError::Empty)){return}
+        self.pending=None;
+        if cancelled&&kind!=Busy::Transfer{return}
+        match (kind,result){
+            (Busy::Scan,Ok(Work::Scan(Ok(rows))))=>{
+                self.status=if rows.is_empty(){"No recognized mounted bootloader"}else{"Choose the physical controller yourself"};
+                self.candidates=rows;self.selected=None;
+            },
+            (Busy::Review,Ok(Work::Review(Ok(plan))))=>{
+                self.confirmation=Confirmation::default();self.plan=Some(plan);
+                self.status="Exact local bytes and selected bootloader reviewed";
+            },
+            (Busy::Transfer,Ok(Work::Transfer(Outcome::CopiedAwaitingVerification{acknowledged,..})))=>{
+                self.acknowledged=Some(acknowledged);
+                self.status="Copied. Reconnect and verify runtime model and every key; flash success not verified.";
+                self.selected=None;self.candidates.clear();
+            },
+            (Busy::Transfer,Ok(Work::Transfer(Outcome::NotStarted(_))))=>{
+                self.status="No transfer started. Review again.";
+                self.selected=None;self.candidates.clear();
+            },
+            (Busy::Transfer,Ok(Work::Transfer(Outcome::Uncertain{acknowledged,..})))=>{
+                self.acknowledged=Some(acknowledged);
+                self.status="Transfer uncertain. Stop; use verified manual recovery. Do not retry automatically.";
+                self.selected=None;self.candidates.clear();
+            },
+            (Busy::Transfer,_)=>{
+                self.status="Transfer outcome unknown. Stop; use verified manual recovery.";
+                self.acknowledged=None;self.selected=None;self.candidates.clear();
+            },
+            (Busy::Scan,_)=>{
+                self.status="Bootloader review failed. No changes made.";self.candidates.clear();self.selected=None;
+            },
+            (Busy::Review,_)=>{
+                self.status="Exact local firmware or selected bootloader review failed. No changes made.";
+                self.plan=None;
+            },
+        }
+    }
+    pub(super)fn show(&mut self,ctx:&egui::Context,host_quiescent:bool){
+        self.poll();
+        if !self.open&&!self.active_transfer(){return}
+        let mut still_open=true;
+        let window=egui::Window::new("Experimental local firmware transfer")
+            .id(egui::Id::new("native-first-flash-beta")).collapsible(false).resizable(true).default_width(480.);
+        if self.active_transfer(){
+            if ctx.input(|i|i.viewport().close_requested()){ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);}
+            window.show(ctx,|ui|{self.contents(ui,ctx,host_quiescent);});
+        }else{
+            window.open(&mut still_open).show(ctx,|ui|{self.contents(ui,ctx,host_quiescent);});
+        }
+        if !still_open{self.cancel_or_close();}
+        if self.busy(){ctx.request_repaint_after(std::time::Duration::from_millis(80));}
+    }
+    fn contents(&mut self,ui:&mut egui::Ui,ctx:&egui::Context,host_quiescent:bool){
+        ui.label("Local source beta · no automatic flash");
+        if first_flash::firmware().is_err(){ui.colored_label(crate::ERR,"Exact local catalog unavailable; transfer disabled.");}
+        if self.active_transfer(){
+            ui.spinner();ui.label(self.status);
+            ui.label("Closing or unplugging now may leave the firmware uncertain.");
+            return
+        }
+        let busy=self.busy();
+        ui.add_enabled_ui(!busy,|ui|{
+            let mut selected_model=self.model;
+            ui.label("1 · Choose the actual physical keyboard");
+            egui::ComboBox::from_id_salt("native-flash-model")
+                .selected_text(selected_model.map_or("Choose model",|m|m.id))
+                .show_ui(ui,|ui|if let Ok(models)=first_flash::firmware(){
+                    for &model in models{ui.selectable_value(&mut selected_model,Some(model),model.id);}
+                });
+            if selected_model!=self.model{
+                self.model=selected_model;self.invalidate_review();self.selected=None;self.candidates.clear();
+                self.status="Choose recognized controller and exact firmware";
+            }
+            if self.model.is_some_and(|m|m.id=="tmk-sam"){
+                ui.colored_label(crate::ERR,"SAM HOLD: populated switches and wiring not confirmed.");
+            }
+            ui.label("2 · Enter bootloader manually, then choose it");
+            if ui.add_enabled(self.model.is_some_and(first_flash::transfer_model_allowed),egui::Button::new("Scan mounted bootloaders")).clicked(){self.scan(ctx);}
+            let mut selection=self.selected;
+            let selected_text=selection.and_then(|i|self.candidates.get(i)).map(first_flash::candidate_id).unwrap_or("Choose controller".into());
+            egui::ComboBox::from_id_salt("native-flash-controller").selected_text(selected_text).show_ui(ui,|ui|{
+                for (i,v) in self.candidates.iter().enumerate(){
+                    ui.selectable_value(&mut selection,Some(i),format!("{}{}",first_flash::candidate_id(v),if v.mount.writable{""}else{" · read-only"}));
+                }
+            });
+            if selection!=self.selected{self.selected=selection;self.invalidate_review();}
+            ui.label("3 · Exact local UF2 file (absolute path)");
+            if ui.add(egui::TextEdit::singleline(&mut self.local_file).hint_text("/path/to/reviewed.uf2")).changed(){self.invalidate_review();}
+            if ui.add_enabled(self.can_review(),egui::Button::new("Review exact file and controller")).clicked(){self.review(ctx);}
+        });
+        if busy{ui.spinner();}
+        if let Some(plan)=self.plan.as_ref(){
+            let model=plan.model();let phrase=plan.phrase();
+            ui.separator();
+            ui.label(format!("{} · {} bytes",model.id,plan.bytes()));
+            ui.monospace(model.sha256);
+            ui.label(first_flash::candidate_id(plan.volume()));
+            let admitted=first_flash_transfer::approved_spare(model,plan.volume());
+            if !admitted{ui.colored_label(crate::ERR,"HOLD: no independently approved physical spare/session.");}
+            if !host_quiescent{ui.colored_label(crate::ERR,"Wait for existing owner, editor and maintenance work to finish. No existing operation will be cancelled.");}
+            ui.add_enabled_ui(admitted&&host_quiescent,|ui|{
+                ui.checkbox(&mut self.confirmation.physical,"I identified this physical keyboard and controller.");
+                ui.checkbox(&mut self.confirmation.recovery,"I have known-good firmware and verified recovery access.");
+                ui.label("Type the exact one-time review phrase:");
+                ui.monospace(&phrase);
+                ui.text_edit_singleline(&mut self.confirmation.phrase);
+            });
+            if ui.add_enabled(self.can_transfer(host_quiescent),egui::Button::new("Flash selected controller")).clicked(){self.transfer(ctx,host_quiescent);}
+            if ui.button("Discard review").clicked(){self.invalidate_review();self.status="Review discarded";}
+        }
+        if !self.status.is_empty(){ui.label(self.status);}
+        if let Some(n)=self.acknowledged{ui.label(format!("Host acknowledged {n} bytes."));}
+        if ui.button("Close").clicked(){self.cancel_or_close();}
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn confirmation_requires_exact_phrase_and_two_explicit_checks(){
+        let mut c=Confirmation{physical:true,recovery:false,phrase:"FLASH shortblock exact".into()};
+        assert!(!c.matches("FLASH shortblock exact"));c.recovery=true;
+        assert!(c.matches("FLASH shortblock exact"));
+        assert!(!c.matches("FLASH shortblock another"));c.physical=false;
+        assert!(!c.matches("FLASH shortblock exact"));
+    }
+    #[test]fn one_shot_consumption_even_on_repeated_click(){
+        let mut slot=Some("synthetic in-process plan");let mut c=Confirmation{physical:true,recovery:true,phrase:"FLASH fixture digest".into()};
+        assert!(consume_confirmed(&mut slot,&mut c,false,"FLASH fixture digest").is_none());
+        assert!(slot.is_some());
+        let consumed=consume_confirmed(&mut slot,&mut c,true,"FLASH fixture digest");
+        assert_eq!(consumed.map(|(token,_)|token),Some("synthetic in-process plan"));
+        assert!(slot.is_none());assert!(!c.physical);assert!(c.phrase.is_empty());
+        assert!(consume_confirmed(&mut slot,&mut c,true,"FLASH fixture digest").is_none());
+    }
+    #[test]fn close_invalidates_read_only_worker_and_selection_but_never_transfer(){
+        let mut p=PanelState::default();p.open=true;p.model=Some(first_flash::select_model("shortblock").unwrap());
+        p.local_file="/tmp/test.uf2".into();p.confirmation.physical=true;
+        let(tx,rx)=mpsc::sync_channel(1);p.pending=Some(Pending{kind:Busy::Review,rx,cancelled:false});
+        p.cancel_or_close();assert!(!p.open);assert!(p.busy());assert!(!p.confirmation.physical);
+        assert!(p.pending.as_ref().unwrap().cancelled);
+        assert!(tx.send(Work::Review(Err(()))).is_ok());p.poll();assert!(!p.busy());
+        let(_tx,rx)=mpsc::sync_channel(1);p.open=true;p.pending=Some(Pending{kind:Busy::Transfer,rx,cancelled:false});
+        p.cancel_or_close();assert!(p.open);assert!(p.active_transfer());
+    }
+    #[test]fn transfer_outcome_retains_uncertainty_without_retry(){
+        let mut p=PanelState::default();let(tx,rx)=mpsc::sync_channel(1);
+        p.pending=Some(Pending{kind:Busy::Transfer,rx,cancelled:false});
+        assert!(tx.send(Work::Transfer(Outcome::Uncertain{acknowledged:17,reason:"private fixture".into()})).is_ok());
+        p.poll();assert_eq!(p.acknowledged,Some(17));assert!(p.status.contains("uncertain"));assert!(!p.status.contains("private"));assert!(!p.can_transfer(true));
+        let(tx,rx)=mpsc::sync_channel(1);p.pending=Some(Pending{kind:Busy::Transfer,rx,cancelled:false});drop(tx);
+        p.poll();assert!(p.status.contains("unknown"));assert_eq!(p.acknowledged,None);assert!(!p.can_transfer(true));
+    }
+    #[test]fn invalid_local_path_and_sam_never_enable_review(){
+        let mut p=PanelState::default();p.model=Some(first_flash::select_model("tmk-sam").unwrap());
+        for path in ["relative.uf2","/tmp/../other.uf2",""]{p.local_file=path.into();assert!(p.file().is_none());assert!(!p.can_review());}
+        p.local_file="/tmp/fixture.uf2".into();assert!(!p.can_review());assert!(!p.can_transfer(true));
+    }
+}
