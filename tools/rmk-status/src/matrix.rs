@@ -262,19 +262,19 @@ mod tests {
         let mut v=LockStatus{locked,unlocking,remaining_keys:if locked{1}else{0},key_positions:Default::default()};
         v.key_positions.push((0,0)).unwrap();v
     }
-    struct Fake{calls:RefCell<Vec<&'static str>>,bitmaps:RefCell<VecDeque<Result<Vec<u8>,String>>>,relock_ok:bool,status:LockStatus}
+    struct Fake{calls:RefCell<Vec<&'static str>>,bitmaps:RefCell<VecDeque<Result<Vec<u8>,String>>>,relock_ok:bool,status:LockStatus,poll_status:LockStatus,identity_ok:bool}
     impl MatrixIo for Fake{
         async fn status(&self)->Result<LockStatus,String>{self.calls.borrow_mut().push("status");Ok(self.status.clone())}
-        async fn poll(&self)->Result<LockStatus,String>{self.calls.borrow_mut().push("poll");Ok(lock(false,false))}
+        async fn poll(&self)->Result<LockStatus,String>{self.calls.borrow_mut().push("poll");Ok(self.poll_status.clone())}
         async fn bitmap(&self)->Result<Vec<u8>,String>{self.calls.borrow_mut().push("bitmap");self.bitmaps.borrow_mut().pop_front().unwrap_or(Ok(vec![0;32]))}
         async fn relock(&self)->Result<(),String>{self.calls.borrow_mut().push("lock");if self.relock_ok{Ok(())}else{Err("link lost".into())}}
-        async fn identity(&self)->Result<(),String>{self.calls.borrow_mut().push("identity");Ok(())}
+        async fn identity(&self)->Result<(),String>{self.calls.borrow_mut().push("identity");if self.identity_ok{Ok(())}else{Err("Identity mismatch".into())}}
     }
     fn fake(bitmaps:Vec<Result<Vec<u8>,String>>,relock_ok:bool,status:LockStatus)->Fake{
-        Fake{calls:RefCell::new(Vec::new()),bitmaps:RefCell::new(bitmaps.into()),relock_ok,status}
+        Fake{calls:RefCell::new(Vec::new()),bitmaps:RefCell::new(bitmaps.into()),relock_ok,status,poll_status:lock(false,false),identity_ok:true}
     }
-    fn quick()->Timing{Timing{unlock:Duration::from_millis(20),release:Duration::from_millis(25),window:Duration::from_millis(18),
-        step:Duration::from_millis(2),poll:Duration::from_millis(2),relock_wait:Duration::ZERO}}
+    fn quick()->Timing{Timing{unlock:Duration::from_millis(60),release:Duration::from_millis(150),window:Duration::from_millis(100),
+        step:Duration::from_millis(3),poll:Duration::from_millis(3),relock_wait:Duration::ZERO}}
     #[tokio::test]async fn malformed_capture_still_relocks_and_never_returns_positions(){
         let f=fake(vec![Ok(vec![0;32]),Ok(vec![0;32]),Ok(vec![1;3])],true,lock(true,false));
         let (r,verified)=armed_and_cleanup(&f,2,2,&[(0,0)],&AtomicBool::new(false),quick()).await;
@@ -295,6 +295,16 @@ mod tests {
         let f=fake(vec![Err("disconnect".into())],false,lock(true,false));
         let (r,verified)=armed_and_cleanup(&f,2,2,&[(0,0)],&AtomicBool::new(false),quick()).await;
         assert!(r.is_err()&&!verified);assert_eq!(f.calls.borrow().last(),Some(&"lock"));
+    }
+    #[tokio::test]async fn physical_challenge_timeout_reads_no_matrix_and_relocks(){
+        let mut f=fake(vec![],true,lock(true,false));f.poll_status=lock(true,true);
+        let (r,verified)=armed_and_cleanup(&f,2,2,&[(0,0)],&AtomicBool::new(false),quick()).await;
+        assert!(r.is_err()&&verified);let calls=f.calls.borrow();assert!(calls.contains(&"poll"));assert!(!calls.contains(&"bitmap"));assert!(calls.contains(&"lock"));
+    }
+    #[tokio::test]async fn changed_identity_invalidates_sample_and_relock_receipt(){
+        let mut f=fake(vec![Ok(vec![0;32]),Ok(vec![0;32])],true,lock(true,false));f.identity_ok=false;
+        let (r,verified)=armed_and_cleanup(&f,2,2,&[(0,0)],&AtomicBool::new(false),quick()).await;
+        assert!(r.is_err()&&!verified);assert!(f.calls.borrow().contains(&"lock"));
     }
     #[tokio::test]async fn armed_or_insecure_relock_is_not_verified(){
         assert!(!verify_relock(&fake(vec![],true,lock(true,true)),quick()).await);
