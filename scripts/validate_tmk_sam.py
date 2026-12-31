@@ -93,6 +93,12 @@ assert actions[0] == "Escape" and actions[10] == "F"
 assert cfg["host"]["rynk_enabled"] and cfg["host"]["write_requires_unlock"]
 assert not cfg["host"]["vial_enabled"] and not cfg["host"].get("insecure",False)
 assert cfg["storage"]["enabled"] and not cfg["storage"]["clear_storage"]
+# Preserve existing SAM app/storage boundary, not a proposed second partition.
+assert cfg["storage"]["start_addr"] == 0xA0000
+assert cfg["storage"]["num_sectors"] == 32
+assert cfg["storage"]["start_addr"] + 32 * 4096 == 0xC0000
+assert 0xA0000 <= 0xAD000 < 0xF4000
+# Firmware may automatically reset storage on upstream schema change.
 assert cfg["keyboard"]["name"] == cfg["keyboard"]["product_name"] == "tmk-sam"
 assert cfg["keyboard"]["chip"] == "nrf52840" and cfg["keyboard"]["usb_enable"]
 

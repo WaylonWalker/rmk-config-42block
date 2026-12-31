@@ -2,7 +2,7 @@
 
 A small native **read-only by default** Linux status client for the project's experimental RMK
 firmware. Uses the upstream Rynk host libraries pinned to the exact firmware
-revision `357ec559547a709292ce95663c8834aefffebd3c` (protocol 0.3), not a
+revision `c803cdf737f6f0b3395a7a0021434176a7009082` (protocol 0.4 beta), not a
 second implementation of the wire protocol. No firmware changes required.
 
 It reads the actual current layer, selected BLE profile, input transport, charge
@@ -113,7 +113,7 @@ the native Linux executable and exercises real USB discovery with a deliberately
 nonexistent device selector to test the offline path. It cannot physically
 connect to your keyboard; USB and BLE hardware operation still need testing.
 
-Upstream libraries: [Rynk](https://github.com/rmk-rs/rmk/tree/357ec559547a709292ce95663c8834aefffebd3c/rynk).
+Upstream libraries: [Rynk](https://github.com/rmk-rs/rmk/tree/c803cdf737f6f0b3395a7a0021434176a7009082/rynk).
 
 ## Read-only layout and management UI API
 

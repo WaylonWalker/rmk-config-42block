@@ -1267,12 +1267,12 @@ def native_schema():
             operations.extend(group)
         else:
             unavailable.extend(row[0] for row in group)
-    return {"schema":"tmk.agent.command-registry.v1","wire_protocol":"0.3","platform":"linux","operations":[
+    return {"schema":"tmk.agent.command-registry.v1","wire_protocol":"0.4","platform":"linux","operations":[
         {"id":i,"argv":a,"access":mode,"scope":scope,"optional_flags":optional.get(i,[])} for i,a,mode,scope in operations],
         "unimplemented":["setup.enroll","config.write","macro.edit","layer.create","full_action_route","flash","mcp","raw_key_events"],
         "browser": {
             "transport": "webhid",
-            "wire_protocol": "0.3",
+            "wire_protocol": "0.4",
             "requires_secure_context": True,
             "requires_browser_device_selection": True,
             "offline_demo": True,

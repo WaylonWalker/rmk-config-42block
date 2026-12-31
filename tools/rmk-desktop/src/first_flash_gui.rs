@@ -272,7 +272,7 @@ impl PanelState{
             self.change_model(selected_model);
             if self.model.is_some(){
                 ui.label(egui::RichText::new(
-                    "Catalog firmware uses Rynk 0.3. The latest upstream Rynk app may use a different protocol. If your keyboard already connects but reports a version mismatch, use a matching configurator first; do not reset or erase."
+                    "The existing catalog remains Rynk 0.3 rollback firmware. This separate beta uses Rynk 0.4; do not use the old catalog for a 0.4 update. A 0.4 first boot resets old stored settings and BLE pairings. No new firmware transfer is authorized here."
                 ).small());
             }
             if self.model.is_some_and(|m|m.id=="tmk-sam"){

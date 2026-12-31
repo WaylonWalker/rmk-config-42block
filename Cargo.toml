@@ -13,7 +13,7 @@ test = false
 bench = false
 
 [dependencies]
-rmk = { git = "https://github.com/rmk-rs/rmk", rev = "357ec559547a709292ce95663c8834aefffebd3c", default-features = false, features = ["defmt", "storage", "watchdog", "rynk", "async_matrix", "nrf52840_ble", "ext_adv", "adafruit_bl"] }
+rmk = { git = "https://github.com/rmk-rs/rmk", rev = "c803cdf737f6f0b3395a7a0021434176a7009082", default-features = false, features = ["defmt", "storage", "watchdog", "rynk", "async_matrix", "nrf52840_ble", "ext_adv", "adafruit_bl"] }
 
 embassy-executor = { version = "0.10", features = [
     "defmt",

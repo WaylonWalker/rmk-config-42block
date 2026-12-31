@@ -9,9 +9,9 @@ publish = false
 [workspace]
 
 [dependencies]
-rynk = { git = "https://github.com/rmk-rs/rmk", rev = "357ec559547a709292ce95663c8834aefffebd3c" }
-rynk-usb = { git = "https://github.com/rmk-rs/rmk", rev = "357ec559547a709292ce95663c8834aefffebd3c" }
-rynk-ble = { git = "https://github.com/rmk-rs/rmk", rev = "357ec559547a709292ce95663c8834aefffebd3c" }
+rynk = { git = "https://github.com/rmk-rs/rmk", rev = "c803cdf737f6f0b3395a7a0021434176a7009082" }
+rynk-usb = { git = "https://github.com/rmk-rs/rmk", rev = "c803cdf737f6f0b3395a7a0021434176a7009082" }
+rynk-ble = { git = "https://github.com/rmk-rs/rmk", rev = "c803cdf737f6f0b3395a7a0021434176a7009082" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Same pinned transitive host transports, exposed for inert identity/pairing checks.

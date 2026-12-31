@@ -41,6 +41,9 @@ default_tx_power = 4
 max_connections = 5
 profile_name_suffix = true
 
+# Rynk 0.4 clean beta: keep the established app/storage flash map.
+# Upstream erases this region on schema-hash mismatch even with clear_storage=false.
+# First boot is a keymap/BLE settings reset. No automatic flash or cross-schema import.
 [storage]
 enabled = true
 start_addr = 0xA0000

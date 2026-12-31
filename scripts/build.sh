@@ -4,6 +4,8 @@ cd "$(dirname "$0")/.."
 python3 scripts/validate.py
 
 variant=${1:-experimental}
+# Rynk 0.4 migration beta: only SAM is admitted until other configs and physical storage reset are reviewed.
+if [[ "$variant" != tmk-sam ]]; then echo "Rynk 0.4 beta build HOLD: only tmk-sam admitted" >&2; exit 2; fi
 case "$variant" in
   experimental)
     firmware=42block-rmk

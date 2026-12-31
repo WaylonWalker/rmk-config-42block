@@ -1,4 +1,4 @@
-//! Read-only Rynk 0.3 status client for the 42block family. No key events,
+//! Read-only Rynk 0.4 status client for the 42block family. No key events,
 //! configuration writes, unlocks, pairing or profile changes in default mode.
 //! An explicit shared owner opt-in permits one guarded ordinary-HID edit. Keymap reads
 //! require explicit --layout; ordinary status mode does not read them.
@@ -387,7 +387,7 @@ impl Status {
             TopicEvent::BatteryStatusChange(v) => self.battery(v),
             TopicEvent::ConnectionChange(v) => self.connection(v),
             TopicEvent::WpmUpdate(v) => self.wpm = Some(v),
-            TopicEvent::SleepState(v) => self.sleeping = Some(v),
+            TopicEvent::SleepState(v) => self.sleeping = Some(v.is_sleeping()),
             TopicEvent::LedIndicatorChange(v) => self.leds = Some(v.into()),
             _ => {} // never inspect raw key/other topics
         }
@@ -419,7 +419,7 @@ async fn refresh(client: &Client, status: &mut Status, labels: &[String]) -> Res
         status.profile = None; status.profile_number = None; status.connected_profiles = None; status.bonded_profiles = None;
     }
     status.wpm = optional(client.get_wpm()).await?;
-    status.sleeping = optional(client.get_sleep_state()).await?;
+    status.sleeping = optional(client.get_sleep_state()).await?.map(|v| v.is_sleeping());
     status.leds = optional(client.get_led_indicator()).await?.map(Into::into);
     Ok(())
 }
@@ -794,6 +794,16 @@ mod tests {
         assert!(waybar(&s)["class"].as_array().unwrap().iter().any(|v| v == "layer-1"));
         assert!(waybar(&s)["tooltip"].as_str().unwrap().contains("BT9"));
         assert!(waybar(&s)["tooltip"].as_str().unwrap().contains("unavailable"));
+    }
+    #[test]
+    fn rynk04_sleep_enum_preserves_legacy_bool_projection() {
+        use rynk::rmk_types::sleep::SleepState;
+        let mut s=Status::default();
+        assert_eq!(s.sleeping,None);
+        for (state,expected) in [(SleepState::Active,false),(SleepState::Idle,false),(SleepState::Sleep,true),(SleepState::Dormant,true)] {
+            s.topic(TopicEvent::SleepState(state),&[]);
+            assert_eq!(s.sleeping,Some(expected));
+        }
     }
     #[test]
     fn waybar_uses_raw_zero_based_profile_and_distinguishes_zero_wpm() {
