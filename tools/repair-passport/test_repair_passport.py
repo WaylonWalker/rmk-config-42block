@@ -8,6 +8,7 @@ import unittest
 import contextlib
 import io
 import sys
+import struct
 from unittest.mock import patch
 
 import repair_passport as r
@@ -36,7 +37,7 @@ def synthetic_body(rollback):
 
 class TestRecipe(unittest.TestCase):
     def setUp(self):
-        self.rollback=b"synthetic-only; no firmware"
+        self.rollback=struct.pack("<8I",0x0A324655,0x9E5D5157,0x2000,0x1000,256,0,1,0xADA52840)+bytes(476)+struct.pack("<I",0x0AB16F30)
         self.body=synthetic_body(self.rollback)
 
     def reject(self, change):
@@ -99,6 +100,9 @@ class TestRecipe(unittest.TestCase):
                 self.assertEqual(json.loads((d/"passport.json").read_text()),packet)
             finally:
                 shutil.rmtree(result["stage_dir"])
+            malformed=b"not uf2"; rb.write_bytes(malformed)
+            body=copy.deepcopy(self.body); body["rollback"]["firmware_sha256"]=hashlib.sha256(malformed).hexdigest()
+            with self.assertRaises(r.Invalid): r.stage(r.seal(body,ROOT),ROOT,rb)
             rb.write_bytes(b"wrong digest")
             with self.assertRaises(r.Invalid): r.stage(packet,ROOT,rb)
  

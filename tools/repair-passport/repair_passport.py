@@ -5,6 +5,7 @@ import json
 import pathlib
 import re
 import stat
+import struct
 import os
 import sys
 import tempfile
@@ -154,6 +155,19 @@ def stage(packet, root, rollback_uf2):
     body = packet["body"]
     raw = read_regular(rollback_uf2, 16*1024*1024)
     require(hashlib.sha256(raw).hexdigest() == body["rollback"]["firmware_sha256"], "rollback_firmware_digest_mismatch")
+    # Only basic UF2 structure and family, not a claim of exact bootloader safety.
+    require(len(raw) > 0 and len(raw) % 512 == 0, "rollback_uf2_format")
+    block_count = len(raw) // 512
+    seen = set()
+    for i in range(block_count):
+        block = raw[i*512:(i+1)*512]
+        magic0,magic1,flags,address,size,number,total,family = struct.unpack_from("<8I",block)
+        require((magic0,magic1,struct.unpack_from("<I",block,508)[0]) == (0x0A324655,0x9E5D5157,0x0AB16F30)
+                and flags == 0x2000 and family == 0xADA52840 and 0 < size <= 476
+                and total == block_count and number < total and number not in seen
+                and address % 4 == 0, "rollback_uf2_format")
+        seen.add(number)
+    require(len(seen)==block_count, "rollback_uf2_format")
     # Replace exact one matrix line inside pinned [matrix] section. No generic TOML generator.
     text = source.decode()
     d = diff[0]
