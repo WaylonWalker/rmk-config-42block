@@ -107,6 +107,8 @@ impl Default for PanelState {
 }
 
 impl PanelState {
+    #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+    pub(super) fn transfer_quiescent(&self)->bool{!self.busy}
     // An edit invalidates a displayed or in-flight review, even if the
     // user changes a field back before its asynchronous response arrives.
     fn review_inputs_changed(&mut self) {

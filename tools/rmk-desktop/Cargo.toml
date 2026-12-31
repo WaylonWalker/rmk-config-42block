@@ -9,6 +9,8 @@ default-run = "rmk-desktop"
 [workspace]
 
 [features]
+# Explicit local source only; ordinary packages do not enable this.
+first-flash-beta = []
 web = ["dep:js-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys"]
 
 [dependencies]
@@ -30,6 +32,11 @@ libc = "=0.2.192"
 name = "tmk-workbench-web"
 path = "src/bin/tmk-workbench-web.rs"
 required-features = ["web"]
+
+[[bin]]
+name = "tmk-first-flash-host"
+path = "src/bin/tmk-first-flash-host.rs"
+required-features = ["first-flash-beta"]
 
 [profile.release]
 strip = true

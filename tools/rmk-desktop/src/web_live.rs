@@ -1,5 +1,5 @@
 use crate::web_hid::{
-    BatteryStatus, BleState, ChargeState, Error, UsbState,
+    BatteryStatus, BleState, ChargeState, Error, UsbState, version_mismatch_message,
     browser::{
         WebHidAdapter, begin_chooser_from_user_gesture, pause_between_samples,
         secure_context_available,
@@ -20,7 +20,7 @@ enum State {
     Connecting,
     Live(Status),
     Closing,
-    Offline(&'static str),
+    Offline(String),
 }
 
 #[derive(Clone)]
@@ -52,7 +52,7 @@ impl Link {
             State::Connecting => ("Opening…", true, "Opening Rynk WebHID"),
             State::Live(_) => ("Disconnect", false, "Keyboard connected for live status"),
             State::Closing => ("Closing…", true, "Closing keyboard connection"),
-            State::Offline(reason) => ("Connect", false, *reason),
+            State::Offline(reason) => ("Connect", false, reason.as_str()),
         };
         self.button.set_text_content(Some(button));
         self.hint
@@ -88,14 +88,14 @@ impl Link {
             Ok(devices) => js_sys::Array::from(&devices),
             Err(_) => {
                 self.show(State::Offline(
-                    "Device selection closed or permission was denied.",
+                    "Device selection closed or permission was denied.".into(),
                 ));
                 return;
             }
         };
         if chosen.length() != 1 {
             self.show(State::Offline(
-                "Choose exactly one keyboard for live status.",
+                "Choose exactly one keyboard for live status.".into(),
             ));
             return;
         }
@@ -180,10 +180,10 @@ impl Link {
         let closed = adapter.disconnect().await;
         if !self.mounted.get() { return; }
         if closed.is_err() {
-            self.show(State::Offline("Previous keyboard handle may still be closing. Wait before reconnecting."));
+            self.show(State::Offline("Previous keyboard handle may still be closing. Wait before reconnecting.".into()));
         } else if lost.get() {
             self.show(State::Offline(
-                "Live status ended. Check Bluetooth and reconnect.",
+                "Live status ended. Check Bluetooth and reconnect.".into(),
             ));
         } else if let Some(reason) = failure {
             // Keep the chooser disabled until the old handle has closed.
@@ -216,14 +216,15 @@ fn battery_label(status: BatteryStatus) -> String {
     }
 }
 
-fn error_message(error: &Error) -> &'static str {
+fn error_message(error: &Error) -> String {
     match error {
-        Error::IdentityMismatch => "The chosen device did not confirm a matching Rynk identity.",
-        Error::Device(_) => "The keyboard could not provide Rynk 0.3 status.",
+        Error::IdentityMismatch => "The chosen device did not confirm a matching Rynk identity.".into(),
+        Error::VersionMismatch { firmware } => version_mismatch_message(*firmware),
+        Error::Device(_) => "The keyboard could not provide Rynk 0.3 status.".into(),
         Error::Disconnected | Error::TimedOut => {
-            "Live status ended. Check Bluetooth and reconnect."
+            "Live status ended. Check Bluetooth and reconnect.".into()
         }
-        _ => "The keyboard returned unexpected status. Reconnect to try again.",
+        _ => "The keyboard returned unexpected status. Reconnect to try again.".into(),
     }
 }
 
@@ -286,7 +287,7 @@ impl LivePanel {
             State::Ready => return,
             State::Connecting => "Opening read-only status…",
             State::Closing => "Closing live status…",
-            State::Offline(reason) => reason,
+            State::Offline(reason) => reason.as_str(),
             State::Live(status) => {
                 use crate::bench::{StatusIcon, status_badge};
                 let age = ((js_sys::Date::now() - status.sampled_at_ms).max(0.) / 1000.) as u64;

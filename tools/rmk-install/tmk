@@ -634,9 +634,30 @@ def firmware_available(files):
         return False
 
 
+# The same immutable catalog-source SHA as native preflight; never derive
+# the reviewed trust pin from helper output or mutable installed metadata.
+FIRMWARE_CATALOG_SOURCE_SHA256="6c200d0d8a101879060fba386b21c6f0c66cad4b8b48048f562d960dd334c733"
+
+
+def reviewed_artifact_pin(model):
+    raw=checked_local_file(HERE/"catalog-source.json",65536)
+    need(hashlib.sha256(raw).hexdigest()==FIRMWARE_CATALOG_SOURCE_SHA256,
+         "Exact reviewed firmware catalog source mismatch")
+    catalog=json.loads(raw)
+    entries=[e for e in catalog["entries"] if e["id"]==model]
+    need(len(entries)==1 and model in VERIFY_DEVICE_MODELS,"Select exact reviewed artifact model")
+    e=entries[0]
+    return {"release_tag":catalog["proposed_release_tag"],"source_revision":catalog["source_sha"],
+            "workflow_run_id":catalog["workflow_run_id"],"expected_product":e["product"],
+            "zip_sha256":e["artifact"]["zip_sha256"],"zip_bytes":e["artifact"]["zip_size_bytes"],
+            "uf2_sha256":e["uf2"]["sha256"],"uf2_bytes":e["uf2"]["size_bytes"]}
+
+
 def firmware_refusal(operation,code):
     result={"schema":1,"operation":operation,"status":"refused","error_code":code,
             "device_writes":False,"network_used":False}
+    if operation=="verify-artifact":
+        result.update(flash_authorized=False,extraction_performed=False,release_publication_verified=False)
     if operation=="first-flash-plan":
         result.update(read_only=True,flash_authorized=False,transfer_attempted=False,
                       reusable_authorization=False)
@@ -650,7 +671,7 @@ def first_flash_candidate(value):
     return value
 
 
-def first_flash_receipt(d,model,candidate):
+def first_flash_receipt(d,model,candidate,artifact_pin=None):
     # Validate only the helper's public receipt envelope. Underlying UF2 and
     # mount/USB validation remain in the existing exact source helpers.
     fields={"schema","operation","status","read_only","device_writes","network_used",
@@ -660,6 +681,16 @@ def first_flash_receipt(d,model,candidate):
             "physical_keyboard_model","physical_compatibility","continuous_physical_identity_proven",
             "bootloader_to_runtime_identity_verified","runtime_wiring_verified","recovery_verified",
             "flash_authorized","transfer_attempted","reusable_authorization","recovery_route","note"}
+    if artifact_pin is not None:
+        fields.update(("artifact_format","zip_sha256","zip_bytes","exact_archive_verified",
+                       "cargo_lock_verified","checksum_sidecar_verified","extraction_performed",
+                       "release_publication_verified","sam_flash_hold"))
+        need(d.get("artifact_format")=="ci-zip" and all(d.get(k)==artifact_pin[k] for k in
+              ("release_tag","source_revision","expected_product","zip_sha256","zip_bytes","uf2_sha256","uf2_bytes"))
+             and type(d.get("zip_bytes")) is int and 0<d["zip_bytes"]<=2_000_000
+             and all(d.get(k) is True for k in ("exact_archive_verified","cargo_lock_verified","checksum_sidecar_verified"))
+             and all(d.get(k) is False for k in ("extraction_performed","release_publication_verified"))
+             and d.get("sam_flash_hold") is (model=="tmk-sam"),"Malformed first-flash archive evidence")
     need(set(d)==fields and d["status"]=="reviewed-read-only"
          and d["model_selection"]=="explicit-user-required" and d["model_id"]==model
          and d["expected_product"]==VERIFY_DEVICE_MODELS[model] and d["candidate_id"]==candidate
@@ -694,15 +725,19 @@ def run_firmware(a):
         elif operation=="first-flash-plan":
             checked_firmware_helpers(FIRST_FLASH_FILES)
             helper=HERE/"tmk-first-flash-plan"
+            artifact_pin=reviewed_artifact_pin(a.model) if a.artifact_zip else None
             args=[a.model,str(a.file.absolute()),"--candidate",a.candidate,
                   "--observed-snapshot",str(a.observed_snapshot.absolute())]
+            if a.artifact_zip: args.append("--artifact-zip")
         else:
             checked_firmware_helpers(FIRMWARE_FILES)
+            if operation=="verify-artifact":
+                artifact_pin=reviewed_artifact_pin(a.model)
             helper=HERE/"tmk-firmware"
             args=[operation]
-            if operation in ("model","verify"):
+            if operation in ("model","verify","verify-artifact"):
                 args.append(a.model)
-            if operation in ("verify","boot-info"):
+            if operation in ("verify","verify-artifact","boot-info"):
                 args.append(str(a.file.absolute()))
             if operation=="verify-release":
                 args.extend((str(a.manifest.absolute()),str(a.checksums.absolute())))
@@ -736,7 +771,7 @@ def run_firmware(a):
                          and row["untrusted_metadata_redacted"] is True for row in candidates),
                      "Bootloader response cannot authorize or identify a keyboard")
             elif operation=="first-flash-plan":
-                value=first_flash_receipt(value,a.model,a.candidate)
+                value=first_flash_receipt(value,a.model,a.candidate,artifact_pin)
             else:
                 data=value.get("result")
                 need(isinstance(data,dict),"Missing firmware result")
@@ -746,6 +781,26 @@ def run_firmware(a):
                     need(data.get("model_id")==a.model and data.get("exact_asset_verified") is True
                          and data.get("structure_verified") is True and data.get("flash_authorized") is False
                          and data.get("physical_compatibility")=="unverified","Malformed local firmware verification")
+                elif operation=="verify-artifact":
+                    need(set(value)=={"schema","release_tag","source_revision","workflow_run_id","operation","device_writes","network_used","result"}
+                         and value["release_tag"]==artifact_pin["release_tag"]
+                         and value["source_revision"]==artifact_pin["source_revision"]
+                         and type(value["workflow_run_id"]) is int and value["workflow_run_id"]==artifact_pin["workflow_run_id"],
+                         "Changed artifact source provenance")
+                    fields={"model_id","expected_product","zip_sha256","zip_bytes","uf2_sha256","uf2_bytes",
+                            "exact_archive_verified","exact_asset_verified","structure_verified","cargo_lock_verified",
+                            "checksum_sidecar_verified","physical_compatibility","physical_model_selection",
+                            "sam_flash_hold","release_publication_verified","flash_authorized","extraction_performed"}
+                    need(set(data)==fields and a.model in VERIFY_DEVICE_MODELS and data["model_id"]==a.model
+                         and data["expected_product"]==VERIFY_DEVICE_MODELS[a.model]
+                         and all(data[k]==artifact_pin[k] for k in ("expected_product","zip_sha256","zip_bytes","uf2_sha256","uf2_bytes"))
+                         and all(isinstance(data[k],str) and re.fullmatch(r"[0-9a-f]{64}",data[k]) for k in ("zip_sha256","uf2_sha256"))
+                         and type(data["zip_bytes"]) is int and 0<data["zip_bytes"]<=2_000_000
+                         and type(data["uf2_bytes"]) is int and 512<=data["uf2_bytes"]<=1_500_000 and data["uf2_bytes"]%512==0
+                         and all(data[k] is True for k in ("exact_archive_verified","exact_asset_verified","structure_verified","cargo_lock_verified","checksum_sidecar_verified"))
+                         and all(data[k] is False for k in ("release_publication_verified","flash_authorized","extraction_performed"))
+                         and data["physical_compatibility"]=="unverified" and data["physical_model_selection"]=="manual-required"
+                         and data["sam_flash_hold"] is (a.model=="tmk-sam"),"Malformed local CI artifact verification")
                 elif operation=="boot-info":
                     need(data.get("flash_authorized") is False and data.get("physical_compatibility")=="unverified"
                          and "physical_keyboard_model" in data and data["physical_keyboard_model"] is None
@@ -1171,7 +1226,7 @@ def native_schema():
         ("upgrade",["tmk","upgrade","--version","VERSION"],"explicit-confirmation","package"),
         ("uninstall",["tmk","uninstall"],"explicit-confirmation","package")
     ]
-    optional={"setup.inspect":["--check-stale"],"macro.references":["--limit COUNT"],"gui":["--x11"],"find":["--layer INDEX_OR_NAME","--to-layer INDEX_OR_NAME","--row INDEX","--col INDEX","--limit COUNT","--paths","--gesture tap|hold"]}
+    optional={"firmware.first-flash-plan":["--artifact-zip"],"setup.inspect":["--check-stale"],"macro.references":["--limit COUNT"],"gui":["--x11"],"find":["--layer INDEX_OR_NAME","--to-layer INDEX_OR_NAME","--row INDEX","--col INDEX","--limit COUNT","--paths","--gesture tap|hold"]}
     unavailable=[]
     skill_operations=[
         ("skill.install.plan",["tmk","skill","install","--dest","ABSOLUTE_DIR","--plan","--json"],"read-local-path","explicit-home-skill-directory"),
@@ -1197,6 +1252,7 @@ def native_schema():
         ("firmware.catalog",["tmk","firmware","catalog","--json"],"read","package"),
         ("firmware.model",["tmk","firmware","model","ID","--json"],"read","package"),
         ("firmware.verify",["tmk","firmware","verify","ID","FILE","--json"],"read-local-file","explicit-file"),
+        ("firmware.verify-artifact",["tmk","firmware","verify-artifact","MODEL","ZIP","--json"],"read-local-file","explicit-file"),
         ("firmware.verify-release",["tmk","firmware","verify-release","MANIFEST","SUMS","--json"],"read-local-file","explicit-files"),
         ("firmware.boot-info",["tmk","firmware","boot-info","INFO_UF2.TXT","--json"],"read-local-file","explicit-file"),
     ]
@@ -1251,10 +1307,10 @@ When `config.inspect-layer` is advertised, run `tmk config inspect-layer --profi
 
 6. For an ordinary key diff on the exact enrolled USB owner, use `tmk config plan --profile ID --layer L --row R --col C --expect OLD_HID --set NEW_HID --json`. Supply exact expected old and new ordinary HID values, not parsed display labels. This reuses the guarded eligibility check but creates no token, does not arm a physical unlock, and never changes the keyboard. Show the exact diff and eligibility or fixed rejection code. Config writes, macro/layer creation, explicit enrollment, full action/combo route solving, flashing and MCP are not implemented in this slice. Never bypass native guards by clicking, calling direct Rynk, opening another transport, simulating physical unlock or running a raw write; explain the unsupported feature. User authorization and physical confirmation will still be needed when write operations land.
 6a. For an existing-layer action, use `tmk config layer-plan --profile ID --layer L --row R --col C --expect OLD_ACTION --set NEW_ACTION --json` only when `config.layer-plan` appears in the runtime registry. The new value must be No, Transparent or LayerOn:INDEX; the expected old value may also be Hid:NAME (ordinary HID only). This checks one exact physical position and current compiled bounds on the selected verified USB owner, not layer allocation. Show warnings: changing a hold may remove a route, Transparent falls through, No blocks fallback, and indirect references and reachability are unverified. No layer apply path exists even when eligible. Do not create or use an edit token.\n\n7. Package upgrades/uninstall require explicit operation-specific user authorization and the reviewed managed installer. Do not automatically run --yes, replace unrelated files, restart owners or stop another client's session.
-8. When firmware operations are present in the runtime schema, use `tmk firmware catalog --json` and `tmk firmware model ID --json` to review exact pinned experimental firmware. Ask the user to choose the exact physical model manually; controller, bootloader, and similar product names do not identify wiring. `tmk firmware verify ID FILE --json` checks an explicitly selected local UF2; `verify-release MANIFEST SUMS` checks explicit local release metadata; `boot-info INFO_UF2.TXT` checks metadata text only. None download or flash.
+8. When firmware operations are present in the runtime schema, use `tmk firmware catalog --json` and `tmk firmware model ID --json` to review exact pinned experimental firmware. Ask the user to choose the exact physical model manually; controller, bootloader, and similar product names do not identify wiring. `tmk firmware verify ID FILE --json` checks an explicitly selected local UF2; `verify-release MANIFEST SUMS` checks explicit local release metadata; `boot-info INFO_UF2.TXT` checks metadata text only. When `firmware.verify-artifact` is advertised, `tmk firmware verify-artifact MODEL ZIP --json` verifies one explicit local CI ZIP against pinned archive size/hash, the exact UF2 member, checksum sidecar and Cargo.lock; no extraction or release availability claim. Select the model manually; SAM remains on flash HOLD. None download or flash.
 9. When `firmware.verify-device` is present in the runtime registry, review the fresh exact selected USB profile and generation via `tmk status --profile ID --json` and ask for the intended reviewed model. `tmk firmware verify-device MODEL --profile ID --expected-generation GENERATION --json` compares exact enrolled identity and compiled physical geometry to reviewed source. It does not prove exact flashed binary, stored keymap, wiring or bootloader-to-runtime identity. No transfer/flash authorization, no automatic model selection.\n\n10. Only when the user asks to discover a bootloader, run `tmk firmware bootloaders --json`. Candidate IDs describe an already-mounted recognized USB mass-storage bootloader at one transient observation. They do not identify the physical keyboard model or authorize a transfer; never select automatically, mount/unmount, open another device or use discovery as a flash token. No firmware transfer, reset, or physical writes are supported. If a helper is unavailable, report that; do not fall back to direct USB/Rynk or arbitrary shell commands.
 
-When `firmware.first-flash-plan` is available and the user explicitly asks to review first flash, ask the user to choose the exact physical model and an exact bootloader candidate from a saved reviewed discovery snapshot. Run `tmk firmware first-flash-plan MODEL FILE --candidate ID --observed-snapshot SNAPSHOT --json` only with those explicit local files/selection. It compares a transient redacted candidate before and after exact UF2 verification. No model inference, continuity proof, verified recovery, flash token, transfer or hardware write. Read-only success is not permission to flash.
+When `firmware.first-flash-plan` is available and the user explicitly asks to review first flash, ask the user to choose the exact physical model and an exact bootloader candidate from a saved reviewed discovery snapshot. Run `tmk firmware first-flash-plan MODEL FILE --candidate ID --observed-snapshot SNAPSHOT --json` only with those explicit local files/selection. It compares a transient redacted candidate before and after exact UF2 verification. For an explicit local CI ZIP add `--artifact-zip`; this validates the pinned archive and same in-memory UF2 member without extraction. SAM remains on flash HOLD. No model inference, continuity proof, verified recovery, flash token, transfer or hardware write. Read-only success is not permission to flash.
 
 The top-level `browser` field from `tmk schema --json` describes the browser candidate. Live status needs a supporting browser in a secure context and explicit user selection of an already paired keyboard. It reads the active layer, battery and connection status, with a synthetic keymap for the demo. For agent telemetry, use the native owner commands above. The browser does not provide a CLI bridge.
 
@@ -1294,6 +1350,7 @@ def parse(argv):
         ("catalog","Print exact reviewed firmware model catalog"),
         ("model","Print one manually selected model"),
         ("verify","Verify explicit local UF2 against exact selected model"),
+        ("verify-artifact","Verify exact local CI artifact ZIP; no extraction or flash"),
         ("verify-release","Verify exact local release manifest and checksums"),
         ("boot-info","Review explicit INFO_UF2.TXT metadata only"),
         ("verify-device","Compare selected enrolled USB model and compiled layout; no flash"),
@@ -1302,11 +1359,12 @@ def parse(argv):
     ):
         fwp=fs.add_parser(name,help=help_text,description=help_text)
         fwp.add_argument("--json",action="store_true",help="JSON output (default)")
-        if name in ("model","verify"):fwp.add_argument("model",type=search_text)
-        if name in ("verify","boot-info"):fwp.add_argument("file",type=pathlib.Path)
+        if name in ("model","verify","verify-artifact"):fwp.add_argument("model",type=search_text)
+        if name in ("verify","verify-artifact","boot-info"):fwp.add_argument("file",type=pathlib.Path)
         if name=="first-flash-plan":
             fwp.add_argument("model",choices=sorted(VERIFY_DEVICE_MODELS))
             fwp.add_argument("file",type=pathlib.Path)
+            fwp.add_argument("--artifact-zip",action="store_true",help="Explicit local CI ZIP format; no extraction")
             fwp.add_argument("--candidate",type=first_flash_candidate,required=True)
             fwp.add_argument("--observed-snapshot",type=pathlib.Path,required=True)
         if name=="verify-device":
@@ -1359,6 +1417,7 @@ def parse(argv):
         ("firmware","catalog"):"tmk firmware catalog --json",
         ("firmware","model"):"tmk firmware model tmk-sam --json",
         ("firmware","verify"):"tmk firmware verify tmk-sam /path/to/firmware.uf2 --json",
+        ("firmware","verify-artifact"):"tmk firmware verify-artifact tmk-sam /path/to/artifact.zip --json",
         ("firmware","verify-release"):"tmk firmware verify-release /path/manifest.json /path/SHA256SUMS --json",
         ("firmware","boot-info"):"tmk firmware boot-info /path/INFO_UF2.TXT --json",
         ("firmware","verify-device"):"tmk firmware verify-device tmk-sam --profile default --expected-generation 1 --json",

@@ -168,5 +168,42 @@ class FirstFlashPlan(unittest.TestCase):
         self.assertNotIn("/secret", output.getvalue())
         self.assertNotIn("/private", output.getvalue())
 
+
+    def test_explicit_zip_same_bytes_no_extraction_and_sam_hold(self):
+        # Reuse v2 artifact verifier's real synthetic UF2 and archive fixtures.
+        from test_preflight import sample, archive, pin
+        entry, members, lock = sample()
+        raw = archive(members)
+        entry = pin(entry, raw)
+        catalog = {"entries": [entry], "cargo_lock_sha256": lock}
+        archive_path = Path("/private/explicit.zip")
+        calls = Mock(side_effect=[self.observed, self.observed])
+        with patch.object(p.preflight, "source_catalog", return_value=catalog), \
+             patch.object(p.preflight, "read_regular", return_value=raw) as read, \
+             patch.object(p.preflight, "local_verify") as raw_verify:
+            receipt = p.plan(MODEL, self.cid, archive_path, self.observed, calls, artifact_zip=True)
+        read.assert_called_once_with(archive_path, len(raw), len(raw))
+        raw_verify.assert_not_called()
+        self.assertEqual(calls.call_count, 2)
+        self.assertEqual(receipt["zip_sha256"], entry["artifact"]["zip_sha256"])
+        self.assertEqual(receipt["uf2_sha256"], entry["uf2"]["sha256"])
+        self.assertIs(receipt["sam_flash_hold"], True)
+        self.assertIs(receipt["exact_archive_verified"], True)
+        for k in ("extraction_performed","release_publication_verified","flash_authorized",
+                  "device_writes","transfer_attempted","reusable_authorization"):
+            self.assertIs(receipt[k], False)
+        self.assertNotIn("/private", json.dumps(receipt))
+        for model, blob in (("wyatt-macro15", raw), (MODEL, raw[:-1]+b"X")):
+            calls = Mock(return_value=self.observed)
+            with patch.object(p.preflight, "source_catalog", return_value=catalog), \
+                 patch.object(p.preflight, "read_regular", return_value=blob), self.assertRaises(ValueError):
+                p.plan(model, self.cid, archive_path, self.observed, calls, artifact_zip=True)
+            self.assertLess(calls.call_count, 2)
+        calls = Mock(side_effect=[self.observed, dict(self.observed, candidates=[])])
+        with patch.object(p.preflight, "source_catalog", return_value=catalog), \
+             patch.object(p.preflight, "read_regular", return_value=raw), self.assertRaises(ValueError):
+            p.plan(MODEL, self.cid, archive_path, self.observed, calls, artifact_zip=True)
+        self.assertEqual(calls.call_count, 2)
+
 if __name__ == "__main__":
     unittest.main()

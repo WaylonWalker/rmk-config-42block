@@ -178,6 +178,10 @@ def main():
     if font_notice.is_file():
         lines.extend(["----- EMBEDDED DESKTOP FONT LICENSE -----",
                       font_notice.read_text(encoding="utf-8"), ""])
+    wiring_notice = ROOT / "tools/rmk-desktop/assets/wiring/LICENSE"
+    if wiring_notice.is_file():
+        lines.extend(["----- EMBEDDED TMK WEBSITE WIRING DATA LICENSE -----",
+                      wiring_notice.read_text(encoding="utf-8"), ""])
     lines.append(f"Packages inventoried: {len(packages)}; unique texts: {len(texts)}")
     lines.append(f"Packages without located license/notice text: {len(missing)} (normal dependency closure: {len(normal_missing)})")
     lines.extend("  " + item for item in missing)

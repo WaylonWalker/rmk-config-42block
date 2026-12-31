@@ -13,7 +13,7 @@ import stat
 import sys
 
 sys.dont_write_bytecode = True
-from firmware_evidence import ROOT, digest, need, read_manifest, validate
+from firmware_evidence import ROOT, digest, need, read_manifest, validate, validate_archive
 
 MARKER = ROOT / "release-requests/tmk-firmware-2026.12.28.1.json"
 if not MARKER.exists() and not MARKER.is_symlink():
@@ -122,6 +122,20 @@ def local_verify(catalog, model, file):
             "flash_authorized": False}
 
 
+def local_verify_artifact(catalog,model,file):
+    entry=model_for(catalog,model); artifact=entry["artifact"]; uf2=entry["uf2"]
+    raw=read_regular(file,min(2_000_000,artifact["zip_size_bytes"]),artifact["zip_size_bytes"])
+    data=validate_archive(raw,entry,catalog["cargo_lock_sha256"])
+    return {"model_id":entry["id"],"expected_product":entry["product"],
+            "zip_sha256":artifact["zip_sha256"],"zip_bytes":len(raw),
+            "uf2_sha256":uf2["sha256"],"uf2_bytes":len(data),
+            "exact_archive_verified":True,"exact_asset_verified":True,"structure_verified":True,
+            "cargo_lock_verified":True,"checksum_sidecar_verified":True,
+            "physical_compatibility":"unverified","physical_model_selection":"manual-required",
+            "sam_flash_hold":entry["id"]=="tmk-sam","release_publication_verified":False,
+            "flash_authorized":False,"extraction_performed":False}
+
+
 def boot_info(raw):
     # Pinned nice!nano bootloader metadata parser follows first-flash PR30.
     # Text alone is not proof of a mounted controller, USB ID or wiring.
@@ -152,6 +166,9 @@ def preflight(argv=None):
     verify = sub.add_parser("verify", help="Verify one explicitly selected local UF2")
     verify.add_argument("model")
     verify.add_argument("file", type=Path)
+    archive = sub.add_parser("verify-artifact",help="Verify explicit local exact CI artifact ZIP; no extraction")
+    archive.add_argument("model")
+    archive.add_argument("file",type=Path)
     release = sub.add_parser("verify-release", help="Verify exact local public manifest/checksums")
     release.add_argument("manifest", type=Path)
     release.add_argument("checksums", type=Path)
@@ -170,6 +187,8 @@ def preflight(argv=None):
             result = model_summary(catalog, model_for(catalog, a.model))
         elif a.command == "verify":
             result = local_verify(catalog, a.model, a.file)
+        elif a.command == "verify-artifact":
+            result = local_verify_artifact(catalog,a.model,a.file)
         elif a.command == "verify-release":
             result = verify_release_files(catalog, a.manifest, a.checksums)
         else:
@@ -179,9 +198,11 @@ def preflight(argv=None):
         return 0
     except (ValueError, OSError, KeyError, TypeError) as e:
         # Do not echo local paths, arbitrary controller metadata or IDs.
-        print(json.dumps({"schema": 1, "operation": a.command, "status": "refused",
-                          "reason": "Local read or exact reviewed verification failed; no changes made",
-                          "device_writes": False, "network_used": False}, separators=(",", ":")))
+        refusal={"schema":1,"operation":a.command,"status":"refused",
+                 "reason":"Local read or exact reviewed verification failed; no changes made",
+                 "device_writes":False,"network_used":False}
+        if a.command=="verify-artifact":refusal.update(flash_authorized=False,extraction_performed=False,release_publication_verified=False)
+        print(json.dumps(refusal,separators=(",",":")))
         return 1
 
 

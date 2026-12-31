@@ -11,6 +11,8 @@ pub const REPORT_ID: u8 = 0;
 pub const REPORT_SIZE: usize = 32;
 pub const MAX_FRAME_SIZE: usize = 4096;
 pub const REQUEST_TIMEOUT_MS: u32 = 4_000;
+#[cfg(any(test, target_arch = "wasm32"))]
+const SUPPORTED_PROTOCOL: (u8, u8) = (0, 3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u16)]
@@ -97,10 +99,27 @@ pub enum Error {
     WrongCommand,
     WrongSequence,
     Device(String),
+    VersionMismatch { firmware: (u8, u8) },
     IdentityMismatch,
     Disconnected,
     TimedOut,
     Stale,
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+fn check_protocol_version(firmware: (u8, u8)) -> Result<(), Error> {
+    if firmware != SUPPORTED_PROTOCOL {
+        return Err(Error::VersionMismatch { firmware });
+    }
+    Ok(())
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub fn version_mismatch_message(firmware: (u8, u8)) -> String {
+    format!(
+        "Keyboard uses Rynk {}.{}; this Workbench uses {}.{}. Use a matching configurator before considering a firmware update. Do not reset or erase to fix this mismatch.",
+        firmware.0, firmware.1, SUPPORTED_PROTOCOL.0, SUPPORTED_PROTOCOL.1
+    )
 }
 
 pub fn request_frame(command: Command, sequence: u8) -> Vec<u8> {
@@ -618,10 +637,9 @@ pub mod browser {
             };
             let checked = async {
                 if !current() { return Err(Error::Stale); }
-                if adapter.get_version().await? != (0, 3) {
-                    return Err(Error::Device("Firmware must speak Rynk 0.3".into()));
-                }
+                let version = adapter.get_version().await?;
                 if !current() { return Err(Error::Stale); }
+                check_protocol_version(version)?;
                 adapter.check_identity().await
             }
             .await;
@@ -743,6 +761,21 @@ mod tests {
         let mut raw = vec![(command as u16) as u8, ((command as u16) >> 8) as u8, seq];
         raw.extend(payload);
         cobs_encode(&raw)
+    }
+    #[test]
+    fn incompatible_protocol_is_typed_and_actionable() {
+        assert_eq!(check_protocol_version((0, 3)), Ok(()));
+        for version in [(0, 2), (0, 4), (1, 3)] {
+            assert_eq!(
+                check_protocol_version(version),
+                Err(Error::VersionMismatch { firmware: version })
+            );
+            let message = version_mismatch_message(version);
+            assert!(message.contains(format!("Keyboard uses Rynk {}.{}", version.0, version.1).as_str()));
+            assert!(message.contains("this Workbench uses 0.3"));
+            assert!(message.contains("Use a matching configurator"));
+            assert!(message.contains("Do not reset or erase"));
+        }
     }
     #[test]
     fn report_padding_and_cobs_round_trip() {

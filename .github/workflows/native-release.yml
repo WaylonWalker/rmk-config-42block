@@ -114,6 +114,8 @@ jobs:
         run: |
           cargo +stable test --locked --release --target x86_64-unknown-linux-gnu
           cargo +stable build --locked --release --target x86_64-unknown-linux-gnu
+      - name: Verify immutable wiring source bundle
+        run: python3 tools/rmk-desktop/tests/verify_wiring_sources.py
       - name: Test and build locked native viewer
         working-directory: tools/rmk-desktop
         run: |

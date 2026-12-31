@@ -1,22 +1,14 @@
 """Read-only CI manifest/UF2 verification; local staging only, no publication."""
-import argparse, json, stat, subprocess, tempfile, threading, zipfile
+import argparse, json, subprocess, tempfile, threading
 from pathlib import Path
-from firmware_evidence import ROOT, MODELS, REPO, FAMILY, START, END, need, digest, valid_sha, read_manifest, validate
+from firmware_evidence import ROOT, MODELS, REPO, FAMILY, START, END, need, digest, valid_sha, read_manifest, validate, validate_archive
 
 def verify_archive(p,entry,lock_sha):
     need(p.is_file() and p.stat().st_size==entry["artifact"]["zip_size_bytes"]<=2_000_000,"exact bounded archive size")
-    raw=p.read_bytes()
-    need(digest(raw)==entry["artifact"]["zip_sha256"],f"{entry['id']} ZIP SHA mismatch")
-    with zipfile.ZipFile(p) as z:
-        expected={entry["uf2"]["member"],"dist/SHA256SUMS","Cargo.lock"}
-        infos=z.infolist()
-        need(len(infos)==3 and {i.filename for i in infos}==expected,"unexpected/duplicate ZIP members")
-        need(all(not i.is_dir() and not stat.S_ISLNK(i.external_attr>>16) and i.file_size<=1_500_000 for i in infos),"unsafe ZIP type/size")
-        u=entry["uf2"]; data=z.read(u["member"])
-        need(z.read("dist/SHA256SUMS").decode().strip().split()==[u["sha256"],u["member"]],"CI checksum sidecar mismatch")
-        need(digest(z.read("Cargo.lock"))==lock_sha,"exact compiled Cargo.lock")
-    validate(data,entry)
-    return data
+    with p.open("rb") as f:
+        raw=f.read(entry["artifact"]["zip_size_bytes"]+1)
+    return validate_archive(raw,entry,lock_sha)
+
 
 def api(path):
     return json.loads(subprocess.check_output(["gh","api",f"repos/{REPO}/{path}"],timeout=45))
