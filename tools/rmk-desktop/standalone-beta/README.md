@@ -1,23 +1,28 @@
-# Standalone SAM Rynk 0.4 Workbench beta
-This bundle is for temporary read-only inspection of an already-flashed SAM, on
-a Linux desktop with the existing TMK owner unit installed. It ships the two existing unit templates only as read-only identity reference bytes;
-it does not install, update, start, or enable services. Existing owner state stays in place.
-Extract into a new folder, read this file, and run:
+# Standalone SAM Rynk 0.4 guarded USB editor beta
+This bundle is for temporary USB inspection and explicitly authorized ordinary-key
+editing on your already-flashed SAM, on a Linux desktop with existing TMK owner
+unit installed. It ships unit templates only as identity reference bytes; no
+service installation, update, start, enable, or enrollment. Other owners stay in place.
+Extract into a new folder and run:
 
     chmod +x start-workbench.sh rmk-desktop rmk-status tmk-rmk-owner owner-inspect-source
     ./start-workbench.sh
 
-Use **Already flashed · USB inspection**, select the exact detected SAM USB
-device, and choose **Inspect USB · Read-only**. Close any separate configurator
-using the same SAM before retrying. A selected serial already enrolled cannot be
-taken over by the temporary inspector. Other board owners are left alone.
-Do not select another keyboard or attempt enrollment through this beta.
+Select **Already flashed · USB inspection**, the exact detected SAM identity,
+and **Inspect USB · Read-only**. Choose **Edit access**, then **Start guarded edit
+session**. Fresh layout/status is verified before editing becomes available.
+Select an ordinary key, **Edit this key**, choose replacement, **Check change**,
+review the exact change, then confirm and hold only the physical unlock challenge
+highlighted on your actual layout. No unlock or write is attempted on connection,
+and no write is attempted without explicit preview/confirmation + firmware challenge.
+The owner verifies the device identity, keymap capture, current action, write
+readback and relock. Some protected or combo-dependent keys remain unavailable.
+Disconnect ends the temporary edit session; no automatic reconnect or owner
+takeover. If a write was interrupted, inspect the current keymap rather than retrying.
 
-The launcher verifies checksums and passes the absolute packaged status binary
-path so an older installed binary is not accidentally used. The owner helper is
-the matching source behind a wrapper allowing strictly read-only list/status/
-inspect-stale commands only. Owner mutations are intentionally unavailable in
-this bundle. The default native build does not enable experimental first-flash
-transfer. It is not a production install package. No physical qualification yet.
-The existing 0.3 firmware and native app remain rollback options; firmware
-rollback does not restore stored settings. See RYNK04-SAM-BETA.md.
+The launcher verifies checksums and uses absolute matching status/backend paths.
+The packaged registry helper only permits read-only list/status/inspect-stale;
+all service mutations are refused. The default native build does not enable
+experimental first-flash transfer. This is not a production installer.
+SAM firmware is physically connected under 0.4; this editing path is software
+fixture-tested only and requires physical qualification. See SAM-GUARDED-USB-EDIT-BETA.md.
