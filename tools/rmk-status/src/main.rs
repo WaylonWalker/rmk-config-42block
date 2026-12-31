@@ -558,6 +558,15 @@ async fn inspect_layout(client: &Client, transport: &str, labels: &[String], enr
         .map_err(|_| "Rynk layout/keymap read timed out".to_string())?
 }
 
+fn handshake_error(label: &str, error: RynkHostError) -> String {
+    match error {
+        RynkHostError::VersionMismatch { firmware_major, firmware_minor, host_major, host_minor } => format!(
+            "{label}: protocol version mismatch: firmware speaks v{firmware_major}.{firmware_minor}, this tool speaks v{host_major}.{host_minor}. Use a matching configurator before considering a firmware update. Do not reset or erase to fix this mismatch."
+        ),
+        other => format!("{label}: {other}"),
+    }
+}
+
 async fn session<D:RynkDevice>(
     device:D, transport:&'static str, opt:&Options, labels:&[String], last:&mut Option<Status>
 ) -> Result<(),String> {
@@ -571,7 +580,7 @@ async fn session<D:RynkDevice>(
     let _ble_lease=opt.paired_ble_id.as_deref().map(|id|shared::ephemeral_lease(&follow::ble_guard_name(id))).transpose()?;
     let (client, mut driver) = tokio::time::timeout(HANDSHAKE_TIMEOUT, device.connect()).await
         .map_err(|_| format!("{label}: Rynk handshake timed out"))?
-        .map_err(|e| format!("{label}: {e}"))?;
+        .map_err(|e| handshake_error(&label, e))?;
     let work = async {
         let mut serial_lease=None;
         let mut lease_identity=None;
@@ -686,6 +695,19 @@ async fn run_direct(opt:&Options,labels:&[String]){
 mod tests {
     use super::*;
     use rynk::rmk_types::{ble::BleState, connection::UsbState};
+    #[test]
+    fn handshake_version_mismatch_keeps_versions_and_safe_action() {
+        let message = handshake_error("tmk-sam", RynkHostError::VersionMismatch {
+            firmware_major: 0, firmware_minor: 3, host_major: 0, host_minor: 4,
+        });
+        assert!(message.contains("firmware speaks v0.3"));
+        assert!(message.contains("this tool speaks v0.4"));
+        assert!(message.contains("Use a matching configurator"));
+        assert!(message.contains("Do not reset or erase"));
+        let ordinary = handshake_error("tmk-sam", RynkHostError::Disconnected);
+        assert!(!ordinary.contains("version mismatch"));
+        assert!(ordinary.starts_with("tmk-sam: "));
+    }
     #[test]
     fn host_runtime_supports_bluest_sync_uuid_bridge() {
         // Exact shape of bluest 0.7's ServiceImpl::uuid on Linux:

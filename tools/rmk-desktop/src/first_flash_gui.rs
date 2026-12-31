@@ -270,6 +270,11 @@ impl PanelState{
                     for &model in models{ui.selectable_value(&mut selected_model,Some(model),model.id);}
                 });
             self.change_model(selected_model);
+            if self.model.is_some(){
+                ui.label(egui::RichText::new(
+                    "Catalog firmware uses Rynk 0.3. The latest upstream Rynk app may use a different protocol. If your keyboard already connects but reports a version mismatch, use a matching configurator first; do not reset or erase."
+                ).small());
+            }
             if self.model.is_some_and(|m|m.id=="tmk-sam"){
                 ui.colored_label(crate::ERR,"SAM HOLD: populated switches and wiring not confirmed.");
             }
