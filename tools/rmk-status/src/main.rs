@@ -7,6 +7,8 @@ mod shared;
 mod edit;
 mod follow;
 mod edit_identity;
+#[cfg(target_os="linux")]
+mod matrix;
 
 use rynk::{Client, RynkDevice, RynkHostError};
 use rynk::rmk_types::{
@@ -51,6 +53,7 @@ struct Options {
     selected_usb_serial:Option<String>,
     expected_serial:Option<String>,
     expected_product:Option<String>,
+    matrix_check:bool,
 }
 #[derive(Debug)]
 enum EditCli { Preview(edit::Position,String), Apply(String) }
@@ -69,6 +72,7 @@ Read-only by default. Auto prefers USB; BLE uses already-connected devices.\n\
 --edit-preview / --edit-apply   Legacy unbound commands; identity-bound owner refuses them; use the matching guarded viewer\n\
 --paired-ble-id JSON   Selected paired BLE OS identity for one read-only layout or serial-pinned watch\n\
 --selected-usb-serial SERIAL   Exact enumerated USB serial + product, temporary read-only layout/watch; no reconnect or enrollment\n\
+--matrix-check  Linux human-only exact USB 5-second matrix diagnostic. Explicit consent and device-reported physical unlock; verifies relock. No history or writes.\n\
 --expected-serial SERIAL --expected-product PRODUCT   Required for paired BLE watch; no automatic reconnect or enrollment\n\
 --list          Discover available devices without opening/configuring them\n\
 --layout        Read live physical geometry and complete keymap once (read-only)\n\
@@ -78,7 +82,7 @@ Default is one JSON snapshot. No device is a valid disconnected status.\n";
 
 fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String> {
     let mut args = args.into_iter();
-    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, exact_device: false, socket: None, serve: false, stop: false, allow_key_edits: false, key_edit: None, follow: None, bound_edit:None,paired_ble_id:None,selected_usb_serial:None,expected_serial:None,expected_product:None };
+    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, exact_device: false, socket: None, serve: false, stop: false, allow_key_edits: false, key_edit: None, follow: None, bound_edit:None,paired_ble_id:None,selected_usb_serial:None,expected_serial:None,expected_product:None,matrix_check:false };
     let mut follow_serial=None;
     let mut ble_id=None;
     let mut bound_serial=None;
@@ -95,6 +99,7 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
                 opt.device = Some(name);
             }
             "--watch" => opt.watch = true,
+            "--matrix-check" => {if opt.matrix_check{return Err("Specify matrix check once".into())}opt.matrix_check=true;},
             "--waybar" => opt.waybar = true,
             "--list" => opt.list = true,
             "--layout" => opt.layout = true,
@@ -177,9 +182,12 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
         opt.bound_edit=Some(shared::bound::BoundSelection::new(opt.device.clone().ok_or("Expected exact product")?,
             bound_serial.ok_or("Expected exact physical serial")?,opt.transport)?);
     }
+    if opt.matrix_check && (!cfg!(target_os="linux")||opt.selected_usb_serial.is_none()||opt.layout||opt.watch||opt.list||opt.waybar||opt.socket.is_some()||opt.serve||opt.stop||opt.allow_key_edits||opt.key_edit.is_some()||opt.follow.is_some()||opt.bound_edit.is_some()||opt.paired_ble_id.is_some()){
+        return Err("Matrix check requires explicit exact selected USB only; no watch, layout, owner, edit, BLE, or enrollment".into())
+    }
     if opt.selected_usb_serial.is_some(){
-        if opt.transport!=Transport::Usb||!opt.exact_device||opt.device.as_ref().is_none_or(|p|p.trim().is_empty()||p.len()>128)||opt.socket.is_some()||opt.serve||opt.stop||opt.follow.is_some()||opt.bound_edit.is_some()||opt.allow_key_edits||opt.key_edit.is_some()||opt.list||opt.waybar||opt.paired_ble_id.is_some()||opt.expected_serial.is_some()||opt.expected_product.is_some()||(!opt.layout&&!opt.watch){
-            return Err("Selected USB requires exact enumerated product/serial and explicit read-only --layout or --watch; no owner, edit, or enrollment".into())
+        if opt.transport!=Transport::Usb||!opt.exact_device||opt.device.as_ref().is_none_or(|p|p.trim().is_empty()||p.len()>128)||opt.socket.is_some()||opt.serve||opt.stop||opt.follow.is_some()||opt.bound_edit.is_some()||opt.allow_key_edits||opt.key_edit.is_some()||opt.list||opt.waybar||opt.paired_ble_id.is_some()||opt.expected_serial.is_some()||opt.expected_product.is_some()||(!opt.layout&&!opt.watch&&!opt.matrix_check){
+            return Err("Selected USB requires exact enumerated product/serial and explicit --layout, --watch or human --matrix-check; no owner, edit, or enrollment".into())
         }
     }
     if opt.paired_ble_id.is_some(){
@@ -611,6 +619,11 @@ async fn session<D:RynkDevice>(
             lease_identity=Some((info.product_name.to_string(),info.serial_number.to_string()));
         }
         let _serial_lease=serial_lease;
+        #[cfg(target_os="linux")]
+        if opt.matrix_check {
+            let (product,serial)=lease_identity.as_ref().ok_or("Exact selected USB identity required")?;
+            return matrix::run(&client,product,serial).await;
+        }
         if opt.layout {
             let mut layout=inspect_layout(&client,transport,labels,None).await?;
             if opt.paired_ble_id.is_some()||opt.selected_usb_serial.is_some(){
@@ -679,6 +692,15 @@ async fn run_main() {
     }
     if opt.list { println!("{}", discover_all(&opt).await); return }
     let labels = layer_names();
+    #[cfg(target_os="linux")]
+    if opt.matrix_check {
+        use std::io::IsTerminal;
+        // A human must own both the prompt and the result. No background agent,
+        // pipe, owner socket, automatic reconnect or silent unlock path.
+        if !std::io::stdin().is_terminal()||!std::io::stdout().is_terminal(){eprintln!("Matrix check requires an interactive terminal and a physical user");std::process::exit(2)}
+        let _guard=match matrix::SignalGuard::install(){Ok(g)=>g,Err(e)=>{eprintln!("{e}");std::process::exit(1)}};
+        run_direct(&opt,&labels).await;let complete=matrix::completed();drop(_guard);if !complete{std::process::exit(1)}return;
+    }
     if opt.paired_ble_id.is_some()||opt.selected_usb_serial.is_some(){
         // GUI holds an anonymous stdin pipe open; EOF cancels the work and
         // drops the runtime leases even during discovery/handshake/read.
@@ -696,6 +718,8 @@ async fn run_direct(opt:&Options,labels:&[String]){
             Ok(Some(Device::Usb(d))) => session(d,"usb",opt,labels,&mut last).await,
             Ok(Some(Device::Ble(d))) => session(d,"ble",opt,labels,&mut last).await,
             Ok(None) => {
+                #[cfg(target_os="linux")]
+                if opt.matrix_check {matrix::refusal("Exact selected USB board unavailable; no capture",false,false);return}
                 if opt.layout { println!("{}", layout_offline(&opt,None)); }
                 else { emit(&Status::disconnected(&opt,None),&opt,&mut last); }
                 Ok(())
@@ -703,6 +727,8 @@ async fn run_direct(opt:&Options,labels:&[String]){
             Err(e) => Err(e),
         };
         if let Err(e) = outcome {
+            #[cfg(target_os="linux")]
+            if opt.matrix_check {matrix::refusal(&e,false,false);return}
             if opt.layout { println!("{}", layout_offline(&opt,Some(e))); }
             else { emit(&Status::disconnected(&opt,Some(e)),&opt,&mut last); }
         }
@@ -715,6 +741,17 @@ async fn run_direct(opt:&Options,labels:&[String]){
 mod tests {
     use super::*;
     use rynk::rmk_types::{ble::BleState, connection::UsbState};
+    #[cfg(target_os="linux")]
+    #[test]
+    fn matrix_diagnostic_parser_requires_exact_usb_and_excludes_other_modes(){
+        let base=["--transport","usb","--device","tmk-sam","--exact-device","--selected-usb-serial","rynk:sam-fixture","--matrix-check"];
+        let opt=parse(base.into_iter().map(str::to_owned)).unwrap().unwrap();assert!(opt.matrix_check);
+        for extra in ["--watch","--layout","--list","--waybar","--serve","--stop","--allow-key-edits","--matrix-check"]{
+            assert!(parse(base.into_iter().chain([extra]).map(str::to_owned)).is_err(),"{extra}");
+        }
+        assert!(parse(["--matrix-check"].into_iter().map(str::to_owned)).is_err());
+        assert!(parse(["--transport","ble","--device","tmk-sam","--exact-device","--selected-usb-serial","rynk:sam-fixture","--matrix-check"].into_iter().map(str::to_owned)).is_err());
+    }
     #[test]
     fn handshake_version_mismatch_keeps_versions_and_safe_action() {
         let message = handshake_error("tmk-sam", RynkHostError::VersionMismatch {

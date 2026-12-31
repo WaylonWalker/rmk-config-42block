@@ -1,0 +1,75 @@
+# SAM physical matrix check — isolated Rynk 0.4 diagnostic
+
+**Not firmware and not a normal release.** This is a human-only one-shot
+diagnostic for an already-flashed Rynk 0.4 USB keyboard. It does not change
+keymaps, macros, storage, BLE bonds, firmware, settings or enrollment. It
+does not record raw key events, key labels, timestamps, OS typing or history.
+The only reported observations are aggregate physical row/column positions,
+whether a press/release was observed and whether still held at the end.
+
+## Use
+
+1. Close only the SAM viewer/configurator session normally; leave other
+   keyboards' existing owners running. Never kill another owner/service.
+2. Extract this isolated diagnostic package to its own directory, run
+   `sha256sum -c SHA256SUMS`, then list local identities:
+   ```sh
+   ./rmk-status --list
+   ```
+   Select the exact real SAM USB product/serial. Keep identity metadata local.
+3. Run in a human-controlled terminal (not an agent pipe/background job):
+   ```sh
+   ./rmk-status --transport usb --device tmk-sam --exact-device \
+     --selected-usb-serial 'rynk:REPLACE_WITH_EXACT_SAM_USB_SERIAL' --matrix-check
+   ```
+   Do not copy a guessed serial. The driver refuses an occupied exact owner,
+   duplicate USB identity or mismatched protocol and never reconnects.
+4. Read the live device-reported physical challenge coordinates (zero-based
+   row and column). Only if you agree to this one five-second capture, type
+   `ARM` with a different keyboard and Enter; then hold those physical
+   challenge keys on SAM. Never infer or simulate them. There is a 15-second
+   challenge window. Release every key when asked.
+5. When TESTING appears, press/release **only the key under test**. A five-second
+   sample ends automatically. First use a known working main key; repeat for
+   each thumb. A multi-key result is ambiguous, not a successful single-key
+   test. Take note of final physical coordinates, not any emitted text.
+6. Final complete result is emitted only after the same session explicitly
+   relocks and verifies locked, no armed attempt, exact identity. Normally
+   returns exit 0 (including no_press); HOLD/refused returns exit 1. Ctrl-C or
+   SIGTERM cancels and attempts the same cleanup; never keep using a session
+   where relock wasn't verified. If connection is lost or a process is
+   forcibly terminated, there is no same-session acknowledgement: discard
+   observations, physically disconnect the USB cable to end the session.
+   Do not reset or erase firmware to repair a version mismatch.
+
+This captures no history, does not read macro payloads, and does not open any
+other keyboard. The diagnostic is not offered through ordinary status,
+watch, layout, owner sockets, agent CLI or GUI. Same existing exact serial
+lease prevents competing owner claims. A successful sample does not prove
+physical wiring or label correctness; no_press alone can be timing or a
+dead electrical path. Compare with a known working key. A consistent missing
+thumb electrical row across repeated trials identifies a region to inspect,
+not a proof of a particular solder joint or firmware defect.
+
+## Source evidence and limits
+
+Exact upstream `rmk-rs/rmk c803cdf737f6f0b3395a7a0021434176a7009082`:
+- `rmk/src/host/rynk/mod.rs`: GetMatrixState (0x0802) always requires a
+  physically unlocked connection, regardless of write_requires_unlock.
+- `rmk/src/host/lock.rs`: LockStatus reports physical challenge RC,
+  UnlockPoll samples challenge and refreshes a 500ms arm; Lock clears
+  unlocked but armed may remain until timeout. Explicit cleanup checks both.
+- `rmk/src/host/rynk/handlers/status.rs` returns a fixed 32-byte bitmap.
+- `rmk/src/keymap/mod.rs` and
+  `rmk-types/src/protocol/rynk/payload/status.rs`: each row is padded to whole
+  bytes, LSB = first column. Host checks dimensions against live capabilities,
+  zero tail and row padding. Default physical layout supplies mapped flags,
+  not inferred labels. Unexpected electrical coordinates are shown as unmapped.
+- Same-session lock is checked after waiting >500ms; driver loss results in
+  HOLD and no captured positions. Upstream explicitly tests independent
+  per-connection locks. On physical connection loss or force kill, no host
+  can prove a device acknowledged relock.
+
+No physical result is claimed by the fixture tests or package. A normal
+read-only viewer must not use this gated operation without a separately
+reviewed, explicit human-consent integration.
