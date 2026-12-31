@@ -1,5 +1,5 @@
 use crate::web_hid::{
-    BatteryStatus, BleState, ChargeState, Error, UsbState, version_mismatch_message,
+    BatteryStatus, BleState, ChargeState, Error, SleepState, UsbState, version_mismatch_message,
     browser::{
         WebHidAdapter, begin_chooser_from_user_gesture, pause_between_samples,
         secure_context_available,
@@ -32,6 +32,8 @@ struct Status {
     usb: &'static str,
     sampled_at_ms: f64,
     bluetooth_links: usize,
+    suspended_links: usize,
+    sleep: &'static str,
 }
 
 struct Link {
@@ -152,6 +154,15 @@ impl Link {
                     .iter()
                     .filter(|link| link.state == BleState::Connected)
                     .count();
+                self.require_generation(generation)?;
+                let sleep = match adapter.get_sleep_state().await? {
+                    SleepState::Active => "Active",
+                    SleepState::Idle => "Idle",
+                    SleepState::Sleep => "Sleep",
+                    SleepState::Dormant => "Dormant",
+                };
+                self.require_generation(generation)?;
+                let suspended_links = connection.ble.iter().filter(|link| link.suspended).count();
                 Ok(Status {
                     product,
                     serial_suffix,
@@ -160,6 +171,8 @@ impl Link {
                     usb,
                     sampled_at_ms: js_sys::Date::now(),
                     bluetooth_links,
+                    suspended_links,
+                    sleep,
                 })
             }
             .await;
@@ -220,7 +233,7 @@ fn error_message(error: &Error) -> String {
     match error {
         Error::IdentityMismatch => "The chosen device did not confirm a matching Rynk identity.".into(),
         Error::VersionMismatch { firmware } => version_mismatch_message(*firmware),
-        Error::Device(_) => "The keyboard could not provide Rynk 0.3 status.".into(),
+        Error::Device(_) => "The keyboard could not provide Rynk 0.4 status.".into(),
         Error::Disconnected | Error::TimedOut => {
             "Live status ended. Check Bluetooth and reconnect.".into()
         }
@@ -327,7 +340,7 @@ impl LivePanel {
                     StatusIcon::Bluetooth,
                     &format!("BLE {}", status.bluetooth_links),
                     false,
-                    "Reported Bluetooth connections",
+                    &format!("Reported Bluetooth connections ({} suspended)", status.suspended_links),
                 );
                 let freshness = if age < 4 {
                     "Just now".into()
@@ -337,9 +350,9 @@ impl LivePanel {
                 status_badge(
                     ui,
                     StatusIcon::Freshness,
-                    &freshness,
+                    &format!("{} · {freshness}", status.sleep),
                     false,
-                    "Time since the last complete status sample",
+                    "Reported keyboard power state and time since the last complete sample",
                 );
                 ui.hyperlink_to(
                     "Desktop edit guide",

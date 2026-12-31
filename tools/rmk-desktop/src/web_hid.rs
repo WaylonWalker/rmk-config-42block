@@ -1,5 +1,6 @@
 //! Small read-only adapter for RMK's Rynk vendor WebHID interface.
 //!
+//! Wire schema pinned to rmk-rs/rmk c803cdf737f6f0b3395a7a0021434176a7009082 (Rynk 0.4).
 //! The codec is intentionally standalone so its wire behavior can be tested
 //! without pulling the embedded `rmk-types`/firmware dependency graph into a
 //! browser build. WebHID bindings are gated to wasm32 and expect the features
@@ -12,7 +13,7 @@ pub const REPORT_SIZE: usize = 32;
 pub const MAX_FRAME_SIZE: usize = 4096;
 pub const REQUEST_TIMEOUT_MS: u32 = 4_000;
 #[cfg(any(test, target_arch = "wasm32"))]
-const SUPPORTED_PROTOCOL: (u8, u8) = (0, 3);
+const SUPPORTED_PROTOCOL: (u8, u8) = (0, 4);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u16)]
@@ -22,6 +23,7 @@ pub enum Command {
     GetConnectionStatus = 0x0702,
     GetCurrentLayer = 0x0801,
     GetBatteryStatus = 0x0803,
+    GetSleepState = 0x0806,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +84,15 @@ pub enum ConnectionType {
 pub struct BleProfile {
     pub state: BleState,
     pub bonded: bool,
+    pub suspended: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SleepState {
+    Active,
+    Idle,
+    Sleep,
+    Dormant,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,6 +290,13 @@ pub fn decode_response(command: Command, payload: &[u8]) -> Result<Response, Err
             };
             Response::Battery(status)
         }
+        Command::GetSleepState => Response::Sleep(match d.varint()? {
+            0 => SleepState::Active,
+            1 => SleepState::Idle,
+            2 => SleepState::Sleep,
+            3 => SleepState::Dormant,
+            _ => return Err(Error::Malformed),
+        }),
         Command::GetConnectionStatus => {
             let usb = match d.varint()? {
                 0 => UsbState::Disabled,
@@ -300,7 +318,10 @@ pub fn decode_response(command: Command, payload: &[u8]) -> Result<Response, Err
                     _ => return Err(Error::Malformed),
                 };
                 let bonded = d.boolean()?;
-                ble.push(BleProfile { state, bonded });
+                let suspended = d.boolean()?;
+                // Rynk 0.4 BleStatus adds this field; only a connected host can suspend.
+                if suspended && state != BleState::Connected { return Err(Error::Malformed); }
+                ble.push(BleProfile { state, bonded, suspended });
             }
             let selected = d.byte()?;
             let preferred = match d.varint()? {
@@ -329,6 +350,7 @@ pub enum Response {
     CurrentLayer(u8),
     Battery(BatteryStatus),
     Connection(ConnectionStatus),
+    Sleep(SleepState),
 }
 
 struct Decoder<'a> {
@@ -745,6 +767,12 @@ pub mod browser {
                 _ => Err(Error::Malformed),
             }
         }
+        pub async fn get_sleep_state(&mut self) -> Result<SleepState, Error> {
+            match self.call(Command::GetSleepState).await? {
+                Response::Sleep(v) => Ok(v),
+                _ => Err(Error::Malformed),
+            }
+        }
         pub async fn get_connection_status(&mut self) -> Result<ConnectionStatus, Error> {
             match self.call(Command::GetConnectionStatus).await? {
                 Response::Connection(v) => Ok(v),
@@ -764,15 +792,15 @@ mod tests {
     }
     #[test]
     fn incompatible_protocol_is_typed_and_actionable() {
-        assert_eq!(check_protocol_version((0, 3)), Ok(()));
-        for version in [(0, 2), (0, 4), (1, 3)] {
+        assert_eq!(check_protocol_version((0, 4)), Ok(()));
+        for version in [(0, 2), (0, 3), (0, 5), (1, 4)] {
             assert_eq!(
                 check_protocol_version(version),
                 Err(Error::VersionMismatch { firmware: version })
             );
             let message = version_mismatch_message(version);
             assert!(message.contains(format!("Keyboard uses Rynk {}.{}", version.0, version.1).as_str()));
-            assert!(message.contains("this Workbench uses 0.3"));
+            assert!(message.contains("this Workbench uses 0.4"));
             assert!(message.contains("Use a matching configurator"));
             assert!(message.contains("Do not reset or erase"));
         }
@@ -781,7 +809,7 @@ mod tests {
     fn report_padding_and_cobs_round_trip() {
         let request = request_frame(Command::GetVersion, 0x42);
         assert_eq!(cobs_decode(&request).unwrap(), [1, 0, 0x42]);
-        let frame = reply(Command::GetVersion, 3, &[0, 0, 3]);
+        let frame = reply(Command::GetVersion, 3, &[0, 0, 4]);
         let reports = report_chunks(&frame).unwrap();
         assert_eq!(reports.len(), 1);
         assert_eq!(
@@ -847,6 +875,45 @@ mod tests {
                 level: Some(87)
             }))
         );
+    }
+    #[test]
+    fn upstream_04_golden_connection_and_sleep_frames() {
+        // Exact frames from c803cdf.../rmk-types/src/protocol/rynk/snapshots/wire_frames.snap.
+        let pending = Pending { generation: 1, sequence: 1, command: Command::GetConnectionStatus };
+        let frame = [0x04,0x02,0x07,0x01,0x05,0x02,0x02,0x01,0x01,0x01,0x02,0x01,0x03,0x01,0x01,0x00];
+        let payload = pending.accept(1, &frame).unwrap();
+        assert_eq!(decode_response(Command::GetConnectionStatus, &payload), Ok(Response::Connection(ConnectionStatus {
+            usb: UsbState::Configured,
+            ble: vec![BleProfile { state: BleState::Connected, bonded: true, suspended: false },
+                      BleProfile { state: BleState::Advertising, bonded: true, suspended: false }],
+            selected: 1, preferred: ConnectionType::Ble,
+        })));
+        let sleep = Pending { command: Command::GetSleepState, ..pending };
+        assert_eq!(request_frame(Command::GetSleepState, 1), [0x04,0x06,0x08,0x01,0x00]);
+        let payload = sleep.accept(1, &[0x04,0x06,0x08,0x01,0x02,0x02,0x00]).unwrap();
+        assert_eq!(decode_response(Command::GetSleepState, &payload), Ok(Response::Sleep(SleepState::Sleep)));
+        assert_eq!(request_frame(Command::GetVersion, 1), [0x02,0x01,0x02,0x01,0x00]);
+        let version = Pending { command: Command::GetVersion, ..pending };
+        let data = version.accept(1, &[0x02,0x01,0x02,0x01,0x01,0x02,0x04,0x00]).unwrap();
+        assert_eq!(decode_response(Command::GetVersion, &data), Ok(Response::Version((0,4))));
+    }
+    #[test]
+    fn strict_connection_and_sleep_reject_03_or_malformed_fields() {
+        // Rynk0.3 had no suspended bool per profile.
+        assert_eq!(decode_response(Command::GetConnectionStatus, &[0,3,1,1,1,0,1]), Err(Error::Malformed));
+        assert_eq!(decode_response(Command::GetConnectionStatus, &[0,3,1,1,1,1,0,1]), Ok(Response::Connection(ConnectionStatus {
+            usb: UsbState::Suspended, ble: vec![BleProfile { state: BleState::Connected,bonded:true,suspended:true }],
+            selected: 0, preferred: ConnectionType::Ble
+        })));
+        for data in [&[0,3,1,1,1,2,0,1][..], &[0,3,1,0,1,1,0,1][..], &[0,3,1,1,1,1,0,1,0][..]] {
+            assert_eq!(decode_response(Command::GetConnectionStatus,data),Err(Error::Malformed));
+        }
+        for (byte,state) in [(0,SleepState::Active),(1,SleepState::Idle),(2,SleepState::Sleep),(3,SleepState::Dormant)] {
+            assert_eq!(decode_response(Command::GetSleepState,&[0,byte]),Ok(Response::Sleep(state)));
+        }
+        for data in [&[0][..],&[0,4][..],&[0,2,0][..]] {
+            assert_eq!(decode_response(Command::GetSleepState,data),Err(Error::Malformed));
+        }
     }
     #[test]
     fn device_info_uses_postcard_varints_and_bounded_strings() {
