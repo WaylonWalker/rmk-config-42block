@@ -124,8 +124,7 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
                 opt.paired_ble_id=Some(follow::canonical_ble_id(&args.next().ok_or("Missing paired BLE ID")?)?);
             },
             "--selected-usb-serial" => {
-                if opt.temporary_bound_edit && opt.bound_edit.is_none(){return Err("Temporary edit requires explicit identity-bound USB owner".into())}
-    if opt.selected_usb_serial.is_some(){return Err("Specify one selected USB serial".into())}
+                if opt.selected_usb_serial.is_some(){return Err("Specify one selected USB serial".into())}
                 let serial=args.next().ok_or("Missing selected USB Rynk serial")?;
                 if !valid_ephemeral_serial(&serial){return Err("Invalid Rynk USB serial".into())}
                 opt.selected_usb_serial=Some(serial);
@@ -181,6 +180,7 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
         opt.bound_edit=Some(shared::bound::BoundSelection::new(opt.device.clone().ok_or("Expected exact product")?,
             bound_serial.ok_or("Expected exact physical serial")?,opt.transport)?);
     }
+    if opt.temporary_bound_edit && opt.bound_edit.is_none(){return Err("Temporary edit requires explicit identity-bound USB owner".into())}
     if opt.selected_usb_serial.is_some(){
         if opt.transport!=Transport::Usb||!opt.exact_device||opt.device.as_ref().is_none_or(|p|p.trim().is_empty()||p.len()>128)||opt.socket.is_some()||opt.serve||opt.stop||opt.follow.is_some()||opt.bound_edit.is_some()||opt.allow_key_edits||opt.key_edit.is_some()||opt.list||opt.waybar||opt.paired_ble_id.is_some()||opt.expected_serial.is_some()||opt.expected_product.is_some()||(!opt.layout&&!opt.watch){
             return Err("Selected USB requires exact enumerated product/serial and explicit read-only --layout or --watch; no owner, edit, or enrollment".into())
