@@ -24,6 +24,8 @@ jobs:
           python-version: '3.12'
       - name: Verify local enrollment evidence (offline fixtures only; no transfer authority)
         run: python -B tools/firmware-catalog/test_local_admission.py -v
+      - name: Verify guided enrollment projection (offline synthetic fixture)
+        run: python -B tools/firmware-catalog/test_enrollment_ui_projection.py -v FlowTests
       - name: Verify exact prior green run and prepare candidate locally
         env:
           GH_TOKEN: ${{ github.token }}
