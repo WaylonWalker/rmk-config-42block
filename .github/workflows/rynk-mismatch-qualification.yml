@@ -1,0 +1,70 @@
+name: Rynk mismatch qualification (review only)
+on:
+  push:
+    branches: [dot/rynk-version-guidance-20261231]
+    paths:
+      - '.github/workflows/rynk-mismatch-qualification.yml'
+      - 'tools/rmk-desktop/**'
+      - 'tools/rmk-status/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rynk-mismatch-qualification-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native:
+    if: github.ref == 'refs/heads/dot/rynk-version-guidance-20261231'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, exact ref observed
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable, exact ref observed
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev
+      - name: Native desktop unit tests
+        working-directory: tools/rmk-desktop
+        run: cargo +stable test --locked --release --target x86_64-unknown-linux-gnu
+      - name: First-flash beta host and desktop unit tests (no devices)
+        working-directory: tools/rmk-desktop
+        run: |
+          cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --features first-flash-beta --bin tmk-first-flash-host
+          cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --features first-flash-beta --bin rmk-desktop
+  web:
+    if: github.ref == 'refs/heads/dot/rynk-version-guidance-20261231'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Standalone WebHID codec regression
+        run: |
+          rustc +stable --edition 2021 --test tools/rmk-desktop/src/web_hid.rs -o "$RUNNER_TEMP/web-hid-tests"
+          "$RUNNER_TEMP/web-hid-tests"
+      - name: WebAssembly browser build
+        working-directory: tools/rmk-desktop
+        run: cargo +stable build --locked --release --target wasm32-unknown-unknown --features web --bin tmk-workbench-web
+  status:
+    if: github.ref == 'refs/heads/dot/rynk-version-guidance-20261231'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+      - name: Status prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config
+      - name: Native status unit tests
+        working-directory: tools/rmk-status
+        run: cargo +stable test --locked --release --target x86_64-unknown-linux-gnu
