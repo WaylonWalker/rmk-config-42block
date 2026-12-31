@@ -2,6 +2,8 @@ mod analytics;
 mod bench;
 mod case_reference;
 mod maintenance;
+mod diagnostic_core;
+mod maintenance_diagnostics;
 mod wiring_guide;
 #[cfg(all(target_os="linux",feature="first-flash-beta"))]
 mod first_flash;
@@ -728,6 +730,7 @@ struct Desktop {
     route_seq:u64,
     training:TrainingState,
     maintenance: maintenance::PanelState,
+    diagnostics: maintenance_diagnostics::PanelState,
     wiring_guide: wiring_guide::PanelState,
     #[cfg(all(target_os="linux",feature="first-flash-beta"))]
     firmware_transfer: first_flash_gui::PanelState,
@@ -776,7 +779,7 @@ impl Desktop {
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
             status: None, layer_usage: analytics::LayerUsage::default(), wpm_history: wpm_history::History::default(), status_received: None, device_rail: false, practice_open: false, practice: practice::Practice::default(), agent_cli: None, agent_schema: None,
             route_tx,latest_route,route_seq:0,training:TrainingState::default(),
-            maintenance: maintenance::PanelState::default(), wiring_guide: wiring_guide::PanelState::default(), layout: None, layout_error: None, layout_stale: false, busy: false,
+            maintenance: maintenance::PanelState::default(), diagnostics: maintenance_diagnostics::PanelState::default(), wiring_guide: wiring_guide::PanelState::default(), layout: None, layout_error: None, layout_stale: false, busy: false,
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
             firmware_transfer: first_flash_gui::PanelState::default(),
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
@@ -796,6 +799,15 @@ impl Desktop {
         else if this.launch_profile.is_some(){this.errors.push("A profile requires the installed TMK owner helper; no direct connection attempted".into());}
         else{this.discover();}
         this
+    }
+    fn diagnostic_snapshot(&self,layer:Option<usize>)->Option<maintenance_diagnostics::Snapshot>{
+        let status=self.status.as_ref().filter(|s|s.connected)?;
+        let reply=self.layout.as_ref().filter(|r|r.connected&&!self.layout_stale)?;
+        if status.device.is_none()||status.device!=reply.device||status.transport!=reply.transport||
+            status.owner_identity!=reply.owner_identity||status.session_generation!=reply.session_generation||
+            status.direct_serial!=reply.direct_serial{return None;}
+        maintenance_diagnostics::Snapshot::capture(reply.layout.as_ref()?,reply.keymap.as_ref()?,
+            (self.generation,status.session_generation),layer.or(status.layer)?).ok()
     }
     fn reset_session(&mut self) {
         self.latest_route.fetch_add(1,Ordering::AcqRel);
@@ -1900,6 +1912,13 @@ impl eframe::App for Desktop {
             }
         }
         let backlog = self.drain();
+        if self.diagnostics.open {
+            let snapshot=self.diagnostic_snapshot(self.diagnostics.tested_layer());
+            let layer=self.status.as_ref().filter(|s|s.connected).and_then(|s|s.layer);
+            self.diagnostics.show(ctx,snapshot,layer);
+            ctx.request_repaint_after(Duration::from_millis(if backlog{8}else{150}));
+            return;
+        }
         let usage_key = self.status.as_ref().filter(|status| status.connected).map(|status| format!(
             "{}|{}|{}|{}", self.generation, status.device.as_deref().unwrap_or(""),
             status.owner_identity.as_deref().unwrap_or("direct"), status.session_generation.unwrap_or(0)));
@@ -1955,6 +1974,9 @@ impl eframe::App for Desktop {
             self.practice.clear();
         }
         let mut show_wpm = false;
+        let mut show_diagnostics = false;
+        #[cfg(target_os="linux")] let diagnostic_available=!self.editor.active();
+        #[cfg(not(target_os="linux"))] let diagnostic_available=true;
         let mode = if bound_owner { "Guarded edit" } else { "Read-only" };
         egui::TopBottomPanel::top("masthead")
             .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 8)))
@@ -1980,6 +2002,7 @@ impl eframe::App for Desktop {
                         self.practice_open = !self.practice_open;
                         if self.practice_open { self.practice.begin(); } else { self.practice.clear(); }
                     }
+                    if ui.add_enabled(diagnostic_available,egui::Button::new("Diagnostics")).clicked(){show_diagnostics=true;}
                     if (has_board || self.expected_profile.is_some()) && ui.button("WPM history").clicked() {
                         self.practice_open = false;
                         self.practice.clear();
@@ -1990,6 +2013,12 @@ impl eframe::App for Desktop {
                     }
                 });
             });
+        if show_diagnostics {
+            self.practice_open=false;self.practice.clear();
+            let snapshot=self.diagnostic_snapshot(None);
+            self.diagnostics.begin(snapshot);
+            ctx.request_repaint();return;
+        }
         // ---- Bench rail: boards + management link controls ----------------
         if self.device_rail || !has_board {
         egui::SidePanel::left("devices").resizable(false).default_width(204.).frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32, bench::ETCH_SOFT)).inner_margin(egui::Margin::same(13))).show(ctx, |ui| {
@@ -2479,7 +2508,7 @@ mod tests {
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
-            status:None,layer_usage:analytics::LayerUsage::default(),wpm_history:wpm_history::History::default(),status_received:None,device_rail:false,practice_open:false,practice:practice::Practice::default(),agent_cli:None,agent_schema:None,route_tx:_events.clone(),latest_route:Arc::new(AtomicU64::new(0)),route_seq:0,training:TrainingState::default(),maintenance:maintenance::PanelState::default(),wiring_guide:wiring_guide::PanelState::default(),layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
+            status:None,layer_usage:analytics::LayerUsage::default(),wpm_history:wpm_history::History::default(),status_received:None,device_rail:false,practice_open:false,practice:practice::Practice::default(),agent_cli:None,agent_schema:None,route_tx:_events.clone(),latest_route:Arc::new(AtomicU64::new(0)),route_seq:0,training:TrainingState::default(),maintenance:maintenance::PanelState::default(),diagnostics:maintenance_diagnostics::PanelState::default(),wiring_guide:wiring_guide::PanelState::default(),layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
             preview_layer:None,search:SearchState::default(),selected_key:None,
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
             firmware_transfer:first_flash_gui::PanelState::default(),
