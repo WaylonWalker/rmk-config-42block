@@ -1,11 +1,12 @@
-name: Build TMK Workbench browser candidate
+name: Rynk 0.4 read-only browser candidate isolated QA
 
 on:
-  pull_request:
+  push:
+    branches:
+      - 'codex/dot-rynk04-browser-qa-20261231'
     paths:
       - 'tools/rmk-desktop/**'
       - '.github/workflows/workbench-web.yml'
-  workflow_dispatch:
 
 concurrency:
   group: workbench-browser-${{ github.ref }}
