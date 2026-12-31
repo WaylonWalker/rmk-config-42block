@@ -1,0 +1,108 @@
+name: Workbench native Wayland pacing isolated QA beta
+on:
+  push:
+    branches: [codex/dot-workbench-wayland-pacing-qa-20261231]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            tools/rmk-status
+            tools/rmk-desktop
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils sway libgl1-mesa-dri dbus-x11
+      - name: Compile matching native status and test
+        working-directory: tools/rmk-status
+        run: |
+          cargo +stable test --locked --target x86_64-unknown-linux-gnu
+          cargo +stable build --locked --release --target x86_64-unknown-linux-gnu
+      - name: Compile default native desktop and test
+        working-directory: tools/rmk-desktop
+        run: |
+          cargo +stable test --locked --release --target x86_64-unknown-linux-gnu
+          cargo +stable build --locked --release --target x86_64-unknown-linux-gnu
+      - name: Stage isolated beta
+        run: |
+          mkdir -p rynk04-inspect-beta
+          cp tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status rynk04-inspect-beta/
+          cp tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop rynk04-inspect-beta/
+          cp tools/rmk-install/tmk-rmk-owner rynk04-inspect-beta/owner-inspect-source
+          cp tools/rmk-install/tmk-rmk-owner.service tools/rmk-install/tmk-rmk-owner@.service rynk04-inspect-beta/
+          cp tools/rmk-desktop/standalone-beta/* rynk04-inspect-beta/
+          cp docs/RYNK04-SAM-BETA.md tools/rmk-desktop/docs/wayland-workspace-responsiveness.md rynk04-inspect-beta/
+          cd rynk04-inspect-beta
+          chmod 755 rmk-status rmk-desktop tmk-rmk-owner owner-inspect-source start-workbench.sh
+          git rev-parse HEAD > SOURCE-COMMIT
+          sha256sum rmk-status rmk-desktop tmk-rmk-owner owner-inspect-source start-workbench.sh tmk-rmk-owner.service tmk-rmk-owner@.service > SHA256SUMS
+      - name: Test standalone read-only helper boundary and launch
+        shell: bash
+        run: |
+          cd rynk04-inspect-beta
+          sha256sum -c SHA256SUMS
+          fresh=$(mktemp -d)
+          chmod 700 "$fresh"
+          export HOME="$fresh/home" XDG_CONFIG_HOME="$fresh/config" XDG_RUNTIME_DIR="$fresh/runtime"
+          mkdir -m 700 "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"
+          ./tmk-rmk-owner list | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d["profiles"]==[] and d["error"] is None'
+          ./tmk-rmk-owner status | python3 -c 'import sys,json; d=json.load(sys.stdin); assert not d["configured"] and not d["active"]'
+          for op in start enroll pin restart recover-stale disable stop run service-stop; do
+            if ./tmk-rmk-owner "$op" > denied.json; then exit 1; fi
+            python3 -c 'import json; assert "no configuration or service change" in json.load(open("denied.json"))["error"]'
+          done
+          rm denied.json
+          test ! -e "$XDG_CONFIG_HOME/ticklemykeys"
+          # Disposable fixture: existing TMK unit byte equality, read-only fake user manager.
+          mkdir -p "$XDG_CONFIG_HOME/systemd/user" "$fresh/mock"
+          cp tmk-rmk-owner.service tmk-rmk-owner@.service "$XDG_CONFIG_HOME/systemd/user/"
+          cat > "$fresh/mock/systemctl" <<'MOCK'
+          #!/usr/bin/env bash
+          [[ "$1" == --user ]] || exit 98
+          shift
+          case "$1" in
+            show-environment) exit 0 ;;
+            show) printf 'FragmentPath=%s\nDropInPaths=\nMainPID=0\n' "$XDG_CONFIG_HOME/systemd/user/$2" ;;
+            is-active|is-enabled) exit 1 ;;
+            *) printf 'FORBIDDEN\n' >> "$HOME/service-write-attempt"; exit 97 ;;
+          esac
+          MOCK
+          chmod +x "$fresh/mock/systemctl"
+          export PATH="$fresh/mock:$PATH"
+          ./tmk-rmk-owner list | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d["profiles"]==[] and d["service_available"] and d["error"] is None'
+          ./tmk-rmk-owner status | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d["service_available"] and not d["configured"] and not d["active"]'
+          test ! -e "$HOME/service-write-attempt"
+          ./rmk-status --transport usb --device __ci_nonexistent__ --exact-device --layout | python3 -c 'import sys,json; d=json.load(sys.stdin); assert not d["connected"] and d["layout"] is None'
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+            ./start-workbench.sh > "$HOME/gui.log" 2>&1 & app=$!
+            trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+            sleep 6
+            kill -0 "$app"
+            xwininfo -root -tree | grep "TMK · Device Workbench"
+            grep -F "X11/default swap interval" "$HOME/gui.log"
+          '
+          test ! -e "$XDG_CONFIG_HOME/ticklemykeys/rmk/owner.json"
+          test ! -e "$HOME/service-write-attempt"
+      - name: Real headless Wayland workspace and BLE fixture
+        run: |
+          dbus-run-session -- python3 -B tools/rmk-desktop/tests/wayland_workspace_smoke.py rynk04-inspect-beta/rmk-desktop wayland-proof
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: tmk-wayland-synthetic-test-proof
+          path: wayland-proof/
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tmk-rynk04-workbench-wayland-BETA-HARDWARE-HOLD
+          path: rynk04-inspect-beta/
+          if-no-files-found: error
