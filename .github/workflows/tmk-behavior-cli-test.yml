@@ -1,0 +1,20 @@
+name: Selected read-only behavior CLI qualification
+on:
+  push:
+    branches: [dot/tmk-agent-behaviors-20270101]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Syntax and actual private socket CLI fixtures
+        run: |
+          python3 -m py_compile tools/rmk-install/tmk tools/rmk-install/tmk-rmk-owner
+          python3 tools/rmk-install/test_behavior_cli.py -v
+          python3 tools/rmk-install/test_cli.py -v
+          python3 tools/rmk-install/test-owner.py -v
