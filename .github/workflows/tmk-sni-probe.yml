@@ -9,7 +9,7 @@ permissions:
   contents: read
 jobs:
   linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -51,6 +51,8 @@ jobs:
           extracted=$(mktemp -d)
           tar -xzf "$archive" -C "$extracted"
           (cd "$extracted" && sha256sum -c SHA256SUMS)
+          file "$extracted/tmk-tray-sni" | tee sni-proof/executable-type.txt
+          readelf --version-info "$extracted/tmk-tray-sni" > sni-proof/symbol-versions.txt
           ldd "$extracted/tmk-tray-sni" | tee sni-proof/linked-libraries.txt
           ! grep -q 'not found' sni-proof/linked-libraries.txt
           /usr/bin/python3 tools/tmk-tray-sni/tests/install_fixture.py "$extracted" | tee sni-proof/install-receipt.json
