@@ -82,17 +82,17 @@ fn capture_keys(value:&Value,expected:&gate::Identity)->Result<(BTreeMap<gate::P
         lock.get("unlocking").and_then(Value::as_bool).ok_or("Missing unlocking")?))
 }
 
-pub(crate) struct BoundState {gate:gate::OwnerGate,pending:Option<edit::Preview>,session:Option<gate::Session>,undo:Option<edit::UndoReceipt>,combo:behavior_combo_transaction::Coordinator,paired:crate::behavior_key_combo_transaction::Coordinator}
+pub(crate) struct BoundState {gate:gate::OwnerGate,pending:Option<edit::Preview>,session:Option<gate::Session>,undo:Option<edit::UndoReceipt>,combo:behavior_combo_transaction::Coordinator,paired:crate::behavior_key_combo_transaction::Coordinator,extended:crate::behavior_transaction::Coordinator}
 impl BoundState {
     pub(crate) fn new(socket:gate::SocketBinding,nonce:[u8;16])->Result<Self,String>{
-        Ok(Self{gate:gate::OwnerGate::new(socket,nonce,true,false)?,pending:None,session:None,undo:None,combo:behavior_combo_transaction::Coordinator::default(),paired:crate::behavior_key_combo_transaction::Coordinator::default()})
+        Ok(Self{gate:gate::OwnerGate::new(socket,nonce,true,false)?,pending:None,session:None,undo:None,combo:behavior_combo_transaction::Coordinator::default(),paired:crate::behavior_key_combo_transaction::Coordinator::default(),extended:crate::behavior_transaction::Coordinator::default()})
     }
     pub(crate) fn start(&mut self,independent:&gate::Identity,reported:&gate::Identity)->Result<gate::Session,String>{
         self.clear();
         let s=self.gate.start_session(independent,reported)?;self.session=Some(s.clone());Ok(s)
     }
-    fn clear(&mut self){self.pending=None;self.session=None;self.undo=None;self.combo=behavior_combo_transaction::Coordinator::default();self.paired=crate::behavior_key_combo_transaction::Coordinator::default();self.gate.revoke();}
-    fn invalidate(&mut self){self.pending=None;self.combo.invalidate();self.paired.invalidate();self.gate.invalidate_capture();}
+    fn clear(&mut self){self.pending=None;self.session=None;self.undo=None;self.combo=behavior_combo_transaction::Coordinator::default();self.paired=crate::behavior_key_combo_transaction::Coordinator::default();self.extended=crate::behavior_transaction::Coordinator::default();self.gate.revoke();}
+    fn invalidate(&mut self){self.pending=None;self.combo.invalidate();self.paired.invalidate();self.extended.invalidate();self.gate.invalidate_capture();}
     pub(crate) fn capture(&mut self,value:&Value,expected:&gate::Identity)->Result<u64,String>{
         self.invalidate();
         let (keys,locked,unlocking)=capture_keys(value,expected)?;
@@ -169,6 +169,9 @@ impl BoundState {
         let binding=combo_binding(&id.session,id.capture_id);
         let envelope=|result:Value|json!({"session":id.session,"capture_id":id.capture_id,"request_id":id.request_id,"result":result});
         match req{
+            Request::InspectExtended(_)|Request::PreviewExtended(_)|Request::ApplyExtended(_)=>{
+                self.invalidate();(edit::rejected("Extended behavior request routed to wrong adapter"),false)
+            },
             Request::InspectCombos(_)=>{
                 if let Err(e)=self.gate.behavior_inspect(uid,socket,&id.session,id.capture_id,id.request_id){self.invalidate();return (edit::rejected(e),false)}
                 let result=match behavior_combo_transaction::inspect(link,&binding).await{
@@ -182,7 +185,7 @@ impl BoundState {
                 let ticket=match self.gate.begin_behavior_preview(uid,socket,&id.session,id.capture_id,id.request_id,gate::BehaviorKind::Combo,req.slot,req.expected_old.clone(),now()){
                     Ok(t)=>t,Err(e)=>{self.invalidate();return (edit::rejected(e),false)}
                 };
-                self.pending=None;self.undo=None;self.paired.invalidate();
+                self.pending=None;self.undo=None;self.paired.invalidate();self.extended.invalidate();
                 let preview=self.combo.preview(link,&binding,id.request_id,req.slot,&req.expected_old,&draft,&cancelled).await;
                 match preview{
                     Ok(p) if !cancelled()=>{
@@ -200,7 +203,7 @@ impl BoundState {
                 let ticket=match self.gate.begin_key_combo_preview(uid,socket,&id.session,id.capture_id,id.request_id,req.row,req.col,req.expected_old.clone(),now()){
                     Ok(t)=>t,Err(e)=>{self.invalidate();return (edit::rejected(e),false)}
                 };
-                self.pending=None;self.undo=None;self.combo.invalidate();
+                self.pending=None;self.undo=None;self.combo.invalidate();self.extended.invalidate();
                 match self.paired.preview(link,&binding,id.request_id,req.row,req.col,req.expected_old,new,&cancelled).await{
                     Ok(p) if !cancelled()=>{
                         if let Err(e)=self.gate.finish_behavior_preview(&ticket,json!({"col":p.col,"key":p.new_key}),&p.token,&p.challenge,p.expires_in_seconds,now()){
@@ -239,6 +242,81 @@ impl BoundState {
             },
         }
     }
+    pub(crate) async fn process_extended<L:crate::behavior_transaction::Link>(&mut self,link:&L,req:behavior_wire::Request,uid:u32,socket:&gate::SocketBinding,
+        editing:&AtomicBool,clock:&Instant,cancelled:impl Fn()->bool)->(Value,bool){
+        use crate::behavior_transaction::{self as tx,Draft};
+        use crate::behavior_review::{BehaviorValue,Binding};
+        use behavior_wire::{Request,ExtendedKind};
+        let now=||u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if cancelled(){self.invalidate();return (edit::rejected("Behavior client disconnected"),false)}
+        let id=req.identity().clone();let request_id=id.request_id.to_string();
+        let binding=Binding{product:id.session.product.clone(),serial:id.session.serial.clone(),vendor_id:id.session.vendor_id,product_id:id.session.product_id,
+            socket:id.session.socket.clone(),instance:id.session.instance.clone(),generation:id.session.generation,capture_id:id.capture_id,transport:"usb".into()};
+        let envelope=|result:Value|json!({"session":id.session,"capture_id":id.capture_id,"request_id":id.request_id,"result":result});
+        let kind=|k|match k{ExtendedKind::Morse=>gate::BehaviorKind::Morse,ExtendedKind::Sticky=>gate::BehaviorKind::Sticky,ExtendedKind::Fork=>gate::BehaviorKind::Fork};
+        match req{
+            Request::InspectExtended(req)=>{
+                if let Err(e)=self.gate.behavior_inspect(uid,socket,&id.session,id.capture_id,id.request_id){self.invalidate();return (edit::rejected(e),false)}
+                let result=match tx::capture(link,&binding).await{
+                    Ok(c) if !cancelled()=>{
+                        let s=c.snapshot;
+                        if let Err(e)=s.validate(){edit::rejected(e)}else{
+                            let value=match req.kind{
+                                ExtendedKind::Morse=>s.morses.get(req.index as usize).cloned().map(BehaviorValue::Morse),
+                                ExtendedKind::Sticky if req.index==255=>Some(BehaviorValue::Sticky(s.default_sticky)),
+                                ExtendedKind::Sticky=>s.sticky_profiles.get(req.index as usize).cloned().map(BehaviorValue::Sticky),
+                                ExtendedKind::Fork=>s.forks.get(req.index as usize).cloned().map(BehaviorValue::Fork),
+                            };
+                            match value{Some(v)=>json!({"ok":true,"stage":"extended_inspect","kind":req.kind,"index":req.index,"value":v,
+                                "num_layers":s.capabilities.num_layers,"max_morses":s.capabilities.max_morses,"max_sticky_profiles":s.capabilities.max_sticky_profiles,"max_forks":s.capabilities.max_forks,
+                                "max_patterns_per_key":s.capabilities.max_patterns_per_key,"max_key_group_items":s.capabilities.max_key_group_items,
+                                "pool_used":s.pool_used,"pool_size":s.capabilities.key_group_pool_size,"write_attempted":false}),
+                                None=>edit::rejected("Slot outside allocated capacity")}
+                        }
+                    },
+                    Ok(_)=>edit::rejected("Inspection cancelled"),Err(e)=>edit::rejected(e)
+                };
+                (envelope(result),false)
+            },
+            Request::PreviewExtended(req)=>{
+                let draft:Draft=match serde_json::from_value(req.draft.clone()){Ok(d)=>d,Err(_)=>{self.invalidate();return (edit::rejected("Invalid typed behavior draft"),false)}};
+                if serde_json::to_value(&draft).ok().as_ref()!=Some(&req.draft){self.invalidate();return (edit::rejected("Noncanonical behavior draft"),false)}
+                let (k,index,old)=match &draft{
+                    Draft::Morse{index,expected,..}=>(ExtendedKind::Morse,*index,BehaviorValue::Morse(expected.clone())),
+                    Draft::Sticky{index,expected,..}=>(ExtendedKind::Sticky,*index,BehaviorValue::Sticky(expected.clone())),
+                    Draft::Fork{index,expected,..}=>(ExtendedKind::Fork,*index,BehaviorValue::Fork(expected.clone())),
+                };
+                let ticket=match self.gate.begin_behavior_preview(uid,socket,&id.session,id.capture_id,id.request_id,kind(k),index,json!(old),now()){
+                    Ok(t)=>t,Err(e)=>{self.invalidate();return (edit::rejected(e),false)}
+                };
+                self.pending=None;self.undo=None;self.combo.invalidate();self.paired.invalidate();
+                match self.extended.preview(link,&binding,&request_id,&draft,&cancelled).await{
+                    Ok(p) if !cancelled()=>{
+                        if let Some(token)=p.token.as_ref(){
+                            if let Err(e)=self.gate.finish_behavior_preview(&ticket,json!(p.review.after),token,&p.challenge,p.expires_in_seconds,now()){
+                                self.invalidate();return (envelope(edit::rejected(e)),false)
+                            }
+                        }else{self.invalidate();}
+                        (envelope(json!({"ok":true,"stage":"extended_preview","kind":k,"index":index,"receipt":p})),false)
+                    },
+                    Ok(_)=>{self.invalidate();(envelope(edit::rejected("Extended review cancelled")),false)},
+                    Err(e)=>{let reconnect=self.extended.requires_reconnect();self.invalidate();(envelope(edit::rejected(e)),reconnect)}
+                }
+            },
+            Request::ApplyExtended(req)=>{
+                let Some(_active)=ActiveEdit::acquire(editing)else{self.invalidate();return (edit::rejected("Owner stopping or edit active"),false)};
+                let ticket=match self.gate.begin_behavior_apply(uid,socket,&id.session,id.capture_id,id.request_id,req.preview_request_id,kind(req.kind),req.index,&req.expected_old,&req.expected_new,&req.token,now()){
+                    Ok(t)=>t,Err(e)=>{self.invalidate();return (edit::rejected(e),false)}
+                };
+                let receipt=self.extended.confirm(link,&binding,&request_id,&req.preview_request_id.to_string(),&req.token,true,cancelled).await;
+                let reconnect=receipt.reconnect_required;
+                if self.gate.finish_behavior_apply(&ticket).is_err(){self.invalidate();return (interrupted_edit(),true)}
+                self.invalidate();self.undo=None;
+                (envelope(json!({"ok":receipt.ok,"stage":"extended_apply","kind":req.kind,"index":req.index,"receipt":receipt})),reconnect)
+            },
+            _=>{self.invalidate();(edit::rejected("Nonextended behavior routed to extended adapter"),false)}
+        }
+    }
 }
 fn combo_binding(session:&gate::Session,capture_id:u64)->behavior_combo_policy::Binding{
     behavior_combo_policy::Binding{product:session.product.clone(),serial:session.serial.clone(),vendor_id:session.vendor_id,product_id:session.product_id,
@@ -255,8 +333,12 @@ async fn read_bound_frame(stream:&mut UnixStream)->Result<String,String>{
         Err("Bound request exceeds 4096-byte frame".into())
     }).await.map_err(|_|"Bound request timed out".to_owned())?
 }
-async fn bound_peer(mut stream:UnixStream,uid:u32,state:watch::Receiver<Status>,layouts:mpsc::Sender<OwnerRequest>,
-    stop:mpsc::Sender<()>,editing:Arc<AtomicBool>)->Result<(),String>{
+#[cfg(test)]
+async fn bound_peer(stream:UnixStream,uid:u32,state:watch::Receiver<Status>,layouts:mpsc::Sender<OwnerRequest>,stop:mpsc::Sender<()>,editing:Arc<AtomicBool>)->Result<(),String>{
+    bound_peer_with_behavior_gate(stream,uid,state,layouts,stop,editing,Arc::new(Semaphore::new(1))).await
+}
+async fn bound_peer_with_behavior_gate(mut stream:UnixStream,uid:u32,state:watch::Receiver<Status>,layouts:mpsc::Sender<OwnerRequest>,
+    stop:mpsc::Sender<()>,editing:Arc<AtomicBool>,behavior_reads:Arc<Semaphore>)->Result<(),String>{
     let command=match read_bound_frame(&mut stream).await {
         Ok(v)=>v,Err(e)=>return write_json(&mut stream,edit::rejected(e)).await
     };
@@ -264,7 +346,7 @@ async fn bound_peer(mut stream:UnixStream,uid:u32,state:watch::Receiver<Status>,
         return write_json(&mut stream,edit::rejected("Legacy unbound edit commands refused on bound owner")).await
     }
     if !command.starts_with('{'){
-        return serve_peer_command(stream,state,layouts,stop,false,editing,command).await
+        return serve_peer_command(stream,state,layouts,stop,false,editing,behavior_reads,command).await
     }
     let connected=state.borrow().connected;
     if !connected{return write_json(&mut stream,edit::rejected("Bound keyboard disconnected")).await}
@@ -290,6 +372,7 @@ async fn bound_peer(mut stream:UnixStream,uid:u32,state:watch::Receiver<Status>,
 async fn bound_accept(listener:UnixListener,uid:u32,state:watch::Receiver<Status>,layouts:mpsc::Sender<OwnerRequest>,
     stop:mpsc::Sender<()>,editing:Arc<AtomicBool>)->Result<(),String>{
     let permits=Arc::new(Semaphore::new(MAX_PEERS));
+    let behavior_reads=Arc::new(Semaphore::new(1));
     loop {
         let (stream,_)=listener.accept().await.map_err(|e|e.to_string())?;
         let Ok(cred)=stream.peer_cred() else{continue};
@@ -297,7 +380,8 @@ async fn bound_accept(listener:UnixListener,uid:u32,state:watch::Receiver<Status
         let Ok(permit)=permits.clone().try_acquire_owned()else{continue};
         let peer_uid=cred.uid();
         let (state,layouts,stop,editing)=(state.clone(),layouts.clone(),stop.clone(),editing.clone());
-        tokio::spawn(async move {let _permit=permit;let _=bound_peer(stream,peer_uid,state,layouts,stop,editing).await;});
+        let behavior_reads=behavior_reads.clone();
+        tokio::spawn(async move {let _permit=permit;let _=bound_peer_with_behavior_gate(stream,peer_uid,state,layouts,stop,editing,behavior_reads).await;});
     }
 }
 fn bind_layout_identity(answer:&mut Value,session:&gate::Session,capture:Option<u64>){
@@ -350,11 +434,11 @@ async fn bound_session<D:RynkDevice>(device:D,transport:&'static str,independent
                     bind_layout_identity(&mut answer,&session,capture);
                     if reply.send(answer).is_err(){bound.invalidate();}
                 },
-                Some(OwnerRequest::Behaviors(reply))=>{
+                Some(OwnerRequest::Behaviors(reply,_permit))=>{
                     if reply.is_closed(){continue}
                     if editing.load(Ordering::Acquire){let _=reply.send(behavior_inspection::unavailable("Finish the current edit first"));continue}
                     let snapshot=status.clone();
-                    let answer=during_topics(&client,labels,state,&mut status,behavior_inspection::inspect(&client,&snapshot)).await;
+                    let answer=during_topics(&client,labels,state,&mut status,behavior_inspection::inspect(&client,&snapshot,||reply.is_closed()||shutdown.load(Ordering::Acquire))).await;
                     let _=reply.send(answer);
                 },
                 Some(OwnerRequest::Bound(req,peer_uid,reply))=>{
@@ -384,11 +468,17 @@ async fn bound_session<D:RynkDevice>(device:D,transport:&'static str,independent
                     if live.as_ref().ok()!=Some(&reported){bound.invalidate();let _=reply.send(edit::rejected("Fresh bound protocol identity unavailable or changed"));return Err("Bound behavior identity mismatch".into())}
                     // Session is the independently verified bound owner session, not
                     // the wire identity. The gate checks capture before any link I/O.
-                    let link=behavior_combo_transaction::RynkComboLink::new(&client,combo_binding(&session,req.request.identity().capture_id));
-                    let (answer,reconnect)=during_topics(&client,labels,state,&mut status,
-                        bound.process_behavior(&link,req.request,peer_uid,&socket,editing,clock,||reply.is_closed()||shutdown.load(Ordering::Acquire))).await;
+                    let (answer,reconnect)=if req.request.is_extended(){
+                        let link=crate::behavior_transaction::RynkBehaviorLink::new(&client);
+                        during_topics(&client,labels,state,&mut status,
+                            bound.process_extended(&link,req.request,peer_uid,&socket,editing,clock,||reply.is_closed()||shutdown.load(Ordering::Acquire))).await
+                    }else{
+                        let link=behavior_combo_transaction::RynkComboLink::new(&client,combo_binding(&session,req.request.identity().capture_id));
+                        during_topics(&client,labels,state,&mut status,
+                            bound.process_behavior(&link,req.request,peer_uid,&socket,editing,clock,||reply.is_closed()||shutdown.load(Ordering::Acquire))).await
+                    };
                     if reply.send(answer).is_err(){bound.invalidate();}
-                    if reconnect{return Err("Bound combo apply uncertain; reconnecting read-only state".into())}
+                    if reconnect{return Err("Bound behavior apply uncertain; reconnecting read-only state".into())}
                 },
                 Some(OwnerRequest::Plan(_,_,_,_,reply))=>{let _=reply.send(edit::plan_rejected("ENROLLED_USB_OWNER_REQUIRED"));},
                 Some(OwnerRequest::Preview(_,_,reply)|OwnerRequest::Apply(_,reply))=>{
@@ -589,6 +679,14 @@ mod tests {
             let mut line=String::new();BufReader::new(a).read_line(&mut line).await.unwrap();peer.await.unwrap().unwrap();
             assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["write_attempted"],false);assert!(requests.try_recv().is_err());
         }
+        for op in ["inspect_macro","preview_macro","apply_macro","get_macro","set_macro"]{
+            let (mut a,b)=UnixStream::pair().unwrap();
+            let peer=tokio::spawn(bound_peer(b,uid,rx.clone(),tx.clone(),stop.clone(),Arc::new(AtomicBool::new(false))));
+            let mut bad=msg.clone();bad["request"]["op"]=json!(op);bad["request"]["data"]["content"]=json!("SECRET");
+            a.write_all(format!("{bad}\n").as_bytes()).await.unwrap();
+            let mut line=String::new();BufReader::new(a).read_line(&mut line).await.unwrap();peer.await.unwrap().unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["write_attempted"],false);assert!(requests.try_recv().is_err());assert!(!line.contains("SECRET"));
+        }
     }
 
     #[tokio::test]
@@ -666,6 +764,42 @@ mod tests {
             assert_eq!(fake.capture.borrow().map.actions[0],hid(new));
             assert!(fake.capture.borrow().map.combos[0].actions.iter().any(|a|*a==hid("E")));
             assert!(fake.capture.borrow().map.locked);
+        }
+    }
+
+    #[tokio::test]
+    async fn bound_extended_slots_require_exact_user_confirmation_and_lock(){
+        use crate::behavior_transaction::tests::{Fake,fork_fixture,fork_draft};
+        use crate::behavior_review::Binding;
+        for (kind,index) in [("morse",0u8),("sticky",255u8),("fork",0u8)]{
+            let socket=gate::SocketBinding{path:"/tmp/tmk-rmk/extended.sock".into(),uid:1000,dev:1,ino:2};
+            let mut owner=BoundState::new(socket.clone(),[8;16]).unwrap();
+            let identity=gate::Identity{product:"shortblock".into(),serial:"rynk:fixture".into(),vendor_id:0x4c4b,product_id:0x4643};
+            let session=owner.start(&identity,&identity).unwrap();let fake=if kind=="fork"{fork_fixture()}else{Fake::new()};
+            let keys=(0..2).flat_map(|layer|(0..2).flat_map(move |row|(0..3).map(move |col|(layer,row,col)))).map(|(layer,row,col)|{
+                let n=usize::from(layer)*6+usize::from(row)*3+usize::from(col);
+                (gate::Position{layer,row,col},json!(fake.state.borrow().snapshot.keymap[n]))
+            }).collect();
+            let capture=owner.gate.capture(keys,true,false).unwrap();
+            fake.state.borrow_mut().snapshot.binding=Binding{product:session.product.clone(),serial:session.serial.clone(),vendor_id:session.vendor_id,product_id:session.product_id,
+                socket:session.socket.clone(),instance:session.instance.clone(),generation:session.generation,capture_id:capture,transport:"usb".into()};
+            let draft=match kind{"morse"=>fake.draft(),"sticky"=>fake.sticky(),_=>fork_draft(&fake)};
+            let ident=|request_id|json!({"session":session,"capture_id":capture,"request_id":request_id});
+            let clock=Instant::now();let editing=AtomicBool::new(false);
+            let inspect=json!({"version":2,"request":{"op":"inspect_extended","data":{"identity":ident(1),"kind":kind,"index":index}}});
+            let (old,reconnect)=owner.process_extended(&fake,behavior_wire::decode(inspect.to_string().as_bytes()).unwrap().request,1000,&socket,&editing,&clock,||false).await;
+            assert!(!reconnect);assert_eq!(old["result"]["ok"],true,"{kind}: {old}");assert_eq!(fake.writes(),0);
+            let preview=json!({"version":2,"request":{"op":"preview_extended","data":{"identity":ident(2),"draft":draft}}});
+            let (p,reconnect)=owner.process_extended(&fake,behavior_wire::decode(preview.to_string().as_bytes()).unwrap().request,1000,&socket,&editing,&clock,||false).await;
+            assert!(!reconnect);assert_eq!(p["result"]["ok"],true,"{kind}: {p}");let receipt=&p["result"]["receipt"];
+            assert_eq!(receipt["review"]["before"],old["result"]["value"]);assert!(receipt["token"].is_string(),"{kind}: {p}");
+            assert_eq!(fake.writes(),0);
+            let apply=json!({"version":2,"request":{"op":"apply_extended","data":{"identity":ident(3),"kind":kind,"index":index,
+                "expected_old":receipt["review"]["before"],"expected_new":receipt["review"]["after"],"preview_request_id":2,"token":receipt["token"]}}});
+            let (a,reconnect)=owner.process_extended(&fake,behavior_wire::decode(apply.to_string().as_bytes()).unwrap().request,1000,&socket,&editing,&clock,||false).await;
+            assert!(!reconnect);assert_eq!(a["result"]["ok"],true,"{kind}: {a}");assert_eq!(fake.writes(),1);assert_eq!(fake.locks(),1);
+            let (retry,_)=owner.process_extended(&fake,behavior_wire::decode(apply.to_string().as_bytes()).unwrap().request,1000,&socket,&editing,&clock,||false).await;
+            assert_ne!(retry["result"]["ok"],true);assert_eq!(fake.writes(),1);
         }
     }
 

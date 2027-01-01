@@ -34,7 +34,12 @@ fn gesture(raw:u16)->String{
     if raw<2{return "Invalid/empty pattern".into()}
     let n=15-raw.leading_zeros();(0..n).rev().map(|i|if raw&(1<<i)==0{"Tap"}else{"Hold"}).collect::<Vec<_>>().join(" · ")
 }
-async fn read_inner(client:&Client,status:&Status)->Result<Value,()>{
+fn ensure_live(cancelled:&(impl Fn()->bool+Sync))->Result<(),()>{if cancelled(){Err(())}else{Ok(())}}
+fn add_macro_bytes(total:&mut usize,count:usize,capacity:usize)->Result<(),()>{
+    *total=total.checked_add(count).ok_or(())?;if *total>capacity{return Err(())}Ok(())
+}
+async fn read_inner(client:&Client,status:&Status,cancelled:&(impl Fn()->bool+Sync))->Result<Value,()>{
+    ensure_live(cancelled)?;
     let serial=status.owner_identity.as_deref().ok_or(())?;
     let product=status.device.as_deref().ok_or(())?;
     let generation=status.session_generation.filter(|g|*g>0).ok_or(())?;
@@ -42,9 +47,11 @@ async fn read_inner(client:&Client,status:&Status)->Result<Value,()>{
     if !status.connected{return Err(())}
     let first=client.get_device_info().await.map_err(|_|())?;
     if first.product_name.as_str()!=product||first.serial_number.as_str()!=serial{return Err(())}
+    ensure_live(cancelled)?;
     let caps=client.get_capabilities().await.map_err(|_|())?;
     let combos=section(caps.max_combos,async{
         let mut rows=vec![];for slot in 0..caps.max_combos{
+            ensure_live(cancelled)?;
             let c=client.get_combo(slot).await.map_err(|_|())?;
             if c.actions.len()>usize::from(caps.max_combo_keys){return Err(())}
             rows.push(json!({"slot":slot,"configured":!c.actions.is_empty(),"triggers":c.actions.iter().map(|a|format!("{a:?}")).collect::<Vec<_>>(),
@@ -52,14 +59,16 @@ async fn read_inner(client:&Client,status:&Status)->Result<Value,()>{
         }Ok(rows)
     }).await;
     let macros=section(caps.max_macros,async{
-        let mut rows=vec![];for slot in 0..caps.max_macros{
+        let mut rows=vec![];let mut total=0;for slot in 0..caps.max_macros{
+            ensure_live(cancelled)?;
             let m=client.get_macro(slot).await.map_err(|_|())?;
-            if m.as_bytes().len()>usize::from(caps.macro_space_size){return Err(())}
+            add_macro_bytes(&mut total,m.as_bytes().len(),usize::from(caps.macro_space_size))?;
             rows.push(macro_summary(slot,&m));
         }Ok(rows)
     }).await;
     let morses=section(caps.max_morses,async{
         let mut rows=vec![];for slot in 0..caps.max_morses{
+            ensure_live(cancelled)?;
             let m=client.get_morse(slot).await.map_err(|_|())?;
             if m.actions.len()>usize::from(caps.max_patterns_per_key){return Err(())}
             let patterns=m.actions.iter().map(|(pattern,action)|json!({"gesture":gesture(pattern.to_u16()),"action":format!("{action:?}")})).collect::<Vec<_>>();
@@ -70,6 +79,7 @@ async fn read_inner(client:&Client,status:&Status)->Result<Value,()>{
         no_section(caps.max_sticky_profiles,"unavailable","Named profile count exceeds the inspector's read bound")
     }else{section(caps.max_sticky_profiles+1,async{
         let mut rows=vec![];for slot in (0..caps.max_sticky_profiles).chain(std::iter::once(255)){
+            ensure_live(cancelled)?;
             let p=client.get_sticky_profile(slot).await.map_err(|_|())?;
             rows.push(json!({"slot":slot,"release_key":format!("{:?}",p.release_on.key),"release_on_layer_change":p.release_on.layer_change,
                 "wait_timeout_ms":p.wait_timeout_ms,"hold_timeout_ms":p.hold_timeout_ms,"ignore":p.ignore}));
@@ -77,6 +87,7 @@ async fn read_inner(client:&Client,status:&Status)->Result<Value,()>{
     }).await};
     let forks=section(caps.max_forks,async{
         let mut rows=vec![];for slot in 0..caps.max_forks{
+            ensure_live(cancelled)?;
             let f=client.get_fork(slot).await.map_err(|_|())?;
             rows.push(json!({"slot":slot,"configured":f.trigger!=KeyAction::No,"trigger":format!("{:?}",f.trigger),
                 "positive":format!("{:?}",f.positive_output),"negative":format!("{:?}",f.negative_output),
@@ -84,19 +95,22 @@ async fn read_inner(client:&Client,status:&Status)->Result<Value,()>{
         }Ok(rows)
     }).await;
     let timings=tokio::time::timeout(SECTION_TIME,async{
+        ensure_live(cancelled).ok()?;
         let b=client.get_behavior().await.ok()?;
         Some(json!({"combo_timeout_ms":b.combo_timeout_ms,"tap_interval_ms":b.tap_interval_ms,"tap_capslock_interval_ms":b.tap_capslock_interval_ms,
             "morse_prior_idle_time_ms":b.morse_prior_idle_time_ms,"morse_default":profile(b.morse_default_profile)}))
     }).await.ok().flatten();
+    ensure_live(cancelled)?;
     let last=client.get_device_info().await.map_err(|_|())?;
+    ensure_live(cancelled)?;
     if last!=first{return Err(())}
     Ok(json!({"schema":"tmk.behaviors.v1","connected":true,"identity":{"product":product,"serial":serial,"transport":transport,"generation":generation,
         "instance":status.edit_session.as_ref().map(|s|s.instance.as_str())},
         "combos":combos,"macros":macros,"morse":morses,"sticky":stickies,"forks":forks,"timings":timings,
         "macro_space_bytes":caps.macro_space_size,"macro_writable":caps.macros_writable}))
 }
-pub(super) async fn inspect(client:&Client,status:&Status)->Value{
-    match tokio::time::timeout(Duration::from_secs(40),read_inner(client,status)).await{
+pub(super) async fn inspect(client:&Client,status:&Status,cancelled:impl Fn()->bool+Sync+Send)->Value{
+    match tokio::time::timeout(Duration::from_secs(40),read_inner(client,status,&cancelled)).await{
         Ok(Ok(v))=>v,_=>unavailable("Behavior read unavailable for the exact selected owner")
     }
 }
@@ -110,6 +124,12 @@ mod tests{
         let v=macro_summary(2,&m);assert_eq!(v["operations"],3);assert_eq!(v["text_steps"],1);
         assert_eq!(v.as_object().unwrap().len(),5);assert!(v.get("ops").is_none()&&v.get("text").is_none());
         assert_eq!(macro_summary(0,&Macro::default())["configured"],false);
+    }
+    #[test]
+    fn cancellation_and_aggregate_macro_bounds(){
+        assert!(ensure_live(&||true).is_err());assert!(ensure_live(&||false).is_ok());
+        let mut n=0;assert!(add_macro_bytes(&mut n,8,10).is_ok());assert!(add_macro_bytes(&mut n,2,10).is_ok());
+        assert!(add_macro_bytes(&mut n,1,10).is_err());let mut n=usize::MAX;assert!(add_macro_bytes(&mut n,1,usize::MAX).is_err());
     }
     #[test]
     fn actual_morse_bit_order(){assert_eq!(gesture(0b10),"Tap");assert_eq!(gesture(0b101),"Tap · Hold");assert_eq!(gesture(0b110),"Hold · Tap");assert_eq!(gesture(0),"Invalid/empty pattern");}

@@ -93,7 +93,7 @@ impl Tab{
     const ALL:[Self;5]=[Self::Combos,Self::Macros,Self::Morse,Self::Sticky,Self::Forks];
     fn name(self)->&'static str{match self{Self::Combos=>"Combos",Self::Macros=>"Macros",Self::Morse=>"Morse",Self::Sticky=>"Sticky",Self::Forks=>"Forks"}}
 }
-pub(crate) enum Action{Close,Read,EditCombos}
+pub(crate) enum Action{Close,Read,EditCombos,EditExtended(crate::extended_editor::Kind,u8)}
 #[derive(Default)]
 pub(crate) struct Panel{pub(crate) open:bool,seq:u64,pending:Option<(u64,Identity)>,snapshot:Option<Snapshot>,error:Option<String>,tab:Tab}
 impl Panel{
@@ -149,7 +149,7 @@ impl Panel{
             if sec.state!="available"{ui.label(RichText::new(sec.reason.as_deref().unwrap_or("Behavior unavailable")).color(MUTED));return}
             ui.label(RichText::new(format!("{} {} allocated",sec.slots,if self.tab==Tab::Sticky{"profiles (including default)"}else{"slots"})).color(MUTED));
             if self.tab==Tab::Macros{
-                ui.label(format!("Shared macro buffer: {} bytes · firmware macro storage {}",s.macro_space_bytes,if s.macro_writable{"writable"}else{"read-only"}));
+                ui.label(format!("Macro storage: {} bytes · {}",s.macro_space_bytes,if s.macro_writable{"View only in Workbench"}else{"Read-only firmware"}));
                 ui.label(RichText::new("The local owner reads macro slots to count operations. Macro contents are not returned to Workbench or saved.").color(MUTED));
             }
             if let Some(t)=&s.timings{
@@ -159,12 +159,16 @@ impl Panel{
             egui::ScrollArea::vertical().show(ui,|ui|{
                 let mut shown=0;
                 for row in &sec.rows{
-                    if self.tab!=Tab::Sticky&&row.get("configured").and_then(Value::as_bool)==Some(false){continue}
+                    if self.tab!=Tab::Sticky&&row.get("configured").and_then(Value::as_bool)==Some(false)&&!(combo_edit_available&&matches!(self.tab,Tab::Morse|Tab::Forks)){continue}
                     shown+=1;
                     egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12)).corner_radius(8).show(ui,|ui|{
                         ui.set_min_width((ui.available_width()-4.).max(1.));
                         let slot=row.get("slot").and_then(Value::as_u64);
                         ui.label(RichText::new(if self.tab==Tab::Sticky&&slot==Some(255){"Default profile".into()}else{format!("Slot {}",num(row,"slot"))}).strong().color(ACCENT));
+                        let editable_kind=match self.tab{Tab::Morse=>Some(crate::extended_editor::Kind::Morse),Tab::Sticky=>Some(crate::extended_editor::Kind::Sticky),Tab::Forks=>Some(crate::extended_editor::Kind::Fork),_=>None};
+                        if let (Some(kind),Some(index))=(editable_kind,slot.and_then(|n|u8::try_from(n).ok())){
+                            if ui.add_enabled(combo_edit_available&&!self.is_pending(),egui::Button::new("Edit this slot")).clicked(){action=Some(Action::EditExtended(kind,index));}
+                        }
                         match self.tab{
                             Tab::Combos=>{ui.label(format!("{} → {}",labels(&row["triggers"]),label(row,"output")));ui.label(if row["layer"].is_null(){"All layers".into()}else{format!("Layer {}",num(row,"layer"))});},
                             Tab::Macros=>{if let Ok(m)=serde_json::from_value::<MacroRow>(row.clone()){ui.label(format!("{} operations · {} encoded bytes · {} text steps",m.operations,m.encoded_bytes,m.text_steps));}},

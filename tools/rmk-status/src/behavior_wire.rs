@@ -36,15 +36,28 @@ pub(crate) struct PreviewKeyCombo {pub identity:Identity,pub row:u8,pub col:u8,p
 #[serde(deny_unknown_fields)]
 pub(crate) struct ApplyKeyCombo {pub identity:Identity,pub row:u8,pub col:u8,pub expected_old:Value,pub expected_new:Value,
     pub preview_request_id:u64,pub token:String,pub choice:crate::behavior_keep_position_policy::Choice,pub rewritten_slots:Vec<u8>}
+#[derive(Clone,Copy,Debug,Deserialize,serde::Serialize)]
+#[serde(rename_all="snake_case")]
+pub(crate) enum ExtendedKind{Morse,Sticky,Fork}
+#[derive(Debug,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct InspectExtended{pub identity:Identity,pub kind:ExtendedKind,pub index:u8}
+#[derive(Debug,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PreviewExtended{pub identity:Identity,pub draft:Value}
+#[derive(Debug,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ApplyExtended{pub identity:Identity,pub kind:ExtendedKind,pub index:u8,pub expected_old:Value,pub expected_new:Value,pub preview_request_id:u64,pub token:String}
 #[derive(Debug,Deserialize)]
 #[serde(tag="op",content="data",rename_all="snake_case",deny_unknown_fields)]
-pub(crate) enum Request {InspectCombos(Identity),PreviewCombo(PreviewCombo),ApplyCombo(ApplyCombo),PreviewKeyCombo(PreviewKeyCombo),ApplyKeyCombo(ApplyKeyCombo)}
+pub(crate) enum Request {InspectCombos(Identity),PreviewCombo(PreviewCombo),ApplyCombo(ApplyCombo),PreviewKeyCombo(PreviewKeyCombo),ApplyKeyCombo(ApplyKeyCombo),InspectExtended(InspectExtended),PreviewExtended(PreviewExtended),ApplyExtended(ApplyExtended)}
 #[derive(Debug,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WireRequest {pub version:u8,pub request:Request}
 impl Request{
-    pub(crate) fn identity(&self)->&Identity{match self{Self::InspectCombos(i)=>i,Self::PreviewCombo(p)=>&p.identity,Self::ApplyCombo(a)=>&a.identity,Self::PreviewKeyCombo(p)=>&p.identity,Self::ApplyKeyCombo(a)=>&a.identity}}
-    pub(crate) fn is_apply(&self)->bool{matches!(self,Self::ApplyCombo(_)|Self::ApplyKeyCombo(_))}
+    pub(crate) fn identity(&self)->&Identity{match self{Self::InspectCombos(i)=>i,Self::PreviewCombo(p)=>&p.identity,Self::ApplyCombo(a)=>&a.identity,Self::PreviewKeyCombo(p)=>&p.identity,Self::ApplyKeyCombo(a)=>&a.identity,Self::InspectExtended(i)=>&i.identity,Self::PreviewExtended(p)=>&p.identity,Self::ApplyExtended(a)=>&a.identity}}
+    pub(crate) fn is_extended(&self)->bool{matches!(self,Self::InspectExtended(_)|Self::PreviewExtended(_)|Self::ApplyExtended(_))}
+    pub(crate) fn is_apply(&self)->bool{matches!(self,Self::ApplyCombo(_)|Self::ApplyKeyCombo(_)|Self::ApplyExtended(_))}
 }
 pub(crate) fn decode(frame:&[u8])->Result<WireRequest,String>{
     if frame.is_empty()||frame.len()>crate::edit_identity::MAX_REQUEST_BYTES||frame.contains(&b'\n')||frame.contains(&b'\r'){
