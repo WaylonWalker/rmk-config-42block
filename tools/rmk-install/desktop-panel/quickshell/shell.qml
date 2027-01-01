@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import Quickshell.Wayland
 
 ShellRoot {
     id: root
@@ -17,6 +18,7 @@ ShellRoot {
         anchors { top: true; right: true }
         margins { top: 40; right: 12 }
         exclusionMode: ExclusionMode.Ignore
+        WlrLayershell.keyboardFocus: root.expanded ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
         color: "transparent"
         implicitWidth: control.implicitWidth
         implicitHeight: control.implicitHeight
@@ -25,6 +27,8 @@ ShellRoot {
             id: control
             anchors.fill: parent
             model: tmkModel
+            showClose: true
+            onCloseRequested: root.expanded = false
             opacity: root.expanded ? 1 : 0
             enabled: root.expanded
             Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
