@@ -1,6 +1,9 @@
 //! Test-only standalone factory GUI harness. Do not package or enable in Workbench.
 #[path = "factory_ui.rs"]
 mod factory_ui;
+#[path = "bench.rs"]
+#[allow(dead_code)]
+mod bench;
 
 use eframe::egui;
 use std::path::PathBuf;
@@ -26,7 +29,12 @@ fn main()->eframe::Result{
     }else{assert!(args.is_empty(),"unsupported preview arguments")}
     let options=eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1050.0,1000.0]),..Default::default()};
     eframe::run_native("TMK Factory Source Preview",options,Box::new(move|cc|{
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        bench::install_fonts(&cc.egui_ctx);
+        cc.egui_ctx.set_visuals(bench::visuals());
+        let mut style=(*cc.egui_ctx.style()).clone();
+        style.spacing.item_spacing=egui::vec2(8.,8.);
+        style.spacing.button_padding=egui::vec2(10.,5.);
+        cc.egui_ctx.set_style(style);
         Ok(Box::new(Preview(panel)))
     }))
 }
