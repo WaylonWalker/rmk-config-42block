@@ -1,0 +1,307 @@
+{
+  "schema": 1,
+  "description": "Independent same-host offline native Xvfb UI wake experiments. Synthetic CPU/memory/startup evidence only; not release or physical qualification. Each baseline/candidate comparison is valid within its own run, not across runners.",
+  "tests": [
+    {
+      "run": 53186747277,
+      "job": 164702642256,
+      "artifact_id": 18421495007,
+      "proof": {
+        "data": {
+          "schema": 1,
+          "scope": "direct same-source compiled Linux GUI offline; Xvfb X11 1280x900 24-bit; Mesa software GL; process launch to first viewable X11 window, not paint or usability; 3s settle then 11 process tree samples at 1s intervals; no HID/BLE and no live devices; CPU excludes observed process exits between samples, Xvfb/driver outside app process tree; shared system disk cache not flushed",
+          "baseline_source": "079acfa1060e6382faea3950276d5235946f9092",
+          "shared_backend_scope": "same exact compiled baseline host status binary and helper, private homes, offline synthetic desktop",
+          "build_receipts": "rustc 1.101.0 (4fe83d837 2026-12-22)\nbinary: rustc\ncommit-hash: 4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25\ncommit-date: 2026-12-22\nhost: x86_64-unknown-linux-gnu\nrelease: 1.101.0\nLLVM version: 23.1.8\n079acfa1060e6382faea3950276d5235946f9092\n8970d1031f937d6dc628aa5d7a0d97b8f8fcbd129c49b39c7694b20b38b61dc0  /home/runner/work/_temp/tmk-wake-study/backend/rmk-status\ncded648555f22a4cc3bf1d04fbf50350592de3b2d7e0f27efe185ff93e22f2b1  /home/runner/work/_temp/tmk-wake-study/backend/tmk-rmk-owner\n0e83cef03931fc77e838abfba530980c965d6fd93a984f9bfff16cfcd4849b1d  /home/runner/work/_temp/tmk-wake-study/binaries/baseline\n422e3bf690e5442db99b09616b297e924c54318b77b448ba2a69168ce1cbbad0  tools/rmk-desktop/src/main.rs\ncd7aad1a28ce5dac989af7784c71f874956519360c08bf11042cb6456febb1e2  tools/rmk-desktop/src/take_control.rs\n83b3a1047af25db242e619da03820ad62a687752d65a1c8c6e772f2dae6263b6  tools/rmk-desktop/src/maintenance.rs\ne9d91804a03b24aa7ab245a87d71a8ab0727893dc0a2181ae0a70c7c68a76cdd  tools/rmk-desktop/src/read_recovery.rs\nd9c365ad06e9c7c1706954c335b1ace400f4316e4d65c139696d326838826dc2  /home/runner/work/_temp/tmk-wake-study/binaries/candidate\n13af0db582f10100d82c7ef2d5e94889486e4cac35d766a7d66b8a9c567e6ed4  src/main.rs\ne43d650e1e2458f5932f0c290fe4e0f8e62c481d96e563a47085660a30f9e120  src/take_control.rs\n44d087d7b6cc1b6683a2e8ceb9678df5a71c10f488dcafe26e949c25a5010aa3  src/maintenance.rs\n2d6e703cc865d62f6f92bdb1c49b8a08626203824158bf5ffedf0438b1d972f8  src/read_recovery.rs\n",
+          "workflow_source": "66a2b1763a959d77251978f438a1ed365103c809",
+          "workflow_run": "53186747277",
+          "kernel": "7.0.0-1020-azure",
+          "cpu_model": "AMD EPYC 9V45 96-Core Processor",
+          "renderer": "name of display: :99\ndisplay: :99  screen: 0\ndirect rendering: Yes\nExtended renderer info (GLX_MESA_query_renderer):\n    Vendor: Mesa (0xffffffff)\n    Device: llvmpipe (LLVM 20.1.2, 256 bits) (0xffffffff)\n    Version: 25.2.8\n    Accelerated: no\n    Video memory: 15983MB\n    Unified memory: yes\n    Preferred profile: core (0x1)\n    Max core profile version: 4.5\n    Max compat profile version: 4.5\n    Max GLES1 profile version: 1.1\n    Max GLES[23] profile version: 3.2\nMemory info (GL_ATI_meminfo):\n    VBO free memory - total: 0 MB, largest block: 0 MB\n    VBO free aux. memory - total: 14889 MB, largest block: 14889 MB\n    Texture free memory - total: 0 MB, largest block: 0 MB\n    Texture free aux. memory - total: 14889 MB, largest block: 14889 MB\n    Renderbuffer free memory - total: 0 MB, largest block: 0 MB\n    Renderbuffer free aux. memory - total: 14889 MB, largest block: 14889 MB\nMemory info (GL_NVX_gpu_memory_info):\n    Dedicated video memory: 0 MB\n    Total available memory: 15983 MB\n    Currently available dedicated video memory: 0 MB\nOpenGL vendor string: Mesa\nOpenGL renderer string: llvmpipe (LLVM 20.1.2, 256 bits)\nOpenGL core profile version string: 4.5 (Core Profile) Mesa 25.2.8-0ubuntu0.24.04.5\nOpenGL core profile shading language version string: 4.50\nOpenGL core profile context flags: (none)\nOpenGL core profile profile mask: core profile\n\nOpenGL version string: 4.5 (Compatibility Profile) Mesa 25.2.8-0ubuntu0.24.04.5\nOpenGL shading language version string: 4.50\nOpenGL context flags: (none)\nOpenGL profile mask: compatibility profile\n\nOpenGL ES profile version string: OpenGL ES 3.2 Mesa 25.2.8-0ubuntu0.24.04.5\nOpenGL ES profile shading language version string: OpenGL ES GLSL ES 3.20\n\n",
+          "clock_ticks_per_second": 100,
+          "samples": {
+            "baseline": [
+              {
+                "startup_window_ms": 251.56,
+                "rss_mib_median": 121.602,
+                "pss_mib_median": 97.125,
+                "cpu_percent_one_core_observed_processes": 9.1389,
+                "idle_seconds": 10.067,
+                "process_count_min": 1,
+                "process_count_max": 1,
+                "cpu_ticks": 92
+              },
+              {
+                "startup_window_ms": 96.29,
+                "rss_mib_median": 115.965,
+                "pss_mib_median": 91.496,
+                "cpu_percent_one_core_observed_processes": 9.0381,
+                "idle_seconds": 10.069,
+                "process_count_min": 1,
+                "process_count_max": 1,
+                "cpu_ticks": 91
+              },
+              {
+                "startup_window_ms": 93.14,
+                "rss_mib_median": 116.012,
+                "pss_mib_median": 91.485,
+                "cpu_percent_one_core_observed_processes": 9.0357,
+                "idle_seconds": 10.071,
+                "process_count_min": 1,
+                "process_count_max": 1,
+                "cpu_ticks": 91
+              },
+              {
+                "startup_window_ms": 110.17,
+                "rss_mib_median": 115.754,
+                "pss_mib_median": 91.238,
+                "cpu_percent_one_core_observed_processes": 9.1344,
+                "idle_seconds": 10.072,
+                "process_count_min": 1,
+                "process_count_max": 2,
+                "cpu_ticks": 92
+              },
+              {
+                "startup_window_ms": 102.29,
+                "rss_mib_median": 115.75,
+                "pss_mib_median": 91.226,
+                "cpu_percent_one_core_observed_processes": 9.0376,
+                "idle_seconds": 10.069,
+                "process_count_min": 1,
+                "process_count_max": 1,
+                "cpu_ticks": 91
+              }
+            ],
+            "candidate": [
+              {
+                "startup_window_ms": 136.13,
+                "rss_mib_median": 121.988,
+                "pss_mib_median": 97.495,
+                "cpu_percent_one_core_observed_processes": 2.7799,
+                "idle_seconds": 10.072,
+                "process_count_min": 1,
+                "process_count_max": 1,
+                "cpu_ticks": 28
+              },
+              {
+                "startup_window_ms": 103.23,
+                "rss_mib_median": 115.773,
+                "pss_mib_median": 91.24,
+                "cpu_percent_one_core_observed_processes": 2.5821,
+                "idle_seconds": 10.069,
+                "process_count_min": 1,
+                "process_count_max": 2,
+                "cpu_ticks": 26
+              },
+              {
+                "startup_window_ms": 103.6,
+                "rss_mib_median": 115.84,
+                "pss_mib_median": 91.342,
+                "cpu_percent_one_core_observed_processes": 2.6818,
+                "idle_seconds": 10.068,
+                "process_count_min": 1,
+                "process_count_max": 2,
+                "cpu_ticks": 27
+              },
+              {
+                "startup_window_ms": 101.14,
+                "rss_mib_median": 116.086,
+                "pss_mib_median": 91.582,
+                "cpu_percent_one_core_observed_processes": 2.5818,
+                "idle_seconds": 10.07,
+                "process_count_min": 1,
+                "process_count_max": 2,
+                "cpu_ticks": 26
+              },
+              {
+                "startup_window_ms": 96.49,
+                "rss_mib_median": 115.863,
+                "pss_mib_median": 91.495,
+                "cpu_percent_one_core_observed_processes": 2.7833,
+                "idle_seconds": 10.06,
+                "process_count_min": 1,
+                "process_count_max": 1,
+                "cpu_ticks": 28
+              }
+            ]
+          },
+          "summary": {
+            "baseline": {
+              "startup_window_ms": 102.29,
+              "rss_mib_median": 115.965,
+              "pss_mib_median": 91.485,
+              "cpu_percent_one_core_observed_processes": 9.0381
+            },
+            "candidate": {
+              "startup_window_ms": 103.23,
+              "rss_mib_median": 115.863,
+              "pss_mib_median": 91.495,
+              "cpu_percent_one_core_observed_processes": 2.6818
+            }
+          }
+        },
+        "screenshots": {
+          "baseline-actual.png": "8c096d2b58fe7089fc7de7cb681e9e4ac9b9164c6b6bb80e61c0baff47873525",
+          "candidate-actual.png": "8c096d2b58fe7089fc7de7cb681e9e4ac9b9164c6b6bb80e61c0baff47873525"
+        },
+        "patch_sha": "3c3480997673ea884300219babe7af090ce3818cd85d3ed784124ba6b8fc9352"
+      }
+    },
+    {
+      "run": 53188108340,
+      "job": 164706974032,
+      "artifact_id": 18419964389,
+      "archive_bytes": 165210,
+      "archive_sha256": "7c9ea9c70a1cc167c98ea0684c9c9ba85182a08be4d394c12fd73a216de0363f",
+      "proof": {
+        "data": {
+          "schema": 1,
+          "scope": "direct same-source compiled Linux GUI offline; Xvfb X11 1280x900 24-bit; Mesa software GL; process launch to first viewable X11 window, not paint or usability; 3s settle then 11 process tree samples at 1s intervals; no HID/BLE and no live devices; CPU excludes observed process exits between samples, Xvfb/driver outside app process tree; shared system disk cache not flushed",
+          "baseline_source": "bb61a3260f60fa6f8818439c6ac7f8ad6a6d8f8c",
+          "shared_backend_scope": "same exact compiled baseline host status binary and helper, private homes, offline synthetic desktop",
+          "build_receipts": "rustc 1.101.0 (4fe83d837 2026-12-22)\nbinary: rustc\ncommit-hash: 4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25\ncommit-date: 2026-12-22\nhost: x86_64-unknown-linux-gnu\nrelease: 1.101.0\nLLVM version: 23.1.8\nbb61a3260f60fa6f8818439c6ac7f8ad6a6d8f8c\n8970d1031f937d6dc628aa5d7a0d97b8f8fcbd129c49b39c7694b20b38b61dc0  /home/runner/work/_temp/tmk-wake-study/backend/rmk-status\n6daaff375d2a58dfd153ba44394bc647e8ffa530d2b4a207a0e587ccde48801b  /home/runner/work/_temp/tmk-wake-study/backend/tmk-rmk-owner\n12c74c727f541dede2173e5a6bc692325826e948b1a0099b2060482a39f71da8  /home/runner/work/_temp/tmk-wake-study/binaries/baseline\n422e3bf690e5442db99b09616b297e924c54318b77b448ba2a69168ce1cbbad0  tools/rmk-desktop/src/main.rs\ncd7aad1a28ce5dac989af7784c71f874956519360c08bf11042cb6456febb1e2  tools/rmk-desktop/src/take_control.rs\n83b3a1047af25db242e619da03820ad62a687752d65a1c8c6e772f2dae6263b6  tools/rmk-desktop/src/maintenance.rs\ne9d91804a03b24aa7ab245a87d71a8ab0727893dc0a2181ae0a70c7c68a76cdd  tools/rmk-desktop/src/read_recovery.rs\nc59186239e68b3fdddc9ffd5ffc50eefd30349ce1141526be927461a65b21681  /home/runner/work/_temp/tmk-wake-study/binaries/candidate\n13af0db582f10100d82c7ef2d5e94889486e4cac35d766a7d66b8a9c567e6ed4  src/main.rs\ne43d650e1e2458f5932f0c290fe4e0f8e62c481d96e563a47085660a30f9e120  src/take_control.rs\n44d087d7b6cc1b6683a2e8ceb9678df5a71c10f488dcafe26e949c25a5010aa3  src/maintenance.rs\n2d6e703cc865d62f6f92bdb1c49b8a08626203824158bf5ffedf0438b1d972f8  src/read_recovery.rs\n",
+          "workflow_source": "c4e4f7b404a725da6bfea46dae362c840400d203",
+          "workflow_run": "53188108340",
+          "kernel": "7.0.0-1020-azure",
+          "cpu_model": "Intel(R) Xeon(R) 6973P-C",
+          "renderer": "name of display: :99\ndisplay: :99  screen: 0\ndirect rendering: Yes\nExtended renderer info (GLX_MESA_query_renderer):\n    Vendor: Mesa (0xffffffff)\n    Device: llvmpipe (LLVM 20.1.2, 256 bits) (0xffffffff)\n    Version: 25.2.8\n    Accelerated: no\n    Video memory: 15982MB\n    Unified memory: yes\n    Preferred profile: core (0x1)\n    Max core profile version: 4.5\n    Max compat profile version: 4.5\n    Max GLES1 profile version: 1.1\n    Max GLES[23] profile version: 3.2\nMemory info (GL_ATI_meminfo):\n    VBO free memory - total: 1069136 MB, largest block: 1069136 MB\n    VBO free aux. memory - total: 14867 MB, largest block: 14867 MB\n    Texture free memory - total: 1069136 MB, largest block: 1069136 MB\n    Texture free aux. memory - total: 14867 MB, largest block: 14867 MB\n    Renderbuffer free memory - total: 1069136 MB, largest block: 1069136 MB\n    Renderbuffer free aux. memory - total: 14867 MB, largest block: 14867 MB\nMemory info (GL_NVX_gpu_memory_info):\n    Dedicated video memory: 1069136 MB\n    Total available memory: 1085119 MB\n    Currently available dedicated video memory: 1069136 MB\nOpenGL vendor string: Mesa\nOpenGL renderer string: llvmpipe (LLVM 20.1.2, 256 bits)\nOpenGL core profile version string: 4.5 (Core Profile) Mesa 25.2.8-0ubuntu0.24.04.5\nOpenGL core profile shading language version string: 4.50\nOpenGL core profile context flags: (none)\nOpenGL core profile profile mask: core profile\n\nOpenGL version string: 4.5 (Compatibility Profile) Mesa 25.2.8-0ubuntu0.24.04.5\nOpenGL shading language version string: 4.50\nOpenGL context flags: (none)\nOpenGL profile mask: compatibility profile\n\nOpenGL ES profile version string: OpenGL ES 3.2 Mesa 25.2.8-0ubuntu0.24.04.5\nOpenGL ES profile shading language version string: OpenGL ES GLSL ES 3.20\n\n",
+          "clock_ticks_per_second": 100,
+          "samples": {
+            "baseline": [
+              {
+                "startup_window_ms": 317.21,
+                "rss_mib_median": 121.945,
+                "pss_mib_median": 97.444,
+                "cpu_percent_one_core_observed_processes": 11.8284,
+                "idle_seconds": 10.061,
+                "process_count_min": 1,
+                "process_count_max": 1,
+                "cpu_ticks": 119
+              },
+              {
+                "startup_window_ms": 105.63,
+                "rss_mib_median": 115.746,
+                "pss_mib_median": 91.261,
+                "cpu_percent_one_core_observed_processes": 11.8324,
+                "idle_seconds": 10.057,
+                "process_count_min": 1,
+                "process_count_max": 1,
+                "cpu_ticks": 119
+              },
+              {
+                "startup_window_ms": 104.57,
+                "rss_mib_median": 116.051,
+                "pss_mib_median": 91.497,
+                "cpu_percent_one_core_observed_processes": 11.7288,
+                "idle_seconds": 10.061,
+                "process_count_min": 1,
+                "process_count_max": 1,
+                "cpu_ticks": 118
+              },
+              {
+                "startup_window_ms": 110.26,
+                "rss_mib_median": 115.875,
+                "pss_mib_median": 91.48,
+                "cpu_percent_one_core_observed_processes": 11.7338,
+                "idle_seconds": 10.056,
+                "process_count_min": 1,
+                "process_count_max": 1,
+                "cpu_ticks": 118
+              },
+              {
+                "startup_window_ms": 108.51,
+                "rss_mib_median": 116.031,
+                "pss_mib_median": 91.711,
+                "cpu_percent_one_core_observed_processes": 11.2373,
+                "idle_seconds": 10.056,
+                "process_count_min": 1,
+                "process_count_max": 1,
+                "cpu_ticks": 113
+              }
+            ],
+            "candidate": [
+              {
+                "startup_window_ms": 133.82,
+                "rss_mib_median": 122.078,
+                "pss_mib_median": 97.675,
+                "cpu_percent_one_core_observed_processes": 2.8835,
+                "idle_seconds": 10.057,
+                "process_count_min": 1,
+                "process_count_max": 1,
+                "cpu_ticks": 29
+              },
+              {
+                "startup_window_ms": 100.29,
+                "rss_mib_median": 115.867,
+                "pss_mib_median": 91.39,
+                "cpu_percent_one_core_observed_processes": 2.7839,
+                "idle_seconds": 10.058,
+                "process_count_min": 1,
+                "process_count_max": 1,
+                "cpu_ticks": 28
+              },
+              {
+                "startup_window_ms": 109.95,
+                "rss_mib_median": 116.262,
+                "pss_mib_median": 91.721,
+                "cpu_percent_one_core_observed_processes": 3.1808,
+                "idle_seconds": 10.06,
+                "process_count_min": 1,
+                "process_count_max": 1,
+                "cpu_ticks": 32
+              },
+              {
+                "startup_window_ms": 99.44,
+                "rss_mib_median": 116.156,
+                "pss_mib_median": 91.756,
+                "cpu_percent_one_core_observed_processes": 2.8833,
+                "idle_seconds": 10.058,
+                "process_count_min": 1,
+                "process_count_max": 1,
+                "cpu_ticks": 29
+              },
+              {
+                "startup_window_ms": 93.11,
+                "rss_mib_median": 116.227,
+                "pss_mib_median": 91.767,
+                "cpu_percent_one_core_observed_processes": 3.1812,
+                "idle_seconds": 10.059,
+                "process_count_min": 1,
+                "process_count_max": 1,
+                "cpu_ticks": 32
+              }
+            ]
+          },
+          "summary": {
+            "baseline": {
+              "startup_window_ms": 108.51,
+              "rss_mib_median": 116.031,
+              "pss_mib_median": 91.497,
+              "cpu_percent_one_core_observed_processes": 11.7338
+            },
+            "candidate": {
+              "startup_window_ms": 100.29,
+              "rss_mib_median": 116.227,
+              "pss_mib_median": 91.756,
+              "cpu_percent_one_core_observed_processes": 2.8835
+            }
+          }
+        },
+        "screenshots": {
+          "baseline-actual.png": "8c096d2b58fe7089fc7de7cb681e9e4ac9b9164c6b6bb80e61c0baff47873525",
+          "candidate-actual.png": "8c096d2b58fe7089fc7de7cb681e9e4ac9b9164c6b6bb80e61c0baff47873525"
+        },
+        "patch_sha": "3c3480997673ea884300219babe7af090ce3818cd85d3ed784124ba6b8fc9352"
+      }
+    }
+  ],
+  "production_source_latest": "2d2b8ed411600f40f34c4b2698f3e3f284c9a32f",
+  "native_replay": {
+    "run": 53188108204,
+    "job": 164706972872,
+    "artifact_id": 18421471812,
+    "archive_bytes": 8063433,
+    "archive_sha256": "50664feb85548edd306a4e07a1038ec41c87d6dfb79f00e158c23c84159c6ab2",
+    "scope": "Synthetic native GUI and CLI replay; no HID/BLE hardware"
+  }
+}
