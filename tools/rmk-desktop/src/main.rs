@@ -401,6 +401,32 @@ impl Target {
         }
     }
 }
+#[derive(Clone,Debug,PartialEq,Eq)]
+enum OwnerRead { List, Status, ProfileStatus(String) }
+impl OwnerRead {
+    fn args(&self)->Vec<&str>{match self{Self::List=>vec!["list"],Self::Status=>vec!["status"],Self::ProfileStatus(id)=>vec!["status","--profile",id]}}
+}
+enum OwnerReadReply { Registry(OwnerRegistry), State(OwnerState) }
+
+// This ticket permits only an exact helper read. UI intent invalidates it
+// synchronously, before the worker can start its next attempt.
+fn owner_read_capture(helper:&PathBuf,kind:&OwnerRead,epoch:&AtomicU64,generation:u64,ticket:&AtomicU64,id:u64,retry:bool)->Result<OwnerReadReply,String>{
+    let current=||epoch.load(Ordering::Acquire)==generation&&ticket.load(Ordering::Acquire)==id;
+    let read=||{
+        let raw=capture_guarded(helper,&kind.args(),Duration::from_secs(10),epoch,generation,Some((ticket,id)))?;
+        match kind{OwnerRead::List=>serde_json::from_str::<OwnerRegistry>(&raw).map(OwnerReadReply::Registry),
+            _=>serde_json::from_str::<OwnerState>(&raw).map(OwnerReadReply::State)}.map_err(|e|format!("Invalid owner helper response: {e}"))
+    };
+    let first=read();
+    if first.is_ok()||!retry||!current(){return first}
+    // One bounded retry, no UI thread wait and no retry of a structured
+    // service/identity error. Cancel even during the backoff or subprocess.
+    let due=Instant::now()+Duration::from_millis(350);
+    while current()&&Instant::now()<due{thread::sleep(Duration::from_millis(10));}
+    if !current(){return Err("Request cancelled".into())}
+    read()
+}
+
 enum Request {
     Discover(u64),
     Connect(u64, Target),
@@ -408,6 +434,7 @@ enum Request {
     #[cfg(target_os="linux")]
     Edit(u64,PathBuf,editor_transport::Request),
     Owner(u64,PathBuf,OwnerAction),
+    OwnerRead(u64,u64,PathBuf,OwnerRead,Arc<AtomicU64>,bool),
     Stop,
     Shutdown,
 }
@@ -418,6 +445,7 @@ enum Event {
     #[cfg(target_os="linux")]
     Edit(u64,u64,Result<editor_state::BoundReply,String>),
     Owner(u64,Result<OwnerState,String>),
+    OwnerRead(u64,u64,OwnerRead,Result<OwnerReadReply,String>),
     Registry(u64,Result<OwnerRegistry,String>),
     SerialLease(u64,Result<SerialLeaseReview,String>),
     DirectEditFinished(u64,bool),
@@ -662,11 +690,14 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Even
                     .and_then(|s| serde_json::from_str::<Discovery>(&s).map_err(|e| e.to_string()));
                 let _ = events.send(Event::Devices(generation, r));
             }
+            Ok(Request::OwnerRead(generation,id,helper,kind,ticket,retry))=>{
+                let result=owner_read_capture(&helper,&kind,&epoch,generation,&ticket,id,retry);
+                let _=events.send(Event::OwnerRead(generation,id,kind,result));
+            }
             Ok(Request::Owner(generation,helper,action))=>{
                 if epoch.load(Ordering::Acquire)!=generation{
                     // No side effect was attempted. Under the transfer feature
                     // settle the queued operation even when generation is stale.
-                    #[cfg(all(target_os="linux",feature="first-flash-beta"))]
                     {
                         let _=if matches!(action,OwnerAction::InspectSerialLease{..}|OwnerAction::ArchiveSerialLease{..}){
                             events.send(Event::SerialLease(generation,Err("Obsolete queued operation".into())))
@@ -927,6 +958,9 @@ struct Desktop {
     technical_notes: read_recovery::TechnicalNotes,
     layout_recovery: read_recovery::ReadRecovery<(u64,SharedIdentity,PathBuf)>,
     layout_retry_permitted: bool,
+    owner_read_ticket:Arc<AtomicU64>,
+    owner_read_pending:Option<(u64,OwnerRead)>,
+    owner_other_pending:usize,
     selected: Option<Device>,
     socket: Option<PathBuf>,
     shared_identity: Option<SharedIdentity>,
@@ -1025,7 +1059,7 @@ impl Desktop {
         let auto_discovery=discovery_refresh::Refresh::new(backend.clone());
         #[cfg(target_os="linux")]let remembered=remembered_ui::Client::new(ctx.clone());
         let worker = Some(thread::spawn(move || worker(backend, requests, events, worker_epoch,worker_refresh,ctx)));
-        let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), auto_discovery, usb_replug:None,usb_reconnecting:false,#[cfg(target_os="linux")]remembered,#[cfg(target_os="linux")]remember_intent:None,errors: Vec::new(),technical_notes:read_recovery::TechnicalNotes::default(),layout_recovery:read_recovery::ReadRecovery::default(),layout_retry_permitted:false,
+        let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), auto_discovery, usb_replug:None,usb_reconnecting:false,#[cfg(target_os="linux")]remembered,#[cfg(target_os="linux")]remember_intent:None,errors: Vec::new(),technical_notes:read_recovery::TechnicalNotes::default(),layout_recovery:read_recovery::ReadRecovery::default(),layout_retry_permitted:false,owner_read_ticket:Arc::new(AtomicU64::new(0)),owner_read_pending:None,owner_other_pending:0,
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,serial_lease_review:None,usb_readiness:UsbReadiness::default(),pending_usb_edit:None,
@@ -1096,6 +1130,7 @@ impl Desktop {
         self.layout = None;
         self.layout_error = None;
         self.layout_recovery.reset();self.layout_retry_permitted=false;self.technical_notes.clear();
+        self.cancel_owner_read();
         self.layout_stale = false;
         self.errors.clear();
         self.preview_layer = None;
@@ -1135,18 +1170,52 @@ impl Desktop {
             let _=sender.send(Event::Route(id,result));
         });
     }
+    fn cancel_owner_read(&mut self){
+        self.owner_read_ticket.fetch_add(1,Ordering::AcqRel);self.owner_read_pending=None;
+    }
     fn owner_action(&mut self,action:OwnerAction){
         if self.ephemeral_edit.is_some(){return}
-        #[cfg(target_os="linux")] if (self.takeover_pending.is_some()||self.direct_edit_pending.is_some())&&!matches!(&action,OwnerAction::Status|OwnerAction::List|OwnerAction::ProfileStatus(_)){return}
+        #[cfg(target_os="linux")] if self.takeover_pending.is_some()||self.direct_edit_pending.is_some(){return}
         let Some(helper)=self.helper.clone() else{return};
-        // An explicit owner operation supersedes any queued quiet GET retry;
-        // a later status report must not replay it after an owner mutation.
-        self.layout_recovery.cancel_pending();self.layout_retry_permitted=false;
+        let read=match &action{OwnerAction::List=>Some(OwnerRead::List),OwnerAction::Status=>Some(OwnerRead::Status),
+            OwnerAction::ProfileStatus(id)=>Some(OwnerRead::ProfileStatus(id.clone())),_=>None};
+        if read.is_some()&&(self.owner_other_pending!=0||self.pending_enrollment.is_some()){return}
+        // Explicit owner intent supersedes both queued quiet GET recovery paths.
+        self.cancel_owner_read();self.layout_recovery.cancel_pending();self.layout_retry_permitted=false;
         self.busy=true;
-        let sent=self.tx.send(Request::Owner(self.generation,helper,action));
+        let sent=if let Some(kind)=read{
+            let id=self.owner_read_ticket.load(Ordering::Acquire);
+            let retry=!self.ephemeral_ble&&!self.ephemeral_usb&&!self.diagnostics.open&&!self.training.pending&&!self.game_open&&self.maintenance.transfer_quiescent();
+            #[cfg(target_os="linux")] let retry=retry&&!self.editor.active()&&!self.edit_guide_open&&!self.direct_edit_uncertain&&!self.takeover_uncertain;
+            self.owner_read_pending=Some((id,kind.clone()));
+            self.tx.send(Request::OwnerRead(self.generation,id,helper,kind,self.owner_read_ticket.clone(),retry))
+        }else{
+            self.owner_other_pending+=1;
+            self.tx.send(Request::Owner(self.generation,helper,action))
+        };
+        if sent.is_err(){
+            if self.owner_read_pending.take().is_none(){self.owner_other_pending=self.owner_other_pending.saturating_sub(1);}
+            self.busy=false;
+        }
         #[cfg(all(target_os="linux",feature="first-flash-beta"))]
         if sent.is_ok(){self.firmware_mutations.submitted();}
-        let _=sent;
+    }
+    fn apply_owner_read(&mut self,id:u64,kind:OwnerRead,result:Result<OwnerReadReply,String>){
+        if self.owner_read_pending.as_ref()!=Some(&(id,kind.clone())){return}
+        self.owner_read_pending=None;
+        // No stale read completion may consume enrollment, editor authority,
+        // or clear the busy indication of a distinct explicit operation.
+        if self.owner_other_pending!=0||self.pending_enrollment.is_some()||self.ephemeral_edit.is_some(){return}
+        #[cfg(target_os="linux")] if self.direct_edit_pending.is_some()||self.takeover_pending.is_some(){return}
+        if let OwnerRead::ProfileStatus(profile)=&kind{
+            if self.selected_profile.as_ref()!=Some(profile){return}
+        }
+        match result{
+            Ok(OwnerReadReply::Registry(value))=>self.apply_registry_read(Ok(value)),
+            Ok(OwnerReadReply::State(value))=>self.apply_owner_state_read(Ok(value)),
+            Err(e)=>{self.technical_notes.push(&e);self.busy=false;self.errors.push("Couldn’t check the saved keyboards. Refresh boards to try again.".into());}
+        }
+        if self.pending_refresh.is_some()||self.owner_read_pending.is_some(){self.busy=true;}
     }
     fn check_owner(&mut self){
         let action=self.selected_profile.clone().map(OwnerAction::ProfileStatus).unwrap_or(OwnerAction::Status);
@@ -1195,6 +1264,9 @@ impl Desktop {
         self.discover();
     }
     fn apply_registry(&mut self,result:Result<OwnerRegistry,String>){
+        self.owner_other_pending=self.owner_other_pending.saturating_sub(1);self.apply_registry_read(result);
+    }
+    fn apply_registry_read(&mut self,result:Result<OwnerRegistry,String>){
         self.busy=false;
         let registry=match result{Ok(r)=>r,Err(e)=>{self.errors.push(e);return}};
         if let Some(e)=registry.error.clone(){self.errors.push(e);return}
@@ -1236,6 +1308,9 @@ impl Desktop {
         }else if initial&&empty&&available{self.owner_action(OwnerAction::Status);}
     }
     fn apply_owner_state(&mut self,result:Result<OwnerState,String>){
+        self.owner_other_pending=self.owner_other_pending.saturating_sub(1);self.apply_owner_state_read(result);
+    }
+    fn apply_owner_state_read(&mut self,result:Result<OwnerState,String>){
         self.busy=false;
         let pending=self.pending_enrollment.take();
         let state=match result{Ok(s)=>s,Err(e)=>{self.errors.push(e);return}};
@@ -1773,6 +1848,7 @@ impl Desktop {
         self.owner_action(OwnerAction::ArchiveSerialLease{product:d.name,serial:d.usb_serial.unwrap(),token});
     }
     fn apply_serial_lease(&mut self,result:Result<SerialLeaseReview,String>){
+        self.owner_other_pending=self.owner_other_pending.saturating_sub(1);
         self.busy=false;
         match result{
             Ok(r) if self.selected_lease_device().is_some_and(|d|d.name==r.product&&d.usb_serial.as_ref()==Some(&r.serial))=>{self.usb_readiness.clear();self.serial_lease_review=Some(r)},
@@ -2278,9 +2354,10 @@ impl Desktop {
             // Consume completion before generation filtering, including stale
             // operations; never clear this fence merely because UI busy changed.
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
-            if matches!(&event,Event::Owner(..)|Event::Registry(..)|Event::SerialLease(..)|Event::Edit(..)){
+            if matches!(&event,Event::Owner(..)|Event::Registry(..)|Event::SerialLease(..)|Event::OwnerRead(..)|Event::Edit(..)){
                 self.firmware_mutations.settled();
             }
+            if matches!(&event,Event::Owner(g,_)|Event::Registry(g,_)|Event::SerialLease(g,_) if *g!=self.generation){self.owner_other_pending=self.owner_other_pending.saturating_sub(1);}
             match event {
                 Event::Devices(g, result) if g == self.generation => {
                     self.busy = false;
@@ -2307,6 +2384,7 @@ impl Desktop {
                         Err(e) => self.layout_error = Some(e),
                     }
                 }
+                Event::OwnerRead(g,id,kind,result) if g==self.generation=>self.apply_owner_read(id,kind,result),
                 Event::Owner(g,result) if g==self.generation=>self.apply_owner_state(result),
                 Event::Registry(g,result) if g==self.generation=>self.apply_registry(result),
                 Event::SerialLease(g,result) if g==self.generation=>self.apply_serial_lease(result),
@@ -2398,6 +2476,7 @@ impl Desktop {
                 }
                 _ => {}
             }
+            if self.owner_read_pending.is_some(){self.busy=true;}
             if started.elapsed() >= FRAME_EVENT_BUDGET {
                 return true;
             }
@@ -3479,6 +3558,7 @@ mod tests {
             #[cfg(target_os="linux")]
             Event::Edit(g,id,r)=>format!("Edit({g}, {id}, {})",r.is_ok()),
             Event::Devices(g,_)=>format!("Devices({g})"),
+            Event::OwnerRead(g,id,kind,_)=>format!("OwnerRead({g},{id},{kind:?})"),
             Event::Owner(g,_)=>format!("Owner({g})"),Event::Registry(g,_)=>format!("Registry({g})"),
             Event::SerialLease(g,_)=>format!("SerialLease({g})"),
             Event::DirectEditFinished(g,clean)=>format!("DirectEditFinished({g},{clean})"),
@@ -3515,7 +3595,7 @@ mod tests {
     fn test_viewer()->(Desktop,Receiver<Request>){
         let (tx,requests)=mpsc::channel();
         let (_events,rx)=event_channel();
-        let d=Desktop{tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],auto_discovery:discovery_refresh::Refresh::disabled(),usb_replug:None,usb_reconnecting:false,#[cfg(target_os="linux")]remembered:remembered_ui::Client::disabled(),#[cfg(target_os="linux")]remember_intent:None,errors:vec![],technical_notes:read_recovery::TechnicalNotes::default(),layout_recovery:read_recovery::ReadRecovery::default(),layout_retry_permitted:false,
+        let d=Desktop{tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],auto_discovery:discovery_refresh::Refresh::disabled(),usb_replug:None,usb_reconnecting:false,#[cfg(target_os="linux")]remembered:remembered_ui::Client::disabled(),#[cfg(target_os="linux")]remember_intent:None,errors:vec![],technical_notes:read_recovery::TechnicalNotes::default(),layout_recovery:read_recovery::ReadRecovery::default(),layout_retry_permitted:false,owner_read_ticket:Arc::new(AtomicU64::new(0)),owner_read_pending:None,owner_other_pending:0,
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,serial_lease_review:None,usb_readiness:UsbReadiness::default(),pending_usb_edit:None,
@@ -3605,11 +3685,65 @@ mod tests {
         assert!(d.layout_retry_permitted);
         d.owner_action(OwnerAction::List);
         assert!(!d.layout_retry_permitted);
-        assert!(matches!(requests.try_recv(),Ok(Request::Owner(1,_,OwnerAction::List))));
+        assert!(matches!(requests.try_recv(),Ok(Request::OwnerRead(1,_,_,OwnerRead::List,_,_))));
         d.apply_shared_layout(1,Err("late failure after explicit owner action".into()));
         assert!(!d.layout_recovery.pending());
         d.tick_layout_recovery(Instant::now()+Duration::from_secs(20),false);
         assert!(requests.try_recv().is_err());
+    }
+    #[test]
+    fn owner_read_completion_never_finishes_new_explicit_owner_intent(){
+        let (mut d,requests)=test_viewer();
+        d.helper=Some("/fixture/tmk-rmk-owner".into());d.socket=None;
+        d.owner_action(OwnerAction::List);
+        let (id,ticket)=match requests.try_recv().unwrap(){Request::OwnerRead(_,id,_,OwnerRead::List,ticket,true)=>(id,ticket),_=>panic!("expected typed read")};
+        d.owner_action(OwnerAction::Start);
+        assert!(matches!(requests.try_recv().unwrap(),Request::Owner(_,_,OwnerAction::Start)));
+        assert_ne!(ticket.load(Ordering::Acquire),id);
+        d.apply_owner_read(id,OwnerRead::List,Err("old helper error".into()));
+        assert!(d.busy&&d.owner_other_pending==1&&d.errors.is_empty());
+        d.owner_action(OwnerAction::List);
+        assert!(requests.try_recv().is_err()); // do not overlap explicit start
+        d.apply_owner_state(Err("explicit start failed".into()));
+        assert!(!d.busy&&d.owner_other_pending==0);
+        assert_eq!(d.errors.last().map(String::as_str),Some("explicit start failed"));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn owner_read_worker_retries_only_exact_read_and_cancels_between_attempts(){
+        use std::os::unix::fs::PermissionsExt;
+        let fixture=TestBackend::new("owner-read-fixture");
+        let helper=fixture.dir.join("owner-read");
+        let script=r#"#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+printf '%s\n' "$*" >> calls
+case "$*" in
+  list) if [ ! -f first ]; then touch first; echo temporary >&2; exit 1; fi
+        printf '%s\n' '{"profiles":[],"service_available":true}';;
+  status) printf '%s\n' '{"configured":false,"service_available":true,"active":false,"enabled":false,"error":"explicit structured status"}';;
+  'status --profile default') echo malformed;;
+  *) exit 97;;
+esac
+"#;
+        std::fs::write(&helper,script).unwrap();
+        std::fs::set_permissions(&helper,std::fs::Permissions::from_mode(0o700)).unwrap();
+        let epoch=AtomicU64::new(1);let ticket=AtomicU64::new(9);
+        assert!(matches!(owner_read_capture(&helper,&OwnerRead::List,&epoch,1,&ticket,9,true),Ok(OwnerReadReply::Registry(_))));
+        assert!(matches!(owner_read_capture(&helper,&OwnerRead::Status,&epoch,1,&ticket,9,true),Ok(OwnerReadReply::State(s)) if s.error.is_some()));
+        assert!(owner_read_capture(&helper,&OwnerRead::ProfileStatus("default".into()),&epoch,1,&ticket,9,true).is_err());
+        assert_eq!(std::fs::read_to_string(fixture.dir.join("calls")).unwrap(),"list\nlist\nstatus\nstatus --profile default\nstatus --profile default\n");
+        std::fs::remove_file(fixture.dir.join("first")).unwrap();
+        std::fs::remove_file(fixture.dir.join("calls")).unwrap();
+        thread::scope(|scope|{
+            let result=scope.spawn(||owner_read_capture(&helper,&OwnerRead::List,&epoch,1,&ticket,9,true));
+            let until=Instant::now()+Duration::from_secs(2);
+            while !fixture.dir.join("first").exists()&&Instant::now()<until{thread::sleep(Duration::from_millis(2));}
+            assert!(fixture.dir.join("first").exists());
+            ticket.store(10,Ordering::Release);
+            assert!(result.join().unwrap().is_err());
+        });
+        assert_eq!(std::fs::read_to_string(fixture.dir.join("calls")).unwrap(),"list\n");
     }
     #[test]
     fn backend_stderr_does_not_complete_busy_or_add_red_error(){
@@ -3928,18 +4062,17 @@ mod tests {
         assert!(matches!(requests.try_recv().unwrap(),Request::Stop)); // only own viewer child
         let g=d.generation;
         match requests.try_recv().unwrap(){
-            Request::Owner(n,_,OwnerAction::ProfileStatus(id))=>{assert_eq!(n,g);assert_eq!(id,"board-0123456789ab");},
+            Request::OwnerRead(n,ticket,_,OwnerRead::ProfileStatus(id),_,_)=>{assert_eq!(n,g);assert_eq!(id,"board-0123456789ab");
+                d.apply_owner_read(ticket,OwnerRead::ProfileStatus(id),Ok(OwnerReadReply::State(registry_profile("board-0123456789ab","rynk:two","/tmp/tmk-rmk/board-0123456789ab.sock"))));},
             _=>panic!("expected profile status")
         }
-        d.apply_owner_state(Ok(registry_profile("board-0123456789ab","rynk:two","/tmp/tmk-rmk/board-0123456789ab.sock")));
         assert!(matches!(requests.try_recv().unwrap(),Request::Connect(_,Target::Shared(path)) if path==PathBuf::from("/tmp/tmk-rmk/board-0123456789ab.sock")));
         d.apply_shared_status(enrolled_status("rynk:two",1,"ble"));
         let _=requests.try_recv();
         d.select_board("default");
         assert!(d.layout.is_none()&&d.status.is_none());
         assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
-        assert!(matches!(requests.try_recv().unwrap(),Request::Owner(_,_,OwnerAction::ProfileStatus(id)) if id=="default"));
-        d.apply_owner_state(Ok(registry_profile("default","rynk:one","/tmp/tmk-rmk/status.sock")));
+        match requests.try_recv().unwrap(){Request::OwnerRead(_,ticket,_,OwnerRead::ProfileStatus(id),_,_) if id=="default"=>d.apply_owner_read(ticket,OwnerRead::ProfileStatus(id),Ok(OwnerReadReply::State(registry_profile("default","rynk:one","/tmp/tmk-rmk/status.sock")))),_=>panic!("expected exact profile read")};
         assert!(matches!(requests.try_recv().unwrap(),Request::Connect(_,Target::Shared(path)) if path==PathBuf::from("/tmp/tmk-rmk/status.sock")));
         d.apply_shared_status(enrolled_status("rynk:two",1,"usb"));
         assert!(d.status.is_none()&&!d.monitoring); // same name, wrong physical serial
@@ -4014,7 +4147,7 @@ mod tests {
         d.apply_owner_state(Ok(registry_profile("board-0123456789ab","rynk:two","/tmp/tmk-rmk/board-0123456789ab.sock")));
         assert_eq!(d.expected_profile.as_ref().unwrap().serial,"rynk:two");
         assert!(matches!(requests.try_recv().unwrap(),Request::Connect(_,Target::Shared(_))));
-        assert!(matches!(requests.try_recv().unwrap(),Request::Owner(_,_,OwnerAction::List)));
+        assert!(matches!(requests.try_recv().unwrap(),Request::OwnerRead(_,_,_,OwnerRead::List,_,_)));
     }
     #[test]
     fn explicit_owner_restart_is_scoped_to_exact_selected_tuple(){

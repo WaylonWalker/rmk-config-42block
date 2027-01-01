@@ -70,3 +70,7 @@ proof; no blanket retry in this source.
 Test: native locked default and first-flash feature regressions plus
 `tests/fixtures/read_recovery_native.sh` under software-rendered Xvfb.
 No real hardware or private user data involved. No publication.
+
+## Follow-up: owner helper reads
+
+The read-only `list`, `status` and exact `status --profile ID` requests have their own completion type and explicit generation/ticket. One bounded retry after 350 ms is allowed only on process/capture/JSON failure (10-second timeout per attempt); structured service or identity errors are not automatically retried, and ordinary identity checks remain in force. Explicit owner intent or generation reset cancels the worker read and its backoff. Registry or status completion from an obsolete request cannot consume pending enrollment or mark a newer owner operation complete. No owner start, restart, pin, enrollment, stale archive, edit, upload, or flash command participates. Native synthetic fixture exercises a failed then recovered list and exact profile status plus prior layout retries; targeted worker fixture checks structured errors and cancellation.
