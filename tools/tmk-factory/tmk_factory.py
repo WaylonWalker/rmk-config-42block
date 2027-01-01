@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 import pathlib
 import re
 import sys
@@ -110,7 +111,12 @@ def validate(body, complete=False):
             if l is not None: need(len(layer)==len(pos),"keymap must cover every populated key")
     if g is not None:
         fields(g,"frame catalog_manifest_sha256 geometry_sha256 usb_anchor","hardware geometry")
-        need(g["frame"]==FRAME and sha(g["catalog_manifest_sha256"]) and sha(g["geometry_sha256"]),"invalid geometry lookup")
+        need(g["frame"]==FRAME,"invalid mechanical coordinate frame")
+        # Missing digests are local metadata, never registration or physical identity.
+        catalog,geometry=g["catalog_manifest_sha256"],g["geometry_sha256"]
+        need((catalog is None or sha(catalog)) and (geometry is None or sha(geometry)),"invalid geometry lookup")
+        need(catalog is None or geometry is not None,"catalog lookup requires exact geometry digest")
+        need(catalog is not None or geometry is not None or g["usb_anchor"] is not None,"empty hardware geometry")
         a=g["usb_anchor"]
         if a is not None:
             fields(a,"x_um y_um z_um yaw_mdeg kind","USB connector anchor")
@@ -234,7 +240,7 @@ def stage(body, source, output):
     return receipt
 
 def write_new(path,value):
-    with pathlib.Path(path).open("xb") as f:
+    with open(path,"xb", opener=lambda name,flags: os.open(name,flags,0o600)) as f:
         f.write(canonical(value)+b"\n")
 
 def main():
