@@ -151,10 +151,10 @@ pub fn steps(ui: &mut egui::Ui, route: &Value, map: Option<&Keymap>, touch: bool
                         ui.label(
                             RichText::new(label)
                                 .font(bench::display(13.))
-                                .color(bench::INK),
+                                .color(bench::ink()),
                         );
                         if let Some(note) = note {
-                            ui.label(RichText::new(note).font(bench::mono(10.)).color(bench::DIM));
+                            ui.label(RichText::new(note).font(bench::mono(10.)).color(bench::dim()));
                         }
                     });
                 });
@@ -183,10 +183,10 @@ pub fn binding_details(ui: &mut egui::Ui, map: &Keymap, layer: usize, row: usize
         ui.label(
             RichText::new(format!("Matrix row {row} · column {col}"))
                 .font(bench::mono(11.))
-                .color(bench::DIM),
+                .color(bench::dim()),
         );
         if let Some(raw) = map.label(layer, row, col) {
-            ui.label(RichText::new(raw).font(bench::mono(11.)).color(bench::INK));
+            ui.label(RichText::new(raw).font(bench::mono(11.)).color(bench::ink()));
         }
     });
 }
