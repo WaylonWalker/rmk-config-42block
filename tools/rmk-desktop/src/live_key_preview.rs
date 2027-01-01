@@ -92,7 +92,10 @@ impl Preview {
                 response.request_focus();self.focus_pending=false;self.lit.clear();
                 ui.ctx().request_repaint();
             }else{
-                lit=ui.input(|i|self.consume(focused&&response.has_focus(),&i.events,now));
+                // Response::has_focus reads egui memory. Do not call it
+                // while ui.input holds the context input lock.
+                let widget_focused=focused&&response.has_focus();
+                lit=ui.input(|i|self.consume(widget_focused,&i.events,now));
             }
             let color=if self.active{bench::LIME}else{bench::DIM};
             ui.painter().rect_filled(rect,6.,bench::PLATE_RAISE);
@@ -110,6 +113,25 @@ mod tests{
     use super::*;
     fn key_event(key:Key,pressed:bool,repeat:bool)->egui::Event{egui::Event::Key{key,physical_key:None,pressed,repeat,modifiers:egui::Modifiers::NONE}}
     fn map()->Mapping{Mapping{generation:1,session:Some(1),layer:0,variant:0,keys:vec![(Key::W,(0,1)),(Key::A,(1,0))]}}
+    #[test]fn focused_two_frame_render_does_not_reenter_egui_input_lock(){
+        // A recursive context lock previously froze the whole UI immediately
+        // after Start. Exercise the actual panel through two focused frames
+        // on an isolated thread; bounded completion makes the failure finite.
+        let (tx,rx)=std::sync::mpsc::channel();
+        std::thread::spawn(move||{
+            let ctx=egui::Context::default();
+            let mut p=Preview{active:true,focus_pending:true,map:Some(map()),..Default::default()};
+            for _ in 0..2{
+                let _=ctx.run(egui::RawInput{focused:true,..Default::default()},|ctx|{
+                    egui::CentralPanel::default().show(ctx,|ui|{
+                        let _=p.show(ui,Some(map()));
+                    });
+                });
+            }
+            tx.send(()).unwrap();
+        });
+        rx.recv_timeout(Duration::from_secs(3)).expect("focused preview render must not deadlock");
+    }
     #[test]fn held_release_timeout_and_focus_loss(){
         let mut p=Preview{active:true,map:Some(map()),..Default::default()};let now=Instant::now();
         assert_eq!(p.consume(true,&[key_event(Key::W,true,false)],now),vec![(0,1)]);
