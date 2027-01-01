@@ -527,7 +527,7 @@ impl Panel{
                     }
                     if c.receipt.preserve_physical.is_none(){ui.label(c.receipt.physical_hold.as_deref().unwrap_or("Same-position shortcuts cannot be preserved safely."));}
                     let review=match c.choice{Some(PairChoice::PreservePhysical)=>c.receipt.preserve_physical.as_ref(),Some(PairChoice::PreserveValues)=>c.receipt.preserve_values.as_ref(),None=>None};
-                    egui::ScrollArea::vertical().max_height((ui.available_height()-210.).clamp(100.,340.)).show(ui,|ui|{
+                    egui::ScrollArea::vertical().id_salt(("batch-review-details",c.intent.id)).max_height((ui.available_height()-85.).clamp(50.,500.)).show(ui,|ui|{
                         ui.horizontal_wrapped(|ui|for k in &c.intent.keys{
                             ui.label(RichText::new(format!("{}  →  {}",action_label(&k.old),action_label(&k.new))).strong().color(INK));
                         });
@@ -544,9 +544,10 @@ impl Panel{
                                 for t in &ch.after.triggers{ui.label(RichText::new(action_label(&t.action)).background_color(bench::PLATE_RAISE).color(ACCENT));}
                             });
                         }}
+                        ui.separator();ui.label(RichText::new("Hold these keys after applying").strong());crate::editor_dialog::batch_diagram(ui,&c.receipt.challenge,geometry,product.as_deref());
                         ui.collapsing("Details",|ui|{ui.label("Changes are ordered, not atomic. If a step fails, some changes may remain. No automatic retry.");if let Some(r)=review{ui.label(format!("{} writes; shortcut slots {:?}",r.step_count,r.rewritten_slots));}});
                     });
-                    ui.label(format!("Hold the highlighted keys after applying · {left}s"));crate::editor_dialog::batch_diagram(ui,&c.receipt.challenge,geometry,product.as_deref());
+                    if let Some((_,map))=geometry{ui.label(format!("Hold {} after applying · {left}s",c.receipt.challenge.iter().map(|&(r,col)|super::face_at(map,0,usize::from(r),usize::from(col))).collect::<Vec<_>>().join(" + ")));}else{ui.label(format!("Review expires in {left}s"));}
                     if ui.add_enabled(left>0&&review.is_some(),egui::Button::new("Apply all changes")).clicked(){batch_confirm=true;}
                 },
                 Phase::PairComplete(choice,steps)=>{ui.heading(RichText::new("Key change verified").color(ACCENT));
