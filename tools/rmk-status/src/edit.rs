@@ -29,6 +29,27 @@ pub(super) struct Preview {
     token:String, deadline:Instant, position:Position, old:KeyAction,new:KeyAction,
     challenge:Vec<(u8,u8)>,
     layer_proof:Option<Value>,
+    exact_inverse:bool,
+    combo_proof:Option<Value>,
+}
+pub(super) struct UndoReceipt{position:Position,created:KeyAction,previous:KeyAction,expected_snapshot:Value}
+impl UndoReceipt{
+    fn matches(&self,p:Position,old:KeyAction,new:KeyAction)->bool{
+        self.position==p&&exact(self.created,old)&&exact(self.previous,new)
+    }
+}
+// Backend-private receipt; generated from the exact pre-write checked map,
+// not the GUI request. The bound owner keeps it only after verified success.
+pub(super) fn new_momentary_undo(p:&Preview)->Option<UndoReceipt>{
+    if p.position.layer!=0||!ordinary(p.old)||!matches!(p.new,KeyAction::Single(Action::LayerOn(_))){return None}
+    let mut expected_snapshot=p.layer_proof.clone()?;
+    let rows=usize::try_from(expected_snapshot["rows"].as_u64()?).ok()?;
+    let cols=usize::try_from(expected_snapshot["cols"].as_u64()?).ok()?;
+    let index=(usize::from(p.position.layer)*rows+usize::from(p.position.row))*cols+usize::from(p.position.col);
+    let at=expected_snapshot["actions"].as_array_mut()?.get_mut(index)?;
+    if *at!=json!(p.old){return None}
+    *at=json!(p.new);
+    Some(UndoReceipt{position:p.position,created:p.new,previous:p.old,expected_snapshot})
 }
 pub(super) struct ApplyResult { pub reply:Value, pub reconnect:bool }
 
@@ -65,7 +86,7 @@ pub(super) fn bound_replacement(name:&str)->Option<KeyAction>{
 #[derive(Clone)]
 pub(super) struct LayerSnapshot {
     rows:u8,cols:u8,layers:u8,default_layer:u8,current_layer:u8,actions:Vec<KeyAction>,
-    indirect_empty:bool,
+    indirect_empty:bool,physical_positions:Vec<(u8,u8)>,
 }
 impl LayerSnapshot{
     fn at(&self,p:Position)->Option<KeyAction>{
@@ -73,20 +94,24 @@ impl LayerSnapshot{
         self.actions.get((usize::from(p.layer)*usize::from(self.rows)+usize::from(p.row))*usize::from(self.cols)+usize::from(p.col)).copied()
     }
 }
-fn layer_proof(p:Position,new:KeyAction,g:&Guard,s:&LayerSnapshot)->Result<Value,String>{
-    if !s.indirect_empty||s.default_layer!=0||s.current_layer!=0||s.layers!=g.num_layers||
+fn layer_proof(p:Position,new:KeyAction,g:&Guard,s:&LayerSnapshot,allow_exact_inverse:bool)->Result<Value,String>{
+    let physical:std::collections::BTreeSet<_>=s.physical_positions.iter().copied().collect();
+    if physical.len()!=s.physical_positions.len()||!physical.contains(&(p.row,p.col))||physical.iter().any(|&(r,c)|r>=s.rows||c>=s.cols)||
+        !s.indirect_empty||s.default_layer!=0||s.current_layer!=0||s.layers!=g.num_layers||
         s.at(p).is_none_or(|old|!exact(old,g.old))||
         s.actions.len()!=usize::from(s.rows)*usize::from(s.cols)*usize::from(s.layers){
         return Err("Layer edits require a complete simple keymap, no macros/Morse and inactive layers".into())
     }
     // Only a momentary hold route from base, or transparent/HID in a
     // nondefault allocated slot. Never remove/replace a layer hold route.
-    let target=match (p.layer,g.old,new){
-        (0,old,KeyAction::Single(Action::LayerOn(n))) if ordinary(old)&&n>0&&n<s.layers=>Some(n),
-        (l,KeyAction::Transparent,new) if l>0&&ordinary(new)=>None,
-        (l,old,KeyAction::Transparent) if l>0&&ordinary(old)=>None,
+    let (target,remove)=match (p.layer,g.old,new){
+        (0,old,KeyAction::Single(Action::LayerOn(n))) if ordinary(old)&&n>0&&n<s.layers=>(Some(n),None),
+        (0,KeyAction::Single(Action::LayerOn(n)),new) if ordinary(new)&&n>0&&n<s.layers=>(None,Some(n)),
+        (l,KeyAction::Transparent,new) if l>0&&ordinary(new)=>(None,None),
+        (l,old,KeyAction::Transparent) if l>0&&ordinary(old)=>(None,None),
         _=>return Err("Only base momentary layer holds and allocated transparent/HID slots are supported".into())
     };
+    let mut alternate=0;
     // Require the current board to be a simple HID/transparent/momentary
     // map. Unknown nested, sticky, tap-hold, toggle or default-layer actions
     // are not inferred or modified by this first layer-edit policy.
@@ -96,16 +121,22 @@ fn layer_proof(p:Position,new:KeyAction,g:&Guard,s:&LayerSnapshot)->Result<Value
         match a{
             KeyAction::No|KeyAction::Transparent|KeyAction::Single(Action::Key(KeyCode::Hid(_)))=>{},
             KeyAction::Single(Action::LayerOn(n)) if l==0&&n>0&&n<s.layers=>{
+                if !physical.contains(&(r,c))||g.lock.key_positions.iter().any(|&(kr,kc)|kr==r&&kc==c){return Err("Momentary route is nonphysical or overlaps protected challenge".into())}
                 for higher in 1..s.layers{
                     if s.at(Position{layer:higher,..q})!=Some(KeyAction::Transparent){return Err("Existing momentary hold route is covered; layer edits refused".into())}
                 }
-                if p.row==r&&p.col==c{return Err("Existing momentary hold position is protected on every layer".into())}
+                if p.row==r&&p.col==c{
+                    if !(p.layer==0&&remove==Some(n)){return Err("Existing momentary hold position is protected on every layer".into())}
+                }else if remove==Some(n){alternate+=1;}
             },
             _=>return Err("Complex or ambiguous keymap action; layer edits refused".into())
         }
     }}}
     let base=s.at(Position{layer:0,..p}).ok_or("Missing base action")?;
-    if !ordinary(base){return Err("Layer edit requires an ordinary HID base position".into())}
+    if remove.is_some(){
+        if alternate==0&&!allow_exact_inverse{return Err("Cannot remove the last verified hold; restore an unchanged same-session creation exactly or keep another verified hold".into())}
+        if !matches!(base,KeyAction::Single(Action::LayerOn(n)) if Some(n)==remove){return Err("Momentary route changed".into())}
+    }else if !ordinary(base){return Err("Layer edit requires an ordinary HID base position".into())}
     if target.is_some(){
         // Keep all higher layer slots transparent at the hold coordinate; we
         // never edit that physical route in a subsequent higher layer.
@@ -128,7 +159,7 @@ fn layer_proof(p:Position,new:KeyAction,g:&Guard,s:&LayerSnapshot)->Result<Value
         if refs.iter().any(|a|[fork.trigger,fork.positive_output,fork.negative_output].contains(a)){return Err("Layer action or fallthrough is referenced by a fork".into())}
     }
     Ok(json!({"rows":s.rows,"cols":s.cols,"layers":s.layers,"default":s.default_layer,"current":s.current_layer,
-        "actions":s.actions,"combos":g.combos,"forks":g.forks}))
+        "actions":s.actions,"physical_positions":s.physical_positions,"combos":g.combos,"forks":g.forks}))
 }
 fn needs_layer_proof(old:KeyAction,new:KeyAction)->bool{
     matches!(old,KeyAction::Transparent|KeyAction::Single(Action::LayerOn(_)))||
@@ -175,9 +206,92 @@ fn validate(position:Position,new:KeyAction,g:&Guard)->Result<(),String> {
     Ok(())
 }
 
+// Separate advanced read-only map proof. It is deliberately limited to
+// simple base HID maps (higher allocated slots must still be transparent).
+#[derive(Clone)]
+pub(super) struct ComboMap{
+    rows:u8,cols:u8,layers:u8,default_layer:u8,current_layer:u8,
+    physical:Vec<(u8,u8)>,actions:Vec<KeyAction>,indirect_empty:bool
+}
+impl ComboMap{
+    fn index(&self,p:Position)->Option<usize>{
+        (p.layer<self.layers&&p.row<self.rows&&p.col<self.cols).then(||
+            (usize::from(p.layer)*usize::from(self.rows)+usize::from(p.row))*usize::from(self.cols)+usize::from(p.col))
+    }
+    fn at(&self,p:Position)->Option<KeyAction>{self.actions.get(self.index(p)?).copied()}
+}
+fn combo_map_proof(g:&Guard,s:&ComboMap)->Value{
+    json!({"rows":s.rows,"cols":s.cols,"layers":s.layers,"default":s.default_layer,
+        "current":s.current_layer,"physical":s.physical,"actions":s.actions,
+        "combos":g.combos,"forks":g.forks,"ble_enabled":g.ble_enabled,"ble_profiles":g.num_ble_profiles})
+}
+fn active_combo(c:&Combo)->bool{
+    !(c.actions.is_empty()&&exact(c.output,KeyAction::No)&&c.layer.is_none())
+}
+fn combo_preserve_effect(p:Position,new:KeyAction,g:&Guard,s:&ComboMap)->Result<(Value,String),String>{
+    if p.layer!=0||!ordinary(g.old)||!ordinary(new)||exact(g.old,new)||
+        !s.indirect_empty||s.current_layer!=0||s.default_layer!=0||s.layers!=g.num_layers||
+        s.actions.len()!=usize::from(s.rows)*usize::from(s.cols)*usize::from(s.layers)||
+        s.at(p).is_none_or(|a|!exact(a,g.old)){
+        return Err("Combo review requires a complete simple base map, unchanged selection and inactive layers".into())
+    }
+    let physical:std::collections::BTreeSet<_>=s.physical.iter().copied().collect();
+    if physical.len()!=s.physical.len()||!physical.contains(&(p.row,p.col))||
+        physical.iter().any(|&(r,c)|r>=s.rows||c>=s.cols)||
+        g.forks.iter().any(|f|*f!=Fork::empty()){
+        return Err("Physical map or fork configuration is ambiguous; no combo edit".into())
+    }
+    // No layer reachability inference. Every physical base key must be one
+    // HID key and all higher physical slots transparent; holes may be No.
+    for l in 0..s.layers{for r in 0..s.rows{for c in 0..s.cols{
+        let a=s.at(Position{layer:l,row:r,col:c}).ok_or("Incomplete combo map")?;
+        if physical.contains(&(r,c)){
+            if l==0&&!matches!(a,KeyAction::Single(Action::Key(KeyCode::Hid(_))))||l>0&&a!=KeyAction::Transparent{
+                return Err("Complex/active layer mapping cannot be safely reviewed".into())
+            }
+        }else if !matches!(a,KeyAction::No|KeyAction::Transparent){return Err("Nonphysical action in combo map".into())}
+    }}}
+    let affected=g.combos.iter().enumerate().filter(|(_,c)|active_combo(c)&&
+        (c.actions.contains(&g.old)||c.actions.contains(&new)||c.output==g.old||c.output==new)).collect::<Vec<_>>();
+    if affected.is_empty()||affected.len()>8{return Err("Use ordinary edit, or review a smaller unambiguous combo set".into())}
+    let mut report=String::from("Review affected live combos. Their definitions will remain unchanged. This changes one key only.");
+    for (i,c) in affected{
+        if c.layer.is_some_and(|l|l!=0)||c.actions.len()<2||c.actions.iter().any(|a|!ordinary(*a))||
+            !(ordinary(c.output)||matches!(c.output,KeyAction::Single(Action::User(n)) if g.ble_enabled&&n<g.num_ble_profiles)){
+            return Err(format!("Combo slot {i} has unsupported layer/trigger/output; no advanced edit"))
+        }
+        if g.lock.key_positions.iter().any(|&(row,col)|s.at(Position{layer:0,row,col}).is_some_and(|a|c.actions.contains(&a))){return Err(format!("Combo slot {i} overlaps the physical unlock challenge; no advanced edit"))}
+        if c.actions.iter().enumerate().any(|(n,a)|c.actions[..n].contains(a)){
+            return Err(format!("Combo slot {i} has duplicate trigger actions; no advanced edit"))
+        }
+        if g.combos.iter().enumerate().any(|(j,other)|j!=i&&active_combo(other)&&other.actions.iter().any(|a|c.actions.contains(a))){
+            return Err(format!("Combo slot {i} overlaps another combo trigger; no advanced edit"))
+        }
+        let mut before=true;let mut after=true;let mut counts=Vec::new();
+        for &trigger in &c.actions{
+            let mut a=0;let mut b=0;
+            for &(r,col) in &physical{
+                let q=Position{layer:0,row:r,col};
+                let old=s.at(q).ok_or("Missing physical trigger")?;
+                if exact(old,trigger){a+=1}
+                if exact(if q==p{new}else{old},trigger){b+=1}
+            }
+            if a>1||b>1{return Err(format!("Combo slot {i} has ambiguous duplicate physical trigger; no advanced edit"))}
+            before&=a==1;after&=b==1;
+            counts.push(format!("{} {a}→{b}",action_label(trigger,g)));
+        }
+        let scope=c.layer.map_or("all layers".into(),|l|format!("layer {l}"));
+        let triggers=c.actions.iter().map(|&a|action_label(a,g)).collect::<Vec<_>>().join(" + ");
+        report.push_str(&format!("\nCombo slot {i} ({scope}): {triggers} → {}. Trigger counts: {}. {} → {}.",action_label(c.output,g),counts.join(", "),if before{"reachable"}else{"unreachable"},if after{"reachable"}else{"unreachable"}));
+    }
+    report.push_str("\nA newly reachable chord may activate during ordinary typing or gaming. Confirm only if this matches your intended behavior.");
+    if report.len()>3500{return Err("Combo review too large for explicit confirmation".into())}
+    Ok((combo_map_proof(g,s),report))
+}
 pub(super) trait EditLink {
     async fn guard(&self,p:Position)->Result<Guard,String>;
     async fn layer_snapshot(&self)->Result<LayerSnapshot,String>{Err("Layer snapshot unavailable".into())}
+    async fn combo_map(&self)->Result<ComboMap,String>{Err("Combo map unavailable".into())}
     async fn read_key(&self,p:Position)->Result<KeyAction,String>;
     async fn unlock_poll(&self)->Result<LockStatus,String>;
     async fn lock(&self)->Result<(),String>;
@@ -210,6 +324,8 @@ impl EditLink for Client {
             let count=usize::from(caps.num_layers)*usize::from(caps.num_rows)*usize::from(caps.num_cols);
             if caps.is_split||caps.num_encoders!=0||caps.num_layers<2||caps.num_layers>8||count==0||count>256||
                 caps.max_macros>32||caps.max_morses>32||!caps.bulk_transfer_supported{return Err("Layer snapshot exceeds first safe editor scope".into())}
+            let layout=self.get_layout().await.map_err(|e|e.to_string())?;
+            let physical_positions=layout.variants.get(layout.default_variant as usize).ok_or("Missing default physical layout")?.keys.iter().map(|k|(k.row,k.col)).collect();
             let default_layer=self.get_default_layer().await.map_err(|e|e.to_string())?;
             let current_layer=self.get_current_layer().await.map_err(|e|e.to_string())?;
             let actions=self.read_all_keymap().await.map_err(|e|e.to_string())?;
@@ -220,8 +336,28 @@ impl EditLink for Client {
                 let m=self.get_macro(i).await.map_err(|e|e.to_string())?;
                 if !m.as_bytes().is_empty(){return Err("Macro configuration exists; layer edits are unavailable".into())}
             }
-            Ok(LayerSnapshot{rows:caps.num_rows,cols:caps.num_cols,layers:caps.num_layers,default_layer,current_layer,actions,indirect_empty:true})
+            Ok(LayerSnapshot{rows:caps.num_rows,cols:caps.num_cols,layers:caps.num_layers,default_layer,current_layer,actions,indirect_empty:true,physical_positions})
         }).await.map_err(|_|"Layer snapshot read timed out".to_string())?
+    }
+    async fn combo_map(&self)->Result<ComboMap,String>{
+        tokio::time::timeout(GUARD_TIMEOUT,async{
+            let caps=self.get_capabilities().await.map_err(|e|e.to_string())?;
+            let count=usize::from(caps.num_layers)*usize::from(caps.num_rows)*usize::from(caps.num_cols);
+            if caps.is_split||caps.num_encoders!=0||caps.num_layers==0||caps.num_layers>8||count==0||count>256||
+                caps.max_macros>32||caps.max_morses>32||!caps.bulk_transfer_supported{return Err("Combo proof exceeds safe map scope".into())}
+            let layout=self.get_layout().await.map_err(|e|e.to_string())?;
+            let physical=layout.variants.get(layout.default_variant as usize).ok_or("Missing physical layout")?.keys.iter().map(|k|(k.row,k.col)).collect();
+            let default_layer=self.get_default_layer().await.map_err(|e|e.to_string())?;
+            let current_layer=self.get_current_layer().await.map_err(|e|e.to_string())?;
+            let actions=self.read_all_keymap().await.map_err(|e|e.to_string())?;
+            if actions.len()!=count{return Err("Incomplete combo map".into())}
+            let morses=self.read_all_morses().await.map_err(|e|e.to_string())?;
+            if morses.len()!=usize::from(caps.max_morses)||morses.iter().any(|m|!m.actions.is_empty()){return Err("Morse configuration exists or is incomplete".into())}
+            for i in 0..caps.max_macros{
+                if !self.get_macro(i).await.map_err(|e|e.to_string())?.as_bytes().is_empty(){return Err("Macro configuration exists; no advanced combo edit".into())}
+            }
+            Ok(ComboMap{rows:caps.num_rows,cols:caps.num_cols,layers:caps.num_layers,default_layer,current_layer,physical,actions,indirect_empty:true})
+        }).await.map_err(|_|"Combo map read timed out".to_string())?
     }
     async fn read_key(&self,p:Position)->Result<KeyAction,String> {required(self.get_key(p.layer,p.row,p.col)).await}
     async fn unlock_poll(&self)->Result<LockStatus,String> {required(Client::unlock_poll(self)).await}
@@ -399,19 +535,37 @@ fn combo_reference_reason(g:&Guard,new:KeyAction)->String{
     reason
 }
 pub(super) async fn preview<L:EditLink>(link:&L,p:Position,new:KeyAction)->Result<(Preview,Value),String> {
-    preview_policy(link,p,new,false).await
+    preview_policy(link,p,new,false,None,false).await
 }
 pub(super) async fn preview_bound<L:EditLink>(link:&L,p:Position,new:KeyAction)->Result<(Preview,Value),String>{
-    preview_policy(link,p,new,true).await
+    preview_policy(link,p,new,true,None,false).await
+}
+pub(super) async fn preview_bound_with_undo<L:EditLink>(link:&L,p:Position,new:KeyAction,undo:Option<&UndoReceipt>)->Result<(Preview,Value),String>{
+    preview_policy(link,p,new,true,undo,false).await
 }
 pub(super) async fn preview_bound_detailed<L:EditLink>(link:&L,p:Position,new:KeyAction)->Result<(Preview,Value),String>{
     preview_bound(link,p,new).await
 }
-async fn preview_policy<L:EditLink>(link:&L,p:Position,new:KeyAction,bound:bool)->Result<(Preview,Value),String>{
+pub(super) async fn preview_combo_preserve<L:EditLink>(link:&L,p:Position,new:KeyAction)->Result<(Preview,Value),String>{
+    preview_policy(link,p,new,true,None,true).await
+}
+async fn preview_policy<L:EditLink>(link:&L,p:Position,new:KeyAction,bound:bool,undo:Option<&UndoReceipt>,preserve_combo:bool)->Result<(Preview,Value),String>{
     let g=link.guard(p).await?;
-    let proof=if bound&&needs_layer_proof(g.old,new){
+    let mut exact_inverse=false;
+    let mut combo_proof=None;
+    let mut instruction=String::from("Confirm this token, then hold all reported physical challenge coordinates simultaneously. No change has been made.");
+    let proof=if preserve_combo {
         validate_prerequisites(p,&g)?;
-        Some(layer_proof(p,new,&g,&link.layer_snapshot().await?)?)
+        let (review_proof,review)=combo_preserve_effect(p,new,&g,&link.combo_map().await?)?;
+        combo_proof=Some(review_proof);instruction=review;None
+    }else if bound&&needs_layer_proof(g.old,new){
+        validate_prerequisites(p,&g)?;
+        let snapshot=link.layer_snapshot().await?;
+        if let Some(receipt)=undo.filter(|r|r.matches(p,g.old,new)){
+            let candidate=layer_proof(p,new,&g,&snapshot,true)?;
+            if candidate==receipt.expected_snapshot{exact_inverse=true;Some(candidate)}
+            else{Some(layer_proof(p,new,&g,&snapshot,false)?)}
+        }else{Some(layer_proof(p,new,&g,&snapshot,false)?)}
     }else{
         if let Err(reason)=validate(p,new,&g){
             return Err(if bound&&reason=="Old or replacement action is referenced by a combo; edit refused"{combo_reference_reason(&g,new)}else{reason});
@@ -424,8 +578,8 @@ async fn preview_policy<L:EditLink>(link:&L,p:Position,new:KeyAction,bound:bool)
     let value=json!({"ok":true,"stage":"preview","token":token,"expires_in_seconds":PREVIEW_TTL.as_secs(),
         "position":p,"old_action":g.old,"new_action":new,"challenge":challenge,
         "write_attempted":false,
-        "instruction":"Confirm this token, then hold all reported physical challenge coordinates simultaneously. No change has been made."});
-    Ok((Preview{token,deadline:Instant::now()+PREVIEW_TTL,position:p,old:g.old,new,challenge,layer_proof:proof},value))
+        "instruction":instruction});
+    Ok((Preview{token,deadline:Instant::now()+PREVIEW_TTL,position:p,old:g.old,new,challenge,layer_proof:proof,exact_inverse,combo_proof},value))
 }
 pub(super) async fn make_preview(client:&Client,p:Position,new:KeyAction)->Result<(Preview,Value),String> {
     preview(client,p,new).await
@@ -474,8 +628,12 @@ pub(super) async fn apply<L:EditLink>(link:&L,p:Preview,cancelled:impl Fn()->boo
     if challenge(&g.lock)!=p.challenge {return fail("Physical challenge changed after preview".into(),false)}
     if let Some(expected)=p.layer_proof.as_ref(){
         if let Err(e)=validate_prerequisites(p.position,&g){return fail(e,!g.lock.locked||g.lock.unlocking)}
-        let result=match link.layer_snapshot().await {Ok(s)=>layer_proof(p.position,p.new,&g,&s),Err(e)=>Err(e)};
+        let result=match link.layer_snapshot().await {Ok(s)=>layer_proof(p.position,p.new,&g,&s,p.exact_inverse),Err(e)=>Err(e)};
         match result{Ok(actual) if &actual==expected=>{},Ok(_)=>return fail("Layer snapshot changed after preview".into(),false),Err(e)=>return fail(e,false)}
+    }else if let Some(expected)=p.combo_proof.as_ref(){
+        if let Err(e)=validate_prerequisites(p.position,&g){return fail(e,!g.lock.locked||g.lock.unlocking)}
+        let result=match link.combo_map().await{Ok(s)=>combo_preserve_effect(p.position,p.new,&g,&s),Err(e)=>Err(e)};
+        match result{Ok((actual,_)) if &actual==expected=>{},Ok(_)=>return fail("Combo proof changed after review".into(),false),Err(e)=>return fail(e,false)}
     }else if let Err(e)=validate(p.position,p.new,&g) {return fail(e,!g.lock.locked||g.lock.unlocking)}
     if cancelled() {return fail("Edit cancelled before write".into(),false)}
     // Always relock after arming an attempt, successful or not.
@@ -488,7 +646,11 @@ pub(super) async fn apply<L:EditLink>(link:&L,p:Preview,cancelled:impl Fn()->boo
         if let Some(expected)=p.layer_proof.as_ref(){
             let fresh=link.guard(p.position).await?;
             if !fresh.storage||!fresh.physical||fresh.lock.locked||fresh.lock.unlocking||challenge(&fresh.lock)!=p.challenge{return Err("Layer key or physical challenge changed before write".into())}
-            if &layer_proof(p.position,p.new,&fresh,&link.layer_snapshot().await?)?!=expected{return Err("Layer snapshot changed during challenge".into())}
+            if &layer_proof(p.position,p.new,&fresh,&link.layer_snapshot().await?,p.exact_inverse)?!=expected{return Err("Layer snapshot changed during challenge".into())}
+        }else if let Some(expected)=p.combo_proof.as_ref(){
+            let fresh=link.guard(p.position).await?;
+            if !fresh.storage||!fresh.physical||fresh.lock.locked||fresh.lock.unlocking||challenge(&fresh.lock)!=p.challenge{return Err("Physical combo edit challenge changed".into())}
+            if &combo_preserve_effect(p.position,p.new,&fresh,&link.combo_map().await?)?.0!=expected{return Err("Combo proof changed during challenge".into())}
         }
         if cancelled() {return Err("Edit cancelled before write".into())}
         write_attempted=true;
@@ -498,7 +660,16 @@ pub(super) async fn apply<L:EditLink>(link:&L,p:Preview,cancelled:impl Fn()->boo
         let after=link.read_key(p.position).await;
         readback=after.as_ref().ok().copied();
         match (write,after) {
-            (Ok(()),Ok(v)) if exact(v,p.new)=>Ok(()),
+            (Ok(()),Ok(v)) if exact(v,p.new)=>{
+                if let Some(expected)=p.combo_proof.as_ref(){
+                    let fresh=link.guard(p.position).await?;let snapshot=link.combo_map().await?;
+                    let mut post=expected.clone();
+                    let i=snapshot.index(p.position).ok_or("Post-write physical coordinate missing")?;
+                    *post["actions"].as_array_mut().and_then(|a|a.get_mut(i)).ok_or("Post-write proof missing")?=json!(p.new);
+                    if !fresh.storage||!fresh.physical||!exact(fresh.old,p.new)||combo_map_proof(&fresh,&snapshot)!=post{return Err("Key write acknowledged but combo definitions or complete map readback changed; outcome indeterminate".into())}
+                }
+                Ok(())
+            },
             (Err(e),_)=>Err(format!("Write result indeterminate: {e}")),
             (Ok(()),Err(e))=>Err(format!("Write acknowledged but readback failed: {e}")),
             (Ok(()),Ok(_))=>Err("Write acknowledged but readback differs".into()),
@@ -527,13 +698,20 @@ mod tests {
     const POS:Position=Position{layer:1,row:2,col:3};
     struct Fake {
         g:Guard,current:Cell<KeyAction>,locked:Cell<bool>,polls:Cell<u32>,
-        writes:Cell<u32>,locks:Cell<u32>,fail_write:bool,allow_unlock:bool,fail_lock:bool,armed_reads:Cell<u32>,status_reads:Cell<u32>,layer:RefCell<Option<LayerSnapshot>>,layer_reads:Cell<u32>,change_on_layer_read:Cell<u32>,
+        writes:Cell<u32>,locks:Cell<u32>,fail_write:bool,allow_unlock:bool,fail_lock:bool,armed_reads:Cell<u32>,status_reads:Cell<u32>,layer:RefCell<Option<LayerSnapshot>>,layer_reads:Cell<u32>,change_on_layer_read:Cell<u32>,combo:RefCell<Option<(Position,ComboMap)>>,map_reads:Cell<u32>,change_map_read:Cell<u32>,change_combo_after_write:bool,
     }
     impl Fake {fn new()->Self {Self{g:fixture(),current:Cell::new(hid("A")),locked:Cell::new(true),
-        polls:Cell::new(0),writes:Cell::new(0),locks:Cell::new(0),fail_write:false,allow_unlock:true,fail_lock:false,armed_reads:Cell::new(0),status_reads:Cell::new(0),layer:RefCell::new(None),layer_reads:Cell::new(0),change_on_layer_read:Cell::new(0)}}}
+        polls:Cell::new(0),writes:Cell::new(0),locks:Cell::new(0),fail_write:false,allow_unlock:true,fail_lock:false,armed_reads:Cell::new(0),status_reads:Cell::new(0),layer:RefCell::new(None),layer_reads:Cell::new(0),change_on_layer_read:Cell::new(0),combo:RefCell::new(None),map_reads:Cell::new(0),change_map_read:Cell::new(0),change_combo_after_write:false}}}
     impl EditLink for Fake {
         async fn guard(&self,_:Position)->Result<Guard,String> {
-            let mut g=self.g.clone();g.old=self.current.get();g.lock=lock_status(self.locked.get());Ok(g)
+            let mut g=self.g.clone();g.old=self.current.get();g.lock=lock_status(self.locked.get());if self.change_combo_after_write&&self.writes.get()>0&&!g.combos.is_empty(){g.combos[0].output=hid("Z");}Ok(g)
+        }
+        async fn combo_map(&self)->Result<ComboMap,String>{
+            let (p,mut s)=self.combo.borrow().clone().ok_or("No combo map fixture")?;
+            let i=s.index(p).unwrap();s.actions[i]=self.current.get();
+            let n=self.map_reads.get()+1;self.map_reads.set(n);
+            if n==self.change_map_read.get(){s.actions[0]=hid("Z")}
+            Ok(s)
         }
         async fn layer_snapshot(&self)->Result<LayerSnapshot,String>{
             let n=self.layer_reads.get()+1;self.layer_reads.set(n);
@@ -597,7 +775,7 @@ mod tests {
         for a in actions.iter_mut().take(16){*a=hid("A")}
         let i=(usize::from(p.layer)*4+usize::from(p.row))*4+usize::from(p.col);
         actions[i]=old;
-        *f.layer.borrow_mut()=Some(LayerSnapshot{rows:4,cols:4,layers:4,default_layer:0,current_layer:0,actions,indirect_empty:true});
+        *f.layer.borrow_mut()=Some(LayerSnapshot{rows:4,cols:4,layers:4,default_layer:0,current_layer:0,actions,indirect_empty:true,physical_positions:(0..4).flat_map(|r|(0..4).map(move|c|(r,c))).collect()});
         f
     }
     #[tokio::test]
@@ -656,6 +834,50 @@ mod tests {
         assert_eq!(apply(&cancelled,p,||true).await.reply["write_attempted"],false);assert_eq!(cancelled.writes.get(),0);
     }
     #[tokio::test]
+    async fn bound_momentary_removal_requires_another_physical_same_target_hold(){
+        let base=Position{layer:0,..POS};let hold=bound_replacement("LayerOn:2").unwrap();
+        let last=simple_layer_fixture(base,hold);
+        assert!(preview_bound(&last,base,hid("B")).await.is_err());
+        let alt=simple_layer_fixture(base,hold);
+        alt.layer.borrow_mut().as_mut().unwrap().actions[5]=hold;
+        let (p,v)=preview_bound(&alt,base,hid("B")).await.unwrap();assert_eq!(v["write_attempted"],false);
+        let result=apply(&alt,p,||false).await;assert_eq!(result.reply["ok"],true);assert_eq!(alt.writes.get(),1);assert!(alt.locked.get());
+        let wrong=simple_layer_fixture(base,hold);
+        wrong.layer.borrow_mut().as_mut().unwrap().actions[5]=bound_replacement("LayerOn:3").unwrap();
+        assert!(preview_bound(&wrong,base,hid("B")).await.is_err());
+        let hole=simple_layer_fixture(base,hold);
+        hole.layer.borrow_mut().as_mut().unwrap().actions[5]=hold;
+        hole.layer.borrow_mut().as_mut().unwrap().physical_positions.retain(|&p|p!=(1,1));
+        assert!(preview_bound(&hole,base,hid("B")).await.is_err());
+        let challenge=simple_layer_fixture(base,hold);challenge.layer.borrow_mut().as_mut().unwrap().actions[2]=hold;
+        assert!(preview_bound(&challenge,base,hid("B")).await.is_err());
+        let covered=simple_layer_fixture(base,hold);covered.layer.borrow_mut().as_mut().unwrap().actions[5]=hold;
+        covered.layer.borrow_mut().as_mut().unwrap().actions[21]=hid("C");
+        assert!(preview_bound(&covered,base,hid("B")).await.is_err());
+    }
+    #[tokio::test]
+    async fn exact_inverse_receipt_only_restores_recent_unchanged_hold_creation(){
+        let base=Position{layer:0,..POS};let hold=bound_replacement("LayerOn:2").unwrap();
+        let f=simple_layer_fixture(base,hid("A"));
+        let (create,_)=preview_bound(&f,base,hold).await.unwrap();
+        let receipt=new_momentary_undo(&create).unwrap();
+        assert_eq!(apply(&f,create,||false).await.reply["ok"],true);
+        let now=simple_layer_fixture(base,hold);
+        assert!(preview_bound(&now,base,hid("A")).await.is_err());
+        assert!(preview_bound_with_undo(&now,base,hid("B"),Some(&receipt)).await.is_err());
+        let (inverse,_)=preview_bound_with_undo(&now,base,hid("A"),Some(&receipt)).await.unwrap();
+        assert!(inverse.exact_inverse);
+        let result=apply(&now,inverse,||false).await;assert_eq!(result.reply["ok"],true);
+        assert_eq!(now.writes.get(),1);assert!(now.locked.get());
+        let changed=simple_layer_fixture(base,hold);changed.layer.borrow_mut().as_mut().unwrap().actions[0]=hid("Z");
+        assert!(preview_bound_with_undo(&changed,base,hid("A"),Some(&receipt)).await.is_err());
+        let during=simple_layer_fixture(base,hold);
+        let (inverse,_)=preview_bound_with_undo(&during,base,hid("A"),Some(&receipt)).await.unwrap();
+        during.change_on_layer_read.set(3);
+        assert_eq!(apply(&during,inverse,||false).await.reply["write_attempted"],false);
+        assert_eq!(during.writes.get(),0);assert!(during.locked.get());
+    }
+    #[tokio::test]
     async fn ordinary_legacy_preview_cannot_admit_new_layer_types(){
         let f=simple_layer_fixture(Position{layer:0,..POS},hid("A"));
         assert!(preview(&f,Position{layer:0,..POS},bound_replacement("LayerOn:2").unwrap()).await.is_err());
@@ -684,6 +906,55 @@ mod tests {
         let message=preview_bound_detailed(&f,POS,hid("B")).await.err().unwrap();
         for s in ["Combo slot 0 (all layers)","current action is a trigger","proposed action is the output","Combo slot 1 (layer 1)","proposed action is a trigger","current action is the output"]{assert!(message.contains(s),"{message}")}
         assert_eq!(f.writes.get(),0);
+    }
+    fn combo_restore_fixture()->(Fake,Position){
+        let p=Position{layer:0,..POS};let mut f=Fake::new();f.current.set(hid("Up"));
+        f.g.combos.push(Combo::new([hid("W"),hid("S"),hid("X")],KeyAction::Single(Action::User(3)),Some(0)));
+        let mut actions=vec![KeyAction::Transparent;64];
+        for a in actions.iter_mut().take(16){*a=hid("Q")}
+        actions[1]=hid("S");actions[3]=hid("X");actions[11]=hid("Up");
+        *f.combo.borrow_mut()=Some((p,ComboMap{rows:4,cols:4,layers:4,default_layer:0,current_layer:0,
+            physical:(0..4).flat_map(|r|(0..4).map(move|c|(r,c))).collect(),actions,indirect_empty:true}));
+        (f,p)
+    }
+    #[tokio::test]
+    async fn advanced_preserve_combo_restores_w_with_explicit_effect_and_exact_unchanged_combo_readback(){
+        let (f,p)=combo_restore_fixture();
+        assert!(preview_bound_detailed(&f,p,hid("W")).await.is_err());
+        let (preview,receipt)=preview_combo_preserve(&f,p,hid("W")).await.unwrap();
+        let text=receipt["instruction"].as_str().unwrap();
+        for x in ["definitions will remain unchanged","W 0→1","unreachable → reachable","BLE profile 3","gaming"]{assert!(text.contains(x),"{text}")}
+        assert_eq!(f.writes.get(),0);assert_eq!(f.polls.get(),0);
+        let result=apply(&f,preview,||false).await;
+        assert_eq!(result.reply["ok"],true,"{}",result.reply);assert_eq!(f.writes.get(),1);assert!(f.locked.get());
+    }
+    #[tokio::test]
+    async fn advanced_preserve_rejects_reset_output_overlap_duplicates_and_nontransparent_layers(){
+        let (mut dangerous,p)=combo_restore_fixture();
+        dangerous.g.combos[0].output=KeyAction::Single(Action::User(7));
+        assert!(preview_combo_preserve(&dangerous,p,hid("W")).await.is_err());
+        let (mut overlap,p)=combo_restore_fixture();overlap.g.combos.push(Combo::new([hid("S"),hid("C")],hid("D"),Some(0)));
+        assert!(preview_combo_preserve(&overlap,p,hid("W")).await.is_err());
+        let (dup,p)=combo_restore_fixture();dup.combo.borrow_mut().as_mut().unwrap().1.actions[0]=hid("W");dup.combo.borrow_mut().as_mut().unwrap().1.actions[4]=hid("W");
+        assert!(preview_combo_preserve(&dup,p,hid("W")).await.is_err());
+        let (higher,p)=combo_restore_fixture();higher.combo.borrow_mut().as_mut().unwrap().1.actions[17]=hid("Y");
+        assert!(preview_combo_preserve(&higher,p,hid("W")).await.is_err());
+        let (macro_used,p)=combo_restore_fixture();macro_used.combo.borrow_mut().as_mut().unwrap().1.indirect_empty=false;
+        assert!(preview_combo_preserve(&macro_used,p,hid("W")).await.is_err());
+    }
+    #[tokio::test]
+    async fn advanced_preserve_stale_before_or_after_unlock_never_sets_and_post_combo_change_is_indeterminate(){
+        for n in [2,3]{
+            let (f,p)=combo_restore_fixture();let (preview,_)=preview_combo_preserve(&f,p,hid("W")).await.unwrap();
+            f.change_map_read.set(n);
+            let result=apply(&f,preview,||false).await;
+            assert_eq!(result.reply["write_attempted"],false);assert_eq!(f.writes.get(),0);assert!(f.locked.get());
+        }
+        let (mut f,p)=combo_restore_fixture();let (preview,_)=preview_combo_preserve(&f,p,hid("W")).await.unwrap();
+        f.change_combo_after_write=true;
+        let result=apply(&f,preview,||false).await;
+        assert_eq!(result.reply["ok"],false);assert_eq!(result.reply["write_attempted"],true);
+        assert_eq!(result.reply["persistence"],"indeterminate");assert_eq!(f.writes.get(),1);assert!(f.locked.get());
     }
     #[tokio::test]
     async fn layer_plan_is_typed_bounded_read_only_and_not_ordinary_apply() {
@@ -860,4 +1131,19 @@ mod tests {
         let (repeat,_)=bound.process(&f,Request::Apply(req),1000,&peer,&flag,&clock,||false).await;
         assert_eq!(repeat["ok"],false);assert_eq!(f.writes.get(),1);
     }
+    #[tokio::test]
+    async fn combo_review_cannot_replace_layer_proof_or_inverse(){
+        let base=Position{layer:0,row:2,col:3};
+        let f=simple_layer_fixture(base,hid("A"));
+        let hold=bound_replacement("LayerOn:1").unwrap();
+        assert!(preview_combo_preserve(&f,base,hold).await.is_err());
+        assert_eq!(f.writes.get(),0);
+        let (p,_)=preview_bound(&f,base,hold).await.unwrap();
+        assert!(p.layer_proof.is_some()&&p.combo_proof.is_none());
+        let (f,p)=combo_restore_fixture();
+        let (preview,_)=preview_combo_preserve(&f,p,hid("W")).await.unwrap();
+        assert!(preview.layer_proof.is_none()&&preview.combo_proof.is_some());
+        assert!(new_momentary_undo(&preview).is_none());
+    }
+
 }

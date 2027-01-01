@@ -81,16 +81,16 @@ fn capture_keys(value:&Value,expected:&gate::Identity)->Result<(BTreeMap<gate::P
         lock.get("unlocking").and_then(Value::as_bool).ok_or("Missing unlocking")?))
 }
 
-pub(crate) struct BoundState {gate:gate::OwnerGate,pending:Option<edit::Preview>,session:Option<gate::Session>}
+pub(crate) struct BoundState {gate:gate::OwnerGate,pending:Option<edit::Preview>,session:Option<gate::Session>,undo:Option<edit::UndoReceipt>}
 impl BoundState {
     pub(crate) fn new(socket:gate::SocketBinding,nonce:[u8;16])->Result<Self,String>{
-        Ok(Self{gate:gate::OwnerGate::new(socket,nonce,true,false)?,pending:None,session:None})
+        Ok(Self{gate:gate::OwnerGate::new(socket,nonce,true,false)?,pending:None,session:None,undo:None})
     }
     pub(crate) fn start(&mut self,independent:&gate::Identity,reported:&gate::Identity)->Result<gate::Session,String>{
         self.clear();
         let s=self.gate.start_session(independent,reported)?;self.session=Some(s.clone());Ok(s)
     }
-    fn clear(&mut self){self.pending=None;self.session=None;self.gate.revoke();}
+    fn clear(&mut self){self.pending=None;self.session=None;self.undo=None;self.gate.revoke();}
     fn invalidate(&mut self){self.pending=None;self.gate.invalidate_capture();}
     pub(crate) fn capture(&mut self,value:&Value,expected:&gate::Identity)->Result<u64,String>{
         self.invalidate();
@@ -105,7 +105,8 @@ impl BoundState {
         if cancelled(){self.invalidate();return (edit::rejected("Client disconnected before edit"),false)}
         match req {
             gate::Request::Preview(req)=>{
-                let Some(new)=edit::bound_replacement(&req.candidate_name) else {
+                let preserve=req.candidate_name.strip_prefix("ComboPreserve:");
+                let Some(new)= (if let Some(name)=preserve{edit::replacement(name)}else{edit::bound_replacement(&req.candidate_name)}) else {
                     self.invalidate();return (edit::rejected("Replacement is not allowed"),false)
                 };
                 let allowed=serde_json::to_value(new).ok();
@@ -113,7 +114,8 @@ impl BoundState {
                     Ok(t)=>t,Err(e)=>{self.invalidate();return (edit::rejected(e),false)}
                 };
                 let p=ticket.position();
-                let actual=edit::preview_bound_detailed(link,edit::Position{layer:p.layer,row:p.row,col:p.col},new).await;
+                let position=edit::Position{layer:p.layer,row:p.row,col:p.col};
+                let actual=if preserve.is_some(){edit::preview_combo_preserve(link,position,new).await}else{edit::preview_bound_with_undo(link,position,new,self.undo.as_ref()).await};
                 let (pending,reply)=match actual {Ok((p,v))=>(Some(p),v),Err(e)=>(None,edit::rejected(e))};
                 if cancelled(){self.invalidate();return (edit::rejected("Preview client disconnected"),false)}
                 match self.gate.finish_preview(&ticket,&reply,now()) {
@@ -140,6 +142,7 @@ impl BoundState {
                         self.invalidate();return (reply,false)
                     }
                 };
+                let inverse=edit::new_momentary_undo(&p);
                 let result=edit::apply(link,p,cancelled).await;
                 let reconnect=result.reconnect;
                 let reply=self.gate.finish_apply(&ticket,&result.reply)
@@ -150,6 +153,7 @@ impl BoundState {
                 let data=reply.get("result").unwrap_or(&reply);
                 let uncertain=data.get("write_attempted").is_none_or(Value::is_null)||
                     (data.get("write_attempted")==Some(&json!(true))&&data.get("ok")!=Some(&json!(true)));
+                self.undo=if !reconnect&&!uncertain&&data.get("ok")==Some(&json!(true))&&data.get("lock_verified")==Some(&json!(true))&&data.get("write_attempted")==Some(&json!(true)){inverse}else{None};
                 (reply,reconnect||uncertain)
             }
         }

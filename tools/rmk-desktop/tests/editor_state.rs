@@ -254,3 +254,37 @@ fn allocated_layer_candidate_tokens_are_exact_and_non_stranding(){
     let i=Editor::default().request_preview(s,"Transparent",1).unwrap();
     assert_eq!(i.wire().unwrap().candidate_name,"Transparent");
 }
+
+#[test]
+fn existing_base_momentary_route_offers_only_ordinary_replacement_for_owner_review(){
+    let mut s=selection();s.position.layer=0;s.old=json!({"Single":{"LayerOn":2}});
+    assert!(Editor::default().request_preview(s.clone(),"B",1).is_ok());
+    assert!(Editor::default().request_preview(s.clone(),"LayerOn:3",1).is_err());
+    assert!(Editor::default().request_preview(s,"Transparent",1).is_err());
+}
+
+#[test]
+fn advanced_combo_review_requires_explicit_base_selection_and_bound_review_text(){
+    let mut s=selection();
+    assert!(Editor::default().request_combo_preview(s.clone(),"B",1).is_err());
+    s.position.layer=0;
+    let mut e=Editor::default();let i=e.request_combo_preview(s.clone(),"B",1000).unwrap();
+    assert_eq!(i.wire().unwrap().candidate_name,"ComboPreserve:B");
+    let mut p=preview();p["position"]["layer"]=json!(0);
+    accept_preview(&mut e,i.request_id,&s.session,Some(&s),&p,1001);
+    assert!(matches!(e.phase(),Phase::Stale(_)));
+    let mut e=Editor::default();let i=e.request_combo_preview(s.clone(),"B",1000).unwrap();
+    p["instruction"]=json!("Review affected live combos. Their definitions will remain unchanged. slot 3 unreachable to reachable");
+    accept_preview(&mut e,i.request_id,&s.session,Some(&s),&p,1001);
+    let Phase::Ready(c)=e.phase()else{panic!("expected explicit review")};
+    assert!(c.combo_review.as_ref().unwrap().contains("unreachable to reachable"));
+}
+
+#[test]
+fn combo_review_never_accepts_layer_action_or_momentary_removal(){
+    let mut s=selection();s.position.layer=0;
+    assert!(Editor::default().request_combo_preview(s.clone(),"LayerOn:1",1).is_err());
+    s.old=json!({"Single":{"LayerOn":1}});
+    assert!(Editor::default().request_combo_preview(s.clone(),"B",1).is_err());
+    assert!(Editor::default().request_preview(s,"B",1).is_ok());
+}

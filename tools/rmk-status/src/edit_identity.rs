@@ -178,7 +178,7 @@ impl OwnerGate {
                 let n=raw.parse::<u8>().map_err(|_|"Invalid layer hold candidate")?;
                 if n==0||n.to_string()!=raw{return Err("Invalid layer hold candidate".into())}
                 json!({"Single":{"LayerOn":n}})
-            }else{json!({"Single":{"Key":{"Hid":&req.candidate_name}}})};
+            }else{let name=req.candidate_name.strip_prefix("ComboPreserve:").unwrap_or(&req.candidate_name);json!({"Single":{"Key":{"Hid":name}}})};
         let new=allowed_new.filter(|v|v!=old&&v==&expected_shape).ok_or("Unsupported, mismatched or unchanged action")?;
         let ticket=Ticket{session:req.session.clone(),capture_id:c.id,request_id:req.request_id,position:req.position,
             old:old.clone(),new,started_at:now_ms};

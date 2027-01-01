@@ -1,7 +1,7 @@
 //! Actual GUI controller for an already explicitly started bound owner.
 //! I/O remains in editor_transport + existing worker. No owner start/stop.
 use super::{ACCENT,BG,ERR,INK,MUTED,PANEL,Variant,Keymap,keyboard,hid_label,bench};
-use crate::{editor_state::{Editor,Selection,Phase,BoundReply,exact_candidate,replacement,candidate_allowed,ORDINARY},
+use crate::{editor_state::{Editor,Selection,Phase,BoundReply,exact_candidate,exact_hid,ordinary,replacement,candidate_allowed,ORDINARY},
     editor_transport::Request};
 use eframe::egui::{self,Color32,FontId,Align2,RichText,Stroke,Vec2};
 use std::time::Instant;
@@ -9,11 +9,11 @@ use std::time::Instant;
 pub enum Action{Send(Request),Refresh}
 pub struct Dialog{
     editor:Editor,target:Option<Selection>,layer_name:String,candidate:Option<String>,
-    query:String,open:bool,clock:Instant,pending:Option<u64>,note:Option<String>,
+    query:String,open:bool,clock:Instant,pending:Option<u64>,note:Option<String>,combo_preserve:bool,
 }
 impl Default for Dialog {
     fn default()->Self{Self{editor:Editor::default(),target:None,layer_name:String::new(),candidate:None,
-        query:String::new(),open:false,clock:Instant::now(),pending:None,note:None}}
+        query:String::new(),open:false,clock:Instant::now(),pending:None,note:None,combo_preserve:false}}
 }
 impl Dialog{
     fn now(&self)->u64{self.clock.elapsed().as_millis().try_into().unwrap_or(u64::MAX)}
@@ -25,7 +25,7 @@ impl Dialog{
         if !matches!(self.editor.phase(),Phase::Idle){
             self.editor.reset_after_refresh(&target).map_err(str::to_owned)?;
         }
-        self.target=Some(target);self.layer_name=layer_name;self.candidate=None;self.query.clear();
+        self.target=Some(target);self.layer_name=layer_name;self.candidate=None;self.query.clear();self.combo_preserve=false;
         self.note=None;self.pending=None;self.open=true;Ok(())
     }
     pub fn observe(&mut self,live:Option<&Selection>){self.editor.observe(live)}
@@ -60,7 +60,8 @@ impl Dialog{
         if live!=Some(s){self.note=Some("Read the exact key again; the capture changed".into());return None}
         let candidate=self.candidate.as_deref()?;
         let now=self.now();
-        match self.editor.request_preview(s.clone(),candidate,now){
+        let request=if self.combo_preserve{self.editor.request_combo_preview(s.clone(),candidate,now)}else{self.editor.request_preview(s.clone(),candidate,now)};
+        match request{
             Ok(i)=>{self.pending=Some(i.request_id);i.wire().map(|r|Action::Send(Request::Preview(r)))},
             Err(e)=>{self.note=Some(e.into());None}
         }
@@ -129,7 +130,7 @@ impl Dialog{
                                     }
                                 }
                             });
-                            muted(ui,"Hold activates an existing layer only while pressed. Its physical button stays transparent on upper layers.");
+                            muted(ui,"Hold activates an existing layer only while pressed. Keep its physical button transparent on upper layers. Restore a just-created hold to its exact previous key in the same unchanged session, or keep another verified hold for that layer.");
                         }
                         let q=self.query.trim().to_ascii_lowercase();
                         let mut names:Vec<String>=(b'A'..=b'Z').map(|v|(v as char).to_string()).collect();
@@ -143,6 +144,8 @@ impl Dialog{
                                 }
                             });
                         });
+                        if target.position.layer==0&&exact_hid(&target.old).is_some()&&self.candidate.as_deref().is_some_and(ordinary){ui.checkbox(&mut self.combo_preserve,"Advanced: review combo effects, preserve definitions");
+                            if self.combo_preserve{muted(ui,"Only simple base maps and safe, unique live combos are eligible. Review the actual before/after chord effect; no combo will be rewritten.");}}else{self.combo_preserve=false;}
                         muted(ui,"Checking a change never unlocks the keyboard or writes a key.");
                         ui.horizontal(|ui|{
                             if button(ui,"Close",true,false){self.close();}
@@ -158,6 +161,7 @@ impl Dialog{
                         if button(ui,"Discard preview",true,false){self.close();action=Some(Action::Refresh);}
                     }
                     Phase::Ready(c)=>{
+                        if let Some(review)=c.combo_review.as_ref(){egui::ScrollArea::vertical().max_height(180.).show(ui,|ui|{ui.label(RichText::new(review).color(ACCENT));});}
                         let remaining=c.expires_at_ms.saturating_sub(self.now()).div_ceil(1000);
                         ui.horizontal(|ui|{
                             ui.label(RichText::new("PHYSICAL CHALLENGE").size(12.).strong().color(MUTED));
@@ -182,7 +186,9 @@ impl Dialog{
                     }
                     Phase::Complete=>{
                         receipt(ui,"Change acknowledged");receipt(ui,"Exact action read back");receipt(ui,"Lock verified");
+                        if self.combo_preserve{receipt(ui,"Combo definitions and complete map readback verified");}
                         muted(ui,"Verified in this session; persistence across reboot has not been tested.");
+                        if self.candidate.as_deref().is_some_and(|n|n.starts_with("LayerOn:")){muted(ui,format!("To undo this newly created hold, reselect it and choose {} in this same unchanged session. Do not disconnect or edit another key first.",candidate_label(&old)));}
                         if button(ui,"Close",true,true){self.close();}
                     }
                     Phase::Uncertain(message)=>{
