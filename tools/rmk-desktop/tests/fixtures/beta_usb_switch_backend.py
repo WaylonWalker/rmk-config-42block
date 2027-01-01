@@ -17,6 +17,14 @@ note()
 if program=="tmk-rmk-owner":
     if args==["list"]:emit({"profiles":[old],"service_available":True,"default_profile":"default","pinned_profile":None,"error":None})
     elif args==["status","--profile","default"]:emit({k:v for k,v in old.items() if k!="enrolled_ble_id"})
+    elif args==["inspect-serial-lease","--device",product,"--serial",serial] and mode in ("stale","live"):
+        resolved=(root/"archive-receipt").exists()
+        emit({"product":product,"serial":serial,"state":"absent" if resolved else mode,"reason":"Exact synthetic receipt",
+              "token":"1:2:3" if mode=="stale" and not resolved else None,"archive":None})
+    elif args==["archive-serial-lease","--device",product,"--serial",serial,"--expected-inode","1:2:3"] and mode=="stale":
+        assert not (root/"archive-receipt").exists(),"Unexpected repeated archive"
+        (root/"archive-receipt").write_text("archived")
+        emit({"product":product,"serial":serial,"state":"archived","reason":"Exact synthetic archive","token":None,"archive":str(root/"archived.sock")})
     else:sys.exit("Unexpected owner operation (no control allowed)")
     sys.exit(0)
 assert program=="rmk-status"
@@ -30,6 +38,9 @@ if args[:2]==["--socket",old["socket"]] and len(args)==3 and args[-1] in ("--lay
     status={"connected":True,"device":"shortblock","transport":"ble","owner_identity":"rynk:old","session_generation":1,"guarded_single_hid_enabled":False,"edit_session":None,"layer":0,"layer_name":"Base","wpm":11}
 elif args==["--transport","usb","--device",product,"--exact-device","--selected-usb-serial",serial,"--layout"] or args==["--transport","usb","--device",product,"--exact-device","--selected-usb-serial",serial,"--watch"]:
     assert (root/"old-viewer.pid").is_file() and not alive(int((root/"old-viewer.pid").read_text())), "Previous viewer not reaped before new exact USB"
+    if mode in ("stale","live") and not (root/"archive-receipt").exists():
+        assert args[-1]=="--layout"
+        emit({"connected":False,"error":"This keyboard is already in use or its owner lease needs attention. Disconnect its owner or refresh boards."});sys.exit(0)
     if mode=="mismatch":
         assert args[-1]=="--layout";emit({"connected":True,"device":product,"transport":"usb","direct_serial":"rynk:wrong","layer":0});sys.exit(0)
     status={"connected":True,"device":product,"transport":"usb","direct_serial":serial,"layer":0,"layer_name":"Base","wpm":22}

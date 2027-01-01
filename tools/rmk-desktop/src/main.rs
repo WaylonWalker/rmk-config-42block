@@ -197,7 +197,7 @@ impl UsbAvailability {
         Self::Checking=>"Checking whether this keyboard has a local session. Nothing is being opened.",
         Self::Ready=>"No local session found. The USB interface will be checked when you open it.",
         Self::Busy=>"This keyboard has a local session. Close another configurator using it, or select its saved board.",
-        Self::Recovery=>"A previous session may have left a connection behind. Review recovery below.",
+        Self::Recovery=>"A previous connection is closed but left its reservation behind.",
         Self::Unknown=>"The local check was inconclusive. Recheck or try Read only; another app may still own the USB interface."}}
     fn can_try(self)->bool{matches!(self,Self::Ready|Self::Unknown)}
 }
@@ -216,6 +216,7 @@ struct UsbReadinessJob {
 struct UsbReadiness {
     revision:u64, job:Option<UsbReadinessJob>,
     result:Option<(UsbChoice,u64,Instant,UsbAvailability)>,
+    stale_review:Option<(UsbChoice,u64,Instant,SerialLeaseReview)>,
     wake:Option<UiWake>,
 }
 impl UsbReadiness {
@@ -225,7 +226,11 @@ impl UsbReadiness {
         self.result.as_ref().filter(|(c,g,_,_)|c==choice&&*g==generation).map(|(_,_,at,_)|*at+Self::REFRESH)
     }
     // Keep at most one in-flight read-only check, including selection changes.
-    fn clear(&mut self){self.revision=self.revision.wrapping_add(1);self.result=None;}
+    fn clear(&mut self){self.revision=self.revision.wrapping_add(1);self.result=None;self.stale_review=None;}
+    fn stale_token(&self,choice:&UsbChoice,generation:u64,now:Instant)->Option<String>{
+        let(c,g,at,r)=self.stale_review.as_ref()?;
+        (c==choice&&*g==generation&&now.saturating_duration_since(*at)<Self::REFRESH).then(||r.token.clone()).flatten()
+    }
     fn value(&self,choice:&UsbChoice,generation:u64,now:Instant)->UsbAvailability{
         if let Some((c,g,at,v))=&self.result{
             if c==choice&&*g==generation&&now.saturating_duration_since(*at)<Self::REFRESH{return *v}
@@ -237,13 +242,14 @@ impl UsbReadiness {
             match job.rx.try_recv(){
                 Ok(result)=>{
                     if choice.as_ref()==Some(&job.choice)&&job.revision==self.revision&&job.generation==generation {
+                        self.stale_review=result.as_ref().ok().filter(|r|r.product==job.choice.product&&r.serial==job.choice.serial&&r.state=="stale"&&r.token.is_some()).map(|r|(job.choice.clone(),generation,now,r.clone()));
                         self.result=Some((job.choice.clone(),generation,now,usb_availability(&job.choice,result)));
                     }
                     self.job=None;
                 }
                 Err(mpsc::TryRecvError::Disconnected)=>{
                     if choice.as_ref()==Some(&job.choice)&&job.revision==self.revision&&job.generation==generation{
-                        self.result=Some((job.choice.clone(),generation,now,UsbAvailability::Unknown));
+                        self.stale_review=None;self.result=Some((job.choice.clone(),generation,now,UsbAvailability::Unknown));
                     }
                     self.job=None;
                 }
@@ -1197,6 +1203,7 @@ struct Desktop {
     enrollment_alias:String,
     enrollment_usb:Option<usize>,
     serial_lease_review:Option<SerialLeaseReview>,
+    recovering_usb:Option<UsbChoice>,
     usb_readiness:UsbReadiness,
     pending_usb_edit:Option<UsbChoice>,
     #[cfg(target_os="linux")] direct_edit_pending:Option<(u64,UsbChoice,PathBuf)>,
@@ -1290,7 +1297,7 @@ impl Desktop {
         let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), auto_discovery, usb_replug:None,usb_reconnecting:false,#[cfg(target_os="linux")]remembered,#[cfg(target_os="linux")]remember_intent:None,errors: Vec::new(),technical_notes:read_recovery::TechnicalNotes::default(),layout_recovery:read_recovery::ReadRecovery::default(),layout_retry_permitted:false,owner_read_ticket:Arc::new(AtomicU64::new(0)),owner_read_pending:None,owner_other_pending:0,watch_recovery:None,
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
-            enrollment_usb:None,serial_lease_review:None,usb_readiness:UsbReadiness::with_wake(wake.clone()),pending_usb_edit:None,
+            enrollment_usb:None,serial_lease_review:None,recovering_usb:None,usb_readiness:UsbReadiness::with_wake(wake.clone()),pending_usb_edit:None,
              #[cfg(target_os="linux")] direct_edit_pending:None,
              #[cfg(target_os="linux")] direct_owner_readonly:false,
              #[cfg(target_os="linux")] reader_opening:false,
@@ -1394,7 +1401,7 @@ impl Desktop {
         if had_temporary_edit||had_temporary_reader{self.socket=None;}
         #[cfg(target_os="linux")] {self.reader_opening=false;}
         #[cfg(target_os="linux")] {self.take_control_readiness.clear();self.acquired_edit_session=None;self.direct_edit_readiness.clear();}
-        self.ephemeral_ble=false;self.ephemeral_usb=false;self.ephemeral_serial=None;self.serial_lease_review=None;self.usb_readiness.clear();self.pending_usb_edit=None;
+        self.ephemeral_ble=false;self.ephemeral_usb=false;self.ephemeral_serial=None;self.recovering_usb=None;self.serial_lease_review=None;self.usb_readiness.clear();self.pending_usb_edit=None;
         self.generation += 1;
         self.epoch.store(self.generation, Ordering::Release);
         self.status = None;
@@ -2243,9 +2250,43 @@ impl Desktop {
         self.serial_lease_review=None;
         self.owner_action(OwnerAction::ArchiveSerialLease{product:d.name,serial:d.usb_serial.unwrap(),token});
     }
+    fn recovery_usb_token(&self,now:Instant)->Option<String>{
+        let d=self.selected_lease_device()?;
+        if !self.can_inspect_usb(&d)||self.owner_other_pending!=0||self.owner_read_pending.is_some(){return None}
+        let choice=UsbChoice::device(&d)?;
+        // Only automatically obtained fresh exact stale proof can authorize
+        // this explicit human action. No guessed tokens, no live takeover.
+        self.usb_readiness.stale_token(&choice,self.generation,now)
+    }
+    fn recover_and_open_usb(&mut self,now:Instant){
+        let Some(d)=self.selected_lease_device()else{return};
+        let Some(choice)=UsbChoice::device(&d)else{return};
+        let Some(token)=self.recovery_usb_token(now)else{return};
+        self.serial_lease_review=None;self.usb_readiness.clear();
+        self.recovering_usb=Some(choice.clone());
+        self.owner_action(OwnerAction::ArchiveSerialLease{product:choice.product,serial:choice.serial,token});
+        if !self.busy{self.recovering_usb=None;}
+    }
     fn apply_serial_lease(&mut self,result:Result<SerialLeaseReview,String>){
         self.owner_other_pending=self.owner_other_pending.saturating_sub(1);
         self.busy=false;
+        if let Some(choice)=self.recovering_usb.take(){
+            self.usb_readiness.clear();
+            let exact=self.selected_lease_device().filter(|d|UsbChoice::device(d).as_ref()==Some(&choice));
+            match (result,exact){
+                (Ok(r),Some(d)) if r.product==choice.product&&r.serial==choice.serial&&r.state=="archived"&&r.archive.is_some()&&self.can_inspect_usb(&d)=>{
+                    // The helper atomically archives only its still-verified
+                    // stale inode. The worker independently verifies the exact
+                    // identity and ownership again before opening layout/watch.
+                    self.inspect_usb(d);
+                }
+                (Ok(r),_)=>{self.technical_notes.push(&r.reason);self.serial_lease_review=None;
+                    self.errors.push("Connection was not reopened. Check this keyboard again.".into());}
+                (Err(e),_)=>{self.technical_notes.push(&e);self.serial_lease_review=None;
+                    self.errors.push("Couldn’t recover this connection. Check this keyboard again.".into());}
+            }
+            return
+        }
         match result{
             Ok(r) if self.selected_lease_device().is_some_and(|d|d.name==r.product&&d.usb_serial.as_ref()==Some(&r.serial))=>{self.usb_readiness.clear();self.serial_lease_review=Some(r)},
             Ok(_)=>{self.serial_lease_review=None;self.errors.push("Selected USB identity changed; lease review discarded".into());},
@@ -2295,6 +2336,13 @@ impl Desktop {
                 let availability=self.selected_usb_availability(Instant::now());
                 ui.label(RichText::new(availability.message()).size(12.).color(MUTED));
                 let can=self.can_inspect_usb(&d)&&availability.can_try();
+                if self.recovering_usb.is_some(){
+                    ui.label(RichText::new("Recovering the previous connection…").size(12.).color(MUTED));
+                }else if availability==UsbAvailability::Recovery{
+                    ui.label("Keep the previous reservation as a backup and open this keyboard read only. No other app is stopped.");
+                    let ready=self.recovery_usb_token(Instant::now()).is_some();
+                    if bench::primary(ui,"Recover & open",ready){self.recover_and_open_usb(Instant::now());}
+                }
                 ui.horizontal_wrapped(|ui|{
                     if bench::primary(ui,"Read only",can){self.inspect_usb(d.clone());}
                     #[cfg(target_os="linux")]
@@ -3009,7 +3057,18 @@ impl Desktop {
                 }
                 Event::InvalidStatus(g,e) if g==self.generation=>{
                     let fault=ConnectionFault::from_diagnostic(&e);
-                    if (self.ephemeral_ble||self.ephemeral_usb)&&self.ephemeral_edit.is_none()&&fault!=ConnectionFault::Other{
+                    // Initial exact USB reader could fail because another
+                    // process or a stale per-serial lease exists. Move back to
+                    // the selected identity's passive check, not an automatic
+                    // retry or edit. Never adopt an identity mismatch.
+                    let lease_attention=e.to_ascii_lowercase().contains("owner lease needs attention");
+                    if self.ephemeral_usb&&self.ephemeral_edit.is_none()&&self.layout.is_none()&&self.status.is_none()&&(fault==ConnectionFault::Busy||lease_attention){
+                        let exact=self.selected.clone();self.reset_session();self.selected=None;
+                        self.enrollment_usb=exact.as_ref().and_then(|d|discovery_refresh::unique_index(&self.devices,d));
+                        self.technical_notes.push(&e);
+                        let _=self.tx.send(Request::Stop);
+                        self.tick_usb_readiness(Instant::now());
+                    }else if (self.ephemeral_ble||self.ephemeral_usb)&&self.ephemeral_edit.is_none()&&fault!=ConnectionFault::Other{
                         self.stop_mismatch(fault.message().to_owned());self.technical_notes.push(&e);
                     }else if self.socket.is_some()||self.ephemeral_ble||self.ephemeral_usb{self.stop_mismatch(e);}
                     else{self.busy=false;self.errors.push(e);}
@@ -4388,7 +4447,7 @@ mod tests {
         let d=Desktop{tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],auto_discovery:discovery_refresh::Refresh::disabled(),usb_replug:None,usb_reconnecting:false,#[cfg(target_os="linux")]remembered:remembered_ui::Client::disabled(),#[cfg(target_os="linux")]remember_intent:None,errors:vec![],technical_notes:read_recovery::TechnicalNotes::default(),layout_recovery:read_recovery::ReadRecovery::default(),layout_retry_permitted:false,owner_read_ticket:Arc::new(AtomicU64::new(0)),owner_read_pending:None,owner_other_pending:0,watch_recovery:None,
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
-            enrollment_usb:None,serial_lease_review:None,usb_readiness:UsbReadiness::default(),pending_usb_edit:None,
+            enrollment_usb:None,serial_lease_review:None,recovering_usb:None,usb_readiness:UsbReadiness::default(),pending_usb_edit:None,
              #[cfg(target_os="linux")] direct_edit_pending:None,
              #[cfg(target_os="linux")] direct_owner_readonly:false,
              #[cfg(target_os="linux")] reader_opening:false,
@@ -5759,6 +5818,40 @@ esac
 
     fn readiness_review(choice:&UsbChoice,state:&str)->SerialLeaseReview{
         SerialLeaseReview{product:choice.product.clone(),serial:choice.serial.clone(),state:state.into(),reason:"fixture".into(),token:None,archive:None}
+    }
+    #[test]
+    fn stale_recover_and_open_requires_fresh_exact_token_and_verified_archive(){
+        let (mut d,requests,usb)=live_managed_usb_switch_fixture();
+        d.add_board();let _=requests.try_recv();
+        d.enrollment_usb=Some(0);d.devices=vec![usb.clone()];
+        let choice=UsbChoice::device(&usb).unwrap();let now=Instant::now();
+        let mut review=readiness_review(&choice,"stale");review.token=Some("1:2:3".into());
+        d.usb_readiness.stale_review=Some((choice.clone(),d.generation,now,review));
+        assert_eq!(d.recovery_usb_token(now).as_deref(),Some("1:2:3"));
+        assert!(d.recovery_usb_token(now+Duration::from_secs(13)).is_none());
+        d.recover_and_open_usb(now);
+        assert!(matches!(requests.try_recv(),Ok(Request::Owner(_,_,OwnerAction::ArchiveSerialLease{product,serial,token})) if product==choice.product&&serial==choice.serial&&token=="1:2:3"));
+        assert!(requests.try_recv().is_err()&&d.busy);
+        let mut archived=readiness_review(&choice,"archived");archived.archive=Some("/fixture/backup".into());
+        d.apply_serial_lease(Ok(archived));
+        assert!(matches!(requests.try_recv(),Ok(Request::Connect(_,Target::SelectedUsb(ref selected,_))) if selected==&usb));
+        assert!(requests.try_recv().is_err()&&d.ephemeral_usb&&d.pending_usb_edit.is_none());
+    }
+    #[test]
+    fn recovery_never_archives_live_or_opens_blocked_and_mismatching_receipts(){
+        for blocked in ["live","blocked","other"]{
+            let (mut d,requests,usb)=live_managed_usb_switch_fixture();
+            d.add_board();let _=requests.try_recv();d.enrollment_usb=Some(0);d.devices=vec![usb.clone()];
+            let choice=UsbChoice::device(&usb).unwrap();let now=Instant::now();
+            let mut review=readiness_review(&choice,"stale");review.token=Some("1:2:3".into());
+            d.usb_readiness.result=Some((choice.clone(),d.generation,now,UsbAvailability::Busy));
+            d.recover_and_open_usb(now);assert!(requests.try_recv().is_err());
+            d.usb_readiness.stale_review=Some((choice.clone(),d.generation,now,review));
+            d.recover_and_open_usb(now);assert!(matches!(requests.try_recv(),Ok(Request::Owner(_,_,OwnerAction::ArchiveSerialLease{..}))));
+            let mut response=readiness_review(&choice,blocked);
+            if blocked=="other"{response.state="archived".into();response.serial="rynk:other".into();response.archive=Some("/fixture/backup".into());}
+            d.apply_serial_lease(Ok(response));assert!(requests.try_recv().is_err()&&!d.ephemeral_usb&&!d.busy);
+        }
     }
     #[test]
     fn readiness_labels_are_exact_and_do_not_claim_an_os_interface(){

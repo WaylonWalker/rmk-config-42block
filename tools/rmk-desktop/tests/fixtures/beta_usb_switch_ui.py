@@ -70,7 +70,24 @@ def run(mode):
                 exact=["--transport","usb","--device","tmk-sam","--exact-device","--selected-usb-serial","rynk:sam-fixture"]
                 wait_for(lambda:any(x["args"]==exact+["--layout"] for x in calls(root)))
                 wait_for(lambda:not alive(oldpid))
-                if mode=="mismatch":
+                if mode in ("stale","live"):
+                    wait_for(lambda:any(x["args"]==["inspect-serial-lease","--device","tmk-sam","--serial","rynk:sam-fixture"] for x in calls(root)))
+                    assert not (root/"archive-receipt").exists()
+                    assert not (root/"new-viewer.pid").exists()
+                    if mode=="stale":
+                        wait_for(lambda:visible(win,image,"Recover & open"),25)
+                        screen(win,OUT/(mode+"-recovery.png"))
+                        click(win,image,"Recover & open")
+                        wait_for(lambda:(root/"archive-receipt").exists())
+                        wait_for(lambda:(root/"new-viewer.pid").exists())
+                        wait_for(lambda:visible(win,image,"tmk-sam") and visible(win,image,"USB read-only",True),18)
+                        archives=[x for x in calls(root) if x["args"][0]=="archive-serial-lease"]
+                        assert len(archives)==1 and archives[0]["args"]==["archive-serial-lease","--device","tmk-sam","--serial","rynk:sam-fixture","--expected-inode","1:2:3"]
+                    else:
+                        wait_for(lambda:visible(win,image,"local session"),25)
+                        assert not visible(win,image,"Recover & open")
+                        assert not any(x["args"][0]=="archive-serial-lease" or x["args"]==exact+["--watch"] for x in calls(root))
+                elif mode=="mismatch":
                     time.sleep(1)
                     assert not any(x["args"]==exact+["--watch"] for x in calls(root))
                     assert not (root/"new-viewer.pid").exists()
@@ -88,6 +105,5 @@ def run(mode):
                 proc.terminate()
                 try:proc.wait(7)
                 except subprocess.TimeoutExpired:proc.kill();proc.wait()
-run("switch")
-run("mismatch")
+for mode in sys.argv[3:] or ["switch","mismatch","stale","live"]:run(mode)
 print("Actual native exact USB switch and wrong-serial refusal, prior viewer reaped, known BLE alias collapsed, distinct peer visible, no owner-service or write action.")
