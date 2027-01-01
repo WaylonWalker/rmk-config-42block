@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+bin="$1";backend="$2";socket="$3";fixtures="$4";proof="$5";log="$proof/events.txt"
+"$bin" --backend "$backend" --socket "$socket" >"$proof/native.log" 2>&1 & app=$!
+trap 'kill "$app" 2>/dev/null || true;wait "$app" 2>/dev/null || true' EXIT
+sleep 6;win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk '{print $1; exit}');test -n "$win"
+xdotool windowsize --sync "$win" 1340 920;xdotool windowfocus --sync "$win"
+click(){ local tag="$1" phrase="$2";shift 2;python3 "$fixtures/click_navigation_text.py" "$win" "$proof/$tag.png" "$phrase" "$@";sleep .6; }
+check(){ import -window "$win" "$proof/$1.png";convert "$proof/$1.png" -resize 210% -colorspace Gray png:-|tesseract stdin stdout --psm 11 2>/dev/null >"$proof/$1.ocr";grep -Eqi "$2" "$proof/$1.ocr" || { cat "$proof/$1.ocr";return 1; }; }
+click_coord(){ python3 -c 'import json,sys,subprocess,time;x,y=json.load(open(sys.argv[1]));subprocess.run(["xdotool","mousemove","--window",sys.argv[2],str(x),str(y)],check=True);time.sleep(.2);subprocess.run(["xdotool","click","1"],check=True)' "$proof/$1.png.click.json" "$win";sleep .3; }
+xdotool key ctrl+shift+p;sleep 1
+check palette "Type to find commands"
+xdotool type jj;sleep .5;check immediate-search "No matching commands";xdotool key ctrl+a BackSpace;sleep .4
+click shortcuts "Shortcuts"
+click standard "Standard"
+click vim "Vim-inspired" --popup-from "$proof/standard.png"
+check vim-selected "Vim-inspired|J/K move"
+click filter "Find an action";xdotool type "Show boards";sleep .5
+check filtered "Show boards"
+click record "Record shortcut";sleep .6;xdotool key ctrl+b;sleep .6
+check remapped "Ctrl\+B"
+check staged "Shortcut updated"
+click save "Save shortcuts";check saved "Shortcuts saved"
+python3 -c 'import json,os;d=json.load(open(os.environ["XDG_CONFIG_HOME"]+"/ticklemykeys/navigation-v1.json"));assert d["preset"]=="vim" and d["overrides"]["boards"]["key"]=="b" and d["overrides"]["boards"]["ctrl"]'
+click_coord filter;xdotool key ctrl+a;xdotool type "Open command palette";sleep .5
+click record-conflict "Record shortcut";sleep .6;xdotool key ctrl+b;sleep .6
+check conflict "already assigned"
+click commands "Commands"
+xdotool type jj;sleep .5
+check text-is-not-nav "No matching commands"
+xdotool key ctrl+a;xdotool type "Typing practice";sleep .5
+xdotool key Return;sleep 1
+check practice "Typing practice|Practice"
+xdotool key ctrl+shift+p;sleep .5
+check practice-protected "Typing practice|Practice"
+! grep -Eqi "Find a command|Focus command list" "$proof/practice-protected.ocr"
+! grep -q "^unexpected-request" "$log"
+kill -0 "$app"
