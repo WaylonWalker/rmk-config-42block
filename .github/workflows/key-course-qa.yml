@@ -1,0 +1,37 @@
+name: Key course isolated native QA
+on:
+  push:
+    branches: [dot/tmk-key-course-qa-20261231]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/rmk-desktop -> target
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr
+      - name: Key course logic and native build
+        working-directory: tools/rmk-desktop
+        run: |
+          cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop key_course
+          cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop
+      - name: Native SAM synthetic fixture key course
+        run: |
+          mkdir -p course-qa
+          chmod +x tools/rmk-desktop/tests/fixtures/key_course_backend.py
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash tools/rmk-desktop/tests/fixtures/key_course_smoke.sh
+      - name: Retain actual synthetic window and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: key-course-native-qa
+          path: course-qa/
+          if-no-files-found: ignore
