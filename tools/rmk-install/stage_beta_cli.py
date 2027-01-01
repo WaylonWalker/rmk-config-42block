@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage read-only beta-local CLI into an explicit new per-tag archive root.
+"""Stage beta-local CLI into an explicit new per-tag archive root.
 
 This is an authoring/build step only. It never reads an installed stable
 current link, starts services, accesses hardware, installs files elsewhere,
@@ -29,7 +29,7 @@ def write_new(path,data,mode):
     fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW|os.O_CLOEXEC,mode)
     with os.fdopen(fd,"wb") as f:
         os.fchmod(f.fileno(),mode);f.write(data)
-def stage(root):
+def stage(root,factory_desktop_sha256=None):
     root=Path(root).absolute()
     info=root.lstat()
     need(stat.S_ISDIR(info.st_mode) and info.st_uid==os.getuid() and not info.st_mode&0o022,"Unsafe staging directory")
@@ -41,7 +41,7 @@ def stage(root):
     need(raw(root/"owner-inspect-source",1024*1024)==raw(HERE/"tmk-rmk-owner",1024*1024),"Beta owner source differs from reviewed CLI source")
     extras={"tmk":"beta_cli.py","tmk-beta-owner-read":"beta_cli.py","tmk-agent-source":"tmk",
             "keymap_inventory.py":"keymap_inventory.py","KEYMAP-INVENTORY.md":"KEYMAP-INVENTORY.md"}
-    for name in (*extras,"BETA-CLI-MANIFEST.json","SHA256SUMS"):
+    for name in (*extras,"BETA-CLI-MANIFEST.json","SHA256SUMS","FACTORY-COMPONENT.json","factory"):
         need(not os.path.lexists(root/name),"Refusing to overwrite staged files")
     # Validate every existing base member before any copy.
     for path in root.iterdir():
@@ -51,18 +51,45 @@ def stage(root):
         if name not in extras:
             raw(root/name,limit)
             need(bool((root/name).lstat().st_mode&0o111)==(name in EXECUTABLES),"Existing executable mode mismatch")
+    factory_files={}
+    if factory_desktop_sha256 is not None:
+        need(re.fullmatch(r"[0-9a-f]{64}",factory_desktop_sha256),"Exact feature desktop SHA256 required")
+        desktop=raw(root/"rmk-desktop",64*1024*1024)
+        need(hashlib.sha256(desktop).hexdigest()==factory_desktop_sha256
+             and bool((root/"rmk-desktop").lstat().st_mode&0o111),"Factory feature desktop digest mismatch")
+        source_root=HERE.parent/"tmk-factory"
+        for name,expected in POLICY["FACTORY_PINS"].items():
+            path=source_root/name
+            # Source template and helper paths are a fixed build inventory.
+            for parent in path.parents:
+                if parent==source_root.parent:break
+                need(stat.S_ISDIR(parent.lstat().st_mode),"Unsafe factory source directory")
+            data=raw(path,131072)
+            need(hashlib.sha256(data).hexdigest()==expected,"Exact factory source pin mismatch")
+            factory_files[name]=data
     for name,source_name in extras.items():
         write_new(root/name,raw(HERE/source_name,LIMITS[name]),0o755 if name in EXECUTABLES else 0o644)
     hashes={name:hashlib.sha256(raw(root/name,limit)).hexdigest() for name,limit in LIMITS.items()}
     manifest={"schema":"tmk.beta-cli.package.v1","source_commit":source,"tag":tag,
               "version":version,"wire_protocol":"0.4","files":hashes}
     write_new(root/"BETA-CLI-MANIFEST.json",(json.dumps(manifest,sort_keys=True,separators=(",",":"))+"\n").encode(),0o644)
-    sums="".join(hashlib.sha256(raw(path,64*1024*1024)).hexdigest()+"  "+path.name+"\n" for path in sorted(root.iterdir()))
+    if factory_files:
+        component=root/"factory";component.mkdir(mode=0o755)
+        for name,data in sorted(factory_files.items()):
+            destination=component/name
+            destination.parent.mkdir(mode=0o755,parents=True,exist_ok=True)
+            write_new(destination,data,0o644)
+        receipt={"schema":"tmk.beta-factory-component.v1","source_commit":source,
+                 "tag":tag,"feature":"factory-source-beta","desktop_sha256":factory_desktop_sha256,
+                 "files":POLICY["FACTORY_PINS"]}
+        write_new(root/"FACTORY-COMPONENT.json",(json.dumps(receipt,sort_keys=True,separators=(",",":"))+"\n").encode(),0o644)
+    sums="".join(hashlib.sha256(raw(path,64*1024*1024)).hexdigest()+"  "+path.name+"\n" for path in sorted(root.iterdir()) if not(factory_files and path.name=="factory"))
     write_new(root/"SHA256SUMS",sums.encode("ascii"),0o644)
-    return {"tag":tag,"source_commit":source,"manifest_sha256":hashlib.sha256(raw(root/"BETA-CLI-MANIFEST.json",16384)).hexdigest(),"stage_only":True}
+    return {"tag":tag,"source_commit":source,"manifest_sha256":hashlib.sha256(raw(root/"BETA-CLI-MANIFEST.json",16384)).hexdigest(),"stage_only":True,"factory_source_component":bool(factory_files)}
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument("--directory",required=True,type=Path)
+    parser.add_argument("--factory-desktop-sha256",help="Explicit exact feature-built desktop digest; stages source-only component")
     args=parser.parse_args()
-    try:print(json.dumps(stage(args.directory),sort_keys=True));return 0
+    try:print(json.dumps(stage(args.directory,args.factory_desktop_sha256),sort_keys=True));return 0
     except (OSError,ValueError,TypeError) as err:print("Beta CLI staging refused: "+str(err));return 1
 if __name__=="__main__":raise SystemExit(main())

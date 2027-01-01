@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Beta-local TMK CLI: exact per-tag package and read-only owner route."""
+"""Beta-local TMK CLI: exact per-tag read-only owner and optional source-only factory."""
 import argparse
 import hashlib
 import json
@@ -30,6 +30,23 @@ PATHS={("devices",),("status",),("inspect",),("layout",),("layout","get"),("find
        ("events",),("tui",),("inventory",),("macro",),("macro","references"),
        ("behaviors",),("behaviors","inspect"),("behaviors","usb-devices"),
        ("config",),("config","inspect-binding"),("config","inspect-layer")}
+# Optional source-build component; ordinary archives never stage these paths.
+FACTORY_PINS={
+    "SKILL.md": "00992731aad687afaf86b79a42ba080421c0bde912402570a52e165fca2ec3c8",
+    "template/.cargo/config.toml": "4553cf91867e69a4d3ce880acbb5557b9b3bf4ac1cf21db41fea4e14e1e8d559",
+    "template/Cargo.lock": "27eeb948e43e7f0330d4dbcec6b0fe306193e6743a30d6243f1fede928e827a3",
+    "template/Cargo.toml": "b6e8603960cac0267c17fffd7a204c9d2223e38663ad7144b84cbf1d772109eb",
+    "template/build.rs": "167ceafc7b658f393e95de39c27ba683b5a3a51cfbc3c0c9037e9c26a8019206",
+    "template/memory.x": "18df1e72208e15f63ca635ef09073ff7df6494308a4dff6be06873d48790f09e",
+    "template/rust-toolchain.toml": "94a58e751bb8eb5d3b848bc81caedcdc780a00fd920d2d5dda1f5a33735a2d73",
+    "template/src/main.rs": "c0a93352b44e08f05984f1078b75027515847f9a4a177b2a614ec322ac3e35c0",
+    "tmk_factory.py": "576487fee09507cf05e37ee016827c96297ae7655c02f20b879cac30b8a0dd66",
+    "tmk_factory_build.py": "5b9b810fbbd598ccb95f55508af3983db8065b096f2d1189d9af6509f7e59764",
+    "tmk_factory_cli.py": "0cea3624b13298f3cb82a54827ad7716597009a069fe351800e8a410127dd803"
+}
+FACTORY_OPERATIONS={"factory.template","factory.new","factory.seal","factory.validate","factory.inspect","factory.doctor","factory.stage","factory.plan","factory.prepare","factory.build"}
+FACTORY_PATHS={("factory",)}|{("factory",name.split(".",1)[1]) for name in FACTORY_OPERATIONS}
+FACTORY_NOTICE="\nOptional source-only factory component is verified. Use tmk factory doctor, template, new, seal, validate, inspect, stage, plan, prepare or build. Local private recipes/ELFs only; explicit dependency download on first build if needed. No owner access, flashing or package installation.\n"
 SKILL="""TMK beta-local read-only agent contract
 
 Use this exact per-tag executable, not a stable tmk on PATH. Start with schema --json.
@@ -99,7 +116,46 @@ def admission():
         need(bool((HERE/name).lstat().st_mode&0o111)==(name in EXECUTABLES),"Beta CLI executable mode mismatch")
         if name!="rmk-status":loaded[name]=member
     need(loaded["SOURCE-COMMIT"]==(source+"\n").encode() and loaded["VERSION"]==(version+"\n").encode(),"Beta source/version mismatch")
-    return manifest,loaded
+    return manifest,loaded,sums
+
+def factory_admission(manifest,sums):
+    """Return only an exact package-relative optional source component."""
+    root=HERE/"factory"; marker=HERE/"FACTORY-COMPONENT.json"
+    try:
+        check_dir(root)
+        raw=owned(marker,32768)
+        need(sums.get(marker.name)==digest(raw),"Factory component manifest checksum mismatch")
+        def unique(pairs):
+            out={}
+            for k,v in pairs:
+                need(k not in out,"Duplicate factory component key");out[k]=v
+            return out
+        meta=json.loads(raw,object_pairs_hook=unique)
+        need(set(meta)=={"schema","source_commit","tag","feature","desktop_sha256","files"}
+             and meta["schema"]=="tmk.beta-factory-component.v1"
+             and meta["source_commit"]==manifest["source_commit"] and meta["tag"]==manifest["tag"]
+             and meta["feature"]=="factory-source-beta"
+             and meta["files"]==FACTORY_PINS,"Factory component identity mismatch")
+        # The explicit package stage records the actual feature-built binary,
+        # and extraction gates qualify it separately. This is not physical authority.
+        desktop=owned(HERE/"rmk-desktop",64*MAX)
+        need(sums.get("rmk-desktop")==digest(desktop)==meta["desktop_sha256"]
+             and bool((HERE/"rmk-desktop").lstat().st_mode&0o111),"Factory feature desktop mismatch")
+        files=set();dirs=set()
+        for base,subdirs,members in os.walk(root,followlinks=False):
+            base=Path(base);check_dir(base)
+            for sub in subdirs:
+                child=base/sub;check_dir(child);dirs.add(child.relative_to(root).as_posix())
+            for name in members:
+                child=base/name;files.add(child.relative_to(root).as_posix())
+        expected_dirs={p.as_posix() for member in FACTORY_PINS for p in Path(member).parents if p!=Path(".")}
+        need(files==set(FACTORY_PINS) and dirs==expected_dirs,"Factory component inventory mismatch")
+        for name,want in FACTORY_PINS.items():
+            path=root/name
+            need(digest(owned(path,131072))==want and not(path.lstat().st_mode&0o111),"Factory component file mismatch")
+        return root
+    except (OSError,ValueError,TypeError,KeyError):
+        return None
 
 def profile_args(args):
     return len(args)==2 and args[0]=="--profile" and PROFILE.fullmatch(args[1])
@@ -129,7 +185,7 @@ def read_owner(argv):
     need(exact_owner_route(argv),"Unsupported beta owner command; read-only exact selection required")
     os.execv(sys.executable,[sys.executable,"-I","-B",str(HERE/"owner-inspect-source"),*argv])
 
-def read_cli(manifest,loaded,argv):
+def read_cli(manifest,loaded,sums,argv):
     cli=types.ModuleType("tmk_beta_source");cli.__file__=str(HERE/"tmk-agent-source")
     sys.modules[cli.__name__]=cli
     exec(compile(loaded["tmk-agent-source"],cli.__file__,"exec"),cli.__dict__)
@@ -145,13 +201,19 @@ def read_cli(manifest,loaded,argv):
     cli.run_skill_install=no_management
     cli.skill_available=lambda:False
     cli.firmware_available=lambda _files:False
+    factory=factory_admission(manifest,sums)
+    # Never use the canonical source-checkout/adjacent fallback in an installed beta.
+    cli.factory_bundle=lambda:factory
+    operations=OPERATIONS|(FACTORY_OPERATIONS if factory else set())
+    paths=PATHS|(FACTORY_PATHS if factory else set())
     parser,_=cli.parse([])
     children=parser._tmk_command_parsers
     def help_text():
         print("TMK Workbench beta · optional Linux read-only agent CLI")
         print("Use the explicit per-tag tmk path. Stable tmk and services are unchanged.")
         print("Commands: version, schema, skill show, completions, devices, status, inspect, layout get, find, events, tui, inventory, macro references, config inspect-binding, config inspect-layer, behaviors inspect, behaviors usb-devices")
-        print("Run tmk help <command> for the selected read-only command.")
+        if factory:print("Optional: factory · local source build only")
+        print("Run tmk help <command> for the selected command.")
     if not argv or argv==["--help"] or argv==["-h"] or argv==["help"]:
         help_text();return 0
     if argv in (["--version"],["-V"],["version"]):
@@ -159,21 +221,22 @@ def read_cli(manifest,loaded,argv):
     if argv in (["--version-json"],["version","--json"]):
         print(json.dumps({k:v for k,v in manifest.items() if k!="files"},separators=(",",":")));return 0
     if argv in (["--skill"],["skill","show"]):
-        print(SKILL,end="");return 0
+        print(SKILL+(FACTORY_NOTICE if factory else ""),end="");return 0
     if argv==["schema"] or argv==["schema","--json"]:
         schema=cli.native_schema()
         all_ids={x["id"] for x in schema["operations"]}
         admitted=[]
         for row in schema["operations"]:
-            if row["id"] in OPERATIONS:
+            if row["id"] in operations:
                 admitted.append({**row,"argv":[str(HERE/"tmk"),*row["argv"][1:]]})
         schema["operations"]=admitted
-        schema["unavailable"]=sorted(set(schema["unavailable"])|(all_ids-OPERATIONS))
-        schema["note"]="Optional beta-local package; exactly these read-only operations. Stable package/service management and firmware writes are unavailable."
+        schema["unavailable"]=sorted(set(schema["unavailable"])|(all_ids-operations))
+        schema["factory_component"]={"admitted":bool(factory),"source_only":True,"flash_authority":False}
+        schema["note"]="Optional beta-local package; exactly listed read-only owner and, when admitted, explicit local source-build operations. Stable package/service management and firmware writes are unavailable."
         print(json.dumps(schema,separators=(",",":")));return 0
     if len(argv)==2 and argv[0]=="completions" and argv[1] in ("bash","fish","zsh"):
         original=cli.completion_tree
-        allowed={" ".join(x) for x in PATHS}
+        allowed={" ".join(x) for x in paths}
         parents={k for k in allowed if any(v.startswith(k+" ") for v in allowed)}|{""}
         tree={k:[t for t in values if k not in parents or t.startswith("-") or (" ".join(filter(None,(k,t))) in allowed)]
               for k,values in original(parser).items() if k in allowed or k==""}
@@ -185,29 +248,35 @@ def read_cli(manifest,loaded,argv):
         print(cli.shell_completions(parser,argv[1]),end="");return 0
     if argv[0]=="help":
         path=tuple(argv[1:])
-        need(path in PATHS,"Unsupported beta help topic")
+        need(path in paths,"Unsupported beta help topic")
         if path in (("config",),):print("config inspect-binding or config inspect-layer");return 0
         children[path].print_help();return 0
     # Validate top-level and nested route BEFORE using the original parser;
     # its help includes operations not admitted by this optional package.
     top=argv[0];prefix=(top,)
+    if top=="factory":
+        need(factory is not None,"Exact source-only factory component is not admitted in this package")
+        # Canonical parser only exposes the reviewed factory commands and bounds;
+        # the top-level factory route cannot reach other CLI operations.
+        cli.parse(argv)
+        return cli.main(argv)
     if top in ("layout","macro","config","behaviors"):
         if len(argv)<2 or argv[1] in ("--help","-h"):
-            need(prefix in PATHS,"Unsupported beta command")
+            need(prefix in paths,"Unsupported beta command")
             if top=="config":print("config inspect-binding or config inspect-layer");return 0
             children[prefix].print_help();return 0
         prefix=(top,argv[1])
-    need(prefix in PATHS,"Unsupported beta command; no stable package or device writes")
+    need(prefix in paths,"Unsupported beta command; no stable package or device writes")
     cli.parse(argv)
     return cli.main(argv)
 
 def main():
     try:
-        manifest,loaded=admission()
+        manifest,loaded,sums=admission()
         argv=sys.argv[1:]
         if Path(__file__).name=="tmk-beta-owner-read":return read_owner(argv)
         need(Path(__file__).name=="tmk","Unknown beta launcher")
-        return read_cli(manifest,loaded,argv)
+        return read_cli(manifest,loaded,sums,argv)
     except (OSError,ValueError,TypeError,KeyError) as err:
         print("tmk beta: "+str(err),file=sys.stderr)
         return 1
