@@ -1,0 +1,51 @@
+name: Native Qt panel component qualification
+on:
+  push:
+    branches: [dot/tmk-panel-integration-20270101]
+  pull_request:
+    paths:
+      - 'tools/rmk-install/desktop-panel/**'
+      - '.github/workflows/desktop-panel-qt.yml'
+permissions:
+  contents: read
+jobs:
+  qt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Run real Python owner-stream tests
+        working-directory: tools/rmk-install/desktop-panel
+        run: python3 -m unittest -v test_panel
+      - name: Measure synthetic owner event latency (no timing claim for hardware)
+        working-directory: tools/rmk-install/desktop-panel
+        run: python3 benchmark_latency.py --samples 100 | tee latency-proof.json
+      - name: Install QtQuick test runtime (not Quickshell)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qt6-declarative-dev-tools qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-templates qml6-module-qttest qml6-module-qtqml-workerscript qml6-module-qtqml-models qml6-module-qtquick-window
+      - name: Instantiate real QtQuick panel components offscreen
+        working-directory: tools/rmk-install/desktop-panel
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          runner="$(find /usr -name qmltestrunner -type f -print -quit)"
+          test -x "$runner"
+          "$runner" -input qml-tests
+          test -s panel-proof.png
+          test -s indicator-proof.png
+          git rev-parse HEAD > SOURCE-COMMIT
+          sha256sum panel-proof.png indicator-proof.png SOURCE-COMMIT latency-proof.json > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: actual-native-qt-panel-proof
+          path: |
+            tools/rmk-install/desktop-panel/panel-proof.png
+            tools/rmk-install/desktop-panel/indicator-proof.png
+            tools/rmk-install/desktop-panel/SOURCE-COMMIT
+            tools/rmk-install/desktop-panel/SHA256SUMS
+            tools/rmk-install/desktop-panel/latency-proof.json
+          if-no-files-found: error
