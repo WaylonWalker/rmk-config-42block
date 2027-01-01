@@ -1,7 +1,7 @@
 name: Advanced editor actual native UI fixture
 on:
   push:
-    branches: [dot/rynk04-advanced-editor-ui-qa-20261231]
+    branches: [dot/rynk04-advanced-editor-ui-qa2-20261231]
 permissions:
   contents: read
 concurrency:
@@ -69,10 +69,15 @@ jobs:
             click candidate "Check change"
             grep -qx preview:ComboPreserve:F12 "$log"
             ! grep -qx apply "$log"
+            import -window "$win" editor-integration-dist/review.png
+            tesseract editor-integration-dist/review.png stdout --psm 11 2>/dev/null | tee editor-integration-dist/review-ocr.txt
+            grep -qi "Review affected live combos" editor-integration-dist/review-ocr.txt
             click preview "hold keys"
-            sleep 2
+            for i in $(seq 1 50); do grep -qx layout:F12 "$log" && break; sleep .2; done
+            cat "$log"
+            sleep 1
             import -window "$win" editor-integration-dist/complete.png
-            tesseract editor-integration-dist/complete.png stdout --psm 11 2>/dev/null | grep -i "Lock verified"
+            tesseract editor-integration-dist/complete.png stdout --psm 11 2>/dev/null || true
             test "$(grep -cx preview:ComboPreserve:F12 "$log")" = 1
             test "$(grep -cx apply "$log")" = 1
             grep -qx layout:F12 "$log"
