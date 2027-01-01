@@ -22,6 +22,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Verify source tree exact reviewed b7
         shell: bash
         run: |
@@ -49,7 +52,7 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
         shell: bash
         run: |
-          python3 - <<'PY'
+          python - <<'PY'
           import hashlib,json,os,pathlib,platform,shutil,subprocess
           plat=os.environ['PLATFORM']; suffix=os.environ['SUFFIX']
           arch=platform.machine().lower()
