@@ -45,11 +45,35 @@ Item {
             control.closeRequested.disconnect(closed)
         }
         function test_indicator() {
-            verify(indicator.text.includes("42W"))
-            verify(indicator.text.includes("BT0 Desktop"))
+            verify(indicator.text.includes("42 wpm"))
+            verify(indicator.text.includes("Desktop"))
+            verify(!indicator.text.includes("BT0"))
             mock.select("board-0123456789ab")
-            verify(indicator.text.includes("99W"))
-            verify(indicator.text.includes("BT0 Deck"))
+            verify(indicator.text.includes("99 wpm"))
+            verify(indicator.text.includes("Deck"))
+            let s = Object.assign({}, mock.snapshot)
+            s.boards = s.boards.map(b => b.id === s.selected ? Object.assign({}, b, {bt_name:null,wpm:null}) : b)
+            mock.snapshot = s
+            verify(indicator.text.includes("BT0"))
+            verify(indicator.text.includes("— wpm"))
+        }
+        function test_density_choices_wait_for_snapshot() {
+            let choices = findChild(control, "densityChoices")
+            verify(choices)
+            const sizes = ["small", "medium", "large"]
+            verify(choices.itemAt(0).highlighted)
+            for (let index of [1,2,0]) {
+                let button = choices.itemAt(index)
+                verify(button.enabled)
+                button.clicked()
+                compare(mock.actions[mock.actions.length-1].join("|"),"density|" + sizes[index])
+                verify(!button.highlighted)
+                mock.snapshot = Object.assign({}, mock.snapshot, {density:sizes[index]})
+                verify(button.highlighted)
+                for (let i=0;i<3;++i) compare(choices.itemAt(i).highlighted,i===index)
+            }
+            mock.busy=true
+            verify(!choices.itemAt(0).enabled)
         }
         function test_render_capture() {
             wait(100)

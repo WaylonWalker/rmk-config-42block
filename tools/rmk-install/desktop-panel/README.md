@@ -216,7 +216,7 @@ TmkControl { model: tmkState } // content of your own panel/popup
 
 The example shell uses a non-reserving top-right window with a 150 ms fade, a visible Close button and Escape when focused. Keyboard focus is on demand only while open; it never requests exclusive focus. A reusable TmkControl stays without a close button unless `showClose: true` is requested by the embedding shell.
 The controls use Qt's system palette and offer board selection, fields,
-density, follow and Workbench launch. Standalone and Waybar can run together,
+size (S/M/L), follow and Workbench launch. Named Bluetooth slots display their local name; unnamed slots retain the numeric BT index. Compact typing status uses lowercase `wpm`. Standalone and Waybar can run together,
 but each creates its own read-only subscriber per active profile. Reuse one
 TmkModel in a native shell rather than creating one per widget. QML calls
 argument-vector commands only; labels are rendered as plain text. Quickshell
