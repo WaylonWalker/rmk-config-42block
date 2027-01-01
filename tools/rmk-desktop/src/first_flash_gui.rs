@@ -1,6 +1,7 @@
 //! Private Linux-only feature-gated GUI coordinator for the native transfer.
 //! No shell/TTY/agent RPC; no live scan until explicit click. The shared
-//! native sink remains denied by its empty reviewed-spare admission table.
+//! review-only feature compiles no native transfer sink; private transfer
+//! feature remains denied by its empty reviewed-spare admission table.
 
 use crate::{first_flash::{self,Firmware,Volume},first_flash_transfer::{self,Outcome,Plan}};
 use eframe::egui;
@@ -64,7 +65,7 @@ pub(super)struct PanelState{
 }
 
 fn review_plan(model:Firmware,selected:Volume,file:PathBuf)->Result<Plan,()>{
-    if !first_flash::transfer_model_allowed(model){return Err(())}
+    if !first_flash::review_model_allowed(model){return Err(())}
     let id=first_flash::candidate_id(&selected);
     let before=first_flash::select_candidate(&id).map_err(|_|())?;
     if before!=selected{return Err(())}
@@ -87,8 +88,8 @@ impl PanelState{
     pub(super)fn from_wiring_guide(&mut self,id:&str)->bool{
         if !self.can_accept_wiring_handoff()
             || !matches!(id,"shortblock"|"portajohn"|"wyatt-macro15"){return false}
-        let Ok(model)=first_flash::select_model(id)else{return false};
-        if !first_flash::transfer_model_allowed(model){return false}
+        let Ok(model)=(if id=="wyatt-macro15"{first_flash::select_beta_review_model(id)}else{first_flash::select_model(id)})else{return false};
+        if !first_flash::review_model_allowed(model){return false}
         // A guide selection is a suggestion, NOT a flash model or confirmation.
         // Discard all previous review inputs even if the same board was selected.
         self.invalidate_review();self.model=None;self.guide_model=Some(model);
@@ -123,7 +124,7 @@ impl PanelState{
         self.pending=Some(Pending{kind,rx,cancelled:false});true
     }
     fn scan(&mut self,ctx:&egui::Context){
-        if self.busy()||!self.model.is_some_and(first_flash::transfer_model_allowed){return}
+        if self.busy()||!self.model.is_some_and(first_flash::review_model_allowed){return}
         self.invalidate_review();self.candidates.clear();self.selected=None;
         if self.spawn(ctx,Busy::Scan,||Work::Scan(first_flash::discover().map(|d|d.volumes).map_err(|_|()))){
             self.status="Checking recognized mounted controllers…";
@@ -145,7 +146,7 @@ impl PanelState{
     fn review_blocker(&self)->Option<ReviewBlocker>{
         if self.busy(){return Some(ReviewBlocker::Busy)}
         let Some(model)=self.model else{return Some(ReviewBlocker::ChooseModel)};
-        if !first_flash::transfer_model_allowed(model){return Some(ReviewBlocker::ModelHold)}
+        if !first_flash::review_model_allowed(model){return Some(ReviewBlocker::ModelHold)}
         let Some(volume)=self.selected.and_then(|i|self.candidates.get(i)) else{
             return Some(ReviewBlocker::ChooseController)
         };
@@ -235,7 +236,7 @@ impl PanelState{
         self.poll();
         if !self.open&&!self.active_transfer(){return}
         let mut still_open=true;
-        let window=egui::Window::new("Experimental local firmware transfer")
+        let window=egui::Window::new("Firmware setup")
             .id(egui::Id::new("native-first-flash-beta")).collapsible(false).resizable(true).default_width(480.);
         if self.active_transfer(){
             if ctx.input(|i|i.viewport().close_requested()){ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);}
@@ -247,8 +248,9 @@ impl PanelState{
         if self.busy(){ctx.request_repaint_after(std::time::Duration::from_millis(80));}
     }
     fn contents(&mut self,ui:&mut egui::Ui,ctx:&egui::Context,host_quiescent:bool){
-        ui.label("Local source beta · no automatic flash");
-        if first_flash::firmware().is_err(){ui.colored_label(crate::bench::error(),"Exact local catalog unavailable; transfer disabled.");}
+        ui.label("Choose, verify, then review. No automatic flash.");
+        if first_flash::firmware().is_err(){ui.label("Recovery catalog unavailable.");}
+        if first_flash::beta_review_firmware().is_err(){ui.label("Rynk 0.4 build catalog unavailable; use only known-good recovery files.");}
         if self.active_transfer(){
             ui.spinner();ui.label(self.status);
             ui.label("Closing or unplugging now may leave the firmware uncertain.");
@@ -260,26 +262,46 @@ impl PanelState{
             ui.label("1 · Choose the actual physical keyboard");
             if let Some(suggested)=self.guide_model {
                 ui.label(format!("Wiring guide selected {}. Confirm that this is the physical board.",suggested.id));
-                if ui.button(format!("Choose {}",suggested.id)).clicked(){
+                if ui.button(format!("Choose {} · Rynk {}",suggested.id,suggested.protocol)).clicked(){
                     selected_model=Some(suggested);self.guide_model=None;
                 }
             }
             egui::ComboBox::from_id_salt("native-flash-model")
-                .selected_text(selected_model.map_or("Choose model",|m|m.id))
-                .show_ui(ui,|ui|if let Ok(models)=first_flash::firmware(){
-                    for &model in models{ui.selectable_value(&mut selected_model,Some(model),model.id);}
+                .selected_text(selected_model.map_or("Choose model".into(),|m|format!("{} · Rynk {}",m.id,m.protocol)))
+                .show_ui(ui,|ui|{
+                    if let Ok(models)=first_flash::beta_review_firmware(){
+                        ui.label("Rynk 0.4 · build verified, physical review pending");
+                        for &model in models{
+                            ui.selectable_value(&mut selected_model,Some(model),format!("{} · 0.4",model.id));
+                        }
+                        ui.separator();
+                    }
+                    if let Ok(models)=first_flash::firmware(){
+                        ui.label("Rynk 0.3 · recovery only");
+                        for &model in models{
+                            ui.selectable_value(&mut selected_model,Some(model),format!("{} · 0.3",model.id));
+                        }
+                    }
                 });
             self.change_model(selected_model);
-            if self.model.is_some(){
-                ui.label(egui::RichText::new(
-                    "The existing catalog remains Rynk 0.3 rollback firmware. This separate beta uses Rynk 0.4; do not use the old catalog for a 0.4 update. A 0.4 first boot resets old stored settings and BLE pairings. No new firmware transfer is authorized here."
-                ).small());
+            if let Some(model)=self.model{
+                if model.protocol=="0.4" {
+                    ui.label(egui::RichText::new(
+                        "Build verified, hardware not yet verified. Back up your current layout and keep your known-good recovery UF2. First boot can reset saved bindings and Bluetooth pairings. No transfer will start from this review."
+                    ).small());
+                    ui.label(egui::RichText::new(format!("{} keys · {}×{} matrix · Rynk 0.4",model.positions,model.rows,model.cols)).small());
+                    if model.id=="ironhorse" {ui.label("Standalone central 42-key Ironhorse only. Not the nine-key View peripheral.");}
+                }else{
+                    ui.label(egui::RichText::new(
+                        "Rynk 0.3 recovery firmware. Do not use it for a 0.4 update. Review only until the exact physical controller is approved."
+                    ).small());
+                }
             }
             if self.model.is_some_and(|m|m.id=="tmk-sam"){
                 ui.colored_label(crate::bench::error(),"SAM HOLD: populated switches and wiring not confirmed.");
             }
             ui.label("2 · Enter bootloader manually, then choose it");
-            if ui.add_enabled(self.model.is_some_and(first_flash::transfer_model_allowed),egui::Button::new("Scan mounted bootloaders")).clicked(){self.scan(ctx);}
+            if ui.add_enabled(self.model.is_some_and(first_flash::review_model_allowed),egui::Button::new("Scan mounted bootloaders")).clicked(){self.scan(ctx);}
             let mut selection=self.selected;
             let selected_text=selection.and_then(|i|self.candidates.get(i)).map(first_flash::candidate_id).unwrap_or("Choose controller".into());
             egui::ComboBox::from_id_salt("native-flash-controller").selected_text(selected_text).show_ui(ui,|ui|{
@@ -288,11 +310,22 @@ impl PanelState{
                 }
             });
             if selection!=self.selected{self.selected=selection;self.invalidate_review();}
-            ui.label("3 · Exact local UF2 file (absolute path)");
-            if let Some(model)=self.model.filter(|m|first_flash::transfer_model_allowed(*m)){
-                ui.label(egui::RichText::new(format!("Expected: {} · {} bytes · CI draft run {}",model.file,model.blocks*512,first_flash::RUN)).small());
+            if let Some(v)=self.selected.and_then(|i|self.candidates.get(i)){
+                ui.label(format!("Controller: {} · Bootloader {}",v.info.board,v.info.bootloader));
+                if let Some(model)=v.info.model.as_deref(){ui.label(format!("Reported controller model: {model}"));}
+                if let Some(serial)=v.usb.serial.as_deref(){ui.label(format!("USB serial: {serial}"));}
+                else{ui.label("No USB serial reported; controller identity still needs review.");}
+                ui.label(egui::RichText::new("These controller details do not identify the physical keyboard or its wiring.").small());
             }
-            if ui.add(egui::TextEdit::singleline(&mut self.local_file).hint_text("/path/to/reviewed.uf2")).changed(){self.invalidate_review();}
+            ui.label("3 · Choose the downloaded UF2 file");
+            if let Some(model)=self.model.filter(|m|first_flash::review_model_allowed(*m)){
+                ui.label(egui::RichText::new(format!("Expected: {} · {} bytes · build {}",model.file,model.blocks*512,model.run)).small());
+            }
+            let dropped=ctx.input(|i|i.raw.dropped_files.clone());
+            if dropped.len()==1 {if let Some(path)=dropped[0].path.as_ref().and_then(|p|p.to_str()){
+                if path.ends_with(".uf2")&&path.len()<=4096{self.local_file=path.into();self.invalidate_review();}
+            }}
+            if ui.add(egui::TextEdit::singleline(&mut self.local_file).hint_text("Drop a UF2 here or enter its full path")).changed(){self.invalidate_review();}
             if let Some(blocker)=self.review_blocker(){ui.label(egui::RichText::new(blocker.message()).small());}
             else if self.local_file_is_zip(){ui.label(egui::RichText::new("ZIP download? Extract the exact UF2 locally; this panel does not extract archives.").small());}
             if ui.add_enabled(self.can_review(),egui::Button::new("Review exact file and controller")).clicked(){self.review(ctx);}
@@ -301,19 +334,22 @@ impl PanelState{
         if let Some(plan)=self.plan.as_ref(){
             let model=plan.model();let phrase=plan.phrase();
             ui.separator();
-            ui.label(format!("{} · {} bytes",model.id,plan.bytes()));
+            ui.label(format!("{} · Rynk {} · {} bytes",model.id,model.protocol,plan.bytes()));
             ui.monospace(model.sha256);
             ui.label(first_flash::candidate_id(plan.volume()));
             let admitted=first_flash_transfer::approved_spare(model,plan.volume());
-            if !admitted{ui.colored_label(crate::bench::error(),"HOLD: no independently approved physical spare/session.");}
+            if !admitted{
+                ui.label("File verified. Before flashing, confirm the actual board wiring, controller identity and recovery image.");
+                ui.label("Keep this reviewed file; no controller writes were made.");
+            }
             if !host_quiescent{ui.colored_label(crate::bench::error(),"Wait for existing owner, editor and maintenance work to finish. No existing operation will be cancelled.");}
-            ui.add_enabled_ui(admitted&&host_quiescent,|ui|{
+            if admitted {ui.add_enabled_ui(host_quiescent,|ui|{
                 ui.checkbox(&mut self.confirmation.physical,"I identified this physical keyboard and controller.");
                 ui.checkbox(&mut self.confirmation.recovery,"I have known-good firmware and verified recovery access.");
                 ui.label("Type the exact one-time review phrase:");
                 ui.monospace(&phrase);
                 ui.text_edit_singleline(&mut self.confirmation.phrase);
-            });
+            });}
             if ui.add_enabled(self.can_transfer(host_quiescent),egui::Button::new("Flash selected controller")).clicked(){self.transfer(ctx,host_quiescent);}
             if ui.button("Discard review").clicked(){self.invalidate_review();self.status="Review discarded";}
         }
@@ -392,6 +428,26 @@ mod tests{
             usb:first_flash::UsbIdentity{parent:PathBuf::from("/fixture/usb"),bus:1,device:2,serial:None,parent_inode:(1,2)},
             info:first_flash::BootInfo{board:"fixture".into(),bootloader:"fixture".into(),model:None,softdevice:None},
         }
+    }
+    #[test]fn beta_review_panel_renders_without_hardware(){
+        let ctx=egui::Context::default();crate::bench::install_fonts(&ctx);ctx.set_visuals(crate::bench::visuals());
+        let mut p=PanelState::default();p.open=true;p.model=Some(first_flash::select_beta_review_model("ironhorse").unwrap());
+        p.candidates=vec![controller_fixture(true)];p.selected=Some(0);
+        let out=ctx.run(egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::Vec2::new(900.,720.))),..Default::default()},|ctx|p.show(ctx,false));
+        assert!(!out.shapes.is_empty());assert!(!p.can_transfer(true));
+    }
+    #[test]fn beta_review_models_are_visible_candidates_not_transfer_grants(){
+        let mut p=PanelState::default();
+        for id in ["wyatt-macro15","ironhorse"]{
+            let model=first_flash::select_beta_review_model(id).unwrap();
+            p.model=Some(model);p.candidates=vec![controller_fixture(true)];p.selected=Some(0);
+            p.local_file="/fixture/file.uf2".into();
+            assert!(p.can_review());assert!(!p.can_transfer(true));
+            assert!(!first_flash_transfer::approved_spare(model,&p.candidates[0]));
+        }
+        let mut p=PanelState::default();assert!(p.from_wiring_guide("wyatt-macro15"));
+        assert_eq!(p.guide_model.unwrap().protocol,"0.4");assert!(p.model.is_none());
+        assert!(!p.can_transfer(true));
     }
     #[test]fn review_blocker_explains_existing_gate_without_expanding_it(){
         let mut p=PanelState::default();

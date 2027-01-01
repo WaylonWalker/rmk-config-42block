@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "protocol": "0.4",
+  "source_repository": "WaylonWalker/rmk-config-42block",
+  "source_sha": "5526b868575ce5e3630d893e89c477aa03045f27",
+  "source_tree": "1080750e3e209470beb1e01ea8e9c736551056e2",
+  "workflow_run_id": 53202122568,
+  "workflow_conclusion": "success",
+  "publication_status": "build-only-not-published",
+  "release_asset_base": null,
+  "entries": [
+    {
+      "id": "wyatt-macro15",
+      "product": "wyatt-macro15",
+      "scope": "Standalone Macro15; confirm exact 3x5 wiring.",
+      "artifact": {
+        "id": 18426157280,
+        "job_id": 164751443665,
+        "name": "wyatt-macro15-rynk04-HARDWARE-HOLD",
+        "zip_sha256": "9e11cc428cc88d20001156079542fe631c0766def2388e7d47a0d4e848e4e91a",
+        "zip_size_bytes": 314331,
+        "receipt_sha256": "082de366d5956b46966b740833c7a564950f402dea0d6b3d8d8fa7bb40ceb50a"
+      },
+      "layout": {
+        "rows": 3,
+        "columns": 5,
+        "intended_positions": 15
+      },
+      "uf2": {
+        "asset": "wyatt-macro15-rynk04.uf2",
+        "member": "wyatt-macro15-rynk04.uf2",
+        "sha256": "345ac450a2838782dd3b3771d5146dba7b9cd66daf995723318e40aaa966532b",
+        "size_bytes": 790016,
+        "blocks": 1543,
+        "payload_bytes_per_block": 256,
+        "family_id": "0xADA52840",
+        "start_address": 4096,
+        "end_exclusive": 399104,
+        "allowed_end_exclusive": 655360
+      },
+      "test_status": {
+        "compiled_ci": "pass",
+        "structure_and_checksum": "pass",
+        "physical_compatibility": "unverified",
+        "qualified_for_production": false
+      },
+      "download_url": null
+    },
+    {
+      "id": "ironhorse",
+      "product": "ironhorse",
+      "scope": "Standalone central 42 only; no 9-key View peripheral.",
+      "artifact": {
+        "id": 18427105412,
+        "job_id": 164751443967,
+        "name": "ironhorse-rynk04-HARDWARE-HOLD",
+        "zip_sha256": "8541746773bc53cad7568f9bf94ab55d4ccd97d24093de1a310d9714b48550fe",
+        "zip_size_bytes": 330882,
+        "receipt_sha256": "391e75555332438e018311a4cf509cab33fe697dd6c9f8c59c336b103d95da44"
+      },
+      "layout": {
+        "rows": 4,
+        "columns": 12,
+        "intended_positions": 42
+      },
+      "uf2": {
+        "asset": "ironhorse-rynk04.uf2",
+        "member": "ironhorse-rynk04.uf2",
+        "sha256": "d8343ef5a36a8e0264299d7e09de328f18599d0cc08670892beb38294312c760",
+        "size_bytes": 838144,
+        "blocks": 1637,
+        "payload_bytes_per_block": 256,
+        "family_id": "0xADA52840",
+        "start_address": 4096,
+        "end_exclusive": 423168,
+        "allowed_end_exclusive": 655360
+      },
+      "test_status": {
+        "compiled_ci": "pass",
+        "structure_and_checksum": "pass",
+        "physical_compatibility": "unverified",
+        "qualified_for_production": false
+      },
+      "download_url": null
+    }
+  ]
+}

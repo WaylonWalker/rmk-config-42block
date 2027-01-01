@@ -20,6 +20,7 @@ const CATALOG_SHA:&str="6c200d0d8a101879060fba386b21c6f0c66cad4b8b48048f562d960d
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Firmware{
+    pub protocol:&'static str,pub source:&'static str,pub run:u64,
     pub id:&'static str,pub product:&'static str,pub file:&'static str,
     pub artifact:u64,pub sha256:&'static str,pub blocks:usize,
     pub rows:u8,pub cols:u8,pub positions:u16,
@@ -75,7 +76,7 @@ fn load_catalog()->Result<[Firmware;6],String>{
            e.test_status.physical_compatibility!="unverified"||e.test_status.qualified_for_production{
             return Err("Invalid exact model evidence".into())
         }
-        models.push(Firmware{id:e.id,product:e.product,file:u.asset,artifact:e.artifact.id,
+        models.push(Firmware{protocol:"0.3",source:SOURCE,run:RUN,id:e.id,product:e.product,file:u.asset,artifact:e.artifact.id,
             sha256:u.sha256,blocks:u.blocks,rows:e.layout.rows,cols:e.layout.columns,positions:e.layout.intended_positions});
     }
     models.try_into().map_err(|_|"Expected exact six models".into())
@@ -87,8 +88,65 @@ pub fn firmware()->Result<&'static [Firmware;6],String>{
 pub fn select_model(id:&str)->Result<Firmware,String>{
     firmware()?.iter().copied().find(|m|m.id==id).ok_or("Select exact model ID".into())
 }
+// Exact separate Rynk 0.4 build-only evidence. The physical admission table
+// remains independent and empty; never turn a green compiler into a flash grant.
+// This file is populated only from actual qualified variant build receipts.
+const BETA_CATALOG:&str=include_str!("../../firmware-catalog/rynk04-review-source.json");
+const BETA_CATALOG_SHA:&str="31c82a0673fd6f274ee36bdfab162f21a462c7b1ec0fa2fc54467e5826974298";
+const BETA_SOURCE:&str="5526b868575ce5e3630d893e89c477aa03045f27";
+const BETA_TREE:&str="1080750e3e209470beb1e01ea8e9c736551056e2";
+const BETA_RUN:u64=53202122568;
+#[derive(serde::Deserialize)]
+struct BetaCatalog<'a>{
+    schema_version:u32,protocol:&'a str,source_repository:&'a str,source_sha:&'a str,
+    source_tree:&'a str,workflow_run_id:u64,workflow_conclusion:&'a str,publication_status:&'a str,
+    release_asset_base:Option<&'a str>,
+    #[serde(borrow)] entries:Vec<CatalogEntry<'a>>,
+}
+fn load_beta_catalog()->Result<[Firmware;2],String>{
+    if sha256(BETA_CATALOG.as_bytes())?!=BETA_CATALOG_SHA{return Err("Exact Rynk 0.4 catalog pin mismatch".into())}
+    let c:BetaCatalog<'static>=serde_json::from_str(BETA_CATALOG).map_err(|_|"Invalid Rynk 0.4 catalog")?;
+    if c.schema_version!=1||c.protocol!="0.4"||c.source_repository!="WaylonWalker/rmk-config-42block"||
+       c.source_sha!=BETA_SOURCE||c.source_tree!=BETA_TREE||c.workflow_run_id!=BETA_RUN||
+       c.workflow_conclusion!="success"||c.publication_status!="build-only-not-published"||
+       c.release_asset_base.is_some()||c.entries.len()!=2{return Err("Wrong Rynk 0.4 catalog provenance".into())}
+    let mut models=Vec::new();
+    for e in c.entries{
+        let u=e.uf2;
+        let layout=match e.id{
+            "wyatt-macro15"=>(3,5,15),
+            "ironhorse"=>(4,12,42),
+            _=>return Err("Unreviewed Rynk 0.4 model".into())
+        };
+        let digest=u.sha256.len()==64&&u.sha256.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b));
+        if e.product!=e.id||models.iter().any(|m:&Firmware|m.id==e.id||m.artifact==e.artifact.id)||
+           e.artifact.id==0||u.asset!=format!("{}-rynk04.uf2",e.id)||u.member!=u.asset||!digest||
+           (e.layout.rows,e.layout.columns,e.layout.intended_positions)!=layout||
+           u.blocks==0||u.blocks>MAX_UF2/BLOCK||u.size_bytes!=u.blocks*BLOCK||
+           u.payload_bytes_per_block!=PAYLOAD||u.family_id!="0xADA52840"||u.start_address!=START||
+           u.allowed_end_exclusive!=END||u.end_exclusive!=START+(u.blocks*PAYLOAD) as u32||
+           e.download_url.is_some()||e.test_status.compiled_ci!="pass"||e.test_status.structure_and_checksum!="pass"||
+           e.test_status.physical_compatibility!="unverified"||e.test_status.qualified_for_production{
+            return Err("Invalid exact Rynk 0.4 model evidence".into())
+        }
+        models.push(Firmware{protocol:"0.4",source:BETA_SOURCE,run:BETA_RUN,id:e.id,product:e.product,
+            file:u.asset,artifact:e.artifact.id,sha256:u.sha256,blocks:u.blocks,
+            rows:e.layout.rows,cols:e.layout.columns,positions:e.layout.intended_positions});
+    }
+    models.try_into().map_err(|_|"Expected exact two Rynk 0.4 models".into())
+}
+pub fn beta_review_firmware()->Result<&'static [Firmware;2],String>{
+    static MODELS:std::sync::OnceLock<Result<[Firmware;2],String>>=std::sync::OnceLock::new();
+    MODELS.get_or_init(load_beta_catalog).as_ref().map_err(Clone::clone)
+}
+pub fn review_model_allowed(model:Firmware)->bool{
+    transfer_model_allowed(model)||beta_review_firmware().is_ok_and(|models|models.contains(&model))
+}
+pub fn select_beta_review_model(id:&str)->Result<Firmware,String>{
+    beta_review_firmware()?.iter().copied().find(|m|m.id==id).ok_or("Select exact Rynk 0.4 review model".into())
+}
 pub fn transfer_model_allowed(model:Firmware)->bool{
-    model.id!="tmk-sam"&&firmware().is_ok_and(|models|models.contains(&model))
+    model.protocol=="0.3"&&model.id!="tmk-sam"&&firmware().is_ok_and(|models|models.contains(&model))
 }
 
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -351,9 +409,9 @@ fn local_bytes(path:&Path)->Result<Vec<u8>,String>{
     }Ok(data)
 }
 pub fn validate_file(path:&Path,model:Firmware)->Result<Validated,String>{validate_bytes(&local_bytes(path)?,model)}
-#[cfg(any(test,feature="first-flash-beta"))]
+#[cfg(any(test,feature="first-flash-review-beta"))]
 pub(crate) fn load_verified_bytes(path:&Path,model:Firmware)->Result<Vec<u8>,String>{
-    if !firmware()?.contains(&model){return Err("Not an exact reviewed model manifest".into())}
+    if !review_model_allowed(model){return Err("Not an exact reviewed model manifest".into())}
     let bytes=local_bytes(path)?;validate_bytes(&bytes,model)?;Ok(bytes)
 }
 
@@ -440,6 +498,30 @@ mod tests{
         assert!(check_postflash(firmware().unwrap()[0],"shortblock","rynk:RMK",4,12,42).is_err());
         assert!(check_postflash(firmware().unwrap()[0],"shortblock","rynk:fixture",4,12,41).is_err());
         assert!(check_postflash(firmware().unwrap()[4],"tmk-sam","rynk:fixture",4,6,21).is_ok());
+    }
+    #[test]fn beta_review_catalog_is_distinct_and_never_transfer_admitted(){
+        let models=beta_review_firmware().unwrap();
+        assert_eq!(models.len(),2);
+        for &m in models {
+            assert_eq!(m.protocol,"0.4");assert_eq!(m.source,BETA_SOURCE);assert_eq!(m.run,BETA_RUN);
+            assert!(review_model_allowed(m));assert!(!transfer_model_allowed(m));
+            let old=select_model(m.id).unwrap();assert_eq!(old.protocol,"0.3");
+            assert_ne!(m.sha256,old.sha256);assert_ne!(m,old);
+            assert!(!review_model_allowed(Firmware{protocol:"0.3",..m}));
+        }
+        assert!(select_beta_review_model("tmk-sam").is_err());
+        assert!(select_beta_review_model("shortblock").is_err());
+    }
+    #[test]
+    #[ignore="requires exact extracted, existing green Rynk 0.4 artifacts; all operations are read-only"]
+    fn actual_beta_reviewed_uf2_manifest(){
+        let root=PathBuf::from(std::env::var_os("TMK_BETA_UF2_FIXTURE_DIR").expect("exact beta fixture dir"));
+        for &model in beta_review_firmware().unwrap(){
+            let path=root.join(model.file);let validated=validate_file(&path,model).expect(model.id);
+            assert_eq!(validated.sha256,model.sha256);assert_eq!(validated.bytes,model.blocks*BLOCK);
+            assert!(validate_file(&path,select_model(model.id).unwrap()).is_err());
+            for &other in beta_review_firmware().unwrap(){if other!=model{assert!(validate_file(&path,other).is_err());}}
+        }
     }
     #[test]
     #[ignore="requires exact extracted, existing green-run artifacts; no permanent binary fixture in source"]
