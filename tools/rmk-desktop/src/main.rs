@@ -1,4 +1,5 @@
 mod analytics;
+mod discovery_refresh;
 mod bench;
 mod case_reference;
 mod maintenance;
@@ -759,6 +760,7 @@ struct Desktop {
     epoch: Arc<AtomicU64>,
     generation: u64,
     devices: Vec<Device>,
+    auto_discovery: discovery_refresh::Refresh,
     errors: Vec<String>,
     selected: Option<Device>,
     socket: Option<PathBuf>,
@@ -842,8 +844,9 @@ impl Desktop {
         let latest_refresh=Arc::new(AtomicU64::new(0));
         let worker_refresh=Arc::clone(&latest_refresh);
         let latest_route=Arc::new(AtomicU64::new(0));
+        let auto_discovery=discovery_refresh::Refresh::new(backend.clone());
         let worker = Some(thread::spawn(move || worker(backend, requests, events, worker_epoch,worker_refresh,ctx)));
-        let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), errors: Vec::new(),
+        let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), auto_discovery, errors: Vec::new(),
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,serial_lease_review:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
@@ -1124,11 +1127,72 @@ impl Desktop {
             self.owner_action(OwnerAction::Enroll{product,serial,ble_id:id});
         }
     }
+    /// Reset any selection-bound permission/recovery presentation. An
+    /// integration adding another readiness cache must clear it here too.
+    fn invalidate_discovery_selection(&mut self){
+        self.enrollment_confirmed=false;self.serial_lease_review=None;
+    }
+    fn discovery_quiescent(&self)->bool{
+        if self.busy||self.pending_enrollment.is_some()||self.pending_refresh.is_some()||self.ephemeral_edit.is_some()||
+            self.game_open||self.diagnostics.open||!self.maintenance.transfer_quiescent()||
+            (self.socket.is_some()&&self.helper.is_none())||
+            (self.helper.is_none()&&self.launch_profile.is_some()){return false}
+        #[cfg(target_os="linux")]
+        if self.editor.active()||self.edit_guide_open{return false}
+        #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+        if self.firmware_transfer.open||self.firmware_transfer.active_transfer()||!self.firmware_mutations.clear(){return false}
+        true
+    }
+    fn apply_auto_discovery(&mut self,scan:discovery_refresh::Scan){
+        use discovery_refresh::unique_index;
+        if scan.generation!=self.generation||!self.discovery_quiescent(){return}
+        let name=scan.transport.name();
+        let old_usb=self.enrollment_usb.and_then(|i|self.devices.get(i)).cloned();
+        let old_ble=self.enrollment_ble.and_then(|i|self.devices.get(i)).cloned();
+        let ok=scan.result.is_ok();
+        self.auto_discovery.set_error(scan.transport,!ok);
+        // On transport error remove uncertain rows and invalidate selection,
+        // but do not infer a live session disconnected from a failed scan.
+        self.devices.retain(|d|d.transport!=name);
+        if let Ok(rows)=scan.result{self.devices.extend(rows);}
+        self.enrollment_usb=old_usb.as_ref().and_then(|d|unique_index(&self.devices,d));
+        self.enrollment_ble=old_ble.as_ref().and_then(|d|unique_index(&self.devices,d));
+        if old_usb.is_some()&&self.enrollment_usb.is_none()||old_ble.is_some()&&self.enrollment_ble.is_none(){
+            self.invalidate_discovery_selection();
+        }
+        // A confirmed missing/ambiguous direct read-only selection is no
+        // longer a connected viewer target. Never interrupt shared owners
+        // (they can independently follow USB to BLE) or active edits.
+        if ok&&self.socket.is_none()&&self.selected.as_ref().is_some_and(|d|d.transport==name&&unique_index(&self.devices,d).is_none()){
+            self.reset_session();self.selected=None;
+            let _=self.tx.send(Request::Stop);
+            self.errors.push("Keyboard disconnected; choose it again after reconnecting.".into());
+        }
+    }
+    fn tick_auto_discovery(&mut self,ctx:&egui::Context){
+        for scan in self.auto_discovery.poll(){self.apply_auto_discovery(scan);}
+        if self.discovery_quiescent(){
+            self.auto_discovery.schedule(self.generation,&self.epoch,ctx,ctx.input(|i|i.focused),Instant::now());
+        }
+    }
+    /// Saved USB identities are deduplicated only by exact product+serial.
+    /// A Bluetooth OS identity cannot be inferred from its advertisement
+    /// name or a saved USB serial. Retain distinct names/identities.
+    fn detected_board_rows(&self)->Vec<(Option<usize>,Device,bool)>{
+        let saved:Vec<_>=self.registry.as_ref().map(|r|r.profiles.iter().filter_map(|p|ProfileIdentity::from_state(p).ok()).collect()).unwrap_or_default();
+        let is_saved=|d:&Device|d.transport=="usb"&&d.usb_serial.as_ref().is_some_and(|serial|saved.iter().any(|p|p.product==d.name&&p.serial==*serial));
+        let is_session=|d:&Device|self.selected.as_ref()==Some(d)&&self.status.as_ref().is_some_and(|s|s.connected);
+        let mut rows=self.devices.iter().enumerate().filter(|(_,d)|!is_saved(d)).map(|(i,d)|(Some(i),d.clone(),is_session(d))).collect::<Vec<_>>();
+        if let Some(d)=self.selected.as_ref().filter(|d|is_session(d)&&!is_saved(d)&&!rows.iter().any(|(_,other,_)|other==*d)){
+            rows.push((None,d.clone(),true));
+        }
+        rows
+    }
     fn discover(&mut self) {
         if self.socket.is_some() || (self.helper.is_none()&&self.launch_profile.is_some()) { return; }
         self.reset_session();
         self.selected = None;
-        self.enrollment_usb=None;self.enrollment_ble=None;self.enrollment_confirmed=false;
+        self.enrollment_usb=None;self.enrollment_ble=None;self.invalidate_discovery_selection();
         self.busy = true;
         self.devices.clear();
         let _ = self.tx.send(Request::Discover(self.generation));
@@ -1274,8 +1338,7 @@ impl Desktop {
                     }
                     if self.can_use_paired_ble(){
                         if self.devices.iter().filter(|d|d.eligible_ble()).count()>1{ui.label(RichText::new("More than one paired keyboard found. Choose its exact Bluetooth entry above.").small().color(MUTED));}
-                        let eligible:Vec<_>=self.devices.iter().filter(|d|d.eligible_ble()).collect();
-                        let chosen=self.enrollment_ble.and_then(|i|self.devices.get(i)).filter(|d|d.eligible_ble()).or_else(||if eligible.len()==1{eligible.first().copied()}else{None}).cloned();
+                        let chosen=self.enrollment_ble.and_then(|i|self.devices.get(i)).filter(|d|d.eligible_ble()).cloned();
                         if ui.add_enabled(!self.busy&&chosen.is_some(),egui::Button::new(RichText::new("Use Bluetooth now").color(BG).strong().size(17.)).fill(ACCENT).min_size(Vec2::new(260.,44.))).clicked(){if let Some(d)=chosen.clone(){self.connect_paired_ble(d);}}
                         if let Some(d)=chosen.as_ref(){ui.label(RichText::new(format!("{} · read-only, this session",d.name)).color(INK));}
 
@@ -2050,6 +2113,7 @@ impl eframe::App for Desktop {
             }
         }
         let backlog = self.drain();
+        self.tick_auto_discovery(ctx);
         if self.diagnostics.open {
             let snapshot=self.diagnostic_snapshot(self.diagnostics.tested_layer());
             let layer=self.status.as_ref().filter(|s|s.connected).and_then(|s|s.layer);
@@ -2230,6 +2294,27 @@ impl eframe::App for Desktop {
                     if !registry.service_available{ui.label(RichText::new("User service unavailable").font(FontId::proportional(11.)).color(ERR));}
                     if bench::ghost(ui,"Add another board",!self.busy&&registry.service_available&&has_profiles){self.add_board();}
                 }
+                for (index,d,live) in self.detected_board_rows(){
+                    let selected=live||index.is_some_and(|i|self.enrollment_usb==Some(i)||self.enrollment_ble==Some(i));
+                    let detail=if live{
+                        if self.ephemeral_edit.is_some(){"USB · editing"}else if d.transport=="usb"{"USB · read-only"}else{"Bluetooth · read-only"}
+                    }else if d.transport=="usb"{"USB · detected"}else if d.eligible_ble(){"Bluetooth · paired + connected"}else{"Bluetooth · detected only"};
+                    // Distinct identities remain visible even when labels match.
+                    let identity=d.usb_serial.as_deref().or(d.ble_id.as_deref()).unwrap_or("Identity unavailable");
+                    let label=format!("{}\n{detail}\n{identity}",d.name);
+                    let can_select=self.needs_onboarding()&&!self.busy&&!live&&index.is_some()&&
+                        discovery_refresh::unique_index(&self.devices,&d).is_some()&&(d.eligible_usb()||d.eligible_ble());
+                    if can_select{
+                        if ui.add(egui::Button::new(RichText::new(label).font(FontId::proportional(11.)).color(if selected{ACCENT}else{INK}))
+                            .fill(if selected{bench::LIME_DEEP}else{bench::PLATE_RAISE}).min_size(Vec2::new(176.,40.))).clicked(){
+                            if d.transport=="usb"{self.enrollment_usb=index;}else{self.enrollment_ble=index;}
+                            self.invalidate_discovery_selection();
+                        }
+                    }else{
+                        ui.group(|ui|{ui.label(RichText::new(label).font(FontId::proportional(11.)).color(if selected{ACCENT}else{MUTED}));});
+                    }
+                }
+                if let Some(warning)=self.auto_discovery.scan_warning(){ui.label(RichText::new(warning).small().color(MUTED));}
                 if bench::ghost(ui,"Refresh boards",!self.busy&&!self.ephemeral_ble&&!self.ephemeral_usb&&self.ephemeral_edit.is_none()){self.owner_action(OwnerAction::List);}
                 ui.add_space(8.);ui.separator();ui.add_space(8.);
             }
@@ -2726,7 +2811,7 @@ mod tests {
     fn test_viewer()->(Desktop,Receiver<Request>){
         let (tx,requests)=mpsc::channel();
         let (_events,rx)=event_channel();
-        let d=Desktop{tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],errors:vec![],
+        let d=Desktop{tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],auto_discovery:discovery_refresh::Refresh::disabled(),errors:vec![],
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,serial_lease_review:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
@@ -3437,6 +3522,55 @@ mod tests {
         tx.send(Request::Shutdown).unwrap();child.join().unwrap();
     }
 
+    #[test]
+    fn autoscan_reorders_exact_selection_but_does_not_rebind_or_grant(){
+        use discovery_refresh::{Scan,Transport};
+        let (mut d,requests)=test_viewer();d.socket=None;d.helper=Some("/tmp/fixture-helper".into());
+        let a=temporary_usb_fixture();let mut b=a.clone();b.usb_serial=Some("rynk:other-sam".into());
+        d.devices=vec![a.clone(),b.clone()];d.enrollment_usb=Some(0);d.enrollment_confirmed=true;
+        d.serial_lease_review=Some(SerialLeaseReview{product:a.name.clone(),serial:a.usb_serial.clone().unwrap(),state:"stale".into(),reason:"fixture".into(),token:Some("1:2:3".into()),archive:None});
+        let scan=|generation,devices|Scan{generation,transport:Transport::Usb,result:Ok(devices)};
+        d.apply_auto_discovery(scan(0,vec![b.clone()])); // stale generation
+        assert_eq!(d.enrollment_usb,Some(0));
+        d.apply_auto_discovery(scan(d.generation,vec![b.clone(),a.clone()]));
+        assert_eq!(d.enrollment_usb,Some(1));assert!(d.enrollment_confirmed);assert!(d.serial_lease_review.is_some());
+        d.apply_auto_discovery(scan(d.generation,vec![b]));
+        assert_eq!(d.enrollment_usb,None);assert!(!d.enrollment_confirmed);assert!(d.serial_lease_review.is_none());
+        assert!(requests.try_recv().is_err());
+    }
+    #[test]
+    fn autoscan_confirmed_unplug_clears_read_only_session_but_not_shared_owner(){
+        use discovery_refresh::{Scan,Transport};
+        let (mut d,requests)=test_viewer();d.socket=None;d.helper=Some("/tmp/fixture-helper".into());
+        let a=temporary_usb_fixture();d.devices=vec![a.clone()];d.selected=Some(a.clone());d.ephemeral_usb=true;
+        d.ephemeral_serial=a.usb_serial.clone();d.layout=Some(LayoutReply::default());d.selected_key=Some((0,0,0));
+        d.status=Some(Status{connected:true,device:Some(a.name.clone()),transport:Some("usb".into()),direct_serial:a.usb_serial.clone(),..Status::default()});
+        d.apply_auto_discovery(Scan{generation:d.generation,transport:Transport::Usb,result:Err("enumeration error".into())});
+        assert!(d.selected.is_some());assert!(d.layout.is_some());assert!(requests.try_recv().is_err());
+        d.apply_auto_discovery(Scan{generation:d.generation,transport:Transport::Usb,result:Ok(vec![])});
+        assert!(d.selected.is_none()&&d.layout.is_none()&&d.selected_key.is_none()&&d.status.is_none());
+        assert!(matches!(requests.try_recv(),Ok(Request::Stop)));
+        let (mut owned,requests)=test_viewer();owned.helper=Some("/tmp/fixture-helper".into());
+        owned.status=Some(Status{connected:true,device:Some("shortblock".into()),transport:Some("ble".into()),..Status::default()});
+        owned.apply_auto_discovery(Scan{generation:owned.generation,transport:Transport::Usb,result:Ok(vec![])});
+        assert!(owned.socket.is_some()&&owned.status.as_ref().is_some_and(|s|s.connected));assert!(requests.try_recv().is_err());
+    }
+    #[test]
+    fn autoscan_ignores_results_during_active_operation_and_sidebar_keeps_distinct_serials(){
+        use discovery_refresh::{Scan,Transport};
+        let (mut d,requests)=test_viewer();d.socket=None;d.helper=Some("/tmp/fixture-helper".into());d.registry=Some(two_board_registry());
+        let a=temporary_usb_fixture();
+        let saved=Device{name:"shortblock".into(),transport:"usb".into(),usb_serial:Some("rynk:one".into()),..Device::default()};
+        let distinct=Device{usb_serial:Some("rynk:new".into()),..saved.clone()};
+        d.devices=vec![saved,distinct.clone(),a.clone()];
+        let rows=d.detected_board_rows();assert_eq!(rows.len(),2);assert!(rows.iter().any(|(_,x,_)|x==&distinct));
+        d.selected=Some(a.clone());d.status=Some(Status{connected:true,device:Some(a.name.clone()),transport:Some("usb".into()),..Status::default()});
+        assert!(d.detected_board_rows().iter().any(|(_,x,live)|x==&a&&*live));
+        d.busy=true;d.apply_auto_discovery(Scan{generation:d.generation,transport:Transport::Usb,result:Ok(vec![])});
+        assert_eq!(d.devices.len(),3);assert!(requests.try_recv().is_err());
+        d.busy=false;d.devices.clear();
+        assert!(d.detected_board_rows().iter().any(|(i,x,live)|i.is_none()&&x==&a&&*live));
+    }
     fn temporary_usb_fixture()->Device{
         Device{name:"tmk-sam".into(),transport:"usb".into(),usb_serial:Some("rynk:sam-fixture".into()),..Default::default()}
     }

@@ -1,0 +1,35 @@
+# Background board discovery and unified board list (candidate)
+Source 73cebc415a39 baseline. The manual Scan devices action used to reset the
+session and serial worker, including stopping its watcher, before running one
+backend list. Automatic scans now run independent read-only lanes:
+USB every 2s focused / 5s unfocused, already-connected BLE every 6s / 15s.
+At most one process per transport; bounded capture/size and generation
+cancellation, no interface open, HID claim, pair/connect, owner mutation or
+device selection. The pinned backend `--list --transport ...` enumerates
+descriptors and connected BLE devices; paired status is a separate check.
+No new dependency or OS-specific background service.
+
+Exact user-selected Device identity is remapped through list reordering;
+missing/ambiguous selections clear confirmation and lease review. Transport
+failure makes its detected choices unavailable but does not infer an active
+owner/session disconnected. Confirmed missing direct read-only identity clears
+layout, key/search and status and detaches only the temporary viewer. Shared
+owner remains independent and may follow USB to BLE. Active editing, enrollment,
+maintenance, diagnostic and firmware transfer windows pause background updates;
+results from obsolete generation or busy operations are discarded.
+
+BOARDS shows saved profiles and detected/session rows together. Only exact
+USB product+serial can deduplicate a saved profile; similar names and
+unproven BLE identity remain separate. Connected temporary SAM appears as
+read-only/editing session, not silently enrolled. Selecting a detected row
+only highlights it in existing explicit onboarding; no automatic board
+substitution or claim. Actual physical USB/BLE qualification remains pending.
+
+At integration, clear any independent reservation readiness cache and pending
+USB edit consent in `invalidate_discovery_selection()` as well as the existing
+confirmation/lease fields. Do not turn a discovery snapshot into write authority.
+
+Test entry: cargo test --target x86_64-unknown-linux-gnu --locked --manifest-path
+tools/rmk-desktop/Cargo.toml --bin rmk-desktop. The native synthetic fixture
+`tests/fixtures/autoscan_native.sh` captures actual Xvfb app screenshots before
+and after USB removal, without clicking Scan or invoking real device operations.
