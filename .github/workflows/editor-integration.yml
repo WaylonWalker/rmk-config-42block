@@ -103,13 +103,14 @@ jobs:
             "$1" --backend "$2/rmk-status" >editor-integration-dist/onboarding.log 2>&1 &
             app=$!
             trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
-            for i in $(seq 1 50); do test -f "$2/onboarding-events.txt" && break; sleep .2; done
+            for i in $(seq 1 50); do grep -qx "scan:ble:1" "$2/onboarding-events.txt" 2>/dev/null && grep -qx "scan:usb:0" "$2/onboarding-events.txt" && break; sleep .2; done
             sleep 2
             win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}")
             test -n "$win"
-            grep -qx "scan:1" "$2/onboarding-events.txt"
+            grep -qx "scan:ble:1" "$2/onboarding-events.txt"
+            grep -qx "scan:usb:0" "$2/onboarding-events.txt"
             xdotool windowfocus --sync "$win"
-            python3 "$3" "$win" editor-integration-dist/onboarding-no-usb.png "Use Bluetooth now"
+            python3 "$3" "$win" editor-integration-dist/onboarding-no-usb.png "Open read only"
             sleep 2
             grep -qx ble-layout "$2/onboarding-events.txt"
             grep -qx ble-watch "$2/onboarding-events.txt"
@@ -118,8 +119,9 @@ jobs:
             touch "$2/usb-now"
             sleep 1
             python3 "$3" "$win" editor-integration-dist/onboarding-return.png "Scan devices"
-            sleep 2
-            grep -qx "scan:2" "$2/onboarding-events.txt"
+            for i in $(seq 1 50); do grep -qx "scan:usb:1" "$2/onboarding-events.txt" && break; sleep .2; done
+            grep -qx "scan:usb:1" "$2/onboarding-events.txt"
+            grep -qx "scan:ble:1" "$2/onboarding-events.txt"
             import -window "$win" editor-integration-dist/onboarding-both.png
             ! grep -q unexpected "$2/onboarding-events.txt"
             cp "$2/onboarding-events.txt" editor-integration-dist/
@@ -154,7 +156,9 @@ jobs:
             import -window "$win" editor-integration-dist/recovery-archived.png
             test "$(grep -cx inspect "$2/recovery-events.txt")" = 1
             test "$(grep -cx archive "$2/recovery-events.txt")" = 1
-            grep -qx scan "$2/recovery-events.txt"
+            archived_line=$(grep -n -x archive "$2/recovery-events.txt" | cut -d: -f1)
+            for i in $(seq 1 50); do tail -n +"$archived_line" "$2/recovery-events.txt" | grep -qx scan && break; sleep .2; done
+            tail -n +"$archived_line" "$2/recovery-events.txt" | grep -qx scan
             ! grep -q unexpected "$2/recovery-events.txt"
             cp "$2/recovery-events.txt" editor-integration-dist/
             kill -0 "$app"
