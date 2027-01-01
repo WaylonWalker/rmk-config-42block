@@ -38,6 +38,12 @@ impl SignalGuard {
 }
 impl Drop for SignalGuard {
     fn drop(&mut self){unsafe{
+        // Physical test keys may also reach this terminal as ordinary HID.
+        // Never read or retain them; discard only this TTY pending input
+        // before returning to the shell. No terminal mode is changed.
+        if libc::tcflush(libc::STDIN_FILENO,libc::TCIFLUSH)!=0{
+            eprintln!("Could not clear pending diagnostic terminal input. At the shell, use Ctrl-U; do not press Enter.");
+        }
         libc::sigaction(libc::SIGINT,&self.old_int,std::ptr::null_mut());
         libc::sigaction(libc::SIGTERM,&self.old_term,std::ptr::null_mut());
     }}
@@ -219,6 +225,7 @@ pub(super) async fn run(client:&Client,product:&str,serial:&str)->Result<(),Stri
         "challenge":challenge.iter().map(|p|json!({"row":p.0,"col":p.1})).collect::<Vec<_>>(),
         "message":"If you consent to a single five-second physical matrix check, type ARM using another keyboard. Then hold only the listed physical coordinates."}));
     eprintln!("Verified USB product {product} and the exact serial you selected. Challenge RC (zero-based): {:?}.",challenge);
+    eprintln!("Keep this terminal focused; test only the instructed keys. Do not type commands or passwords. Pending test input is discarded on exit.");
     eprintln!("Using another keyboard, type ARM and Enter only if you consent. Hold those physical challenge keys when prompted. Ctrl-C cancels.");
     if !human_arm().await{
         refusal("Diagnostic not armed; no matrix capture",true,true);return Ok(())

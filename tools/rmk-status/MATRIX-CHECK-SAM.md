@@ -29,7 +29,12 @@ whether a press/release was observed and whether still held at the end.
    `ARM` with a different keyboard and Enter; then hold those physical
    challenge keys on SAM. Never infer or simulate them. There is a 15-second
    challenge window. Release every key when asked.
-5. When TESTING appears, press/release **only the key under test**. A five-second
+5. Keep this diagnostic terminal focused; do not type commands or passwords.
+   Physical presses can also reach the host as HID. The diagnostic does not
+   read them as terminal input after ARM and best-effort clears pending input
+   on exit. A failed flush or force kill requires clearing the shell line with
+   Ctrl-U (never Enter); the diagnostic does not touch input outside this terminal.
+   When TESTING appears, press/release **only the key under test**. A five-second
    sample ends automatically. First use a known working main key; repeat for
    each thumb. A multi-key result is ambiguous, not a successful single-key
    test. Take note of final physical coordinates, not any emitted text.
@@ -38,7 +43,8 @@ whether a press/release was observed and whether still held at the end.
    returns exit 0 (including no_press); HOLD/refused returns exit 1. Ctrl-C or
    SIGTERM cancels and attempts the same cleanup; never keep using a session
    where relock wasn't verified. If connection is lost or a process is
-   forcibly terminated, there is no same-session acknowledgement: discard
+   forcibly terminated, there is no same-session acknowledgement: clear any
+   pending terminal input (Ctrl-U, never Enter), discard
    observations, physically disconnect the USB cable to end the session.
    Do not reset or erase firmware to repair a version mismatch.
 
