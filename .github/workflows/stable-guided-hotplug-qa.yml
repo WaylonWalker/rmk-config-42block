@@ -37,6 +37,22 @@ jobs:
           (cd tools/rmk-status && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu)
           (cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu)
           (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop)
+      - name: Apply only qualified test-only widget rectangle overlay after default exact release tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "fbdb4cf27d7c3868f9fbcc283a5650c15f946a2d"
+          test "$(git rev-parse HEAD^{tree})" = "f30be7b9b54e33378e3a0e10c7b871b8a942e503"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          git fetch --no-tags --depth=1 origin 5833418b269420831c902ef6335b516c8adabfb8
+          test "$(git rev-parse FETCH_HEAD^{tree})" = "8994fcb67cf1a1d645e0eb33a8a252d862e70649"
+          printf '%s\n' tools/rmk-desktop/Cargo.toml tools/rmk-desktop/src/bench.rs tools/rmk-desktop/src/connection_view.rs tools/rmk-desktop/src/fixture_proof.rs tools/rmk-desktop/src/main.rs tools/rmk-desktop/tests/fixtures/stable_hotplug_ui.py | sort > "$RUNNER_TEMP/expected-overlay"
+          git diff --name-only HEAD FETCH_HEAD | sort > "$RUNNER_TEMP/actual-overlay"
+          cmp "$RUNNER_TEMP/expected-overlay" "$RUNNER_TEMP/actual-overlay"
+          git checkout FETCH_HEAD -- tools/rmk-desktop/Cargo.toml tools/rmk-desktop/src/bench.rs tools/rmk-desktop/src/connection_view.rs tools/rmk-desktop/src/fixture_proof.rs tools/rmk-desktop/src/main.rs tools/rmk-desktop/tests/fixtures/stable_hotplug_ui.py
+          test "$(git write-tree)" = "8994fcb67cf1a1d645e0eb33a8a252d862e70649"
+          grep -Fx 'version = "0.3.3"' tools/rmk-desktop/Cargo.toml
+          (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --features native-fixture-proof --bin rmk-desktop)
       - name: Actual synthetic render and read-only switch fixtures
         shell: bash
         run: |
