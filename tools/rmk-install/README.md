@@ -1,6 +1,8 @@
 # Tickle My Keys · native RMK tools
 
-**v0.3.2** ships the redesigned native Workbench, spatial key search, layer training, typing practice, local WPM history, and a guided entry to guarded USB edits. The package includes the canonical `tmk` CLI for users and agents, confirmed updates and rollback, daily Workbench update notifications, local diagnostics and shell completions. The enrolled owner remains read-only and preserves existing USB and Bluetooth profiles. The installer and guarded edit flow were tested with isolated fixtures.
+**v0.3.3** keeps the stable Rynk 0.3 protocol and improves setup: automatically refreshes detected USB and Bluetooth boards, lets an exact supported USB keyboard open read-only without Bluetooth, and switches the viewer without stopping another saved owner. A mismatched Rynk 0.4 board is directed to the separate beta after the actual read-only handshake; no reset, firmware update or enrollment is automatic. Physical USB hotplug remains to be qualified; the hosted native fixture checks visible fallback plug/unplug and switches.
+
+The preceding **v0.3.2** ships the redesigned native Workbench, spatial key search, layer training, typing practice, local WPM history, and a guided entry to guarded USB edits. The package includes the canonical `tmk` CLI for users and agents, confirmed updates and rollback, daily Workbench update notifications, local diagnostics and shell completions. The enrolled owner remains read-only and preserves existing USB and Bluetooth profiles. The installer and guarded edit flow were tested with isolated fixtures.
 
 Linux x86-64, glibc, Wayland or X11. A native keyboard workbench and Waybar-ready
 status tool for the experimental RMK firmware. No browser or firmware reflash
@@ -131,7 +133,7 @@ For local agent/CLI use: `tmk-rmk-owner list`, `tmk-rmk-owner status --profile I
 
 ## TMK CLI
 
-Once the v0.3.2 candidate is published and the website bootstrap points at it, install using the instructions above. Existing v0.3.1 has no `tmk`; `tmk-rmk` is the old GUI launcher. After upgrading, it remains compatible, including `tmk-rmk --help`.
+Once the v0.3.3 candidate is published and the website bootstrap points at it, install using the instructions above. v0.3.2 remains available for exact rollback. Existing v0.3.1 has no `tmk`; `tmk-rmk` is the old GUI launcher. After upgrading, it remains compatible, including `tmk-rmk --help`.
 
 ```sh
 tmk --help
