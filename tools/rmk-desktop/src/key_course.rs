@@ -1,7 +1,7 @@
 //! Focused OS logical-key course. No device I/O, global hooks, keymap writes,
 //! text capture, persistence, or per-event log.
 use crate::{bench,case_reference, portable::{self, Keymap, Variant}};
-use eframe::egui::{self, Align2, Color32, Key, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
+use eframe::egui::{self, Align2, Color32, Key, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Vec2};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
