@@ -12,14 +12,16 @@ impl Action {
     pub fn unavailable_reason(self)->&'static str {match self {Self::FindKeys|Self::Practice=>"Connect a keyboard and read its layout first.",Self::WpmHistory=>"Choose a saved board or read a connected keyboard.",Self::Behaviors=>"This connection does not currently allow read-only behavior inspection.",_=>"Finish the current view or operation first."}}
     pub fn scope(self)->Scope {match self {Self::Previous|Self::Next|Self::PreviousPanel|Self::NextPanel|Self::Activate|Self::Back=>Scope::CommandList,_=>Scope::Workbench}}
 }
-#[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum Scope {Workbench,CommandList}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum Scope {Workbench,CommandList,CommandSearch}
 /// Preconditions must be sampled from the current focused window before each dispatch.
 /// Any protected context is inert. No API for OS-wide input, device mutation or unlock.
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
-pub struct Context {pub window_focused:bool,pub text_focused:bool,pub capture_active:bool,pub practice:bool,pub game:bool,pub diagnostic:bool,pub guarded:bool,pub other_modal:bool,pub list_focused:bool}
+pub struct Context {pub window_focused:bool,pub text_focused:bool,pub capture_active:bool,pub practice:bool,pub game:bool,pub diagnostic:bool,pub guarded:bool,pub other_modal:bool,pub list_focused:bool,pub command_search_focused:bool}
 impl Context {
     pub fn scope(self)->Option<Scope>{
-        if !self.window_focused||self.text_focused||self.capture_active||self.practice||self.game||self.diagnostic||self.guarded||self.other_modal{return None;}
+        if !self.window_focused||self.capture_active||self.practice||self.game||self.diagnostic||self.guarded||self.other_modal{return None;}
+        if self.command_search_focused{return (self.text_focused&&!self.list_focused).then_some(Scope::CommandSearch);}
+        if self.text_focused{return None;}
         Some(if self.list_focused{Scope::CommandList}else{Scope::Workbench})
     }
 }
@@ -70,7 +72,7 @@ impl Settings{
     /// Explicit equivalent standard navigation remains available in the focused list
     /// regardless of the selected preset or remap. Native Tab remains untouched.
     fn fixed(scope:Scope,c:Chord)->Option<Action>{
-        if scope!=Scope::CommandList{return None;}
+        if !matches!(scope,Scope::CommandList|Scope::CommandSearch){return None;}
         if c==Chord::plain(Key::Escape){Some(Action::Back)}
         else if c==Chord::plain(Key::Enter){Some(Action::Activate)}
         else if c==Chord::plain(Key::Up){Some(Action::Previous)}
@@ -109,6 +111,7 @@ impl Settings{
     pub fn resolve(&self,context:Context,c:Chord,mac:bool)->Option<Action>{
         let scope=context.scope()?;
         if let Some(a)=Self::fixed(scope,c){return Some(a);}
+        if scope==Scope::CommandSearch{return None;}
         // Invalid/untrusted settings fail closed instead of selecting an ambiguous command.
         self.validate(mac).ok()?;
         Action::ALL.into_iter().find(|a|a.scope()==scope&&self.key(*a,mac)==Some(c))
@@ -127,7 +130,7 @@ pub fn schema(mac:bool)->serde_json::Value{
         let defaults:Vec<_>=Preset::ALL.into_iter().map(|p|serde_json::json!({"preset":p,"binding":p.default_binding(a,mac)})).collect();
         serde_json::json!({"id":a,"label":a.label(),"scope":if a.scope()==Scope::Workbench{"focused_idle_workbench"}else{"focused_command_list"},"default_bindings":defaults,"unavailable_reason":a.unavailable_reason(),"device_mutation":false})
     }).collect();
-    serde_json::json!({"schema":"tmk.navigation.v1","actions":actions,"platform_primary":if mac{"cmd"}else{"ctrl"},"native_dispatch_only":true,"controller_transport":"not_implemented","fixed_list_keys":["Up","Down","Enter","Escape"],"tab_navigation":"native"})
+    serde_json::json!({"schema":"tmk.navigation.v1","actions":actions,"platform_primary":if mac{"cmd"}else{"ctrl"},"native_dispatch_only":true,"controller_transport":"not_implemented","fixed_list_keys":["Up","Down","Enter","Escape"],"palette_search_keys":["Up","Down","Enter","Escape"],"tab_navigation":"native"})
 }
 /// A future focused platform gamepad adapter can emit only these standardized
 /// physical locations. This is not a controller reader and performs no OS I/O.
@@ -160,6 +163,18 @@ pub fn resolve_pad(context:Context,button:PadButton,swap_accept_back:bool)->Opti
         assert_eq!(s.resolve(idle(),Chord{shift:true,..c},false),None);
         assert_eq!(Settings::import(&s.export(),false).unwrap(),s);assert!(Settings::import("{\"schema\":2,\"preset\":\"vim\",\"overrides\":{}}",false).is_err());
         assert!(s.reset_action(Action::Boards,false).is_ok());assert_eq!(s.resolve(idle(),c,false),None);
+    }
+    #[test]fn explicit_palette_search_only_resolves_standard_result_keys(){
+        let s=Settings{preset:Preset::Vim,..Default::default()};
+        let ctx=Context{text_focused:true,command_search_focused:true,..idle()};
+        assert_eq!(s.resolve(ctx,Chord::plain(Key::Down),false),Some(Action::Next));
+        assert_eq!(s.resolve(ctx,Chord::plain(Key::Enter),false),Some(Action::Activate));
+        assert_eq!(s.resolve(ctx,Chord::plain(Key::J),false),None);
+        assert_eq!(s.resolve(ctx,Chord::plain(Key::Left),false),None);
+        assert_eq!(s.resolve(ctx,Chord::primary(Key::P,true,false),false),None);
+        assert_eq!(s.resolve(Context{guarded:true,..ctx},Chord::plain(Key::Enter),false),None);
+        assert_eq!(s.resolve(Context{practice:true,..ctx},Chord::plain(Key::Enter),false),None);
+        assert_eq!(s.resolve(Context{list_focused:true,..ctx},Chord::plain(Key::Enter),false),None);
     }
     #[test]fn controller_contract_swaps_only_accept_and_back(){let list=Context{list_focused:true,..idle()};assert_eq!(resolve_pad(list,PadButton::South,false),Some(Action::Activate));assert_eq!(resolve_pad(list,PadButton::South,true),Some(Action::Back));assert_eq!(resolve_pad(list,PadButton::DpadLeft,true),Some(Action::PreviousPanel));assert_eq!(resolve_pad(idle(),PadButton::South,false),None);}
 }

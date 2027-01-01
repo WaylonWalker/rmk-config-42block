@@ -61,10 +61,10 @@ fn capture(ctx:&egui::Context)->Option<Chord>{
 #[derive(Clone,Copy,PartialEq,Eq)] enum Tab {Commands,Shortcuts}
 pub struct NavigationUi {
     pub open:bool, active:Settings,draft:Settings,file:Option<PathBuf>,tab:Tab,query:String,shortcut_query:String,
-    selected:usize,record:Option<Action>,message:Option<String>,pending:Option<Action>,
+    selected:usize,focus_search:bool,record:Option<Action>,message:Option<String>,pending:Option<Action>,
 }
 impl Default for NavigationUi {
-    fn default()->Self{Self{open:false,active:Settings::default(),draft:Settings::default(),file:None,tab:Tab::Commands,query:String::new(),shortcut_query:String::new(),selected:0,record:None,message:None,pending:None}}
+    fn default()->Self{Self{open:false,active:Settings::default(),draft:Settings::default(),file:None,tab:Tab::Commands,query:String::new(),shortcut_query:String::new(),selected:0,focus_search:false,record:None,message:None,pending:None}}
 }
 impl NavigationUi{
     fn mac()->bool{cfg!(target_os="macos")}
@@ -72,7 +72,7 @@ impl NavigationUi{
         let file=path();let active=file.as_deref().and_then(|p|load(p,Self::mac())).unwrap_or_default();
         Self{draft:active.clone(),active,file,..Default::default()}
     }
-    pub fn begin(&mut self){self.open=true;self.draft=self.active.clone();self.tab=Tab::Commands;self.query.clear();self.shortcut_query.clear();self.selected=0;self.record=None;self.message=None;self.pending=None;}
+    pub fn begin(&mut self){self.open=true;self.draft=self.active.clone();self.tab=Tab::Commands;self.query.clear();self.shortcut_query.clear();self.selected=0;self.focus_search=true;self.record=None;self.message=None;self.pending=None;}
     pub fn close(&mut self){self.open=false;self.record=None;self.draft=self.active.clone();}
     pub fn clear_pending(&mut self){self.pending=None;}
     pub fn take_pending(&mut self)->Option<Action>{self.pending.take()}
@@ -86,14 +86,17 @@ impl NavigationUi{
     fn select(&mut self,a:Action){self.pending=Some(a);self.close();}
     fn commands(&mut self,ui:&mut egui::Ui,enabled:&[Action]){
         let list_id=egui::Id::new("navigation-command-list-focus");
-        let prior_focus=ui.memory(|m|m.has_focus(list_id));
-        // Consume navigation before the focused UI can interpret Enter as a
-        // button click. A simultaneous pointer focus transition always wins.
-        let key_context=Context{window_focused:ui.input(|i|i.focused),list_focused:prior_focus,..Default::default()};
-        let command=if prior_focus&&!ui.input(|i|i.pointer.any_pressed()){consume(ui.ctx(),|c|self.active.resolve(key_context,c,Self::mac()))}else{None};
-        ui.label("Search commands, or focus the list to navigate with your preset.");
+        let search_id=egui::Id::new("navigation-command-search");
+        let (prior_focus,search_focus)=ui.memory(|m|(m.has_focus(list_id),m.has_focus(search_id)));
+        // Standard combobox result keys are allowed only on this exact
+        // palette search. Letters, caret/editing shortcuts and preset-specific
+        // movement keys remain ordinary text while that field owns focus.
+        let key_context=Context{window_focused:ui.input(|i|i.focused),list_focused:prior_focus,text_focused:search_focus,command_search_focused:search_focus,..Default::default()};
+        let command=if (prior_focus||search_focus)&&!ui.input(|i|i.pointer.any_pressed()){consume(ui.ctx(),|c|self.active.resolve(key_context,c,Self::mac()))}else{None};
+        ui.label("Type to find commands · ↑ / ↓ select · Enter opens");
         let before=self.query.clone();
-        ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Find a command").desired_width(320.));
+        let response=ui.add(egui::TextEdit::singleline(&mut self.query).id(search_id).hint_text("Find a command").desired_width(320.));
+        if std::mem::take(&mut self.focus_search){response.request_focus();}
         if self.query!=before{self.selected=0;}
         let query=self.query.to_lowercase();
         let choices:Vec<_>=Action::COMMANDS.into_iter().filter(|a|a.label().to_lowercase().contains(&query)).collect();
@@ -115,7 +118,7 @@ impl NavigationUi{
         ui.separator();
         if choices.is_empty(){ui.label("No matching commands.");}
         for (i,a) in choices.into_iter().enumerate(){
-            let available=enabled.contains(&a);let current=focused&&self.selected==i;
+            let available=enabled.contains(&a);let current=(focused||response.has_focus())&&self.selected==i;
             ui.horizontal(|ui|{
                 let button=egui::Button::new(egui::RichText::new(a.label()).color(if current{bench::accent_ink()}else{bench::ink()}))
                     .fill(if current{bench::accent()}else{bench::raised()}).min_size(egui::vec2(300.,30.));
@@ -186,12 +189,15 @@ impl NavigationUi{
         });
     }
     pub fn show(&mut self,ctx:&egui::Context,enabled:&[Action]){
+        // Escape belongs to this explicit full-screen palette only; during
+        // deliberate shortcut recording it instead cancels the capture.
+        if self.record.is_none()&&!ctx.input(|i|i.pointer.any_pressed())&&consume(ctx,|c|(c==Chord::plain(Key::Escape)).then_some(Action::Back)).is_some(){self.close();return;}
         egui::CentralPanel::default().frame(egui::Frame::new().fill(bench::case()).inner_margin(egui::Margin::same(20))).show(ctx,|ui|{
             ui.horizontal(|ui|{
                 ui.heading("Navigation");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{if ui.button("Close").clicked(){self.close();}});
             });
-            ui.horizontal(|ui|{if ui.selectable_label(self.tab==Tab::Commands,"Commands").clicked(){self.tab=Tab::Commands;self.record=None;}if ui.selectable_label(self.tab==Tab::Shortcuts,"Shortcuts").clicked(){self.tab=Tab::Shortcuts;}});
+            ui.horizontal(|ui|{if ui.selectable_label(self.tab==Tab::Commands,"Commands").clicked(){self.tab=Tab::Commands;self.record=None;self.focus_search=true;}if ui.selectable_label(self.tab==Tab::Shortcuts,"Shortcuts").clicked(){self.tab=Tab::Shortcuts;}});
             egui::ScrollArea::vertical().show(ui,|ui|{if self.tab==Tab::Commands{self.commands(ui,enabled);}else{self.shortcuts(ui);}});
         });
     }

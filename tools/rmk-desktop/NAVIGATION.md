@@ -21,7 +21,7 @@ The five keyboard presets are Standard, Vim-inspired, Emacs-inspired, VS Code-in
 
 1. Existing firmware transfer, guarded edit/confirmation (including quick capture, batch, owner review and pending operations), behavior editor/inspection, diagnostics, key course and typing practice own input exclusively.
 2. Other existing modal/work-surface routes (factory, wiring and training overlay) own their own input; navigation opens only after returning to an idle Workbench.
-3. Visible text fields, existing widgets with keyboard focus and simultaneous pointer focus changes win over app navigation.
+3. Visible text fields, existing widgets with keyboard focus and simultaneous pointer focus changes win over app navigation. The exact command-palette search box is an explicit combobox-like exception: only unmodified Up/Down/Enter/Escape navigate results; ordinary text, caret/editing shortcuts and preset-specific letters remain normal.
 4. The explicit command-list focus owns arrow or preset movements. It handles only matched nonrepeat key-down events. Escape exits that list without modifying any board.
 5. Idle, focused native Workbench with no widget focus may open the palette or dispatch a configured app-navigation chord. Unmatched keys remain normal input.
 6. Unfocused window is inert. No global shortcuts, background keyboard reader, device event stream, or hidden telemetry.
@@ -30,7 +30,7 @@ The typed registry currently includes palette open, find keys, show boards, prac
 
 ## Settings and agent contract
 
-Open Navigation → Shortcuts. Choose a preset; use action search and record an individual shortcut. The draft does not take effect until Save shortcuts. Duplicate bindings in the same focus scope, reserved Tab and text/OS shortcuts, and unmodified main Workbench typing are rejected; different scopes may safely reuse a chord. Reset an action, reset custom bindings, discard unsaved changes or copy the JSON export.
+Open Navigation (Cmd/Ctrl+Shift+P when idle; search focused immediately) → Shortcuts. Choose a preset; use action search and record an individual shortcut. The draft does not take effect until Save shortcuts. Duplicate bindings in the same focus scope, reserved Tab and text/OS shortcuts, and unmodified main Workbench typing are rejected; different scopes may safely reuse a chord. Reset an action, reset custom bindings, discard unsaved changes or copy the JSON export.
 
 Local settings schema 1 contains only preset and explicit overrides, with no board identity, password, layout contents, or device configuration. Validate on load; invalid/missing file falls back to Standard. Native save uses a private local settings file and atomic replacement. On Windows/macOS the source uses the appropriate user config location, but physical native runtime qualification is still required.
 
