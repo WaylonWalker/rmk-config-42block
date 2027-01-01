@@ -44,6 +44,31 @@ fn crc32(bytes:&[u8])->u32{
     for b in bytes{crc^=u32::from(*b);for _ in 0..8{crc=(crc>>1)^((0u32.wrapping_sub(crc&1))&0xedb88320);}}
     !crc
 }
+fn zero(bytes:&[u8])->bool{bytes.iter().all(|b|*b==0)}
+fn le32(b:&[u8])->u32{u32::from_le_bytes(b.try_into().unwrap())}
+fn lei32(b:&[u8])->i32{i32::from_le_bytes(b.try_into().unwrap())}
+fn public_fields_valid(raw:&[u8;RECORD_BYTES])->bool{
+    let flags=raw[8];
+    if flags&!31!=0||raw[11]!=0||!zero(&raw[34..36])||!zero(&raw[204..220])||
+        zero(&raw[12..28])||le32(&raw[28..32])==0{return false}
+    let part=usize::from(raw[32]);let name=usize::from(raw[33]);
+    if !(1..=24).contains(&part)||!(1..=32).contains(&name)||
+        !zero(&raw[36+part..60])||!zero(&raw[60+name..92])||
+        !raw[36..36+part].iter().all(|b|b.is_ascii_alphanumeric()||matches!(*b,b'-'|b'_'|b'.')){return false}
+    let Ok(name)=core::str::from_utf8(&raw[60..60+name])else{return false};
+    if name.trim()!=name||name.chars().any(|c|c.is_control()||matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')){return false}
+    // Reject any private/unknown payload hidden in an absent field, reserved
+    // byte, name padding, or a half-present catalog+geometry lookup pair.
+    for (flag,start) in [(1,92),(2,124),(4,156)]{
+        if (flags&flag!=0)==zero(&raw[start..start+32]){return false}
+    }
+    if (flags&1!=0)!=(flags&2!=0){return false}
+    if flags&8==0{return flags&16==0&&zero(&raw[9..11])&&zero(&raw[188..204])}
+    if flags&3!=3||raw[9]!=1||!(1..=4).contains(&raw[10]){return false}
+    let x=lei32(&raw[188..192]);let y=lei32(&raw[192..196]);let z=lei32(&raw[196..200]);let yaw=le32(&raw[200..204]);
+    x.unsigned_abs()<=1_000_000&&y.unsigned_abs()<=1_000_000&&z.unsigned_abs()<=1_000_000&&
+        (flags&16!=0||z==0)&&yaw<360_000
+}
 impl<'a> PublicPassport<'a>{
     pub fn new(record:&'a [u8;RECORD_BYTES],compiled_sha256:[u8;32])->Result<Self,ReadError>{
         // Only an immutable exact-build reference; not an arbitrary pointer,
@@ -51,7 +76,7 @@ impl<'a> PublicPassport<'a>{
         if record[..4]!=*b"TMKH"||u16::from_le_bytes([record[4],record[5]])!=RECORD_SCHEMA||
             usize::from(u16::from_le_bytes([record[6],record[7]]))!=RECORD_BYTES||
             u32::from_le_bytes(record[220..224].try_into().unwrap())!=crc32(&record[..220])||
-            compiled_sha256==[0;32]{return Err(ReadError::CorruptRecord)}
+            compiled_sha256==[0;32]||!public_fields_valid(record){return Err(ReadError::CorruptRecord)}
         Ok(Self{record,sha256:compiled_sha256})
     }
     fn limit(payload:u16)->Result<u8,ReadError>{
@@ -105,6 +130,24 @@ mod tests{
             assert_eq!(p.read(48,o,l),Err(ReadError::InvalidRange));
         }
         assert_eq!(p.read(48,223,1).unwrap().slice(),&raw[223..]);
+    }
+    #[test]fn explicit_known_reference_and_anchor_accepted(){
+        let mut raw=rec();raw[8]=15;raw[9]=1;raw[10]=1;
+        raw[92..124].fill(1);raw[124..156].fill(2);raw[156..188].fill(3);
+        raw[188..192].copy_from_slice(&12000i32.to_le_bytes());
+        raw[192..196].copy_from_slice(&(-1000i32).to_le_bytes());
+        raw[200..204].copy_from_slice(&90000u32.to_le_bytes());
+        let checksum=crc32(&raw[..220]);raw[220..224].copy_from_slice(&checksum.to_le_bytes());
+        assert!(PublicPassport::new(&raw,[1;32]).is_ok());
+        raw[10]=5;let checksum=crc32(&raw[..220]);raw[220..224].copy_from_slice(&checksum.to_le_bytes());
+        assert!(matches!(PublicPassport::new(&raw,[1;32]),Err(ReadError::CorruptRecord)));
+    }
+    #[test]fn public_padding_and_absence_cannot_carry_hidden_bytes(){
+        for index in [11usize,34,204,219,40,80,92,124,156,188,196,203]{
+            let mut raw=rec();raw[index]=1;
+            let checksum=crc32(&raw[..220]);raw[220..224].copy_from_slice(&checksum.to_le_bytes());
+            assert!(matches!(PublicPassport::new(&raw,[1;32]),Err(ReadError::CorruptRecord)),"offset {index}");
+        }
     }
     #[test]fn malformed_record_refuses_and_no_mutation(){
         let mut raw=rec();raw[40]^=1;
