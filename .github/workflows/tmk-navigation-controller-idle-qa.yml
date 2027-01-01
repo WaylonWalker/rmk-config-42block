@@ -1,0 +1,69 @@
+name: Optional native controller idle cost and inactive input audit
+on:
+  push:
+    branches: [dot/tmk-navigation-controller-idle-qa-20270101]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact source
+        run: |
+          test "$(git rev-parse HEAD^)" = c0b8ea3f2e7f815f47af95d80c85d1ebdf511d59
+          test "$(git rev-parse HEAD^^{tree})" = a4a67a1584fc45ec8c05d733abf3afec2738f159
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            tools/rmk-desktop -> target
+            tools/rmk-status -> target
+      - name: Linux native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends pkg-config libudev-dev libdbus-1-dev libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool strace
+      - name: Exact same-source optional off/on release builds
+        run: |
+          mkdir -p controller-idle-proof
+          (cd tools/rmk-status && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu)
+          (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --features navigation-preview --bin rmk-desktop)
+          cp tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop controller-idle-proof/base-bin
+          (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --features navigation-controller-preview --bin rmk-desktop)
+          cp tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop controller-idle-proof/enabled-bin
+          sha256sum controller-idle-proof/*-bin >controller-idle-proof/BINARIES-SHA256
+      - name: Actual idle measurements and inactive input syscall audit (synthetic read-only owner)
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          temp=$(mktemp -d)
+          export HOME="$temp/home" XDG_STATE_HOME="$temp/state" XDG_CONFIG_HOME="$temp/config" XDG_RUNTIME_DIR="$temp/run"
+          mkdir -p "$HOME" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME/ticklemykeys" "$XDG_RUNTIME_DIR";chmod 700 "$XDG_RUNTIME_DIR"
+          printf 'graphite\n' >"$XDG_CONFIG_HOME/ticklemykeys/workbench-theme"
+          printf '{"schema":1,"preset":"standard","overrides":{},"controller_enabled":true,"controller_swap_accept_back":false}\n' >"$XDG_CONFIG_HOME/ticklemykeys/navigation-v1.json"
+          proof="$PWD/controller-idle-proof";log="$proof/events.txt";fixtures="$PWD/tools/rmk-desktop/tests/fixtures"
+          socket="$XDG_RUNTIME_DIR/tmk-rmk/navigation.sock"
+          backend="$PWD/tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status"
+          python3 "$fixtures/navigation_readonly_owner.py" "$socket" "$log" >"$proof/owner.log" 2>&1 &
+          owner=$!;trap 'kill "$owner" 2>/dev/null || true;wait "$owner" 2>/dev/null || true;rm -rf "$temp"' EXIT
+          for _ in $(seq 1 50);do test -S "$socket"&&break;sleep .1;done;test -S "$socket"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1440x1000x24" bash "$fixtures/controller_idle_bench.sh" "$proof/base-bin" "$proof/enabled-bin" "$backend" "$socket" "$proof"
+          ! grep -q '^unexpected-request' "$log"
+      - name: Seal exact receipts (do not distribute binaries)
+        if: always()
+        run: |
+          mkdir -p controller-idle-proof
+          rm -f controller-idle-proof/base-bin controller-idle-proof/enabled-bin
+          git rev-parse HEAD^ >controller-idle-proof/SOURCE-COMMIT
+          (cd controller-idle-proof; find . -type f ! -path './SHA256SUMS' -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: controller-idle-proof
+          path: controller-idle-proof/
