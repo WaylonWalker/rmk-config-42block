@@ -1,0 +1,32 @@
+name: Combined Rynk 0.4 CLI behavior and terminal qualification
+on:
+  push:
+    branches: [dot/tmk-rynk04-cli-behaviors-integrated-qa-20270101]
+permissions:
+  contents: read
+jobs:
+  cli:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact source checkpoint and QA-only child
+        run: |
+          test "$(git rev-parse HEAD^)" = 5bf5ec90dbec5baf2c8702e5d5c2a05b79029f3b
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/dot-rynk04-cli-behaviors-integrated-qa.yml
+      - name: Existing schema and exact owner fixtures
+        run: |
+          python3 -m py_compile tools/rmk-install/tmk tools/rmk-install/tmk-rmk-owner
+          python3 -B tools/rmk-install/test_cli.py -v
+          python3 -B tools/rmk-install/test_keymap_inventory.py -v
+          python3 -B tools/rmk-install/test-owner.py -v
+      - name: Actual selected read-only behavior CLI and Unix owner socket fixtures
+        run: python3 -B tools/rmk-install/test_behavior_cli.py -v
+      - name: Actual CLI help, shell completions and PTY signal cleanup
+        run: |
+          python3 -B tools/rmk-install/test_beta_cli_ux.py -v
+          python3 tools/rmk-install/tmk --help | grep -F 'Tickle My Keys'
+          python3 tools/rmk-install/tmk completions bash | bash -n
