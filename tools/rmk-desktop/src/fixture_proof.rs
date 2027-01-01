@@ -17,7 +17,7 @@ pub fn finish(ctx:&egui::Context){
     let Some(root)=std::env::var_os("TMK_STABLE_HOTPLUG_FIXTURE").map(PathBuf::from).filter(|p|p.is_absolute()&&p.is_dir())else{return};
     if std::env::var("TMK_STABLE_UI_PROOF").ok().as_deref()!=Some("1"){return}
     let rows=ROWS.with(|r|r.borrow().clone());
-    let value=serde_json::json!({"pixels_per_point":ctx.pixels_per_point(),"widgets":rows});
+    let value=serde_json::json!({"pixels_per_point":ctx.pixels_per_point(),"focused":ctx.input(|i|i.focused),"widgets":rows});
     let tmp=root.join("ui-proof.tmp");let out=root.join("ui-proof.json");
     if std::fs::write(&tmp,serde_json::to_vec(&value).unwrap()).is_ok(){let _=std::fs::rename(tmp,out);}
 }
