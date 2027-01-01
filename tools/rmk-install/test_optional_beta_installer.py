@@ -92,10 +92,15 @@ class ExactOptional(unittest.TestCase):
         r=subprocess.run([str(self.target/"tmk"),"schema","--json"],env=self.env,
                          capture_output=True,text=True,timeout=25,check=True)
         schema=json.loads(r.stdout)
-        rendered=json.dumps(schema)
-        self.assertIn("firmware.catalog",rendered)
-        if sys.version_info>=(3,11):self.assertIn("factory.template",rendered)
-        else:self.assertNotIn('"factory.template"',rendered)
+        operations={entry["id"] for entry in schema["operations"]}
+        self.assertIn("firmware.catalog",operations)
+        self.assertTrue(schema["firmware_review_component"]["admitted"])
+        self.assertFalse(schema["firmware_review_component"]["transfer_admitted"])
+        factory_available=sys.version_info>=(3,11)
+        self.assertEqual("factory.template" in operations,factory_available)
+        self.assertEqual("factory.template" in schema["unavailable"],not factory_available)
+        self.assertEqual(schema["factory_component"]["admitted"],factory_available)
+        self.assertEqual(schema["factory_runtime"]["available"],factory_available)
 
     def test_manifest_tamper(self):
         self.manifest_path.write_bytes(self.manifest.replace(b'"HOLD"',b'"GO!!"'))
@@ -141,7 +146,7 @@ class ExactOptional(unittest.TestCase):
         def edited(transform):
             buf=io.BytesIO()
             with tarfile.open(fileobj=io.BytesIO(self.tar),mode="r:gz") as src:
-                with tarfile.open(fileobj=buf,mode="w:gz",format=tarfile.USTAR_FORMAT) as dest:
+                with tarfile.open(fileobj=buf,mode="w:gz",format=tarfile.USTAR_FORMAT,compresslevel=1) as dest:
                     for i in src:
                         data=src.extractfile(i).read() if i.isfile() else None
                         transform(dest,i,data)
