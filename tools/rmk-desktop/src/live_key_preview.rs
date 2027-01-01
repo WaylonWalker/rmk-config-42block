@@ -4,6 +4,15 @@ use crate::{bench,diagnostic_core,portable};
 use eframe::egui::{self,Key,Pos2,RichText,Vec2};
 use std::{collections::BTreeSet,time::{Duration,Instant}};
 type Position=(usize,usize);
+#[cfg(feature="native-preview-proof")]
+fn proof(message:&str){
+    use std::io::Write;
+    if let Some(path)=std::env::var_os("TMK_PREVIEW_PROOF_FILE"){
+        if let Ok(mut f)=std::fs::OpenOptions::new().create(true).append(true).open(path){let _=writeln!(f,"{message}");}
+    }
+}
+#[cfg(not(feature="native-preview-proof"))]
+fn proof(_message:&str){}
 
 fn direct_key(v:&serde_json::Value)->Option<Key>{
     let single=v.as_object().filter(|m|m.len()==1)?.get("Single")?;
@@ -40,10 +49,12 @@ struct Lit{key:Key,pos:Position,held:bool,until:Instant}
 #[derive(Default)]
 pub(super) struct Preview {active:bool,focus_pending:bool,map:Option<Mapping>,lit:Vec<Lit>}
 impl Preview {
-    pub(super) fn stop(&mut self){self.pause();self.map=None}
-    fn pause(&mut self){self.active=false;self.focus_pending=false;self.lit.clear();}
-    fn replace(&mut self,map:Option<Mapping>){if self.map!=map{self.pause();self.map=map;}}
+    #[track_caller]
+    pub(super) fn stop(&mut self){if self.active{proof(&format!("stop caller={}",std::panic::Location::caller().line()));}self.pause();self.map=None}
+    fn pause(&mut self){if self.active{proof("pause");}self.active=false;self.focus_pending=false;self.lit.clear();}
+    fn replace(&mut self,map:Option<Mapping>){if self.map!=map{proof(&format!("replace active={} known={}",self.active,map.is_some()));self.pause();self.map=map;}}
     fn consume(&mut self,focused:bool,events:&[egui::Event],now:Instant)->Vec<Position>{
+        proof(&format!("consume focused={focused} active={} event_count={} lit_before={}",self.active,events.len(),self.lit.len()));
         if !focused||!self.active{self.pause();return vec![]}
         self.lit.retain(|l|now<l.until);
         let Some(map)=self.map.as_ref()else{self.pause();return vec![]};
@@ -66,9 +77,11 @@ impl Preview {
                 }
             }
         }
+        proof(&format!("consume lit_after={}",self.lit.len()));
         self.lit.iter().map(|l|l.pos).collect()
     }
     pub(super) fn show(&mut self,ui:&mut egui::Ui,map:Option<Mapping>)->Vec<Position>{
+        proof(&format!("show active={} pending={} window_focused={}",self.active,self.focus_pending,ui.input(|i|i.focused)));
         self.replace(map);
         let Some(map)=self.map.as_ref()else{ui.label(RichText::new("Live key preview · follow a verified live layer").small().color(bench::DIM));return vec![]};
         let mapped=map.keys.len();
@@ -79,7 +92,7 @@ impl Preview {
             if self.active{
                 if ui.button("Stop live preview").clicked(){self.pause();}
             }else if ui.add(egui::Button::new("Start live key preview").min_size(Vec2::new(180.,34.))).clicked(){
-                self.active=true;self.focus_pending=true;self.lit.clear();
+                proof("start clicked");self.active=true;self.focus_pending=true;self.lit.clear();
             }
         });
         let mut lit=vec![];
@@ -87,9 +100,10 @@ impl Preview {
             let (rect,_)=ui.allocate_exact_size(Vec2::new(ui.available_width().min(364.),34.),egui::Sense::hover());
             let response=ui.interact(rect,ui.make_persistent_id("live-key-preview-focus"),egui::Sense::click());
             let focused=ui.input(|i|i.focused);
+            proof(&format!("focus widget id={:?} widget_focused={} window_focused={} pending={}",response.id,response.has_focus(),focused,self.focus_pending));
             let now=Instant::now();
             if (self.focus_pending||response.clicked_by(egui::PointerButton::Primary))&&focused{
-                response.request_focus();self.focus_pending=false;self.lit.clear();
+                response.request_focus();proof(&format!("request_focus has_focus={}",response.has_focus()));self.focus_pending=false;self.lit.clear();
                 ui.ctx().request_repaint();
             }else{
                 lit=ui.input(|i|self.consume(focused&&response.has_focus(),&i.events,now));

@@ -9,6 +9,8 @@ default-run = "rmk-desktop"
 [workspace]
 
 [features]
+# Synthetic CI diagnosis only; never shipped.
+native-preview-proof = []
 # Explicit local source only; ordinary packages do not enable this.
 first-flash-beta = []
 # Explicit local source builder candidate; not enabled in default packages.
