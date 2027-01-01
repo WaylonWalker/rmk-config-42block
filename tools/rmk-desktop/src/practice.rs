@@ -100,16 +100,16 @@ impl Practice {
         let mut typed = self.typed.chars();
         let cursor = self.typed.chars().count();
         for (index, ch) in self.passage().chars().enumerate() {
-            let mut format = egui::TextFormat::simple(bench::mono_bold(23.), bench::DIM);
+            let mut format = egui::TextFormat::simple(bench::mono_bold(23.), bench::dim());
             match typed.next() {
-                Some(value) if value == ch => format.color = bench::LIME,
+                Some(value) if value == ch => format.color = bench::accent(),
                 Some(_) => {
-                    format.color = bench::ERR;
-                    format.underline = egui::Stroke::new(1_f32, bench::ERR);
+                    format.color = bench::error();
+                    format.underline = egui::Stroke::new(1_f32, bench::error());
                 }
                 None if index == cursor => {
-                    format.color = bench::INK;
-                    format.underline = egui::Stroke::new(2_f32, bench::LIME);
+                    format.color = bench::ink();
+                    format.underline = egui::Stroke::new(2_f32, bench::accent());
                 }
                 None => {}
             }
@@ -159,7 +159,7 @@ impl Practice {
                                         ),
                                     );
                                     if self.end.is_some() {
-                                        ui.label(RichText::new("Finished").color(bench::LIME));
+                                        ui.label(RichText::new("Finished").color(bench::accent()));
                                     }
                                     if ui
                                         .add(
@@ -214,7 +214,7 @@ impl Practice {
                                         crate::portable::layer_title(map, layer)
                                     ))
                                     .font(bench::mono(10.))
-                                    .color(bench::DIM),
+                                    .color(bench::dim()),
                                 );
                             });
                             ui.add_space(6.);

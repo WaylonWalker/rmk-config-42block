@@ -157,6 +157,10 @@ jobs:
           cp tools/rmk-desktop/{Cargo.lock,README.md} desktop-dist/
           cp tools/rmk-status/waybar.jsonc desktop-dist/
           (cd desktop-dist && sha256sum rmk-desktop rmk-status > SHA256SUMS)
+      - name: Native dark/light appearance and live theme switch
+        shell: bash
+        run: |
+          bash tools/rmk-desktop/tests/fixtures/native_theme_ui.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop tools/rmk-desktop/tests/fixtures/search_backend.py desktop-dist/theme
       - name: Native UI responds during slow layout and status flood
         shell: bash
         run: |

@@ -1,0 +1,11 @@
+# Workbench appearance
+
+The native app defaults to **Follow system**. On Linux in an active Omarchy/Hyprland session, the supported read-only source is the Omarchy 4 state snapshot at `~/.local/state/omarchy/current/theme/colors.toml`, not the installed distro theme or private plugin. Only documented top-level mode and color fields are read, bounded to 64 KiB. Missing, invalid, unreadable or low-contrast themes fall back to the OS light/dark preference. The immutable palette snapshot is rechecked in a background worker once per second; the GUI receives a repaint only when the snapshot changes. Switching away from Follow system suspends those reads; the app doesn't retint Omarchy, execute themes, restart a compositor, or write theme state.
+
+Pick a bundled theme in the Workbench's theme menu: TMK Graphite, TMK Paper, Markata Dark, Markata Light, Arctic, or Plum. The explicit choice is persisted separately from enrollment, keymaps, owner state and device settings at `$XDG_CONFIG_HOME/ticklemykeys/workbench-theme` (Linux default `~/.config/ticklemykeys/workbench-theme`), or the platform application-data directory on Windows/macOS. A failed preference save doesn't prevent the theme applying for the current session.
+
+All shared bench colors are semantic: background, plate, raised surface, key, outline, primary/muted text, accent, selected fill, warning and error. Text contrast is at least 4.5:1 across the main surfaces; key boundaries at least 3:1 on the key/plate. Selected layer/navigation uses a solid accent with contrasting label, while reported live state retains a separate dot. User theme values are adapted to contrast rather than copied blindly.
+
+Sources: [Omarchy 4.6.3 official theming implementation](https://github.com/omacom/omarchy/blob/v4.6.3/bin/omarchy-theme-set) and its Tokyo Night / Catppuccin Latte palette examples. Markata Dark/Light base gray and blue values are derived from the user's [Markata v0.18.0 default palettes](https://github.com/WaylonWalker/markata/tree/v0.18.0/palettes), MIT. Arctic and Plum are original TMK color variations. No imported visual assets.
+
+The browser continues using its existing default appearance; shared semantic components render there without native filesystem or process access. No firmware, HID, USB or enrollment capability changes.
