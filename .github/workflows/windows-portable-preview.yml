@@ -50,14 +50,25 @@ jobs:
           python tools/rmk-install/research/windows-preview/package.py smoke
       - name: Actual native GUI startup and own-window capture (optional)
         shell: bash
-        run: python tools/rmk-install/research/windows-preview/gui_probe.py
+        run: |
+          python tools/rmk-install/research/windows-preview/gui_probe.py
+          python -c "import pathlib; p=pathlib.Path('gui-proof/stderr.txt'); print('Actual GUI startup stderr:',p.read_text(errors='replace')[:2000])"
       - name: Inventory locked Windows dependency notices, no DLL bundling
         shell: bash
         run: |
           set -euo pipefail
           rustup toolchain install stable --profile minimal
           python - <<'PY'
-          import runpy,sys
+          import hashlib,json,pathlib,runpy,subprocess,sys
+          base=pathlib.Path("tools/rmk-install")
+          for item in json.loads((base/"upstream-notices.json").read_text()):
+              path=base/item["path"]
+              assert path.resolve().is_relative_to((base/"licenses").resolve())
+              data=subprocess.check_output(["git","show","HEAD:"+path.as_posix()])
+              assert hashlib.sha1(f"blob {len(data)}\0".encode()+data).hexdigest()==item["git_blob_sha1"]
+              # Windows checkout may translate LF to CRLF. Restore exact
+              # reviewed Git blob bytes in this disposable runner checkout.
+              path.write_bytes(data)
           m=runpy.run_path("tools/rmk-install/make-notices.py")
           m["main"].__globals__["TARGET"]="x86_64-pc-windows-msvc"
           sys.argv=["make-notices.py","portable-preview/THIRD-PARTY-NOTICES.txt"]
@@ -72,6 +83,7 @@ jobs:
           path: windows-dist/
           if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
         with:
           name: windows-discovery-native-gui-proof
           path: gui-proof/
