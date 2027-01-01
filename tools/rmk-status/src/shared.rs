@@ -11,7 +11,7 @@ use std::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream},
-    sync::{Semaphore, mpsc, oneshot, watch},
+    sync::{Semaphore, OwnedSemaphorePermit, mpsc, oneshot, watch},
 };
 
 const IO_TIMEOUT: Duration = Duration::from_secs(3);
@@ -23,7 +23,7 @@ const EDIT_REPLY_TIMEOUT:Duration=Duration::from_secs(90);
 enum PlanMode { Ordinary,ExistingLayer }
 enum OwnerRequest {
     Layout(oneshot::Sender<Value>),
-    Behaviors(oneshot::Sender<Value>),
+    Behaviors(oneshot::Sender<Value>,OwnedSemaphorePermit),
     Plan(edit::Position,rynk::rmk_types::action::KeyAction,rynk::rmk_types::action::KeyAction,PlanMode,oneshot::Sender<Value>),
     Preview(edit::Position,rynk::rmk_types::action::KeyAction,oneshot::Sender<Value>),
     Apply(String,oneshot::Sender<Value>),
@@ -34,7 +34,7 @@ impl OwnerRequest {
     fn disconnected(self,device:Option<String>,reason:String) {
         match self {
             Self::Layout(reply)=>{let _=reply.send(layout_error(device,reason));},
-            Self::Behaviors(reply)=>{let _=reply.send(behavior_inspection::unavailable("Selected owner disconnected"));},
+            Self::Behaviors(reply,_permit)=>{let _=reply.send(behavior_inspection::unavailable("Selected owner disconnected"));},
             Self::Plan(_,_,_,_,reply)=>{let _=reply.send(edit::plan_rejected("OWNER_UNAVAILABLE"));},
             Self::Preview(_,_,reply)|Self::Apply(_,reply)=>{let _=reply.send(edit::rejected(reason));}
             Self::Bound(req,_,reply)=>{let _=reply.send(match req.request{edit_identity::Request::Apply(_)=>interrupted_edit(),_=>edit::rejected(reason)});}
@@ -188,13 +188,17 @@ async fn read_request(stream:&mut UnixStream)->Result<String,String> {
     }).await.map_err(|_|"Socket request timed out".to_string())?
 }
 
-async fn serve_peer(mut stream:UnixStream, state:watch::Receiver<Status>,
-    layouts:mpsc::Sender<OwnerRequest>, stop:mpsc::Sender<()>, allow_edits:bool, editing:Arc<AtomicBool>) -> Result<(),String> {
+#[cfg(test)]
+async fn serve_peer(stream:UnixStream,state:watch::Receiver<Status>,layouts:mpsc::Sender<OwnerRequest>,stop:mpsc::Sender<()>,allow_edits:bool,editing:Arc<AtomicBool>)->Result<(),String>{
+    serve_peer_with_behavior_gate(stream,state,layouts,stop,allow_edits,editing,Arc::new(Semaphore::new(1))).await
+}
+async fn serve_peer_with_behavior_gate(mut stream:UnixStream, state:watch::Receiver<Status>,
+    layouts:mpsc::Sender<OwnerRequest>, stop:mpsc::Sender<()>, allow_edits:bool, editing:Arc<AtomicBool>,behavior_reads:Arc<Semaphore>) -> Result<(),String> {
     let command=read_request(&mut stream).await?;
-    serve_peer_command(stream,state,layouts,stop,allow_edits,editing,command).await
+    serve_peer_command(stream,state,layouts,stop,allow_edits,editing,behavior_reads,command).await
 }
 async fn serve_peer_command(mut stream:UnixStream,mut state:watch::Receiver<Status>,
-    layouts:mpsc::Sender<OwnerRequest>, stop:mpsc::Sender<()>, allow_edits:bool,editing:Arc<AtomicBool>,command:String)->Result<(),String>{
+    layouts:mpsc::Sender<OwnerRequest>, stop:mpsc::Sender<()>, allow_edits:bool,editing:Arc<AtomicBool>,behavior_reads:Arc<Semaphore>,command:String)->Result<(),String>{
     match command.as_str() {
         "status"|"waybar" => {
             let value=encoded(&state.borrow(),command=="waybar");
@@ -222,11 +226,17 @@ async fn serve_peer_command(mut stream:UnixStream,mut state:watch::Receiver<Stat
             let snapshot=state.borrow().clone();
             let answer=if !snapshot.connected||snapshot.owner_identity.is_none()||snapshot.session_generation.is_none()||editing.load(Ordering::Acquire){
                 behavior_inspection::unavailable("An exact connected owner and idle editor are required")
-            }else{
+            }else if let Ok(permit)=behavior_reads.try_acquire_owned(){
                 let (tx,rx)=oneshot::channel();
-                if layouts.try_send(OwnerRequest::Behaviors(tx)).is_err(){behavior_inspection::unavailable("The selected owner is busy")}
-                else{match tokio::time::timeout(LAYOUT_REPLY_TIMEOUT,rx).await{Ok(Ok(v))=>v,_=>behavior_inspection::unavailable("Behavior read interrupted")}}
-            };
+                if layouts.try_send(OwnerRequest::Behaviors(tx,permit)).is_err(){behavior_inspection::unavailable("The selected owner is busy")}
+                else{
+                    let mut byte=[0u8;1];
+                    tokio::select!{
+                        r=tokio::time::timeout(LAYOUT_REPLY_TIMEOUT,rx)=>match r{Ok(Ok(v))=>v,_=>behavior_inspection::unavailable("Behavior read interrupted")},
+                        _=stream.read(&mut byte)=>return Ok(())
+                    }
+                }
+            }else{behavior_inspection::unavailable("Behavior read already in progress")};
             write_json(&mut stream,answer).await
         }
         "layout" => {
@@ -312,14 +322,16 @@ async fn serve_peer_command(mut stream:UnixStream,mut state:watch::Receiver<Stat
 async fn accept_loop(listener:UnixListener, uid:u32, state:watch::Receiver<Status>,
     layouts:mpsc::Sender<OwnerRequest>, stop:mpsc::Sender<()>, allow_edits:bool,editing:Arc<AtomicBool>) -> Result<(),String> {
     let permits=Arc::new(Semaphore::new(MAX_PEERS));
+    let behavior_reads=Arc::new(Semaphore::new(1));
     loop {
         let (stream,_)=listener.accept().await.map_err(|e|e.to_string())?;
         if stream.peer_cred().map(|cred|cred.uid()!=uid).unwrap_or(true) { continue }
         let Ok(permit)=permits.clone().try_acquire_owned() else { continue };
         let (state,layouts,stop,editing)=(state.clone(),layouts.clone(),stop.clone(),editing.clone());
+        let behavior_reads=behavior_reads.clone();
         tokio::spawn(async move {
             let _permit=permit;
-            let _=serve_peer(stream,state,layouts,stop,allow_edits,editing).await;
+            let _=serve_peer_with_behavior_gate(stream,state,layouts,stop,allow_edits,editing,behavior_reads).await;
         });
     }
 }
@@ -383,11 +395,11 @@ async fn broker_session<D:RynkDevice>(device:D,transport:&'static str,labels:&[S
                             let _=reply.send(answer);
                         },
 
-                        Some(OwnerRequest::Behaviors(reply))=>{
+                        Some(OwnerRequest::Behaviors(reply,_permit))=>{
                             if reply.is_closed(){continue}
                             if enrollment.is_none()||editing.load(Ordering::Acquire){let _=reply.send(behavior_inspection::unavailable("An exact enrolled owner and idle editor are required"));continue}
                             let snapshot=status.clone();
-                            let answer=during_topics(&client,labels,state,&mut status,behavior_inspection::inspect(&client,&snapshot)).await;
+                            let answer=during_topics(&client,labels,state,&mut status,behavior_inspection::inspect(&client,&snapshot,||reply.is_closed())).await;
                             let _=reply.send(answer);
                         },
                         Some(OwnerRequest::Plan(p,old,new,mode,reply))=>{
@@ -585,6 +597,35 @@ pub(super) async fn client(opt:&Options)->Result<(),String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn behavior_summary_admission_survives_peer_disconnect_and_never_queues_macro_writes(){
+        let (_state,rx)=watch::channel(Status{connected:true,device:Some("shortblock".into()),
+            transport:Some("usb"),owner_identity:Some("rynk:fixture".into()),session_generation:Some(7),..Status::default()});
+        let (tx,mut requests)=mpsc::channel(4);let(stop,_)=mpsc::channel(1);
+        let gate=Arc::new(Semaphore::new(1));let editing=Arc::new(AtomicBool::new(false));
+        let (mut a,b)=UnixStream::pair().unwrap();
+        let peer=tokio::spawn(serve_peer_with_behavior_gate(b,rx.clone(),tx.clone(),stop.clone(),false,editing.clone(),gate.clone()));
+        a.write_all(b"behaviors\n").await.unwrap();
+        let OwnerRequest::Behaviors(reply,permit)=requests.recv().await.unwrap()else{panic!("expected summary request")};
+        assert_eq!(gate.available_permits(),0);
+        let (mut a2,b2)=UnixStream::pair().unwrap();
+        let second=tokio::spawn(serve_peer_with_behavior_gate(b2,rx.clone(),tx.clone(),stop.clone(),false,editing.clone(),gate.clone()));
+        a2.write_all(b"behaviors\n").await.unwrap();
+        let mut line=String::new();BufReader::new(a2).read_line(&mut line).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["error"],"Behavior read already in progress");
+        assert!(requests.try_recv().is_err());second.await.unwrap().unwrap();
+        drop(a);peer.await.unwrap().unwrap();assert!(reply.is_closed());assert_eq!(gate.available_permits(),0);
+        drop(permit);drop(reply);assert_eq!(gate.available_permits(),1);
+        for command in ["set-macro 0 SECRET","get-macro 0","macro-apply x"]{
+            let (mut a,b)=UnixStream::pair().unwrap();
+            let job=tokio::spawn(serve_peer_with_behavior_gate(b,rx.clone(),tx.clone(),stop.clone(),false,editing.clone(),gate.clone()));
+            a.write_all(format!("{command}\n").as_bytes()).await.unwrap();
+            let mut line=String::new();BufReader::new(a).read_line(&mut line).await.unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["error"],"Unsupported read-only socket command");
+            assert!(!line.contains("SECRET"));assert!(requests.try_recv().is_err());job.await.unwrap().unwrap();
+        }
+    }
 
     #[tokio::test]
     async fn read_only_plan_only_queues_exact_usb_enrolled_request() {

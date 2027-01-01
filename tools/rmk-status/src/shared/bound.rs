@@ -332,8 +332,12 @@ async fn read_bound_frame(stream:&mut UnixStream)->Result<String,String>{
         Err("Bound request exceeds 4096-byte frame".into())
     }).await.map_err(|_|"Bound request timed out".to_owned())?
 }
-async fn bound_peer(mut stream:UnixStream,uid:u32,state:watch::Receiver<Status>,layouts:mpsc::Sender<OwnerRequest>,
-    stop:mpsc::Sender<()>,editing:Arc<AtomicBool>)->Result<(),String>{
+#[cfg(test)]
+async fn bound_peer(stream:UnixStream,uid:u32,state:watch::Receiver<Status>,layouts:mpsc::Sender<OwnerRequest>,stop:mpsc::Sender<()>,editing:Arc<AtomicBool>)->Result<(),String>{
+    bound_peer_with_behavior_gate(stream,uid,state,layouts,stop,editing,Arc::new(Semaphore::new(1))).await
+}
+async fn bound_peer_with_behavior_gate(mut stream:UnixStream,uid:u32,state:watch::Receiver<Status>,layouts:mpsc::Sender<OwnerRequest>,
+    stop:mpsc::Sender<()>,editing:Arc<AtomicBool>,behavior_reads:Arc<Semaphore>)->Result<(),String>{
     let command=match read_bound_frame(&mut stream).await {
         Ok(v)=>v,Err(e)=>return write_json(&mut stream,edit::rejected(e)).await
     };
@@ -341,7 +345,7 @@ async fn bound_peer(mut stream:UnixStream,uid:u32,state:watch::Receiver<Status>,
         return write_json(&mut stream,edit::rejected("Legacy unbound edit commands refused on bound owner")).await
     }
     if !command.starts_with('{'){
-        return serve_peer_command(stream,state,layouts,stop,false,editing,command).await
+        return serve_peer_command(stream,state,layouts,stop,false,editing,behavior_reads,command).await
     }
     let connected=state.borrow().connected;
     if !connected{return write_json(&mut stream,edit::rejected("Bound keyboard disconnected")).await}
@@ -367,6 +371,7 @@ async fn bound_peer(mut stream:UnixStream,uid:u32,state:watch::Receiver<Status>,
 async fn bound_accept(listener:UnixListener,uid:u32,state:watch::Receiver<Status>,layouts:mpsc::Sender<OwnerRequest>,
     stop:mpsc::Sender<()>,editing:Arc<AtomicBool>)->Result<(),String>{
     let permits=Arc::new(Semaphore::new(MAX_PEERS));
+    let behavior_reads=Arc::new(Semaphore::new(1));
     loop {
         let (stream,_)=listener.accept().await.map_err(|e|e.to_string())?;
         let Ok(cred)=stream.peer_cred() else{continue};
@@ -374,7 +379,8 @@ async fn bound_accept(listener:UnixListener,uid:u32,state:watch::Receiver<Status
         let Ok(permit)=permits.clone().try_acquire_owned()else{continue};
         let peer_uid=cred.uid();
         let (state,layouts,stop,editing)=(state.clone(),layouts.clone(),stop.clone(),editing.clone());
-        tokio::spawn(async move {let _permit=permit;let _=bound_peer(stream,peer_uid,state,layouts,stop,editing).await;});
+        let behavior_reads=behavior_reads.clone();
+        tokio::spawn(async move {let _permit=permit;let _=bound_peer_with_behavior_gate(stream,peer_uid,state,layouts,stop,editing,behavior_reads).await;});
     }
 }
 fn bind_layout_identity(answer:&mut Value,session:&gate::Session,capture:Option<u64>){
@@ -427,11 +433,11 @@ async fn bound_session<D:RynkDevice>(device:D,transport:&'static str,independent
                     bind_layout_identity(&mut answer,&session,capture);
                     if reply.send(answer).is_err(){bound.invalidate();}
                 },
-                Some(OwnerRequest::Behaviors(reply))=>{
+                Some(OwnerRequest::Behaviors(reply,_permit))=>{
                     if reply.is_closed(){continue}
                     if editing.load(Ordering::Acquire){let _=reply.send(behavior_inspection::unavailable("Finish the current edit first"));continue}
                     let snapshot=status.clone();
-                    let answer=during_topics(&client,labels,state,&mut status,behavior_inspection::inspect(&client,&snapshot)).await;
+                    let answer=during_topics(&client,labels,state,&mut status,behavior_inspection::inspect(&client,&snapshot,||reply.is_closed()||shutdown.load(Ordering::Acquire))).await;
                     let _=reply.send(answer);
                 },
                 Some(OwnerRequest::Bound(req,peer_uid,reply))=>{
@@ -671,6 +677,14 @@ mod tests {
             a.write_all(format!("{bad}\n").as_bytes()).await.unwrap();
             let mut line=String::new();BufReader::new(a).read_line(&mut line).await.unwrap();peer.await.unwrap().unwrap();
             assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["write_attempted"],false);assert!(requests.try_recv().is_err());
+        }
+        for op in ["inspect_macro","preview_macro","apply_macro","get_macro","set_macro"]{
+            let (mut a,b)=UnixStream::pair().unwrap();
+            let peer=tokio::spawn(bound_peer(b,uid,rx.clone(),tx.clone(),stop.clone(),Arc::new(AtomicBool::new(false))));
+            let mut bad=msg.clone();bad["request"]["op"]=json!(op);bad["request"]["data"]["content"]=json!("SECRET");
+            a.write_all(format!("{bad}\n").as_bytes()).await.unwrap();
+            let mut line=String::new();BufReader::new(a).read_line(&mut line).await.unwrap();peer.await.unwrap().unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["write_attempted"],false);assert!(requests.try_recv().is_err());assert!(!line.contains("SECRET"));
         }
     }
 
