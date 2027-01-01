@@ -16,7 +16,7 @@ impl Signal{
         Self::Detected=>"Detected · not opened",Self::Ready=>"Ready to open",
         Self::Busy=>"Connection in use",Self::Recovery=>"Connection needs attention",
         Self::Unknown=>"Availability unknown",Self::Reading=>"Reading keyboard",
-        Self::Live=>"Verified live connection",Self::Offline=>"Keyboard offline",
+        Self::Live=>"Live management connection",Self::Offline=>"Keyboard offline",
     }}
     fn color(self)->Color32{match self{Self::Ready|Self::Live=>bench::LIME,Self::Busy|Self::Recovery|Self::Unknown=>WARM,
         Self::Detected|Self::Reading|Self::Scanning|Self::Checking=>bench::CYAN,_=>bench::DIM}}
@@ -154,8 +154,10 @@ pub fn warning(ui:&mut egui::Ui,title:&str,description:&str,details:&[String]){
 }
 pub fn issue_copy(raw:&str)->(&'static str,&'static str){
     let v=raw.to_ascii_lowercase();
-    if v.contains("permission")||v.contains("access denied")||v.contains("errno 13"){
-        ("USB access needs permission","Review USB permissions, then check this keyboard again. No device settings changed.")
+    if v.contains("indeterminate")||v.contains("relock")||v.contains("closure not verified")||v.contains("write result"){
+        ("Previous edit needs verification","Do not repeat the change. Reopen the exact keyboard and verify the current layout and lock state.")
+    }else if v.contains("permission")||v.contains("access denied")||v.contains("errno 13"){
+        ("USB access needs permission","Review USB permissions, then check this keyboard again.")
     }else if v.contains("busy")||v.contains("in use")||v.contains("errno 16")||v.contains("already exists"){
         ("Connection already in use","Close the other configurator or select the saved board. Workbench will not stop another app automatically.")
     }else if v.contains("protocol version")||v.contains("version mismatch"){
@@ -165,7 +167,7 @@ pub fn issue_copy(raw:&str)->(&'static str,&'static str){
     }else{("Connection needs attention","Check the selected keyboard and try again. Technical details are available below.")}
 }
 pub fn errors(ui:&mut egui::Ui,details:&[String]){
-    if let Some(last)=details.last(){let (title,desc)=issue_copy(last);ui.add_space(8.);warning(ui,title,desc,details);}
+    if let Some(last)=details.iter().rev().find(|e|issue_copy(e).0=="Previous edit needs verification").or_else(||details.last()){let (title,desc)=issue_copy(last);ui.add_space(8.);warning(ui,title,desc,details);}
 }
 pub fn board_panel(ui:&mut egui::Ui,selected:bool,contents:impl FnOnce(&mut egui::Ui)){
     egui::Frame::new().fill(if selected{bench::LIME_DEEP}else{bench::PLATE_RAISE})
@@ -198,6 +200,6 @@ mod tests{
         assert_eq!(Signal::Detected.label(),"Detected · not opened");assert_eq!(Signal::Ready.label(),"Ready to open");
         assert_ne!(Signal::Ready.label(),Signal::Live.label());assert!(!Signal::Waiting.inserted());
         assert_eq!(issue_copy("Permission denied").0,"USB access needs permission");
-        assert_eq!(issue_copy("interface busy errno 16").0,"Connection already in use");
+        assert_eq!(issue_copy("interface busy errno 16").0,"Connection already in use");assert_eq!(issue_copy("Write result indeterminate").0,"Previous edit needs verification");
     }
 }

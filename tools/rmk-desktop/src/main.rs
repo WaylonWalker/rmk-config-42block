@@ -3287,7 +3287,7 @@ impl eframe::App for Desktop {
                     let kind=if transport.as_deref()==Some("ble"){Kind::Bluetooth}else{Kind::Usb};
                     let signal=if waiting&&connected{Signal::Reading}else if waiting{Signal::Scanning}else if connected{Signal::Live}else if reported_offline{Signal::Offline}else{Signal::Waiting};
                     let (title,desc)=if waiting{("Reading keyboard","Waiting for the selected connection to report its geometry and keymap.")}
-                        else if connected{("Keyboard connected","A verified connection is live; the layout is not available yet.")}
+                        else if connected{("Keyboard connected","A live management response was received; the layout is not available yet.")}
                         else if selected||self.socket.is_some(){("Reconnect keyboard","Connect the selected keyboard over USB or Bluetooth.")}
                         else{("Connect a keyboard","Select a detected keyboard in the device list.")};
                     connection_view::heading(ui,title,desc);
