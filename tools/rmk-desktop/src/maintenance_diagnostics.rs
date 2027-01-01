@@ -100,7 +100,7 @@ impl PanelState {
     fn move_by(&mut self,delta:isize){if !self.trials.is_empty(){self.cursor=self.cursor.saturating_add_signed(delta).min(self.trials.len()-1);}self.pulse.clear();self.copied=false;}
     fn observe(&mut self,e:Evidence){
         if let Some(t)=self.trials.get_mut(self.cursor){
-            if e==Evidence::ObservedNoResponse&&(!t.can_observe||self.model==Model::Sam){return}
+            if e==Evidence::ObservedNoResponse&&!t.can_observe{return}
             t.evidence=e;self.pulse.clear();self.copied=false;
             if self.cursor+1==self.trials.len(){self.results=true;}else{self.cursor+=1;}
         }
@@ -113,6 +113,7 @@ impl PanelState {
         // Deliberately excludes serial, product, profile, paths, timestamps,
         // keymap labels/actions, input codes or any raw typing.
         let mut out=format!("TMK observed position check (manual, not device scan)\nModel choice: {}\nObserved: {} · No response observed: {} · Skipped: {} · Untested: {}\n",self.model.label(),counts[1],counts[2],counts[3],counts[0]);
+        if self.model==Model::Sam{out+="Wiring status: HOLD (physical population and thumb mapping unverified)\n";}
         for t in &self.trials{out+=&format!("R{} C{}: {}\n",t.pos.row,t.pos.col,t.evidence.text());}
         out
     }
@@ -133,7 +134,7 @@ impl PanelState {
             let fill=if active{bench::LIME_DEEP}else{bench::PLATE};
             for shape in std::iter::once(&k.poly).chain(k.poly2.iter()){
                 let p:Vec<_>=shape.iter().copied().map(map).collect();
-                painter.add(Shape::convex_polygon(p,fill,Stroke::new(if active{3.}else{1.6},if active{GREEN}else{color})));
+                painter.add(Shape::convex_polygon(p,fill,Stroke::new(if active{3.0_f32}else{1.6_f32},if active{GREEN}else{color})));
             }
             let mid=k.poly.iter().fold(Vec2::ZERO,|sum,p|sum+p.to_vec2())/4.;
             let center=map(Pos2::new(mid.x,mid.y));
@@ -224,7 +225,7 @@ impl PanelState {
                         for m in Model::ALL{if ui.selectable_value(&mut self.model,m,m.label()).changed(){self.copied=false;self.pulse.clear();}}
                     });
                 });
-                if self.model==Model::Sam{ui.colored_label(AMBER,"SAM HOLD · 18 vs 21 positions and thumb overlay not verified. Skip absent or unverified positions; no missing response verdict.");}
+                if self.model==Model::Sam{ui.colored_label(AMBER,"SAM HOLD · 18 vs 21 positions and thumb overlay not verified. Skip absent or unverified positions. Mark no response only when you know the actual physical key was pressed; no physical wiring conclusion.");}
                 let n=self.counts();let total=self.trials.len();
                 ui.add(egui::ProgressBar::new((total-n[0]) as f32/total as f32).text(format!("{} / {} reviewed",total-n[0],total)));
                 ui.label(format!("{} observed · {} missing response · {} skipped · {} untested",n[1],n[2],n[3],n[0]));
@@ -235,7 +236,7 @@ impl PanelState {
                     if !k.can_observe{ui.label("This action may not emit an ordinary OS key. Record an observed behavior or skip; absence is not a failure.");}
                     ui.horizontal_wrapped(|ui|{
                         if ui.add_enabled(live,egui::Button::new("Observed response")).clicked(){self.observe(Evidence::ObservedResponse);}
-                        if ui.add_enabled(live&&k.can_observe&&self.model!=Model::Sam,egui::Button::new("No response observed")).clicked(){self.observe(Evidence::ObservedNoResponse);}
+                        if ui.add_enabled(live&&k.can_observe,egui::Button::new("No response observed")).clicked(){self.observe(Evidence::ObservedNoResponse);}
                         if ui.button("Skip / unsure").clicked(){self.observe(Evidence::Skipped);}
                     });
                     self.focus_meter(ui,live&&k.can_observe&&!self.results&&self.cursor<total&&self.trials[self.cursor].pos==k.pos);
@@ -272,6 +273,12 @@ mod tests{
         let s=fixture();let mut p=PanelState::default();p.begin(Some(s));p.observe(Evidence::ObservedResponse);
         p.observe(Evidence::ObservedNoResponse);assert_eq!(p.trials[1].evidence,Evidence::Untested);
         let r=p.report();assert!(r.contains("R0 C0: Observed response")&&!r.contains("MO1")&&!r.contains("Hid"));
+    }
+    #[test] fn sam_manual_missing_is_observable_but_wiring_held(){
+        let mut p=PanelState::default();p.begin(Some(fixture()));p.model=Model::Sam;
+        p.observe(Evidence::ObservedNoResponse);assert_eq!(p.trials[0].evidence,Evidence::ObservedNoResponse);
+        assert!(p.report().contains("Wiring status: HOLD"));
+        assert!(matches!(reference(p.snapshot.as_ref().unwrap(),Model::Sam),Reference::Hold(_)));
     }
     #[test] fn sam_always_hold_and_model_mismatch(){
         let s=fixture();assert!(matches!(reference(&s,Model::Sam),Reference::Hold(_)));
