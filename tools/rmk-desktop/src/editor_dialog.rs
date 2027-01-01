@@ -11,11 +11,11 @@ pub enum Action{Send(Request),Refresh,RefreshEditor(Selection),PairedReview(Sele
 pub enum OpenError{RefreshRequired,Other(String)}
 pub struct Dialog{
     editor:Editor,target:Option<Selection>,layer_name:String,candidate:Option<String>,
-    query:String,open:bool,clock:Instant,pending:Option<u64>,note:Option<String>,combo_preserve:bool,batch:Vec<crate::combo_editor::BatchKey>,batch_origin:Option<Selection>,capture:bool,quick_mode:bool,quick_target:bool,
+    query:String,open:bool,clock:Instant,pending:Option<u64>,note:Option<String>,combo_preserve:bool,batch:Vec<crate::combo_editor::BatchKey>,batch_origin:Option<Selection>,capture:bool,quick_mode:bool,quick_target:bool,practice_context:bool,
 }
 impl Default for Dialog {
     fn default()->Self{Self{editor:Editor::default(),target:None,layer_name:String::new(),candidate:None,
-        query:String::new(),open:false,clock:Instant::now(),pending:None,note:None,combo_preserve:false,batch:vec![],batch_origin:None,capture:true,quick_mode:false,quick_target:false}}
+        query:String::new(),open:false,clock:Instant::now(),pending:None,note:None,combo_preserve:false,batch:vec![],batch_origin:None,capture:true,quick_mode:false,quick_target:false,practice_context:false}}
 }
 impl Dialog{
     fn now(&self)->u64{self.clock.elapsed().as_millis().try_into().unwrap_or(u64::MAX)}
@@ -41,6 +41,7 @@ impl Dialog{
     pub fn clear_batch(&mut self){self.batch.clear();self.batch_origin=None;self.quick_target=false;self.quick_mode=false;}
     pub fn quick_mode(&self)->bool{self.quick_mode}
     pub fn quick_target_active(&self)->bool{self.quick_mode&&self.quick_target}
+    pub fn set_practice_context(&mut self,active:bool){self.practice_context=active;}
     pub fn enable_quick(&mut self){self.quick_mode=true;self.quick_target=false;}
     pub fn quick_select(&mut self,target:Selection){
         if !self.quick_mode||target.position.layer!=0||exact_hid(&target.old).is_none(){self.quick_target=false;return}
@@ -74,7 +75,9 @@ impl Dialog{
     fn draft_bar(&mut self,ctx:&egui::Context)->Option<Action>{
         if self.batch.is_empty()&&!self.quick_mode{return None}
         let mut action=None;let mut discard=false;let mut remove=None;
-        egui::Window::new("Pending changes").id(egui::Id::new("draft-key-batch")).default_pos(egui::pos2(18.,95.)).default_width(235.).resizable(false).collapsible(false).show(ctx,|ui|{
+        let mut window=egui::Window::new("Pending changes").id(egui::Id::new(if self.practice_context{"practice-draft-key-batch"}else{"draft-key-batch"})).default_width(235.).resizable(false).collapsible(false);
+        window=if self.practice_context{window.anchor(egui::Align2::RIGHT_BOTTOM,Vec2::new(-18.,-18.))}else{window.default_pos(egui::pos2(18.,95.))};
+        window.show(ctx,|ui|{
             ui.label(format!("{} of 8 keys · not written",self.batch.len()));
             if self.quick_target{if let Some(t)=&self.target{ui.heading(format!("{} → {}",exact_hid(&t.old).map(hid_label).unwrap_or_default(),self.candidate.as_deref().map(candidate_label).unwrap_or_else(||"press a key".into())));ui.label("Press a key then Enter. Escape cancels this binding.");}}
             if let Some(note)=&self.note{ui.label(note);}

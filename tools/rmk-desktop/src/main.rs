@@ -2721,6 +2721,7 @@ impl Desktop {
     }
     #[cfg(target_os="linux")]
     fn show_editor(&mut self,ctx:&egui::Context){
+        self.editor.set_practice_context(self.practice_open);
         let live=self.editor.target().map(|t|t.position).and_then(|p|self.editor_selection(p));
         let geometry=live.as_ref().and_then(|_|self.layout.as_ref()).and_then(|r|{
             let l=r.layout.as_ref()?;Some((l.variants.get(l.default_variant)?,r.keymap.as_ref()?))
