@@ -38,6 +38,16 @@ Item {
             verify(indicator.text.includes("99W"))
             verify(indicator.text.includes("BT0 Deck"))
         }
+        function test_render_capture() {
+            wait(100)
+            let img=grabImage(control)
+            compare(img.width,350)
+            compare(img.height,600)
+            img.save("panel-proof.png")
+            mock.select("board-0123456789ab")
+            wait(100)
+            grabImage(indicator).save("indicator-proof.png")
+        }
         function test_explicit_alias_target() {
             let edit = findChild(control,"editBtName")
             let save = findChild(control,"saveBtName")
