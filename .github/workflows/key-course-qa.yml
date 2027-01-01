@@ -1,7 +1,7 @@
 name: Key course isolated native QA
 on:
   push:
-    branches: [dot/tmk-key-course-qa-20261231]
+    branches: [dot/tmk-key-course-focus-qa-20261231]
 permissions:
   contents: read
 jobs:
