@@ -1,0 +1,106 @@
+name: Guarded combo native owner and UI qualification
+on:
+  push:
+    branches: [dot/tmk-combo-owner-ui-qa3-20270101]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+      - name: Exact source candidate
+        run: |
+          test "$(git rev-parse HEAD^)" = "00eaab00896d78c1c902049606f8abe3cc9fbdc3"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/behavior-combo-ui-qa.yml"
+      - name: Native dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr
+      - name: Locked owner, native desktop and beta tests
+        run: |
+          (cd tools/rmk-status && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu)
+          cargo +stable test --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu
+          cargo +stable test --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu --features first-flash-beta --bin rmk-desktop
+          (cd tools/rmk-status && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu)
+          cargo +stable build --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop
+      - name: Actual native first-class combo add edit delete with synthetic owner only
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p combo-native-proof
+          temp=$(mktemp -d)
+          export HOME="$temp/home" XDG_STATE_HOME="$temp/state" XDG_CONFIG_HOME="$temp/config" XDG_RUNTIME_DIR="$temp/run"
+          mkdir -p "$HOME" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
+          socket="$XDG_RUNTIME_DIR/tmk-rmk/editor.sock"
+          bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+          backend="$PWD/tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status"
+          fixtures="$PWD/tools/rmk-desktop/tests/fixtures"
+          log="$PWD/combo-native-proof/fake-owner-events.txt"
+          python3 "$fixtures/behavior_fake_combo_owner.py" "$socket" "$log" >combo-native-proof/fake-owner.log 2>&1 &
+          owner=$!
+          trap 'kill $owner 2>/dev/null || true; wait $owner 2>/dev/null || true; rm -rf "$temp"' EXIT
+          for _ in $(seq 1 50); do test -S "$socket" && break; sleep .1; done
+          test -S "$socket"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+            fixtures="$4"; log="$5"
+            "$1" --backend "$2" --socket "$3" >combo-native-proof/native.log 2>&1 &
+            app=$!
+            trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+            sleep 6
+            kill -0 "$app"
+            win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}")
+            test -n "$win"
+            xdotool windowsize --sync "$win" 1120 900
+            xdotool windowfocus --sync "$win"
+            click() { python3 "$fixtures/click_fixture_text.py" "$win" "combo-native-proof/$1.png" "$2"; sleep 1; }
+            wait_event() { for i in $(seq 1 50); do grep -qx "$1" "$log" && return 0; sleep .2; done; cat "$log"; return 1; }
+            click behavior-entry "Behaviors"
+            click combo-entry "Edit combos"
+            click add-slot "Add combo 0"
+            click add-draft "Review combo"
+            wait_event preview:add
+            ! grep -qx apply:add "$log"
+            import -window "$win" combo-native-proof/add-review.png
+            click add-confirm "hold keys"
+            wait_event apply:add
+            click add-complete "Read fresh combo table"
+            sleep 2
+            click edit-slot "Edit combo 0"
+            click scope-change "All layers"
+            click edit-draft "Review combo"
+            wait_event preview:edit
+            ! grep -qx apply:edit "$log"
+            import -window "$win" combo-native-proof/edit-review.png
+            convert combo-native-proof/edit-review.png -resize 220% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null >combo-native-proof/edit-review-ocr.txt
+            grep -qi "Base layer" combo-native-proof/edit-review-ocr.txt
+            grep -qi "All layers" combo-native-proof/edit-review-ocr.txt
+            click edit-confirm "hold keys"
+            wait_event apply:edit
+            click edit-complete "Read fresh combo table"
+            sleep 2
+            click delete-slot "Edit combo 0"
+            click delete-draft "Review deletion"
+            wait_event preview:delete
+            ! grep -qx apply:delete "$log"
+            import -window "$win" combo-native-proof/delete-review.png
+            click delete-confirm "hold keys"
+            wait_event apply:delete
+            sleep 1
+            import -window "$win" combo-native-proof/verified.png
+            for mode in add edit delete; do test "$(grep -cx preview:$mode "$log")" = 1; test "$(grep -cx apply:$mode "$log")" = 1; done
+            cat "$log";kill -0 "$app"
+          ' _ "$bin" "$backend" "$socket" "$fixtures" "$log"
+          git rev-parse HEAD^ > combo-native-proof/SOURCE-COMMIT
+          (cd combo-native-proof && sha256sum *.png > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: combo-native-proof
+          path: combo-native-proof/
+          if-no-files-found: warn
