@@ -1,0 +1,176 @@
+name: Exact b7 portable GUI QA (mapped window and current draft)
+on:
+  push:
+    branches: [dot/tmk-workbench-b7-fixture-qa-v2-20270101]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  actual-autoscan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
+      - name: Verify this QA-only child and exact unchanged runtime source tree
+        run: |
+          test "$(git rev-parse HEAD^)" = b7bfc341536534b39cb3c6bdeaca7bc186243cdc
+          test "$(git rev-parse HEAD^^{tree})" = ec2d1e633c7c7b4ea2db71eb2d5d6c2a3e35340e
+          diff -u <(printf '%s\n' '.github/workflows/dot-workbench-b7-fixture-qa-v2.yml' 'tools/rmk-desktop/tests/fixtures/autoscan_native.sh') <(git diff --name-only HEAD^ HEAD | sort)
+      - name: Native test prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-3 libxkbcommon0 libxkbcommon-x11-0 libgl1-mesa-dri libwayland-client0 libx11-6 libxi6 libxcursor1 libxrandr2 libxinerama1 xvfb xauth x11-utils xdotool imagemagick tesseract-ocr
+      - name: Fetch exact reviewed portable b7 binaries (no rebuild)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18375771032/zip" > exact.zip
+          python3 - <<'PY'
+          import pathlib,hashlib,zipfile,tarfile,io,os
+          zbytes=pathlib.Path('exact.zip').read_bytes()
+          assert len(zbytes)==7654298 and hashlib.sha256(zbytes).hexdigest()=='01b869c6261b6e9145386e709e8b9a3154f19ac399e8c99328c3ade32e96cc17'
+          tag='tmk-workbench-beta-b7bfc3415365'; archive=tag+'.tar.gz'
+          with zipfile.ZipFile(io.BytesIO(zbytes)) as z:
+              assert sorted(z.namelist())==sorted([archive,archive+'.sha256'])
+              tb=z.read(archive)
+              assert z.read(archive+'.sha256')==b'59a88b084a71469bc6861f4a88ba5352875ed7935eb42f45a569cd40a78f978d  tmk-workbench-beta-b7bfc3415365.tar.gz\n'
+          assert len(tb)==7663084 and hashlib.sha256(tb).hexdigest()=='59a88b084a71469bc6861f4a88ba5352875ed7935eb42f45a569cd40a78f978d'
+          out=pathlib.Path('exact-bin');out.mkdir()
+          with tarfile.open(fileobj=io.BytesIO(tb),mode='r:gz') as t:
+              assert t.extractfile(tag+'/SOURCE-COMMIT').read()==b'b7bfc341536534b39cb3c6bdeaca7bc186243cdc\n'
+              for name,expected in [('rmk-desktop','88767927f61573b04fb78bab7a725b8ccad130cf3b6b75ffbae065f83a376647'),('rmk-status','d3186a7b44878b3786aee23b50ad18acc51d49f682e906c58a00f1fdddde8210')]:
+                  m=t.getmember(tag+'/'+name);assert m.isfile() and m.mode==0o755
+                  b=t.extractfile(m).read();assert hashlib.sha256(b).hexdigest()==expected
+                  p=out/name;p.write_bytes(b);p.chmod(0o755)
+          print('Exact approved b7 portable binaries verified')
+          PY
+      - name: Actual exact b7 discovery, nickname and reconnect synthetic fixture
+        run: |
+          export LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8
+          xvfb-run -a -s '-screen 0 1440x1000x24' bash tools/rmk-desktop/tests/fixtures/autoscan_native.sh "$RUNNER_TEMP/exact-bin/rmk-desktop" "$RUNNER_TEMP/autoscan-proof"
+          cat "$RUNNER_TEMP/autoscan-proof/result.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: exact-b7-synthetic-autoscan-proof
+          path: ${{ runner.temp }}/autoscan-proof/
+          if-no-files-found: warn
+          retention-days: 3
+  actual-behaviors:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
+      - name: Verify this QA-only child and exact unchanged runtime source tree
+        run: |
+          test "$(git rev-parse HEAD^)" = b7bfc341536534b39cb3c6bdeaca7bc186243cdc
+          test "$(git rev-parse HEAD^^{tree})" = ec2d1e633c7c7b4ea2db71eb2d5d6c2a3e35340e
+          diff -u <(printf '%s\n' '.github/workflows/dot-workbench-b7-fixture-qa-v2.yml' 'tools/rmk-desktop/tests/fixtures/autoscan_native.sh') <(git diff --name-only HEAD^ HEAD | sort)
+      - name: Native test prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-3 libxkbcommon0 libxkbcommon-x11-0 libgl1-mesa-dri libwayland-client0 libx11-6 libxi6 libxcursor1 libxrandr2 libxinerama1 xvfb xauth x11-utils xdotool imagemagick tesseract-ocr
+      - name: Fetch exact reviewed portable b7 binaries (no rebuild)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18375771032/zip" > exact.zip
+          python3 - <<'PY'
+          import pathlib,hashlib,zipfile,tarfile,io,os
+          zbytes=pathlib.Path('exact.zip').read_bytes()
+          assert len(zbytes)==7654298 and hashlib.sha256(zbytes).hexdigest()=='01b869c6261b6e9145386e709e8b9a3154f19ac399e8c99328c3ade32e96cc17'
+          tag='tmk-workbench-beta-b7bfc3415365'; archive=tag+'.tar.gz'
+          with zipfile.ZipFile(io.BytesIO(zbytes)) as z:
+              assert sorted(z.namelist())==sorted([archive,archive+'.sha256'])
+              tb=z.read(archive)
+              assert z.read(archive+'.sha256')==b'59a88b084a71469bc6861f4a88ba5352875ed7935eb42f45a569cd40a78f978d  tmk-workbench-beta-b7bfc3415365.tar.gz\n'
+          assert len(tb)==7663084 and hashlib.sha256(tb).hexdigest()=='59a88b084a71469bc6861f4a88ba5352875ed7935eb42f45a569cd40a78f978d'
+          out=pathlib.Path('exact-bin');out.mkdir()
+          with tarfile.open(fileobj=io.BytesIO(tb),mode='r:gz') as t:
+              assert t.extractfile(tag+'/SOURCE-COMMIT').read()==b'b7bfc341536534b39cb3c6bdeaca7bc186243cdc\n'
+              for name,expected in [('rmk-desktop','88767927f61573b04fb78bab7a725b8ccad130cf3b6b75ffbae065f83a376647'),('rmk-status','d3186a7b44878b3786aee23b50ad18acc51d49f682e906c58a00f1fdddde8210')]:
+                  m=t.getmember(tag+'/'+name);assert m.isfile() and m.mode==0o755
+                  b=t.extractfile(m).read();assert hashlib.sha256(b).hexdigest()==expected
+                  p=out/name;p.write_bytes(b);p.chmod(0o755)
+          print('Exact approved b7 portable binaries verified')
+          PY
+      - name: Actual native behavior UI with fake selected owner
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime=$(mktemp -d)
+          chmod 700 "$runtime"
+          export XDG_RUNTIME_DIR="$runtime"
+          socket="$runtime/tmk-rmk/editor.sock"
+          desktop="$RUNNER_TEMP/exact-bin/rmk-desktop"
+          backend="$RUNNER_TEMP/exact-bin/rmk-status"
+          fixtures="$PWD/tools/rmk-desktop/tests/fixtures"
+          log="$runtime/fake-owner-events.txt"
+          python3 "$fixtures/editor_fake_owner.py" "$socket" "$log" >"$runtime/fake-owner.log" 2>&1 &
+          owner=$!
+          cleanup() {
+            rc=$?
+            if ((rc)); then
+              for f in "$runtime/native.log" "$runtime/fake-owner.log" "$log" "$runtime/ocr.txt" "$runtime/window-tree.txt"; do
+                [[ ! -f "$f" ]] || { echo "--- $(basename "$f")"; cat "$f"; }
+              done
+            fi
+            mkdir -p "$RUNNER_TEMP/behaviors-proof"
+            find "$runtime" -maxdepth 1 -type f \( -name '*.png' -o -name '*.log' -o -name '*.txt' \) -exec cp -- {} "$RUNNER_TEMP/behaviors-proof/" \;
+            kill "$owner" 2>/dev/null || true; wait "$owner" 2>/dev/null || true
+            rm -rf "$runtime"
+            return "$rc"
+          }
+          trap cleanup EXIT
+          for _ in $(seq 1 50); do test -S "$socket" && break; sleep .1; done
+          test -S "$socket"
+          "$backend" --socket "$socket" --behaviors | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["macros"]["rows"][0]["operations"]==4 and "content" not in d["macros"]["rows"][0]'
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+            scratch="$4"; fixture_dir="$5"; event_log="$6"
+            "$1" --backend "$2" --socket "$3" >"$scratch/native.log" 2>&1 & app=$!
+            finish_ui(){ rc=$?; if ((rc)); then import -window root "$scratch/failure.png" || true; xwininfo -root -tree > "$scratch/window-tree.txt" || true; fi; kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; return "$rc"; }
+            trap finish_ui EXIT
+            win=
+            for i in $(seq 1 60); do
+              kill -0 "$app"
+              mapfile -t candidates < <(xdotool search --onlyvisible --name "TMK.*Device Workbench" 2>/dev/null || true)
+              mapped=()
+              for candidate in "${candidates[@]}"; do
+                if xwininfo -id "$candidate" | grep -q "Map State: IsViewable"; then mapped+=("$candidate"); fi
+              done
+              if [[ ${#mapped[@]} == 1 ]]; then win="${mapped[0]}"; break; fi
+              sleep .2
+            done
+            test -n "$win"
+            xwininfo -id "$win" | grep -q "Map State: IsViewable"
+            xdotool windowfocus --sync "$win"
+            test "$(xdotool getwindowfocus)" = "$win"
+            click(){ echo "Click $2"; python3 "$fixture_dir/click_fixture_text.py" "$win" "$scratch/$1.png" "$2"; sleep 1; }
+            click behaviors "Behaviors"
+            for i in $(seq 1 20); do test "$(grep -cx behaviors "$event_log")" = 2 && break; sleep .2; done
+            test "$(grep -cx behaviors "$event_log")" = 2
+            check(){ import -window "$win" "$scratch/current.png"; convert "$scratch/current.png" -resize 200% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null >"$scratch/ocr.txt"; grep -Eqi "$1" "$scratch/ocr.txt" || { cat "$scratch/ocr.txt"; return 1; }; }
+            check "Combo timeout"
+            click macros "Macros"; check "operations"
+            click morse "Morse"; check "Prior idle"
+            click sticky "Sticky"; check "Default profile"
+            click forks "Forks"; check "Trigger"
+            click back "Back to keyboard"
+            ! grep -qx preview "$event_log"; ! grep -qx apply "$event_log"
+            kill -0 "$app"
+          ' _ "$desktop" "$backend" "$socket" "$runtime" "$fixtures" "$log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: exact-b7-synthetic-behaviors-proof
+          path: ${{ runner.temp }}/behaviors-proof/
+          if-no-files-found: warn
+          retention-days: 3
