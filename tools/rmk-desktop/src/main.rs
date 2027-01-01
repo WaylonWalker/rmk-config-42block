@@ -3807,7 +3807,7 @@ impl eframe::App for Desktop {
                             ui.add_space(8.);
                             // Contextual inspector for the selected physical key.
                             if let Some((l,r,c))=self.selected_key.filter(|(l,_,_)|*l==layer) {
-                                if let Some(k)=&reply.keymap {
+                                if let Some(k)=draw_map {
                                     #[cfg(target_os="linux")]
                                     let edit_position=u8::try_from(l).ok().zip(u8::try_from(r).ok()).zip(u8::try_from(c).ok())
                                         .map(|((layer,row),col)|editor_state::Position{layer,row,col});

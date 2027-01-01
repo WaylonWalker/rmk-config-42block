@@ -461,6 +461,7 @@ impl Panel{
     }
     pub(crate) fn show(&mut self,ctx:&egui::Context,geometry:Option<(&super::Variant,&super::Keymap)>)->Option<Action>{
         if !self.open{return None}
+        let product=self.selection.as_ref().map(|s|s.session.product.clone());
         let mut action=None;let mut edit=None;let mut submit=None;let mut confirm=false;let mut pair_confirm=false;let mut batch_confirm=false;let mut ext_preview=false;let mut ext_confirm=false;let mut refresh=false;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(20))).show(ctx,|ui|{
             ui.horizontal(|ui|{
@@ -515,7 +516,7 @@ impl Panel{
                 Phase::ExtApplying(_,_,_,challenge)=>{ui.spinner();ui.heading("Updating your keyboard…");ui.label("Keep it connected while we check the change.");ui.label(format!("Hold the required keys: {challenge:?}"));},
                 Phase::ExtComplete(kind,index)=>{ui.heading(RichText::new("Behavior change verified").color(ACCENT));ui.label(format!("{} · {}",kind.title(),kind.slot_label(*index)));ui.label("Keyboard updated and checked. Lock restored.");ui.label("Persistence across reboot not tested.");},
                 Phase::BatchWaiting(_)=>{ui.spinner();ui.label("Checking your draft and shortcuts. Nothing has been written.");},
-                Phase::BatchApplying(_,_,_,_,challenge)=>{ui.spinner();ui.heading("Updating your keyboard…");ui.label("Hold the highlighted keys.");crate::editor_dialog::batch_diagram(ui,challenge,geometry);},
+                Phase::BatchApplying(_,_,_,_,challenge)=>{ui.spinner();ui.heading("Updating your keyboard…");ui.label("Hold the highlighted keys.");crate::editor_dialog::batch_diagram(ui,challenge,geometry,product.as_deref());},
                 Phase::BatchComplete(keys,combos)=>{ui.heading(RichText::new("Changes verified").color(ACCENT));ui.label(format!("{keys} keys and {combos} shortcuts updated. Exact readback and lock verified."));ui.label("Reboot persistence not tested.");if ui.button("Read fresh combo table").clicked(){refresh=true;}},
                 Phase::BatchReview(c)=>{
                     ui.heading(format!("{} key changes",c.intent.keys.len()));
@@ -532,7 +533,7 @@ impl Panel{
                         });
                         if let Some((variant,map))=geometry{if let Some(after)=crate::editor_dialog::batch_map(map,&c.intent.keys){
                             let marks=c.intent.keys.iter().map(|k|(k.row,k.col)).collect::<Vec<_>>();
-                            ui.columns(2,|cols|{cols[0].label("Before");crate::editor_dialog::batch_diagram(&mut cols[0],&marks,Some((variant,map)));cols[1].label("After");crate::editor_dialog::batch_diagram(&mut cols[1],&marks,Some((variant,&after)));});
+                            ui.columns(2,|cols|{cols[0].label("Before");crate::editor_dialog::batch_diagram(&mut cols[0],&marks,Some((variant,map)),product.as_deref());cols[1].label("After");crate::editor_dialog::batch_diagram(&mut cols[1],&marks,Some((variant,&after)),product.as_deref());});
                         }}
                         if let Some(r)=review{for ch in &r.selected{
                             ui.separator();let label=action_label(&ch.after.output);
@@ -545,7 +546,7 @@ impl Panel{
                         }}
                         ui.collapsing("Details",|ui|{ui.label("Changes are ordered, not atomic. If a step fails, some changes may remain. No automatic retry.");if let Some(r)=review{ui.label(format!("{} writes; shortcut slots {:?}",r.step_count,r.rewritten_slots));}});
                     });
-                    ui.label(format!("Hold the highlighted keys after applying · {left}s"));crate::editor_dialog::batch_diagram(ui,&c.receipt.challenge,geometry);
+                    ui.label(format!("Hold the highlighted keys after applying · {left}s"));crate::editor_dialog::batch_diagram(ui,&c.receipt.challenge,geometry,product.as_deref());
                     if ui.add_enabled(left>0&&review.is_some(),egui::Button::new("Apply all changes")).clicked(){batch_confirm=true;}
                 },
                 Phase::PairComplete(choice,steps)=>{ui.heading(RichText::new("Key change verified").color(ACCENT));

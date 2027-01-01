@@ -50,7 +50,7 @@ impl Dialog{
         let Some(target)=self.target.clone()else{return};
         let events=ctx.input_mut(|i|{let events=i.events.clone();i.events.retain(|e|!matches!(e,egui::Event::Key{..}|egui::Event::Text(_)));events});
         for event in events{if let egui::Event::Key{key,pressed:true,repeat:false,modifiers,..}=event{
-            if modifiers.ctrl||modifiers.alt||modifiers.shift||modifiers.mac_cmd||modifiers.command{self.note=Some("Choose a modified key in the binding picker; this quick draft accepts ordinary keys.".into());continue}
+            if modifiers.ctrl||modifiers.alt||modifiers.shift||modifiers.mac_cmd||modifiers.command{self.note=Some("Modified bindings aren’t available in quick edit yet.".into());continue}
             if key==egui::Key::Escape{self.quick_target=false;self.candidate=None;return}
             if key==egui::Key::Enter&&self.candidate.is_some(){if self.add_batch(&target){self.quick_target=false;return}}
             if let Some(n)=capture_name(key).filter(|n|candidate_allowed(&target,n)&&replacement(n).as_ref()!=Some(&target.old)){self.candidate=Some(n);self.note=None;}
@@ -152,7 +152,7 @@ impl Dialog{
         if batchable&&self.capture{
             let (events,mods)=ctx.input(|i|(i.events.clone(),i.modifiers));
             for event in events{if let egui::Event::Key{key,pressed:true,repeat:false,modifiers,..}=event{
-                if modifiers.ctrl||modifiers.alt||modifiers.shift||modifiers.mac_cmd||modifiers.command{self.note=Some("Modified chords need a supported typed binding; this draft accepts ordinary keys.".into());continue}
+                if modifiers.ctrl||modifiers.alt||modifiers.shift||modifiers.mac_cmd||modifiers.command{self.note=Some("Modified bindings aren’t supported in this editor yet.".into());continue}
                 if key==egui::Key::Escape{self.open=false;self.capture=false;return None}
                 if key==egui::Key::Enter&&self.candidate.is_some(){if self.add_batch(&target){return None}}
                 if let Some(n)=capture_name(key).filter(|n|candidate_allowed(&target,n)&&replacement(n).as_ref()!=Some(&target.old)){
@@ -392,10 +392,10 @@ pub(crate) fn batch_map(map:&Keymap,keys:&[crate::combo_editor::BatchKey])->Opti
     Some(out)
 }
 
-pub(crate) fn batch_diagram(ui:&mut egui::Ui,positions:&[(u8,u8)],geometry:Option<(&Variant,&Keymap)>){
+pub(crate) fn batch_diagram(ui:&mut egui::Ui,positions:&[(u8,u8)],geometry:Option<(&Variant,&Keymap)>,product:Option<&str>){
     let matches:Vec<_>=positions.iter().map(|&(r,c)|(usize::from(r),usize::from(c))).collect();
     if let Some((v,k))=geometry{
         ui.horizontal_wrapped(|ui|for &(r,c) in &matches{ui.label(RichText::new(super::face_at(k,0,r,c)).strong().color(ACCENT));});
-        let _=keyboard(ui,v,Some(k),0,None,&matches);
+        let _=super::render_keyboard(ui,v,Some(k),0,None,&matches,false,product,&[]);
     }else{ui.label("Physical diagram unavailable. Open details before proceeding.");ui.collapsing("Details",|ui|{ui.label(format!("Positions: {positions:?}"));});}
 }
