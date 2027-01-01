@@ -1,0 +1,20 @@
+name: Verify portable Workbench owner wrapper (source only)
+on:
+  push:
+    branches: [dot/tmk-portable-owner-wrapper-qa-20270101]
+permissions:
+  contents: read
+jobs:
+  wrapper:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Test exact wrapper routes and no generic owner mutations
+        run: |
+          bash -n tools/rmk-desktop/standalone-beta/tmk-rmk-owner
+          bash tools/rmk-desktop/standalone-beta/test-wrapper.sh
+      - name: Verify exact existing cooperative handoff backend
+        run: |
+          python3 tools/rmk-install/test-owner.py
+          python3 tools/rmk-install/test-take-control.py
