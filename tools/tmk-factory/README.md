@@ -92,3 +92,24 @@ hashes; changed recipes receive distinct targets. Cargo validates its own
 incremental cache; this is not a transportable trusted prebuilt binary cache.
 The result is a compile receipt, not hardware authorization. The storage HOLD
 above remains unchanged.
+
+## Changed source dependency-cache experiment (separate research)
+
+[Run 53180003004](https://github.com/WaylonWalker/rmk-config-42block/actions/runs/53180003004), exact QA source `0a87bd804e4dd57310b8e6aa30f71a233f00ccf4`.
+
+| Synthetic three-key recipe | Shared dependencies, root forced | Independent cold |
+|---|---:|---:|
+| Base | — | 64.514 s |
+| One ordinary key A → D | 16.094 s | 52.306 s |
+| One GPIO P1_15 → P0_02 | 15.333 s | 50.698 s |
+
+The cold builds compiled 237 dependencies plus the root; each reuse compiled
+3 dependencies plus the root. Each changed recipe's raw application bytes
+matched its independent cold build exactly, and both differed from the base and
+one another. Raw application SHA256: changed key
+`d95f426467538b0bcbc9c55afb41c4eff5344de7c7b6a7fc168cd08e5535b675`,
+changed GPIO
+`a6b0f0dc7bd874a721e4d4446d2e7b5ce37f677a7cf4c69b6eb45ae5cf418394`.
+The unchanged warm 0.156 s result above is a no-op build, not firmware
+recompilation. None of these timings includes toolchain installation. This
+experiment does not validate physical operation or authorize any flash.
