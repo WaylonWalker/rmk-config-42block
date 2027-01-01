@@ -20,7 +20,7 @@ ToolButton {
         let values = {
             layer: board.layer_name || "L" + (board.layer ?? "—"),
             wpm: (board.wpm ?? "—") + (small ? "W" : " WPM"),
-            bt: "BT" + (board.profile ?? "—"),
+            bt: "BT" + (board.profile ?? "—") + (board.bt_name ? " " + board.bt_name : ""),
             battery: (board.battery_percent ?? "—") + "%",
             transport: (board.active_transport || board.transport || "—").toUpperCase()
         }
