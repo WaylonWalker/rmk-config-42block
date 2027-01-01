@@ -86,7 +86,9 @@ class ReviewComponent(unittest.TestCase):
             self.assertNotIn("firmware",self.call("completions",shell).stdout)
     def test_both_markers_exact_and_tamper_disables_only_review(self):
         self.stage("--factory-desktop-sha256",sha(self.install/"rmk-desktop"),*self.flags())
-        s=self.assert_review(True);self.assertTrue(s["factory_component"]["admitted"])
+        factory_available=sys.version_info >= (3,11)
+        s=self.assert_review(True);self.assertEqual(s["factory_component"]["admitted"],factory_available)
+        self.assertEqual(s["factory_runtime"]["available"],factory_available)
         manifest=json.loads((self.install/"BETA-CLI-MANIFEST.json").read_text())
         self.assertEqual(set(manifest["files"]),set(POLICY["LIMITS"]))
         sums={line.split("  ",1)[1]:line.split("  ",1)[0] for line in (self.install/"SHA256SUMS").read_text().splitlines()}
@@ -98,19 +100,20 @@ class ReviewComponent(unittest.TestCase):
         self.assertIn("private local",self.call("skill","show").stdout)
         for shell in ("bash","fish","zsh"):
             text=self.call("completions",shell).stdout
-            self.assertIn("firmware",text);self.assertIn("review",text);self.assertIn("factory",text)
+            self.assertIn("firmware",text);self.assertIn("review",text)
+            self.assertEqual("factory" in text,factory_available)
             self.assertNotIn("verify-device",text)
         for args in (("firmware","transfer","--yes"),("firmware","verify","ironhorse","/tmp/a"),("firmware","scan","--json","--receipt","/tmp/file"),("firmware","review","--model","ironhorse","--candidate","mount-1-usb-1-2","--uf2","/tmp/a","--json","--yes")):
             self.call(*args,ok=False)
         private=subprocess.run([sys.executable,str(self.install/"tmk-agent-source"),"firmware","catalog","--json"],env=self.env,capture_output=True,text=True)
         self.assertNotEqual(private.returncode,0)
         binary=self.install/"firmware-review/tmk-firmware-review";old=binary.read_bytes();binary.write_bytes(old+b"changed")
-        self.assertTrue(self.assert_review(False)["factory_component"]["admitted"])
+        self.assertEqual(self.assert_review(False)["factory_component"]["admitted"],factory_available)
         self.call("firmware","catalog","--json",ok=False)
         binary.write_bytes(old)
-        self.assertTrue(self.assert_review(True)["factory_component"]["admitted"])
+        self.assertEqual(self.assert_review(True)["factory_component"]["admitted"],factory_available)
         cat=self.install/"firmware-review/rynk04-review-source.json";cat.write_text("{}")
-        self.assertTrue(self.assert_review(False)["factory_component"]["admitted"])
+        self.assertEqual(self.assert_review(False)["factory_component"]["admitted"],factory_available)
     def test_partial_flags_and_preexisting_optional_dir_refused_before_stage(self):
         self.stage("--firmware-review-component-dir",str(self.component),ok=False)
         self.assertFalse((self.install/"tmk").exists())

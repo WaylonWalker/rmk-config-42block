@@ -1266,7 +1266,7 @@ FACTORY_FILES={"tmk_factory.py":"576487fee09507cf05e37ee016827c96297ae7655c02f20
 def factory_bundle():
     # Installed beta's private source is not a public entrypoint. The verified
     # wrapper supplies the exact package-relative component after admission.
-    if pathlib.Path(__file__).name=="tmk-agent-source":return None
+    if pathlib.Path(__file__).name=="tmk-agent-source" or sys.version_info < (3,11):return None
     for p in (HERE/"factory",HERE.parent/"tmk-factory"):
         try:
             need(p.is_dir() and not p.is_symlink(),"Invalid factory bundle")

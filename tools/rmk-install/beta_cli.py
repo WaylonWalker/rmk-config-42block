@@ -46,7 +46,7 @@ FACTORY_PINS={
 }
 FACTORY_OPERATIONS={"factory.template","factory.new","factory.seal","factory.validate","factory.inspect","factory.doctor","factory.stage","factory.plan","factory.prepare","factory.build"}
 FACTORY_PATHS={("factory",)}|{("factory",name.split(".",1)[1]) for name in FACTORY_OPERATIONS}
-FACTORY_NOTICE="\nOptional source-only factory component is verified. Use tmk factory doctor and template, then new NEW_FILE, seal BODY_FILE NEW_RECIPE, validate RECIPE --complete, and prepare RECIPE --output NEW_DIR --cache PRIVATE_CACHE (add --offline to forbid dependency download). The exact packaged template is the default; no adjacent executable fallback. Inspect/stage/plan/build are explicit local source operations listed in schema. Local private recipes/ELFs only; first dependency download requires explicit user-approved build. No owner access, flashing or package installation.\n"
+FACTORY_NOTICE="\nOptional source-only factory component is verified. Use tmk factory doctor and template, then new NEW_FILE, seal BODY_FILE NEW_RECIPE, validate RECIPE --complete, and prepare RECIPE --output NEW_DIR --cache PRIVATE_CACHE (add --offline to forbid dependency download). The exact packaged template is the default; no adjacent executable fallback. Inspect/stage/plan/build are explicit local source operations listed in schema. Python 3.11+ and the local Rust/Nordic toolchain are required. Local private recipes/ELFs only; first dependency download requires explicit user-approved build. No owner access, flashing or package installation.\n"
 SKILL="""TMK beta-local read-only agent contract
 
 Use this exact per-tag executable, not a stable tmk on PATH. Start with schema --json.
@@ -120,6 +120,7 @@ def admission():
 
 def factory_admission(manifest,sums):
     """Return only an exact package-relative optional source component."""
+    if sys.version_info < (3,11):return None
     root=HERE/"factory"; marker=HERE/"FACTORY-COMPONENT.json"
     try:
         check_dir(root)
@@ -334,7 +335,8 @@ def read_cli(manifest,loaded,sums,argv):
         print("TMK Workbench beta · optional Linux read-only agent CLI")
         print("Use the explicit per-tag tmk path. Stable tmk and services are unchanged.")
         print("Commands: version, schema, skill show, completions, devices, status, inspect, layout get, find, events, tui, inventory, macro references, config inspect-binding, config inspect-layer, behaviors inspect, behaviors usb-devices")
-        if factory:print("Optional: factory · local source build only")
+        if factory:print("Optional: factory · local source build only (Python 3.11+)")
+        elif sys.version_info < (3,11) and (HERE/"FACTORY-COMPONENT.json").is_file():print("Optional factory unavailable: Python 3.11+ required.")
         if firmware:print("Optional: firmware · catalog, scan, review only")
         print("Run tmk help <command> for the selected command.")
     if not argv or argv==["--help"] or argv==["-h"] or argv==["help"]:
@@ -364,6 +366,7 @@ def read_cli(manifest,loaded,sums,argv):
         schema["operations"]=admitted
         schema["unavailable"]=sorted(unavailable)
         schema["factory_component"]={"admitted":bool(factory),"source_only":True,"flash_authority":False}
+        schema["factory_runtime"]={"python_minimum":"3.11","available":sys.version_info >= (3,11)}
         schema["firmware_review_component"]={"admitted":bool(firmware),"read_only":True,"transfer_admitted":False,"local_receipt_explicit":True}
         schema["note"]="Optional beta-local package; exactly listed read-only owner and, when admitted, explicit local source-build operations. Stable package/service management and firmware writes are unavailable."
         print(json.dumps(schema,separators=(",",":")));return 0
@@ -402,7 +405,7 @@ def read_cli(manifest,loaded,sums,argv):
             print(REVIEW_HELP[("firmware",tail[0])]);return 0
         return run_firmware_review(firmware,tail)
     if top=="factory":
-        need(factory is not None,"Exact source-only factory component is not admitted in this package")
+        need(factory is not None,"Exact source-only factory component requires Python 3.11+ and verified package files")
         # Canonical parser only exposes the reviewed factory commands and bounds;
         # the top-level factory route cannot reach other CLI operations.
         cli.parse(argv)
