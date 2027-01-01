@@ -11,6 +11,7 @@ mod case_reference;
 mod maintenance;
 mod diagnostic_core;
 mod maintenance_diagnostics;
+mod live_key_preview;
 mod wiring_guide;
 mod guide_viewport;
 #[cfg(all(target_os="linux",feature="first-flash-beta"))]
@@ -1211,6 +1212,7 @@ struct Desktop {
     wpm_history: wpm_history::History,
     status_received: Option<Instant>,
     device_rail: bool,
+    live_key_preview:live_key_preview::Preview,
     practice_open: bool,
     practice: practice::Practice,
     game_open: bool,
@@ -1290,7 +1292,7 @@ impl Desktop {
              #[cfg(target_os="linux")] takeover_recheck:false,
              #[cfg(target_os="linux")] acquired_edit_session:None,
              enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_reader:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
-            status: None, layer_usage: analytics::LayerUsage::default(), wpm_history: wpm_history::History::default(), status_received: None, device_rail: false, practice_open: false, practice: practice::Practice::default(), game_open:false, game:key_course::GameView::default(), agent_cli: None, agent_schema: None,
+            status: None, layer_usage: analytics::LayerUsage::default(), wpm_history: wpm_history::History::default(), status_received: None, device_rail: false,live_key_preview:live_key_preview::Preview::default(), practice_open: false, practice: practice::Practice::default(), game_open:false, game:key_course::GameView::default(), agent_cli: None, agent_schema: None,
             route_tx,latest_route,route_seq:0,training:TrainingState::default(),
             maintenance: maintenance::PanelState::with_wake(wake.clone()),
             #[cfg(all(target_os="linux",feature="factory-source-beta"))]
@@ -1368,6 +1370,7 @@ impl Desktop {
             (self.generation,status.session_generation),layer.or(status.layer)?).ok()
     }
     fn reset_session(&mut self) {
+        self.live_key_preview.stop();
         self.cancel_usb_replug();
         #[cfg(target_os="linux")]{self.remember_intent=None;}
         self.game_open=false;self.game.clear();
@@ -3334,6 +3337,13 @@ impl Desktop {
 }
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !ctx.input(|i|i.focused)||self.practice_open||self.game_open||self.diagnostics.open||self.wiring_guide.open{self.live_key_preview.stop();}
+        #[cfg(target_os="linux")]
+        if self.reader_opening||self.editor.active()||self.edit_guide_open||self.combo_panel.open||self.behavior_panel.open {self.live_key_preview.stop();}
+        #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+        if self.firmware_transfer.open||self.firmware_transfer.active_transfer(){self.live_key_preview.stop();}
+        #[cfg(all(target_os="linux",feature="factory-source-beta"))]
+        if self.factory_project.is_some(){self.live_key_preview.stop();}
 
         #[cfg(all(target_os="linux",feature="first-flash-beta"))]
         {
@@ -3888,7 +3898,12 @@ impl eframe::App for Desktop {
                             let layer = preview.map(|(layer, _, _)| layer).or(self.preview_layer).or(active).unwrap_or(0);
                             let selected = preview.or(self.selected_key).filter(|(l, _, _)| *l == layer).map(|(_, r, c)| (r, c));
                             let marks = if preview.is_some() { Vec::new() } else { route_marks(&self.training) };
-                            if let Some((r,c)) = render_keyboard(ui, v, reply.keymap.as_ref(), layer, selected, &[], true, reply.device.as_deref(), &marks) {
+                            let verified=live.is_some_and(|s|!self.layout_stale&&reply.connected&&s.device.is_some()&&s.device==reply.device&&s.transport==reply.transport&&s.owner_identity==reply.owner_identity&&s.session_generation==reply.session_generation&&s.direct_serial==reply.direct_serial&&s.layer==Some(layer));
+                            let can_preview=verified&&preview.is_none()&&self.preview_layer.is_none()&&!self.practice_open&&!self.game_open;
+                            #[cfg(target_os="linux")] let can_preview=can_preview&&!self.editor.active()&&!self.edit_guide_open&&!self.combo_panel.open&&!self.behavior_panel.open;
+                            let mapping=if can_preview{reply.keymap.as_ref().and_then(|map|live_key_preview::Mapping::from_layout(v,map,self.generation,live.and_then(|s|s.session_generation),layer,self.variant))}else{None};
+                            let pressed=self.live_key_preview.show(ui,mapping);
+                            if let Some((r,c)) = render_keyboard_with_preview(ui, v, reply.keymap.as_ref(), layer, selected, &[], true, reply.device.as_deref(), &marks,&pressed) {
                                 if preview.is_some() {
                                     self.preview_layer = Some(layer);
                                 }
@@ -4312,7 +4327,7 @@ mod tests {
              #[cfg(target_os="linux")] takeover_recheck:false,
              #[cfg(target_os="linux")] acquired_edit_session:None,
              enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_reader:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
-            status:None,layer_usage:analytics::LayerUsage::default(),wpm_history:wpm_history::History::default(),status_received:None,device_rail:false,practice_open:false,practice:practice::Practice::default(),game_open:false,game:key_course::GameView::default(),agent_cli:None,agent_schema:None,route_tx:_events.clone(),latest_route:Arc::new(AtomicU64::new(0)),route_seq:0,training:TrainingState::default(),maintenance:maintenance::PanelState::default(),
+            status:None,layer_usage:analytics::LayerUsage::default(),wpm_history:wpm_history::History::default(),status_received:None,device_rail:false,live_key_preview:live_key_preview::Preview::default(),practice_open:false,practice:practice::Practice::default(),game_open:false,game:key_course::GameView::default(),agent_cli:None,agent_schema:None,route_tx:_events.clone(),latest_route:Arc::new(AtomicU64::new(0)),route_seq:0,training:TrainingState::default(),maintenance:maintenance::PanelState::default(),
             #[cfg(all(target_os="linux",feature="factory-source-beta"))]
             factory_project: None,diagnostics:maintenance_diagnostics::PanelState::default(),wiring_guide:wiring_guide::PanelState::default(),layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
             preview_layer:None,search:SearchState::default(),selected_key:None,
