@@ -338,11 +338,23 @@ impl Panel{
                     ui.heading(format!("Change {} to {} · row {} / col {}",action_label(&c.intent.old),action_label(&c.intent.new),c.intent.row,c.intent.col));
                     let left=c.receipt.expires_in_seconds.saturating_sub(c.intent.requested.elapsed().as_secs());
                     ui.label(format!("Review expires in {left}s"));
-                    egui::ScrollArea::vertical().max_height(360.).show(ui,|ui|{
-                        for (choice,title,review,hold) in [(PairChoice::PreservePhysical,"Keep same physical keys (recommended when available)",&c.receipt.preserve_physical,&c.receipt.physical_hold),
-                            (PairChoice::PreserveValues,"Keep matching original key values",&c.receipt.preserve_values,&c.receipt.values_hold)]{
+                    // Consent controls must remain in view even when detail scrolling
+                    // restores an earlier offset or the window resizes. The choice
+                    // and confirmation are deliberately outside the ScrollArea.
+                    let options=[
+                        (PairChoice::PreservePhysical,"Keep same physical keys (recommended when available)","Physical-key effects",&c.receipt.preserve_physical,&c.receipt.physical_hold),
+                        (PairChoice::PreserveValues,"Keep matching original key values","Original-value effects",&c.receipt.preserve_values,&c.receipt.values_hold),
+                    ];
+                    for (choice,label,_,review,_) in options{
+                        ui.add_enabled_ui(review.is_some(),|ui|{ui.radio_value(&mut c.choice,Some(choice),label);});
+                    }
+                    ui.separator();
+                    let detail_height=(ui.available_height()-85.).clamp(40.,360.);
+                    egui::ScrollArea::vertical().id_salt(("pair-review-details",c.intent.id,c.intent.requested)).max_height(detail_height).show(ui,|ui|{
+                        for (_,_,title,review,hold) in options{
+                            ui.label(RichText::new(title).strong().color(ACCENT));
                             if let Some(r)=review{
-                                ui.radio_value(&mut c.choice,Some(choice),title);ui.label(&r.instruction);
+                                ui.label(&r.instruction);
                                 for ch in &r.selected{
                                     ui.label(RichText::new(format!("Slot {}",ch.slot)).strong());
                                     for (title,e) in [("Before",&ch.before),("After",&ch.after)]{
@@ -350,11 +362,17 @@ impl Panel{
                                         for tr in &e.triggers{ui.label(format!("{} · {:?}",action_label(&tr.action),tr.coordinates));}
                                     }
                                 }
-                            }else{ui.label(format!("{title}: {}",hold.as_deref().unwrap_or("Unavailable")));}
+                            }else{ui.label(hold.as_deref().unwrap_or("Unavailable"));}
+                            ui.add_space(6.);
                         }
                     });
                     ui.label(format!("Hold challenge keys: {:?}",c.receipt.challenge));
-                    if ui.add_enabled(left>0&&c.choice.is_some(),egui::Button::new("Confirm chosen change")).clicked(){pair_confirm=true;}
+                    let confirm_label=match c.choice{
+                        Some(PairChoice::PreservePhysical)=>"Confirm chosen change · keep physical keys",
+                        Some(PairChoice::PreserveValues)=>"Confirm chosen change · keep original values",
+                        None=>"Confirm chosen change",
+                    };
+                    if ui.add_enabled(left>0&&c.choice.is_some(),egui::Button::new(confirm_label)).clicked(){pair_confirm=true;}
                 },
                 Phase::Idle|Phase::Reading(_)|Phase::AwaitFresh(_)=>{ui.spinner();ui.label("Reading exact combo slots…");},
                 Phase::Ready=>{
