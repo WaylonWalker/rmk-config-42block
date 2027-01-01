@@ -1,0 +1,3 @@
+/* Optional; inherit the desktop theme, no background or fixed height. */
+#custom-tmk { padding: 0 6px; }
+#custom-tmk.small { padding: 0 4px; }
