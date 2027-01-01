@@ -1,0 +1,107 @@
+name: Qualify exact reviewed producer-only WASM difference (read only)
+on:
+  push:
+    branches: [dot/tmk-wasm-bindgen-producer-qualified-20270101]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Require exact section equivalence and same-input output identities
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,io,json,subprocess,zipfile
+          repo="WaylonWalker/rmk-config-42block"
+          def api(path):return subprocess.check_output(["gh","api",f"repos/{repo}/{path}"])
+          def wasm(aid,run,head,size,sha):
+              a=json.loads(api(f"actions/artifacts/{aid}"))
+              assert a["workflow_run"]["id"]==run and a["workflow_run"]["head_sha"]==head and a["size_in_bytes"]==size and a["digest"]=="sha256:"+sha
+              data=api(f"actions/artifacts/{aid}/zip")
+              assert len(data)==size and hashlib.sha256(data).hexdigest()==sha
+              with zipfile.ZipFile(io.BytesIO(data)) as z:
+                  members=[m for m in z.infolist() if m.filename.rsplit("/",1)[-1]=="tmk_workbench_web_bg.wasm"]
+                  assert len(members)==1 and members[0].file_size<=32*1024*1024
+                  return z.read(members[0])
+          old=wasm(18424321413,53196251466,"c826621d271efb1590d4f440f5eb61f5a1185954",1716128,"d3b76537d306dd4edd21c94c7c388087320badf1366bf6d171193e5cc863dc64")
+          new=wasm(18425295122,53197075112,"1f556e3bc7f5af8c9a037d53c856947ecf221121",2566679,"2eecdf43bd77ca13349368055581f63c68ff85c847dc0dec4c8ec6207835096a")
+          def leb(data,pos):
+              value=0
+              for shift in range(0,35,7):
+                  assert pos<len(data)
+                  b=data[pos];pos+=1;value|=(b&127)<<shift
+                  if b<128:return value,pos
+              raise ValueError("Malformed WASM length")
+          def sections(data):
+              assert data[:8]==b"\0asm\x01\0\0\0"
+              pos=8;out=[]
+              while pos<len(data):
+                  start=pos;sid=data[pos];pos+=1;n,pos=leb(data,pos);end=pos+n
+                  assert end<=len(data)
+                  payload=data[pos:end]
+                  label=str(sid)
+                  if sid==0:
+                      k,o=leb(payload,0);assert o+k<=len(payload)
+                      label="custom:"+payload[o:o+k].decode("utf-8")
+                  out.append((label,len(payload),hashlib.sha256(payload).hexdigest(),data[start:end]))
+                  pos=end
+              return out
+          old_sha="d232b587d047c2f1e703a4f0de2aef2febec8d24dd9c6155a86999785db504b1"
+          new_sha="342acc5bc6c1ae6752e77d6fb42e12ce77b0041a02e85a788748969446d5a8f7"
+          assert hashlib.sha256(old).hexdigest()==old_sha and hashlib.sha256(new).hexdigest()==new_sha
+          # A/B generated these same exact bytes from one raw WASM in one
+          # runner, with identical output path. Strict full-byte check
+          # failed as intended; the mismatch is now narrowly qualified.
+          ab=json.loads(api("actions/runs/53197600342"))
+          assert ab["head_sha"]=="e05319f17057d781c05413538749faae46000d61" and ab["conclusion"]=="failure"
+          jobs=json.loads(api("actions/runs/53197600342/jobs"))["jobs"]
+          assert len(jobs)==1 and jobs[0]["id"]==164737108598
+          done={s["name"]:s["conclusion"] for s in jobs[0]["steps"]}
+          for name in ("Admit only the exact cryptographically verified immutable upstream asset","Build exact locked WASM demo","Test pinned Rynk codec","Smoke test same WebHID fixture and offline demo in Chrome"):
+              assert done[name]=="success",name
+          logs=api("actions/jobs/164737108598/logs").decode("utf-8",errors="replace")
+          assert "36fdf1d54baaae84e04b7e58ea2d055284623e566a7fb2f7db3b223db7ec6e94  " in logs
+          def observed(label):
+              values=[]
+              for line in logs.splitlines():
+                  if label in line:
+                      try:values.append(json.loads(line.split(label,1)[1]))
+                      except ValueError:pass
+              assert len(values)==1,label
+              return values[0]
+          source=observed("Source same-input output:")
+          official=observed("Official same-input output:")
+          assert set(source)==set(official) and source["tmk_workbench_web_bg.wasm"]==old_sha and official["tmk_workbench_web_bg.wasm"]==new_sha
+          assert all(source[n]==official[n] for n in source if n!="tmk_workbench_web_bg.wasm")
+          allowed_old=b'\x00q\tproducers\x02\x08language\x01\x04Rust\x00\x0cprocessed-by\x03\x05rustc\x1e1.101.0 (4fe83d837 2026-12-22)\x06walrus\x060.29.1\x0cwasm-bindgen\x070.2.131'
+          allowed_new=b'\x00}\tproducers\x02\x08language\x01\x04Rust\x00\x0cprocessed-by\x03\x05rustc\x1e1.101.0 (4fe83d837 2026-12-22)\x06walrus\x060.29.1\x0cwasm-bindgen\x130.2.131 (8b1d0ffa7)'
+          def equivalent(a,b):
+              assert len(a)==len(b)
+              saw=0
+              for x,y in zip(a,b):
+                  assert x[0]==y[0],"Section order/name changed"
+                  if x[0]=="custom:producers":
+                      saw+=1
+                      assert x[3]==allowed_old and y[3]==allowed_new,"Producer metadata changed beyond reviewed stamp"
+                  else:
+                      assert x[3]==y[3],f"Non-producer section changed: {x[0]}"
+              assert saw==1,"Exactly one producer section expected"
+          a=sections(old);b=sections(new)
+          equivalent(a,b)
+          for label in ("10","custom:name","custom:target_features","custom:producers"):
+              bad=b.copy();idx=next(i for i,row in enumerate(bad) if row[0]==label)
+              row=bad[idx];raw=row[3];bad[idx]=(*row[:3],raw[:-1]+bytes([raw[-1]^1]))
+              try:equivalent(a,bad)
+              except AssertionError:pass
+              else:raise AssertionError("Accepted altered section: "+label)
+          try:equivalent(a,b+[b[-1]])
+          except AssertionError:pass
+          else:raise AssertionError("Accepted extra section")
+          print("Qualified identical same-input generated JavaScript, all complete ordered standard and other custom WASM section bytes; only exact reviewed producer stamp changed.")
+          print("Rejected altered code, names, target features, producer metadata and additional section; strict whole-file failures retained.")
+          PY
