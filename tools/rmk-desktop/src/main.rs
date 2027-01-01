@@ -5822,7 +5822,7 @@ esac
     #[test]
     fn stale_recover_and_open_requires_fresh_exact_token_and_verified_archive(){
         let (mut d,requests,usb)=live_managed_usb_switch_fixture();
-        d.add_board();let _=requests.try_recv();
+        d.add_board();assert!(matches!(requests.try_recv(),Ok(Request::Stop)));assert!(matches!(requests.try_recv(),Ok(Request::Discover(_))));d.busy=false;
         d.enrollment_usb=Some(0);d.devices=vec![usb.clone()];
         let choice=UsbChoice::device(&usb).unwrap();let now=Instant::now();
         let mut review=readiness_review(&choice,"stale");review.token=Some("1:2:3".into());
@@ -5841,7 +5841,7 @@ esac
     fn recovery_never_archives_live_or_opens_blocked_and_mismatching_receipts(){
         for blocked in ["live","blocked","other"]{
             let (mut d,requests,usb)=live_managed_usb_switch_fixture();
-            d.add_board();let _=requests.try_recv();d.enrollment_usb=Some(0);d.devices=vec![usb.clone()];
+            d.add_board();assert!(matches!(requests.try_recv(),Ok(Request::Stop)));assert!(matches!(requests.try_recv(),Ok(Request::Discover(_))));d.busy=false;d.enrollment_usb=Some(0);d.devices=vec![usb.clone()];
             let choice=UsbChoice::device(&usb).unwrap();let now=Instant::now();
             let mut review=readiness_review(&choice,"stale");review.token=Some("1:2:3".into());
             d.usb_readiness.result=Some((choice.clone(),d.generation,now,UsbAvailability::Busy));
