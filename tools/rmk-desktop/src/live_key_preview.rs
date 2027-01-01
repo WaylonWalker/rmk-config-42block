@@ -120,6 +120,7 @@ mod tests{
         let (tx,rx)=std::sync::mpsc::channel();
         std::thread::spawn(move||{
             let ctx=egui::Context::default();
+            bench::install_fonts(&ctx);
             let mut p=Preview{active:true,focus_pending:true,map:Some(map()),..Default::default()};
             for _ in 0..2{
                 let _=ctx.run(egui::RawInput{focused:true,..Default::default()},|ctx|{
