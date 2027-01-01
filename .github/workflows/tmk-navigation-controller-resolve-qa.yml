@@ -1,0 +1,73 @@
+name: Optional controller dependency resolution and synthetic focus qualification
+on:
+  push:
+    branches: [dot/tmk-navigation-controller-resolve-qa-20270101]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact source
+        run: |
+          test "$(git rev-parse HEAD^)" = 2d2cfee1bf4d5f14a3831a25a744493944e16694
+          test "$(git rev-parse HEAD^^{tree})" = a65e78c939a98cca4ef7ed84c13706f65b7e2a81
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: tools/rmk-desktop -> target
+      - name: Linux native prerequisites (controller optional)
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends pkg-config libudev-dev libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev
+      - name: Resolve optional crate once; test synthetic focus gate and library mapping
+        id: resolve
+        run: |
+          set -euo pipefail
+          mkdir -p controller-proof
+          cd tools/rmk-desktop
+          # Deliberate one-time lock resolution; resulting Cargo.lock is an
+          # artifact for source review. Future builds must use --locked.
+          cargo +stable test --release --target x86_64-unknown-linux-gnu --features navigation-controller-preview --bin rmk-desktop
+          cargo +stable tree --locked --target x86_64-unknown-linux-gnu --features navigation-controller-preview -e normal > ../../controller-proof/controller-deps.txt
+          cargo +stable tree --locked --target x86_64-unknown-linux-gnu --features navigation-preview -e normal > ../../controller-proof/base-deps.txt
+          cargo +stable metadata --locked --format-version 1 --features navigation-controller-preview > ../../controller-proof/metadata.json
+          cp Cargo.lock ../../controller-proof/Cargo.lock
+          cd ../..
+          test "$(git diff --name-only)" = tools/rmk-desktop/Cargo.lock
+      - name: Release binary size delta (same source, controller off/on)
+        run: |
+          cd tools/rmk-desktop
+          cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --features navigation-preview --bin rmk-desktop
+          stat -c '%s' target/x86_64-unknown-linux-gnu/release/rmk-desktop > ../../controller-proof/base-bytes.txt
+          cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --features navigation-controller-preview --bin rmk-desktop
+          stat -c '%s' target/x86_64-unknown-linux-gnu/release/rmk-desktop > ../../controller-proof/controller-bytes.txt
+          target/x86_64-unknown-linux-gnu/release/rmk-desktop --navigation-schema > ../../controller-proof/schema.json
+          cd ../..
+          python3 - <<'PY'
+          import json
+          d=json.load(open('controller-proof/schema.json'))
+          assert d['controller_transport']=='gilrs_native_focus_only_preview' and not d['controller_hardware_verified']
+          print('base bytes',open('controller-proof/base-bytes.txt').read().strip())
+          print('controller bytes',open('controller-proof/controller-bytes.txt').read().strip())
+          PY
+          git rev-parse HEAD^ >controller-proof/SOURCE-COMMIT
+      - name: Save lock even when compile needs correction
+        if: always()
+        run: |
+          mkdir -p controller-proof
+          cp tools/rmk-desktop/Cargo.lock controller-proof/Cargo.lock
+          git rev-parse HEAD^ >controller-proof/SOURCE-COMMIT
+          git diff -- tools/rmk-desktop/Cargo.lock > controller-proof/LOCK-DIFF.patch
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: controller-optional-lock-and-footprint
+          path: controller-proof/
