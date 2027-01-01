@@ -85,13 +85,15 @@ python3 tools/tmk-factory/tmk_factory_build.py build my-source \\
 The build command requires already-installed exact tools, never installs them.
 First time users need a suitable cross compiler, newlib, libclang, Rust target,
 llvm-tools and flip-link, and network or cached locked sources. An explicit
-separate toolchain installation step belongs in the eventual UI. Local Cargo
-outputs are partitioned by a key containing the complete sealed recipe, exact
-source files, declared compiler versions and actual Rust/linker executable
-hashes; changed recipes receive distinct targets. Cargo validates its own
-incremental cache; this is not a transportable trusted prebuilt binary cache.
-The result is a compile receipt, not hardware authorization. The storage HOLD
-above remains unchanged.
+separate toolchain installation step belongs in the eventual UI. Local Cargo dependency caches are partitioned by pinned source/lock, declared
+compiler versions and actual Rust/linker executable hashes. The complete recipe
+has its own identity and content-addressed local ELF plus receipt. A changed
+recipe or uncertain prior result forces the root application to rebuild; unchanged
+source can take Cargo's verified no-op path. A local exclusive lock serializes
+each compatible target; never remove an active lock, and inspect an interrupted
+lock explicitly. Cargo validates its own dependency artifacts; this is not a
+transportable trusted prebuilt binary cache. The result is a compile receipt,
+not hardware authorization. The storage HOLD above remains unchanged.
 
 ## Changed source dependency-cache experiment (separate research)
 
@@ -113,3 +115,23 @@ changed GPIO
 The unchanged warm 0.156 s result above is a no-op build, not firmware
 recompilation. None of these timings includes toolchain installation. This
 experiment does not validate physical operation or authorize any flash.
+
+## Qualified actual compatible-cache CLI
+
+[Run 53181283783](https://github.com/WaylonWalker/rmk-config-42block/actions/runs/53181283783),
+exact QA source `d512de88746a65c164ea70b993b35ee461e7519c`. All nine source
+and cache logic tests plus the real CLI experiment passed.
+
+| Actual synthetic factory build | Compatible cache | Independent cold |
+|---|---:|---:|
+| Initial base | 79.993 s | — |
+| Unchanged repeat | 0.193 s | — |
+| Changed ordinary key | 19.438 s | 61.410 s |
+| Changed wiring pin | 19.067 s | 62.370 s |
+
+Both changed raw apps exactly matched the independently built images, and each
+differed from the base and the other recipe. The CLI verified prior local ELF
+integrity, forced root recompiles for changed inputs, reused one compatible
+cache, and preserved the original recipe's content-addressed output and receipt.
+No timings include toolchain installation, no UF2 was uploaded, and physical
+keyboard behavior is not qualified.
