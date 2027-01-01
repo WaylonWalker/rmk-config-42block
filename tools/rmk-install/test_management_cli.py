@@ -86,7 +86,7 @@ class Tests(unittest.TestCase):
                 p=root/name;p.write_bytes(raw);p.chmod(0o700)
                 entries[name]=hashlib.sha256(raw).hexdigest()
             registry={"profiles":[],"service_available":True}
-            with patch.object(cli,"HERE",root),patch.object(cli,"checked_local_release",return_value=("v0.3.2",entries)),patch.object(cli.shutil,"which",return_value=str(root/"tmk")),patch.object(cli,"small_json",return_value=registry):
+            with patch.object(cli,"HERE",root),patch.object(cli,"checked_local_release",return_value=("v0.3.2",entries)),patch.object(cli.shutil,"which",return_value=str(root/"tmk")),patch.object(cli,"small_json",return_value=registry) as helper:
                 before=cli.doctor()
                 self.assertTrue(before["ok"],before)
                 (root/"rmk-status").write_text("tampered\n")
@@ -100,6 +100,18 @@ class Tests(unittest.TestCase):
                 (root/"rmk-status").unlink()
                 (root/"rmk-status").symlink_to(root/"rmk-desktop")
                 self.assertFalse({x["name"]:x for x in cli.doctor()["checks"]}["rmk-status"]["ok"])
+                helper.reset_mock()
+                (root/"tmk-rmk-owner").write_text("tampered owner\n")
+                refused=cli.doctor()
+                checks={x["name"]:x for x in refused["checks"]}
+                self.assertFalse(checks["tmk-rmk-owner"]["ok"])
+                self.assertFalse(checks["registry"]["ok"])
+                self.assertIn("Skipped",checks["registry"]["detail"])
+                helper.assert_not_called()
+                (root/"tmk-rmk-owner").unlink()
+                (root/"tmk-rmk-owner").symlink_to(root/"rmk-desktop")
+                self.assertFalse(cli.doctor()["ok"])
+                helper.assert_not_called()
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux PTY fixture")
     def test_tui_actual_terminal_cleanup_on_sigint(self):
