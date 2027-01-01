@@ -237,7 +237,7 @@ mod tests {
         let (id, mut fake) = fixture();
         let key = id.serial.clone();
         let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "tests::child_hold", "--nocapture"])
+            .args(["--exact", &format!("{}::child_hold", module_path!().split_once("::").unwrap().1), "--nocapture"])
             .env("TMK_SYNTHETIC_CHILD_LEASE", &key).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
         let ready = lines.map_while(std::result::Result::ok).any(|line| line.contains("TMK_CHILD_READY"));
