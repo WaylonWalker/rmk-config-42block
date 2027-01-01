@@ -1,0 +1,65 @@
+name: Windows WGPU DX12 WARP isolated renderer lab
+on:
+  push:
+    branches: [dot/tmk-windows-wgpu-lab-20270101]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  windows-renderer:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Locked Windows-only optional feature, no default or Linux change
+        working-directory: tools/rmk-desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          cargo +stable test --locked --release --target x86_64-pc-windows-msvc --features windows-wgpu-lab
+          cargo +stable build --locked --release --target x86_64-pc-windows-msvc --features windows-wgpu-lab --bin rmk-desktop
+      - name: Resolve exact Windows WGPU notice closure and verify pinned legal texts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p notice-proof
+          python - <<'PY'
+          import hashlib,json,pathlib,runpy,subprocess,sys
+          base=pathlib.Path("tools/rmk-install")
+          for item in json.loads((base/"upstream-notices.json").read_text()):
+              path=base/item["path"]
+              assert path.resolve().is_relative_to((base/"licenses").resolve())
+              blob=subprocess.check_output(["git","show","HEAD:"+path.as_posix()])
+              assert hashlib.sha1(f"blob {len(blob)}\0".encode()+blob).hexdigest()==item["git_blob_sha1"]
+              path.write_bytes(blob)
+          m=runpy.run_path("tools/rmk-install/make-notices.py")
+          def metadata_windows(crate):
+              cmd=["cargo","+stable","metadata","--locked","--format-version","1","--filter-platform","x86_64-pc-windows-msvc","--manifest-path",str(pathlib.Path(crate)/"Cargo.toml")]
+              if crate.endswith("rmk-desktop"):cmd+=["--features","windows-wgpu-lab"]
+              return json.loads(subprocess.check_output(cmd,text=True))
+          m["main"].__globals__["metadata"]=metadata_windows
+          m["main"].__globals__["TARGET"]="x86_64-pc-windows-msvc/windows-wgpu-lab"
+          sys.argv=["make-notices.py","notice-proof/THIRD-PARTY-NOTICES.txt"]
+          m["main"]()
+          text=pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+          assert "(normal dependency closure: 0)" in text,"Missing normal dependency notices; distribution hold"
+          PY
+      - name: Actual native renderer startup, screenshot and bounded idle measurements
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: python tools/rmk-desktop/tests/windows_wgpu_probe.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: windows-wgpu-research-proof
+          path: |
+            wgpu-proof/
+            notice-proof/
+          if-no-files-found: warn
