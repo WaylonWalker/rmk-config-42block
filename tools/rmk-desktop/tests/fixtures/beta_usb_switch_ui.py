@@ -29,6 +29,17 @@ def visible(win,p,phrase,rail=False):
         if norm(phrase) in norm(text):
             p.with_suffix(".ocr.txt").write_text("\n---\n".join(seen));return True
     p.with_suffix(".ocr.txt").write_text("\n---\n".join(seen));return False
+def recovery_button(win,p,activate=False):
+    # Frozen 1120x900 actual native fixture screenshot: lime button lies in
+    # exact USB card. OCR the rendered button itself before clicking; whole
+    # page OCR misses dark-on-lime text in the actual archived screenshot.
+    screen(win,p)
+    if cmd("identify","-format","%wx%h",str(p)).decode()!="1120x900":return False
+    crop=cmd("convert",str(p),"-crop","400x36+240+690","+repage","-resize","400%","-colorspace","Gray","-threshold","55%","png:-")
+    label=cmd("tesseract","stdin","stdout","--psm","7",input=crop,stderr=subprocess.DEVNULL,env={**os.environ,"OMP_THREAD_LIMIT":"1"}).decode().strip()
+    if label!="Recover & open":return False
+    if activate:subprocess.run(["xdotool","mousemove","--window",win,"302","708","click","1"],check=True)
+    return True
 def click(win,p,phrase):
     subprocess.run([sys.executable,str(HERE/"click_fixture_text.py"),win,str(p),phrase],check=True,timeout=30)
 def run(mode):
@@ -53,10 +64,29 @@ def run(mode):
                 wait_for(lambda:(root/"old-viewer.pid").exists())
                 oldpid=int((root/"old-viewer.pid").read_text())
                 wait_for(lambda:visible(win,image,"Shortblock"))
-                click(win,image,"Devices")
+                # Wide main layout always has rail, no Devices toggle.
                 wait_for(lambda:visible(win,image,"Shortblock managed",True))
+                assert not visible(win,image,"Just now")
+                assert not visible(win,image,"Battery")
+                if mode=="switch":
+                    # Resize below the explicit breakpoint; the active board
+                    # strip persists. Only the user's button expands it.
+                    subprocess.run(["xdotool","windowsize",win,"780","780"],check=True)
+                    wait_for(lambda:visible(win,image,"Active board") and visible(win,image,"Show boards"))
+                    assert not visible(win,image,"shortblock_9",True)
+                    click(win,image,"Show boards")
+                    wait_for(lambda:visible(win,image,"shortblock_9",True) and visible(win,image,"Collapse boards"))
+                    screen(win,OUT/"narrow-expanded.png")
+                    click(win,image,"Collapse boards")
+                    wait_for(lambda:visible(win,image,"Show boards") and not visible(win,image,"shortblock_9",True))
+                    screen(win,OUT/"narrow-compact.png")
+                    subprocess.run(["xdotool","windowsize",win,"1120","900"],check=True)
+                    wait_for(lambda:visible(win,image,"Shortblock managed",True) and visible(win,image,"shortblock_9",True))
+                    assert alive(oldpid) and sum(x["args"][-1:]==["--watch"] for x in calls(root))==1
+                    screen(win,OUT/"wide-persistent.png")
                 wait_for(lambda:visible(win,image,"shortblock_9",True))
                 # Exact enrolled BLE alias omitted; unproven alternate peer remains.
+                assert visible(win,image,"Bluetooth paired",True)
                 assert not visible(win,image,"shortblock_2",True)
                 assert not visible(win,image,"Bluetooth read-only",True)
                 screen(win,OUT/(mode+"-managed.png"))
@@ -75,9 +105,9 @@ def run(mode):
                     assert not (root/"archive-receipt").exists()
                     assert not (root/"new-viewer.pid").exists()
                     if mode=="stale":
-                        wait_for(lambda:visible(win,image,"Recover & open"),25)
+                        wait_for(lambda:recovery_button(win,image),25)
                         screen(win,OUT/(mode+"-recovery.png"))
-                        click(win,image,"Recover & open")
+                        assert recovery_button(win,image,True)
                         wait_for(lambda:(root/"archive-receipt").exists())
                         wait_for(lambda:(root/"new-viewer.pid").exists())
                         wait_for(lambda:visible(win,image,"tmk-sam") and visible(win,image,"USB read-only",True),18)

@@ -13,7 +13,14 @@ impl Transport {
 }
 pub(super) struct Scan {pub generation:u64,pub transport:Transport,pub result:Result<Vec<Device>,String>}
 struct Lane {next:Instant,pending:Option<Receiver<Scan>>,error:bool,seen:bool}
-impl Lane {fn new()->Self{Self{next:Instant::now(),pending:None,error:false,seen:false}}}
+impl Lane {
+    fn new()->Self{Self{next:Instant::now(),pending:None,error:false,seen:false}}
+    fn prioritize_focus(&mut self,transport:Transport,focused:bool,now:Instant){
+        // Exact stable PR84 behavior: focus shortens a pending background
+        // deadline, never extends an already-earlier explicit deadline.
+        if focused{self.next=self.next.min(now+transport.interval(true));}
+    }
+}
 pub(super)struct Refresh { backend:Option<PathBuf>,usb:Lane,ble:Lane }
 impl Refresh{
     pub(super) fn new(backend:PathBuf)->Self{Self{backend:Some(backend),usb:Lane::new(),ble:Lane::new()}}
@@ -34,6 +41,7 @@ impl Refresh{
     pub(super) fn schedule(&mut self,generation:u64,epoch:&Arc<AtomicU64>,ctx:&egui::Context,focused:bool,now:Instant){
         let Some(backend)=self.backend.as_ref()else{return};
         for(t,lane)in [(Transport::Usb,&mut self.usb),(Transport::Ble,&mut self.ble)]{
+            lane.prioritize_focus(t,focused,now);
             if lane.pending.is_none()&&now>=lane.next{
                 lane.next=now+t.interval(focused);
                 let backend=backend.clone();let epoch=Arc::clone(epoch);let ctx=ctx.clone();let(tx,rx)=mpsc::sync_channel(1);
@@ -66,6 +74,26 @@ pub(super) fn unique_index(devices:&[Device],selection:&Device)->Option<usize>{
 #[cfg(test)]mod tests{
     use super::*;
     fn usb(name:&str,serial:&str)->Device{Device{name:name.into(),transport:"usb".into(),usb_serial:Some(serial.into()),..Device::default()}}
+    #[test]fn focused_deadline_only_accelerates_existing_background_deadline(){
+        let start=Instant::now();
+        for(t,background,foreground)in [(Transport::Usb,5,2),(Transport::Ble,15,6)]{
+            assert_eq!(t.interval(false),Duration::from_secs(background));
+            assert_eq!(t.interval(true),Duration::from_secs(foreground));
+            let mut lane=Lane::new();lane.next=start+t.interval(false);
+            let regained=start+Duration::from_millis(100);
+            lane.prioritize_focus(t,false,regained);
+            assert_eq!(lane.next,start+t.interval(false));
+            lane.prioritize_focus(t,true,regained);
+            let expected=regained+t.interval(true);
+            assert_eq!(lane.next,expected);
+            lane.prioritize_focus(t,true,regained+Duration::from_millis(100));
+            assert_eq!(lane.next,expected,"repeated focused frames must not extend deadline");
+            lane.prioritize_focus(t,false,regained+Duration::from_millis(200));
+            assert_eq!(lane.next,expected,"losing focus must not postpone an already due check");
+            lane.next=start;lane.prioritize_focus(t,true,regained);
+            assert_eq!(lane.next,start,"an earlier explicit deadline must survive");
+        }
+    }
     #[test]fn exact_identity_survives_order_not_substitution_or_duplicate(){
         let a=usb("sam","rynk:a");let b=usb("sam","rynk:b");
         assert_eq!(unique_index(&[b.clone(),a.clone()],&a),Some(1));

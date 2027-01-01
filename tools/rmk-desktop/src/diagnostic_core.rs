@@ -4,10 +4,10 @@ use std::collections::{BTreeMap,BTreeSet};
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
 pub(super) struct Position {pub row:usize,pub col:usize}
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
-pub(super) enum Evidence {#[default] Untested, ObservedResponse, ObservedNoResponse, Skipped}
+pub(super) enum Evidence {#[default] Untested, ObservedResponse, ObservedOsResponse, ObservedNoResponse, Skipped}
 impl Evidence {
     pub(super) fn text(self)->&'static str {match self {
-        Self::Untested=>"Untested", Self::ObservedResponse=>"Observed response",
+        Self::Untested=>"Untested", Self::ObservedResponse=>"Observed response",Self::ObservedOsResponse=>"OS response (not device-confirmed)",
         Self::ObservedNoResponse=>"No response observed",Self::Skipped=>"Skipped"}}
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -21,7 +21,7 @@ pub(super) enum Finding {
 pub(super) fn analyze(rows:&[Trial])->Vec<Finding> {
     // An unknown, skipped or non-observable position can never count as a failure.
     let missing=|r:&Trial|r.can_observe&&r.evidence==Evidence::ObservedNoResponse;
-    let seen=|r:&Trial|r.evidence==Evidence::ObservedResponse;
+    let seen=|r:&Trial|matches!(r.evidence,Evidence::ObservedResponse|Evidence::ObservedOsResponse);
     let count_missing=rows.iter().filter(|r|missing(r)).count();
     let count_seen=rows.iter().filter(|r|seen(r)).count();
     if count_missing==0 {
@@ -84,7 +84,7 @@ impl FocusPulse {
 
 // Future device-confirmed evidence requires a separately reviewed, explicitly
 // armed matrix-check operation, exact current owner/session binding, verified
-// relock, and one unambiguous matching row/col press+release. This manual-only
+// relock, and one unambiguous matching row/col press+release. This observed-response
 // core intentionally has no raw device evidence setter or background capture.
 #[cfg(test)]
 mod tests {

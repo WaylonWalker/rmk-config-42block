@@ -371,9 +371,9 @@ pub(crate) fn render_keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Opti
     let origin = space.center() - plate_units.center().to_vec2() * scale;
     let map = |xy: Pos2| origin + xy.to_vec2() * scale;
     let plate_rect = Rect::from_min_max(map(plate_units.min), map(plate_units.max));
-    // Split seam echoes the physical gap between halves.
-    let seam_x = if reference.is_none() { Some(map(Pos2::new(bounds.center().x, 0.)).x) } else { None };
-    bench::plate(&p, plate_rect, scale, seam_x);
+    // A fallback is only a geometry work surface, never a physical case.
+    // A split seam cannot be inferred from the center of a shared layout.
+    bench::plate(&p, plate_rect, scale, None);
     if let Some(case) = reference {
         p.add(Shape::closed_line(case.points().map(map).collect(), Stroke::new(if hero { 2_f32 } else { 1.5 }, if hero { bench::CASE_EDGE } else { bench::KEY_EDGE })));
         p.text(plate_rect.left_top() + Vec2::new(12., 9.), egui::Align2::LEFT_TOP,
@@ -381,8 +381,8 @@ pub(crate) fn render_keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Opti
             bench::mono(10.), bench::DIM);
     } else if let Some(k) = keymap {
         p.text(plate_rect.left_top() + Vec2::new(12., 9.), egui::Align2::LEFT_TOP,
-            format!("NO VERIFIED {} CASE OUTLINE", product.unwrap_or("MODEL").to_ascii_uppercase()),
-            bench::mono_bold(10.), bench::DIM);
+            "Case outline unavailable · keys from device",
+            bench::mono(10.), bench::DIM);
         p.text(plate_rect.left_bottom() + Vec2::new(12., -9.), egui::Align2::LEFT_BOTTOM,
             format!("{} KEYS · {}×{} MATRIX · GEOMETRY FROM DEVICE", variant.keys.len(), k.rows, k.cols),
             bench::mono(10.), bench::FAINT);
