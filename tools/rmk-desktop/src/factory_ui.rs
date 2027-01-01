@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
-    os::unix::{fs::{DirBuilderExt, OpenOptionsExt}, process::CommandExt},
+    os::unix::{fs::{DirBuilderExt, OpenOptionsExt, MetadataExt}, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{mpsc::{self, Receiver, Sender}, Arc, atomic::{AtomicBool, Ordering}},
@@ -251,7 +251,7 @@ fn run_child(work:&Path,label:&str,args:&[String],progress:bool,cancel:&AtomicBo
     cmd.args(["-B","-E","-s"]).arg(work.join("tmk_factory_cli.py"));
     if progress{cmd.arg("--progress-file").arg(&ev);}
     cmd.args(args).current_dir(work).stdin(Stdio::null()).stdout(outfile).stderr(errfile).process_group(0);
-    let mut child=cmd.spawn().map_err(|_|"Python 3 is not available; install prerequisites explicitly".to_owned())?;
+    let mut child=cmd.spawn().map_err(|_|"Python 3.11+ is not available; install prerequisites explicitly".to_owned())?;
     let pid=child.id() as i32;let mut parser=Progress::default();let mut seen=0;let mut stop=None;let mut error=None;
     let exit=loop{
         let done=child.try_wait().map_err(|_|Failure{message:"Child status unknown; stop and inspect local process".into(),details:String::new(),uncertain:true})?;
@@ -340,14 +340,86 @@ fn work(job:Job,cancel:Arc<AtomicBool>,tx:Updates){
     }
 }
 
+#[derive(Clone)]
+struct ManagedPaths{
+    home:PathBuf,data_base:PathBuf,cache_base:PathBuf,
+    draft:PathBuf,recovery:PathBuf,output:PathBuf,cache:PathBuf,
+}
+#[derive(Copy,Clone)]
+enum LocalKind{Draft,Recovery,Source,Cache}
+fn safe_owned_dir(path:&Path,private:bool)->Result<(),String>{
+    let m=fs::symlink_metadata(path).map_err(|_|"Local folder unavailable".to_owned())?;
+    let uid=unsafe{libc::geteuid()};
+    need(m.is_dir()&&!m.file_type().is_symlink()&&m.uid()==uid&&m.mode()&0o022==0
+        &&path.canonicalize().as_ref().is_ok_and(|p|p==path),"Local folder is not an owned, non-symlink directory")?;
+    if private{need(m.mode()&0o077==0,"Factory folder must be private (0700)")?}Ok(())
+}
+fn make_private_dir(path:&Path)->Result<(),String>{
+    match fs::DirBuilder::new().mode(0o700).create(path){
+        Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{},Err(_)=>return Err("Cannot create private factory folder".into())
+    }
+    safe_owned_dir(path,true)
+}
+fn ensure_xdg_base(home:&Path,base:&Path)->Result<(),String>{
+    if fs::symlink_metadata(base).is_ok(){return safe_owned_dir(base,false)}
+    // Only create missing XDG base components below the verified home.
+    // An external custom XDG base must already exist; no arbitrary mkdir.
+    safe_owned_dir(home,false)?;
+    let relative=base.strip_prefix(home).map_err(|_|"Choose an existing local data/cache base".to_owned())?;
+    let mut path=home.to_owned();
+    for c in relative.components(){
+        let std::path::Component::Normal(name)=c else{return Err("Invalid local data/cache base".into())};
+        path.push(name);
+        if fs::symlink_metadata(&path).is_ok(){safe_owned_dir(&path,false)?}else{make_private_dir(&path)?;}
+    }
+    Ok(())
+}
+impl ManagedPaths{
+    fn derive(home:PathBuf,data_base:PathBuf,cache_base:PathBuf,tag:&str)->Result<Self,String>{
+        need(!tag.is_empty()&&tag.len()<=64&&tag.bytes().all(|b|b.is_ascii_hexdigit()||b==b'-'),"Invalid local project tag")?;
+        for p in [&home,&data_base,&cache_base]{need(p.is_absolute()&&p.to_str().is_some()&&!p.components().any(|c|matches!(c,std::path::Component::ParentDir)),"Invalid managed local path")?;}
+        let data=data_base.join("ticklemykeys-factory");
+        let cache=cache_base.join("ticklemykeys-factory");
+        Ok(Self{home,data_base,cache_base,draft:data.join("drafts").join(format!("{tag}.json")),
+            recovery:data.join("recipes").join(format!("{tag}.json")),output:data.join("sources").join(tag),cache})
+    }
+    fn from_env()->Result<Self,String>{
+        let home=PathBuf::from(std::env::var_os("HOME").ok_or("Local home unavailable".to_owned())?);
+        let xdg=|name:&str,fallback:PathBuf|std::env::var_os(name).map(PathBuf::from).filter(|p|p.is_absolute()).unwrap_or(fallback);
+        let data=xdg("XDG_DATA_HOME",home.join(".local/share"));let cache=xdg("XDG_CACHE_HOME",home.join(".cache"));
+        Self::derive(home,data,cache,&new_uuid()?)
+    }
+    fn path(&self,kind:LocalKind)->&Path{
+        match kind{LocalKind::Draft=>&self.draft,LocalKind::Recovery=>&self.recovery,LocalKind::Source=>&self.output,LocalKind::Cache=>&self.cache}
+    }
+    fn reserve(&mut self,kind:LocalKind,fresh:bool)->Result<PathBuf,String>{
+        if matches!(kind,LocalKind::Cache){
+            ensure_xdg_base(&self.home,&self.cache_base)?;make_private_dir(&self.cache)?;return Ok(self.cache.clone())
+        }
+        ensure_xdg_base(&self.home,&self.data_base)?;
+        let root=self.data_base.join("ticklemykeys-factory");make_private_dir(&root)?;
+        let dir=self.path(kind).parent().ok_or("Invalid factory local path".to_owned())?.to_owned();
+        make_private_dir(&dir)?;
+        if fresh&&fs::symlink_metadata(self.path(kind)).is_ok(){
+            let tag=new_uuid()?;
+            let new=if matches!(kind,LocalKind::Source){dir.join(tag)}else{dir.join(format!("{tag}.json"))};
+            need(fs::symlink_metadata(&new).is_err(),"New local factory path already exists")?;
+            match kind{LocalKind::Draft=>self.draft=new,LocalKind::Recovery=>self.recovery=new,LocalKind::Source=>self.output=new,LocalKind::Cache=>unreachable!()}
+        }
+        Ok(self.path(kind).to_owned())
+    }
+}
+
 pub struct FactoryPanel{
     pub draft:Draft,pub draft_path:String,pub recovery_path:String,pub selected_label:String,pub source_path:String,pub output_path:String,pub cache_path:String,pub offline:bool,
     validated:Option<(Value,String,Vec<u8>)>,running:Option<Receiver<Update>>,cancel:Option<Arc<AtomicBool>>,worker:Option<thread::JoinHandle<()>>,
-    active_body:Option<Value>,stage:String,notice:String,details:String,receipt:Option<Value>,blocked:bool,
+    active_body:Option<Value>,stage:String,notice:String,details:String,receipt:Option<Value>,blocked:bool,managed:Option<ManagedPaths>,
 }
 impl Default for FactoryPanel{
-    fn default()->Self{Self{draft:Draft::default(),draft_path:String::new(),recovery_path:String::new(),selected_label:String::new(),source_path:String::new(),output_path:String::new(),cache_path:String::new(),offline:false,
-        validated:None,running:None,cancel:None,worker:None,active_body:None,stage:String::new(),notice:"Create a DIY project or select a saved draft.".into(),details:String::new(),receipt:None,blocked:false}}
+    fn default()->Self{let managed=ManagedPaths::from_env().ok();
+        let path=|m:&Option<ManagedPaths>,k|m.as_ref().map(|v|v.path(k).to_string_lossy().into_owned()).unwrap_or_default();
+        Self{draft:Draft::default(),draft_path:path(&managed,LocalKind::Draft),recovery_path:path(&managed,LocalKind::Recovery),selected_label:String::new(),source_path:String::new(),output_path:path(&managed,LocalKind::Source),cache_path:path(&managed,LocalKind::Cache),offline:false,
+        validated:None,running:None,cancel:None,worker:None,active_body:None,stage:String::new(),notice:"Create a DIY project or select a saved draft.".into(),details:String::new(),receipt:None,blocked:false,managed}}
 }
 impl Drop for FactoryPanel{
     fn drop(&mut self){
@@ -374,6 +446,13 @@ fn display(stage:&str)->&str{
 }
 impl FactoryPanel{
     pub fn busy(&self)->bool{self.running.is_some()}
+    fn local_target(&mut self,kind:LocalKind,fresh:bool)->Result<PathBuf,String>{
+        let field=match kind{LocalKind::Draft=>&mut self.draft_path,LocalKind::Recovery=>&mut self.recovery_path,LocalKind::Source=>&mut self.output_path,LocalKind::Cache=>&mut self.cache_path};
+        let path=absolute(field)?;
+        let Some(m)=self.managed.as_mut()else{return Ok(path)};
+        if m.path(kind)!=path{return Ok(path)}
+        let path=m.reserve(kind,fresh)?;*field=path.to_string_lossy().into_owned();Ok(path)
+    }
     fn start(&mut self,kind:Kind,ctx:&egui::Context){
         if self.busy()||self.blocked{return}
         let body=match self.draft.body(){Ok(b)=>b,Err(e)=>{self.notice=e;return}};
@@ -382,7 +461,7 @@ impl FactoryPanel{
         };
         let paths=(||->Result<_,String>{
             if kind==Kind::Validate{return Ok((PathBuf::new(),PathBuf::new(),PathBuf::new()))}
-            let output=absolute(&self.output_path)?;let cache=absolute(&self.cache_path)?;
+            let output=self.local_target(LocalKind::Source,kind==Kind::Prepare)?;let cache=self.local_target(LocalKind::Cache,false)?;
             let source=if kind==Kind::Prepare&&!self.source_path.trim().is_empty(){absolute(&self.source_path)?}else{PathBuf::new()};
             Ok((source,output,cache))
         })();
@@ -409,8 +488,8 @@ impl FactoryPanel{
         self.worker=Some(thread::spawn(move||work(job,handle,tx)));ctx.request_repaint();
     }
     fn save_recovery(&mut self){
-        let raw=match (&self.validated,self.draft.body()){(Some((old,_,raw)),Ok(body))if old==&body=>raw,_=>{self.notice="Validate this exact project first.".into();return}};
-        self.notice=match absolute(&self.recovery_path).and_then(|p|write_new(&p,raw)){Ok(())=>"Recovery recipe saved locally. You can open it on another computer.".into(),Err(e)=>e};
+        let raw=match (&self.validated,self.draft.body()){(Some((old,_,raw)),Ok(body))if old==&body=>raw.clone(),_=>{self.notice="Validate this exact project first.".into();return}};
+        self.notice=match self.local_target(LocalKind::Recovery,true).and_then(|p|write_new(&p,&raw)){Ok(())=>"Recovery recipe saved locally. You can open it on another computer.".into(),Err(e)=>e};
     }
     fn poll(&mut self){
         let mut end=false;
@@ -485,13 +564,14 @@ impl FactoryPanel{
     }
     fn draft_card(&mut self,ui:&mut egui::Ui){
         card(ui,"04","Draft & validation",|ui|{
-            path_field(ui,"Local draft file",&mut self.draft_path);
+            if self.managed.is_some(){ui.label(egui::RichText::new("Private local drafts and recovery recipes").color(bench::DIM));
+                ui.collapsing("Choose files / advanced paths",|ui|{path_field(ui,"Local draft file",&mut self.draft_path);path_field(ui,"Portable recovery recipe file",&mut self.recovery_path);});}
+            else{path_field(ui,"Local draft file",&mut self.draft_path);path_field(ui,"Portable recovery recipe file",&mut self.recovery_path);}
             ui.horizontal_wrapped(|ui|{
-                if ui.button("Save new draft").clicked(){self.notice=match absolute(&self.draft_path).and_then(|p|save_draft(&p,&self.draft)){Ok(())=>"Draft saved locally.".into(),Err(e)=>e};}
+                if ui.button("Save new draft").clicked(){self.notice=match self.local_target(LocalKind::Draft,true).and_then(|p|save_draft(&p,&self.draft)){Ok(())=>"Draft saved locally.".into(),Err(e)=>e};}
                 if ui.button("Load draft").clicked(){match absolute(&self.draft_path).and_then(|p|load_draft(&p)){Ok(d)=>{self.draft=d;self.validated=None;self.notice="Draft loaded.".into()},Err(e)=>self.notice=e}}
                 if ui.button(egui::RichText::new("Validate project").color(bench::LIME)).clicked(){self.start(Kind::Validate,ui.ctx())}
             });
-            path_field(ui,"Portable recovery recipe file",&mut self.recovery_path);
             ui.horizontal_wrapped(|ui|{let valid=self.validated.as_ref().is_some_and(|(old,_,_)|self.draft.body().as_ref().is_ok_and(|b|b==old));
                 if ui.add_enabled(valid,egui::Button::new("Save recovery recipe")).clicked(){self.save_recovery();}if ui.button("Open recovery recipe").clicked(){self.import_recovery(ui.ctx());}});
             ui.label(egui::RichText::new("Includes the keymap and local metadata; no Bluetooth bonds, controller ID or flashing permission.").color(bench::DIM));
@@ -500,14 +580,15 @@ impl FactoryPanel{
     fn build_card(&mut self,ui:&mut egui::Ui){
         card(ui,"05","Local build",|ui|{
             ui.label(egui::RichText::new("Built-in pinned firmware source").color(bench::LIME));
-            ui.collapsing("Advanced source override",|ui|{path_field(ui,"Exact pinned checkout (optional)",&mut self.source_path);});
-            path_field(ui,"New source directory",&mut self.output_path);path_field(ui,"Private build cache",&mut self.cache_path);
+            if self.managed.is_some(){ui.label(egui::RichText::new("Local source and private build cache are managed automatically.").color(bench::DIM));
+                ui.collapsing("Advanced build paths",|ui|{path_field(ui,"Exact pinned checkout (optional)",&mut self.source_path);path_field(ui,"New source directory",&mut self.output_path);path_field(ui,"Private build cache",&mut self.cache_path);});}
+            else{path_field(ui,"Exact pinned checkout (optional)",&mut self.source_path);path_field(ui,"New source directory",&mut self.output_path);path_field(ui,"Private build cache",&mut self.cache_path);}
             ui.checkbox(&mut self.offline,"Offline mode (cached dependencies only)");
-            ui.label(egui::RichText::new("First build may download pinned public dependencies. Tools must already be installed.").color(bench::DIM));
+            ui.label(egui::RichText::new("First build may download pinned public dependencies. Python 3.11+ and the exact Rust/ARM tools must already be installed.").color(bench::DIM));
             let valid=self.validated.as_ref().is_some_and(|(old,_,_)|self.draft.body().as_ref().is_ok_and(|b|b==old));
             ui.horizontal_wrapped(|ui|{
                 if ui.add_enabled(valid,egui::Button::new(egui::RichText::new("Prepare & build").color(bench::LIME))).clicked(){self.start(Kind::Prepare,ui.ctx())}
-                if ui.add_enabled(valid,egui::Button::new("Build staged source")).clicked(){self.start(Kind::Build,ui.ctx())}
+                if ui.add_enabled(valid&&absolute(&self.output_path).is_ok_and(|p|p.join("project.json").is_file()&&p.join("source-receipt.json").is_file()),egui::Button::new("Build staged source")).clicked(){self.start(Kind::Build,ui.ctx())}
             });
         });
     }
@@ -592,6 +673,36 @@ mod tests{
         assert_eq!(Draft::from_body(&b).unwrap(),d);
         let panel=FactoryPanel::for_selected_board("tmk-sam");
         assert_eq!(panel.selected_label,"tmk-sam");assert!(panel.draft.model_uuid.is_empty());assert!(panel.draft.body().is_err());
+    }
+    #[test]fn managed_paths_create_on_action_and_never_overwrite(){
+        let root=fresh_workspace().unwrap();let home=root.join("home");make_private_dir(&home).unwrap();
+        let data=home.join(".local/share");let cache=home.join(".cache");
+        let mut m=ManagedPaths::derive(home.clone(),data.clone(),cache.clone(),"1111").unwrap();
+        assert!(!data.exists()&&!cache.exists());
+        let first=m.reserve(LocalKind::Draft,true).unwrap();write_new(&first,b"original draft").unwrap();
+        assert_eq!(fs::metadata(&first).unwrap().mode()&0o777,0o600);
+        let second=m.reserve(LocalKind::Draft,true).unwrap();assert_ne!(first,second);
+        assert_eq!(fs::read(&first).unwrap(),b"original draft");
+        let rec=m.reserve(LocalKind::Recovery,true).unwrap();write_new(&rec,b"original recipe").unwrap();
+        let rec2=m.reserve(LocalKind::Recovery,true).unwrap();assert_ne!(rec,rec2);assert_eq!(fs::read(&rec).unwrap(),b"original recipe");
+        let out=m.reserve(LocalKind::Source,true).unwrap();make_private_dir(&out).unwrap();write_new(&out.join("keep"),b"existing source").unwrap();
+        let out2=m.reserve(LocalKind::Source,true).unwrap();assert_ne!(out,out2);assert!(!out2.exists());assert_eq!(fs::read(out.join("keep")).unwrap(),b"existing source");
+        let c=m.reserve(LocalKind::Cache,false).unwrap();assert_eq!(fs::metadata(&c).unwrap().mode()&0o777,0o700);
+        assert_eq!(m.reserve(LocalKind::Cache,false).unwrap(),c);
+        assert!(!data.join("ticklemykeys/rmk").exists());assert!(!cache.join("ticklemykeys/rmk").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]fn managed_paths_refuse_symlinked_or_untrusted_base(){
+        let root=fresh_workspace().unwrap();let home=root.join("home");make_private_dir(&home).unwrap();
+        let external=root.join("external");make_private_dir(&external).unwrap();
+        let data=home.join(".local/share");let cache=home.join(".cache");
+        ensure_xdg_base(&home,&data).unwrap();
+        std::os::unix::fs::symlink(&external,data.join("ticklemykeys-factory")).unwrap();
+        let mut m=ManagedPaths::derive(home.clone(),data,cache,"1111").unwrap();
+        assert!(m.reserve(LocalKind::Recovery,true).is_err());assert!(fs::read_dir(&external).unwrap().next().is_none());
+        let mut outside=ManagedPaths::derive(home,root.join("missing-external-base"),root.join("another-missing-base"),"2222").unwrap();
+        assert!(outside.reserve(LocalKind::Source,true).is_err());assert!(!root.join("missing-external-base").exists());
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]fn factory_updates_wake_after_accepted_send_only(){
         use std::sync::atomic::AtomicUsize;
