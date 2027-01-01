@@ -1404,7 +1404,7 @@ impl Desktop {
         if let Some(position) = position {
             if !reply.keymap.as_ref().and_then(|map| map.action(
                 position.layer.into(), position.row.into(), position.col.into(),
-            )).is_some_and(|action| editor_state::exact_hid(action).is_some()) {
+            )).is_some_and(|action| editor_state::editable_old(action,position.layer)) {
                 return Access::UnsupportedKey;
             }
             if self.editor_selection(position).is_none() { return Access::Refresh; }

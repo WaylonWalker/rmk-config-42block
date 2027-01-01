@@ -173,7 +173,12 @@ impl OwnerGate {
         let c=self.capture.as_ref().filter(|c|c.id==req.capture_id).ok_or("Stale capture")?;
         let old=c.keys.get(&req.position).ok_or("Not a captured physical key")?;
         if old!=&req.expected_old {return Err("Captured exact action mismatch".into())}
-        let expected_shape=json!({"Single":{"Key":{"Hid":&req.candidate_name}}});
+        let expected_shape=if req.candidate_name=="Transparent"{json!("Transparent")}
+            else if let Some(raw)=req.candidate_name.strip_prefix("LayerOn:"){
+                let n=raw.parse::<u8>().map_err(|_|"Invalid layer hold candidate")?;
+                if n==0||n.to_string()!=raw{return Err("Invalid layer hold candidate".into())}
+                json!({"Single":{"LayerOn":n}})
+            }else{json!({"Single":{"Key":{"Hid":&req.candidate_name}}})};
         let new=allowed_new.filter(|v|v!=old&&v==&expected_shape).ok_or("Unsupported, mismatched or unchanged action")?;
         let ticket=Ticket{session:req.session.clone(),capture_id:c.id,request_id:req.request_id,position:req.position,
             old:old.clone(),new,started_at:now_ms};

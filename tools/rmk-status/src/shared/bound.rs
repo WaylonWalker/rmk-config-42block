@@ -105,7 +105,7 @@ impl BoundState {
         if cancelled(){self.invalidate();return (edit::rejected("Client disconnected before edit"),false)}
         match req {
             gate::Request::Preview(req)=>{
-                let Some(new)=edit::replacement(&req.candidate_name) else {
+                let Some(new)=edit::bound_replacement(&req.candidate_name) else {
                     self.invalidate();return (edit::rejected("Replacement is not allowed"),false)
                 };
                 let allowed=serde_json::to_value(new).ok();
@@ -113,7 +113,7 @@ impl BoundState {
                     Ok(t)=>t,Err(e)=>{self.invalidate();return (edit::rejected(e),false)}
                 };
                 let p=ticket.position();
-                let actual=edit::preview(link,edit::Position{layer:p.layer,row:p.row,col:p.col},new).await;
+                let actual=edit::preview_bound(link,edit::Position{layer:p.layer,row:p.row,col:p.col},new).await;
                 let (pending,reply)=match actual {Ok((p,v))=>(Some(p),v),Err(e)=>(None,edit::rejected(e))};
                 if cancelled(){self.invalidate();return (edit::rejected("Preview client disconnected"),false)}
                 match self.gate.finish_preview(&ticket,&reply,now()) {

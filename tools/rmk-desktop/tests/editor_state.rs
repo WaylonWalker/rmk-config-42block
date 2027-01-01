@@ -235,3 +235,22 @@ fn challenge_must_be_default_physical_member_and_positive_receipt_strict(){
     let mut v=outcome();v["unexpected"]=json!(true);accept_apply(&mut e,a.request_id,&s.session,&v);
     assert!(matches!(e.phase(),Phase::Uncertain(_)));
 }
+
+#[test]
+fn allocated_layer_candidate_tokens_are_exact_and_non_stranding(){
+    let mut s=selection();s.old=json!("Transparent");
+    let i=Editor::default().request_preview(s.clone(),"B",1).unwrap();
+    assert_eq!(i.wire().unwrap().candidate_name,"B");
+    assert!(Editor::default().request_preview(s.clone(),"LayerOn:1",1).is_err());
+    s.position.layer=0;assert!(Editor::default().request_preview(s.clone(),"B",1).is_err());
+    s.old=hid("A").unwrap();
+    for name in ["LayerOn:0","LayerOn:4","LayerOn:01","LayerToggle:1","TG(1)","TO(1)","Transparent"]{
+        assert!(Editor::default().request_preview(s.clone(),name,1).is_err(),"{name}");
+    }
+    let i=Editor::default().request_preview(s.clone(),"LayerOn:2",1).unwrap();
+    assert_eq!(i.wire().unwrap().candidate_name,"LayerOn:2");
+    assert_eq!(i.candidate,json!({"Single":{"LayerOn":2}}));
+    s.position.layer=1;
+    let i=Editor::default().request_preview(s,"Transparent",1).unwrap();
+    assert_eq!(i.wire().unwrap().candidate_name,"Transparent");
+}
