@@ -3761,6 +3761,8 @@ impl eframe::App for Desktop {
             if action==Some(Action::OpenCommands){self.live_key_preview.stop();self.navigation.begin();ctx.request_repaint();return;}
             action.filter(|a|allowed.contains(a))
         }else{self.navigation.close();self.navigation.clear_pending();None};
+        #[cfg(feature="navigation-preview")]
+        if let Some(action)=nav_action.filter(|a|navigation::Action::PREVIEW.contains(a)){self.apply_navigation_preview(action);}
         // ---- Instrument rail: identity · viewing/live · link lamp ---------
         let connected = self.status.as_ref().is_some_and(|s| s.connected);
         let live_layer = self.status.as_ref().filter(|s| s.connected).and_then(|s| s.layer);
@@ -3819,7 +3821,6 @@ impl eframe::App for Desktop {
             Action::WiringGuide=>{self.wiring_guide.open=true;ctx.request_repaint();},
             Action::WpmHistory=>{show_wpm=true;},
             #[cfg(target_os="linux")]Action::Behaviors=>{show_behaviors=true;},
-            Action::PreviousLayer|Action::NextLayer|Action::FollowLive|Action::PreviousLayout|Action::NextLayout=>self.apply_navigation_preview(action),
             _=>{}
         }}
         let mode = if bound_owner { "Edit" } else { "Read only" };
