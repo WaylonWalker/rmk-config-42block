@@ -460,7 +460,7 @@ def waybar_module():
 def parse_jsonc(data):
     # Keep JSON strings intact while removing comments and trailing commas.
     # Refuse duplicate object keys rather than silently accepting conflict.
-    token=r'"(?:\\.|[^"\\])*"|//[^\\n]*|/\*[\s\S]*?\*/'
+    token=r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/'
     clean=re.sub(token,lambda m:m.group(0) if m.group(0).startswith('"') else " ",data)
     clean=re.sub(r'"(?:\\.|[^"\\])*"|,\s*(?=[}\]])',lambda m:m.group(0) if m.group(0).startswith('"') else "",clean)
     def unique(pairs):
