@@ -1,0 +1,30 @@
+name: Exact guarded Morse sticky transaction QA
+on:
+  push:
+    branches: [dot/tmk-morse-sticky-guarded-transaction-qa-20270101]
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/rmk-status
+          cache-on-failure: true
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install --no-install-recommends -y libdbus-1-dev pkg-config
+      - name: Exact pinned behavior domain and tests
+        working-directory: tools/rmk-status
+        run: |
+          python3 -c 'import tomllib; host=tomllib.load(open("Cargo.toml","rb"))["dependencies"]; assert all(host[k]["rev"]=="c803cdf737f6f0b3395a7a0021434176a7009082" for k in ("rynk","rynk-usb","rynk-ble"))'
+          cargo +stable test --locked --target x86_64-unknown-linux-gnu --test behavior_transaction -- --nocapture
