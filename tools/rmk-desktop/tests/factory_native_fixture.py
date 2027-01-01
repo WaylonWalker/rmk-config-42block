@@ -122,7 +122,7 @@ def main(binary,repo,root,out):
                 time.sleep(.4)
             else:raise RuntimeError("Native preview window not mapped")
             subprocess.run(["xdotool","windowfocus",win],check=True)
-            assert not data.exists() and not cache_base.exists(), "construction wrote a managed path"
+            assert not factory.exists() and not cache.exists(), "construction wrote a managed factory path"
             click_label(win,out/"draft-before.png","Save new draft")
             until=time.monotonic()+5
             while not list((factory/"drafts").glob("*.json")) and time.monotonic()<until:time.sleep(.1)
