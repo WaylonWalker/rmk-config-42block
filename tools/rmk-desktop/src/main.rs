@@ -602,6 +602,11 @@ fn stop_temporary_edit(child:&mut Option<(u64,Child,PathBuf)>,events:&SyncSender
         });
     }
 }
+#[cfg(not(target_os="linux"))]
+fn start_temporary_edit(_backend:&PathBuf,_d:&Device,_helper:&PathBuf,_path:&PathBuf,_epoch:&AtomicU64,_generation:u64)->Result<Child,(String,Option<Child>)>{
+    Err(("Discovery-only platform preview: a qualified platform-native owner is required for editing.".into(),None))
+}
+#[cfg(target_os="linux")]
 fn start_temporary_edit(backend:&PathBuf,d:&Device,helper:&PathBuf,path:&PathBuf,epoch:&AtomicU64,generation:u64)->Result<Child,(String,Option<Child>)>{
     verify_usb_unowned(helper,d,epoch,generation).map_err(|e|(e,None))?;
     if epoch.load(Ordering::Acquire)!=generation{return Err(("Edit session cancelled".into(),None))}
@@ -1961,6 +1966,11 @@ impl Desktop {
         if self.takeover_pending.is_some()&&self.ephemeral_edit.is_some()&&self.acquired_edit_session.as_ref().is_none_or(|s|status.edit_session.as_ref()!=Some(s)){
             self.stop_mismatch("Take control session changed; no editor opened".into());return
         }
+        #[cfg(not(target_os="linux"))]
+        if self.ephemeral_edit.is_some(){
+            self.stop_mismatch("Discovery-only platform preview: editing requires a qualified platform-native owner.".into());return
+        }
+        #[cfg(target_os="linux")]
         if let Some((product,serial))=self.ephemeral_edit.as_ref(){
             if !status.connected||status.transport.as_deref()!=Some("usb")||status.device.as_ref()!=Some(product)||status.owner_identity.as_ref()!=Some(serial)||status.guarded_single_hid_enabled!=Some(true){
                 self.stop_mismatch(status.error.unwrap_or("Guarded USB session disconnected or identity changed. Reconnect explicitly.".into()));return
