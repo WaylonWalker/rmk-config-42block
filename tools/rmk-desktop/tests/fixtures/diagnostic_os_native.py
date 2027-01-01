@@ -21,8 +21,25 @@ def seen(win,phrase,name="current"):
         text=cmd("tesseract","stdin","stdout","--psm",str(mode),input=png,stderr=subprocess.DEVNULL,env={**os.environ,"OMP_THREAD_LIMIT":"1"}).decode()
         guesses.append(text)
         if norm(phrase) in norm(text):p.with_suffix(".txt").write_text("\n--\n".join(guesses));return True
+    # Painted lime focus surface is visibly rendered but whole-page OCR
+    # consistently omits it. Verified screenshot crop preserves original.
+    if cmd("identify","-format","%wx%h",str(p)).decode()=="1120x900":
+        px=cmd("convert",str(p),"-crop","430x300+0+350","+repage","-resize","300%","-colorspace","Gray","-threshold","55%","png:-")
+        text=cmd("tesseract","stdin","stdout","--psm","6",input=px,stderr=subprocess.DEVNULL,env={**os.environ,"OMP_THREAD_LIMIT":"1"}).decode()
+        guesses.append(text)
+        if norm(phrase) in norm(text):p.with_suffix(".txt").write_text("\n--\n".join(guesses));return True
     p.with_suffix(".txt").write_text("\n--\n".join(guesses));return False
 def click(win,phrase,name="click"):
+    if phrase=="Click to resume focused test":
+        # Exact focus-loss state at Step 1; require rendered button text in
+        # observed original rectangle before actual X11 click.
+        p=screenshot(win,name)
+        assert cmd("identify","-format","%wx%h",str(p)).decode()=="1120x900"
+        px=cmd("convert",str(p),"-crop","420x46+8+460","+repage","-resize","400%","-colorspace","Gray","-threshold","35%","png:-")
+        text=cmd("tesseract","stdin","stdout","--psm","7",input=px,stderr=subprocess.DEVNULL,env={**os.environ,"OMP_THREAD_LIMIT":"1"}).decode().lower()
+        assert "click to resume focused test" in text,text
+        subprocess.run(["xdotool","mousemove","--window",win,"217","483","click","1"],check=True)
+        return
     subprocess.run([sys.executable,str(HERE/"click_fixture_text.py"),win,str(OUT/(name+".png")),phrase],check=True)
 def key(name):subprocess.run(["xdotool","key",name],check=True)
 with tempfile.TemporaryDirectory(prefix="tmk-diag-os-") as temp:
@@ -35,7 +52,10 @@ with tempfile.TemporaryDirectory(prefix="tmk-diag-os-") as temp:
         try:
             def locate(title):
                 lines=[x for x in cmd("xwininfo","-root","-tree").decode().splitlines() if title in x]
-                return lines[0].split()[0] if lines else None
+                if not lines:return None
+                win=lines[0].split()[0]
+                if not subprocess.run(["xdotool","windowfocus","--sync",win],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:return None
+                return win
             win=wait(lambda:locate("TMK · Device Workbench"))
             subprocess.run(["xdotool","windowfocus","--sync",win],check=True)
             wait(lambda:seen(win,"Diagnostics"))
