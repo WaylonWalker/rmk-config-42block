@@ -1615,7 +1615,7 @@ impl Desktop {
                 if self.remembered.draw_actions(ui,record,false){self.forget_local_board(id.clone());}
             });
         }
-        if let Some(e)=self.remembered.error.as_ref(){ui.small(e);}
+        if let Some(e)=self.remembered.error.as_ref(){ui.label("Saved board storage needs attention.");ui.collapsing("Technical details",|ui|{ui.small(e);});}
     }
     fn cancel_usb_replug(&mut self){self.usb_replug=None;self.usb_reconnecting=false;}
     /// Only a previously explicitly opened *and verified* ephemeral USB
@@ -1750,6 +1750,22 @@ impl Desktop {
             b.1.transport.as_str(),b.1.name.as_str(),b.1.usb_serial.as_deref(),b.1.ble_id.as_deref(),b.1.paired
         )));
         rows
+    }
+    /// Explicit scan failures need an actionable plain-language notice.
+    /// Passive/retrying owner reads remain quiet; raw backend text is only
+    /// retained in bounded local technical notes.
+    fn manual_scan_fault(&mut self,raw:&str,total_failure:bool){
+        self.technical_notes.push(raw);
+        let fault=ConnectionFault::from_diagnostic(raw);
+        let message=match fault{
+            ConnectionFault::Permission=>Some(fault.message()),
+            ConnectionFault::Busy=>Some("Connection already in use. Close the other configurator, then scan again."),
+            ConnectionFault::Other if total_failure=>Some("Couldn’t scan for keyboards. Check the connection, then try again."),
+            ConnectionFault::Other=>None,
+        };
+        if let Some(message)=message{
+            if !self.errors.iter().any(|e|e==message){self.errors.push(message.into());}
+        }
     }
     fn discover(&mut self) {
         if self.socket.is_some() || (self.helper.is_none()&&self.launch_profile.is_some()) { return; }
@@ -2718,8 +2734,8 @@ impl Desktop {
                 Event::Devices(g, result) if g == self.generation => {
                     self.busy = false;
                     match result {
-                        Ok(d) => { self.devices = d.devices.into_iter().filter(Device::supported).collect(); for e in d.errors{self.technical_notes.push(&e);} }
-                        Err(e) => self.technical_notes.push(&e),
+                        Ok(d) => { self.devices = d.devices.into_iter().filter(Device::supported).collect(); for e in d.errors{self.manual_scan_fault(&e,false);} }
+                        Err(e) => self.manual_scan_fault(&e,true),
                     }
                 }
                 Event::Layout(g, result) if g == self.generation => {
@@ -4072,6 +4088,25 @@ mod tests {
             behavior_panel:behavior_inspector::Panel::default(),
         };
         (d,requests)
+    }
+    #[test]
+    fn explicit_scan_permission_is_actionable_and_raw_text_stays_in_details(){
+        let (mut d,requests)=test_viewer();
+        let g=d.generation;
+        let raw="Permission denied (synthetic USB access)";
+        assert!(d.route_tx.send(Event::Devices(g,Ok(Discovery{devices:vec![],errors:vec![raw.into()]}))).is_ok());
+        d.drain();
+        assert_eq!(d.errors.len(),1);
+        assert_eq!(connection_view::issue_copy(&d.errors[0]).0,"USB access needs permission");
+        assert!(!d.errors[0].contains("synthetic"));
+        assert!(d.technical_notes.entries().any(|s|s==raw));
+        assert!(requests.try_recv().is_err());
+        // A passive diagnostic is distinct and does not add a normal notice.
+        d.errors.clear();
+        assert!(d.route_tx.send(Event::BackendDiagnostic(g,"Permission denied synthetic passive stderr".into())).is_ok());
+        d.drain();
+        assert!(d.errors.is_empty());
+        assert!(d.technical_notes.entries().any(|s|s.contains("passive stderr")));
     }
     fn managed_read_recovery_fixture()->(Desktop,Receiver<Request>){
         let (mut d,requests)=test_viewer();
