@@ -117,12 +117,7 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
                 ble_id=Some(args.next().ok_or("--ble-id needs JSON ID from --list")?);
             },
             "--paired-ble-id" => {
-                if opt.selected_usb_serial.is_some(){
-        if opt.transport!=Transport::Usb||!opt.exact_device||opt.device.as_ref().is_none_or(|p|p.trim().is_empty()||p.len()>128)||opt.socket.is_some()||opt.serve||opt.stop||opt.follow.is_some()||opt.bound_edit.is_some()||opt.allow_key_edits||opt.key_edit.is_some()||opt.list||opt.waybar||opt.paired_ble_id.is_some()||opt.expected_serial.is_some()||opt.expected_product.is_some()||(!opt.layout&&!opt.watch){
-            return Err("Selected USB requires exact enumerated product/serial and explicit --layout or --watch; no owner, edit, or enrollment".into())
-        }
-    }
-    if opt.paired_ble_id.is_some(){return Err("Specify one paired BLE ID".into())}
+                if opt.paired_ble_id.is_some(){return Err("Specify one paired BLE ID".into())}
                 opt.paired_ble_id=Some(follow::canonical_ble_id(&args.next().ok_or("Missing paired BLE ID")?)?);
             },
             "--selected-usb-serial" => {
@@ -181,6 +176,11 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
         }
         opt.bound_edit=Some(shared::bound::BoundSelection::new(opt.device.clone().ok_or("Expected exact product")?,
             bound_serial.ok_or("Expected exact physical serial")?,opt.transport)?);
+    }
+    if opt.selected_usb_serial.is_some(){
+        if opt.transport!=Transport::Usb||!opt.exact_device||opt.device.as_ref().is_none_or(|p|p.trim().is_empty()||p.len()>128)||opt.socket.is_some()||opt.serve||opt.stop||opt.follow.is_some()||opt.bound_edit.is_some()||opt.allow_key_edits||opt.key_edit.is_some()||opt.list||opt.waybar||opt.paired_ble_id.is_some()||opt.expected_serial.is_some()||opt.expected_product.is_some()||(!opt.layout&&!opt.watch){
+            return Err("Selected USB requires exact enumerated product/serial and explicit --layout or --watch; no owner, edit, or enrollment".into())
+        }
     }
     if opt.paired_ble_id.is_some(){
         if opt.transport!=Transport::Ble||!opt.exact_device||opt.device.is_none()||opt.socket.is_some()||opt.serve||opt.stop||opt.follow.is_some()||opt.bound_edit.is_some()||opt.allow_key_edits||opt.key_edit.is_some()||opt.list||opt.waybar||(!opt.layout&&!opt.watch)|| (opt.watch&&(opt.expected_serial.is_none()||opt.expected_product.is_none())){
@@ -724,7 +724,7 @@ mod tests {
             assert!(verify_ephemeral_identity(&opt,"sam","rynk:other").is_err());
             assert!(verify_ephemeral_identity(&opt,"other","rynk:fixture").is_err());
         }
-        for args in [&[][..],&["--list"][..],&["--watch","--waybar"][..],&["--layout","--allow-key-edits"][..],&["--layout","--socket","/tmp/foreign"][..],&["--layout","--paired-ble-id","anything"][..]] {assert!(make(args).is_err());}
+        for args in [&[][..],&["--list"][..],&["--watch","--waybar"][..],&["--layout","--allow-key-edits"][..],&["--layout","--socket","/tmp/foreign"][..],&["--layout","--paired-ble-id","anything"][..]] {assert!(make(args).is_err(),"unsafe selected USB flags accepted: {args:?}");}
         assert!(handshake_error("sam",RynkHostError::VersionMismatch{firmware_major:0,firmware_minor:4,host_major:0,host_minor:3}).contains("firmware speaks v0.4, this tool speaks v0.3"));
     }
     #[test]
