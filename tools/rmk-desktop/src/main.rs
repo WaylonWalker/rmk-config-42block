@@ -2893,6 +2893,10 @@ impl Desktop {
     #[cfg(target_os="linux")]
     fn open_editor(&mut self,pos:editor_state::Position){
         let Some(selection)=self.editor_selection(pos)else{return};
+        if !editor_dialog::Dialog::supports_quick(&selection){
+            if self.editor.has_batch(){self.editor.cancel_quick_target();self.editor.note("Finish or discard your base-layer draft before editing this binding.".into());return}
+            if self.editor.quick_mode(){self.editor.clear_batch();}
+        }
         let layer=self.layout.as_ref().and_then(|r|r.keymap.as_ref()).map(|k|layer_title(k,usize::from(pos.layer))).unwrap_or_default();
         match self.editor.open(selection.clone(),layer){
             Ok(())=>self.preview_layer=Some(usize::from(pos.layer)),
@@ -4151,7 +4155,14 @@ impl eframe::App for Desktop {
         let active_name=self.status.as_ref().and_then(|status|status.layer_name.as_deref());
         self.training.overlay=training_overlay(ctx,&self.training,active_layer,active_name);
         #[cfg(target_os="linux")] {
-            if let Some(pos)=quick_select{if let Some(s)=self.editor_selection(pos){self.editor.quick_select(s);}}
+            if let Some(pos)=quick_select{
+                match self.editor_selection(pos){
+                    Some(s) if editor_dialog::Dialog::supports_quick(&s)=>self.editor.quick_select(s),
+                    Some(_) if !self.editor.has_batch()=>{open_edit=Some(pos);},
+                    Some(_)=>{self.editor.cancel_quick_target();self.editor.note("Finish or discard your base-layer draft before editing this binding.".into());},
+                    None=>{self.editor.cancel_quick_target();self.editor.note("Quick edit supports ordinary base-layer keys. Use the supported individual or behavior editor for other bindings.".into());},
+                }
+            }
             if let Some(pos)=open_edit {self.open_editor(pos);}
             if self.edit_guide_open && !self.editor.active() {
                 let position = self.selected_key.and_then(|(layer, row, col)| Some(editor_state::Position {

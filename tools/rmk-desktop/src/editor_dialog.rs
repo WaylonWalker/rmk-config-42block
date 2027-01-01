@@ -43,9 +43,12 @@ impl Dialog{
     pub fn take_restore(&mut self)->Option<(crate::combo_editor::Selection,Vec<crate::combo_editor::BatchKey>)>{self.restore_pending.take()}
     pub fn restore_batch(&mut self,origin:Selection,keys:Vec<crate::combo_editor::BatchKey>){self.clear_batch();self.target=Some(origin.clone());self.batch_origin=Some(origin);self.batch=keys;self.quick_mode=true;self.note=Some("Draft restored. Nothing was written.".into());}
     pub fn quick_mode(&self)->bool{self.quick_mode}
-    pub fn enable_quick(&mut self){self.quick_mode=true;self.quick_target=false;}
+    pub fn enable_quick(&mut self){self.quick_mode=true;self.quick_target=false;self.note=None;}
+    pub fn cancel_quick_target(&mut self){self.quick_target=false;self.candidate=None;}
+    pub fn supports_quick(target:&Selection)->bool{target.position.layer==0&&exact_hid(&target.old).is_some()}
     pub fn quick_select(&mut self,target:Selection){
-        if !self.quick_mode||target.position.layer!=0||exact_hid(&target.old).is_none(){self.quick_target=false;return}
+        if !self.quick_mode{return}
+        if !Self::supports_quick(&target){self.quick_target=false;self.note=Some("Use Edit this key for this binding, or finish the current draft first.".into());return}
         self.target=Some(target.clone());self.candidate=self.batch.iter().find(|k|(k.row,k.col)==(target.position.row,target.position.col)).and_then(|k|exact_hid(&k.new).map(str::to_owned));self.note=None;self.quick_target=true;
     }
     pub fn pre_capture(&mut self,ctx:&egui::Context){
@@ -84,7 +87,7 @@ impl Dialog{
                 ui.label(format!("{} → {}",exact_hid(&k.old).map(hid_label).unwrap_or_default(),exact_hid(&k.new).map(hid_label).unwrap_or_default()));
                 if ui.small_button("Remove").clicked(){remove=Some(i);}
             });}
-            ui.label("Select another physical key to keep editing.");
+            ui.label(if self.batch.is_empty(){"Select a base-layer key, press the binding, then Enter."}else{"Select another base-layer key to keep editing."});
             if ui.add_enabled(!self.batch.is_empty()&&!self.quick_target,egui::Button::new("Review changes")).clicked(){action=Some(Action::BatchReview(self.batch.clone()));discard=true;}
             if ui.button("Discard draft").clicked(){discard=true;}
         });
@@ -357,6 +360,12 @@ mod tests {
     use super::*;
     use crate::editor_state::{Session,Position,hid};
     fn selection()->Selection{Selection{session:Session{socket:"/tmp/test-owner.sock".into(),product:"shortblock".into(),serial:"rynk:fixture".into(),vendor_id:0x4c4b,product_id:0x4643,instance:"12".repeat(16),generation:1},layout_revision:4,capture_id:3,position:Position{layer:0,row:0,col:0},old:hid("A").unwrap(),rows:1,cols:2,layers:2,in_default_physical_layout:true,physical_positions:vec![(0,0),(0,1)],locked:true,unlocking:false,guarded_single_hid_enabled:true}}
+    #[test]
+    fn quick_scope_is_base_ordinary_only(){
+        let mut s=selection();assert!(Dialog::supports_quick(&s));
+        s.position.layer=1;assert!(!Dialog::supports_quick(&s));
+        s.position.layer=0;s.old=serde_json::json!({"Single":{"LayerOn":1}});assert!(!Dialog::supports_quick(&s));
+    }
     #[test]
     fn refused_dialog_backdrop_refreshes_and_stale_open_requires_read_only_recovery(){
         let mut d=Dialog::default();let s=selection();d.open(s.clone(),"Base".into()).unwrap();
