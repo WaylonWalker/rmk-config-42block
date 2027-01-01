@@ -1,0 +1,64 @@
+name: Qualify previous public v0.3.3 against local v0.3.4 test fixture (not a release)
+on:
+  push:
+    branches: [dot/tmk-prior-v033-future-fixture-20270101]
+permissions:
+  contents: read
+jobs:
+  previous:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: package
+          save-if: false
+          workspaces: |
+            tools/rmk-desktop -> target
+            tools/rmk-status -> target
+      - name: Exact candidate gate rejects same or older without network
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B tools/rmk-install/test-public-release-locks.py
+          test "$(python3 tools/rmk-install/public-release-locks.py candidate-gate v0.3.3 v0.3.3)" = skip
+          test "$(python3 tools/rmk-install/public-release-locks.py candidate-gate v0.3.3 v0.3.4)" = run
+          empty=$(mktemp -d)
+          trap 'rm -rf -- "$empty"' EXIT
+          if bash tools/rmk-install/verify-v02-upgrade.sh "$empty" v0.3.3 "$empty/blocked-work" v0.3.3 >"$empty/refused" 2>&1; then
+            echo 'Same-version candidate unexpectedly accepted' >&2; exit 1
+          fi
+          grep -Fx 'Previous public canonical CLI requires a strictly newer candidate.' "$empty/refused"
+          test ! -e "$empty/blocked-work"
+      - name: Native dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils imagemagick desktop-file-utils
+      - name: Build exact local qualification-only package and test actual prior release
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=v0.3.4
+          grep -Fx 'version = "0.3.4"' tools/rmk-status/Cargo.toml
+          grep -Fx 'version = "0.3.4"' tools/rmk-desktop/Cargo.toml
+          grep -Fx 'VERSION_DEFAULT=v0.3.4' tools/rmk-install/install.sh
+          temp=$(mktemp -d)
+          trap 'rm -rf -- "$temp"' EXIT
+          (cd tools/rmk-status && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --bin rmk-status)
+          (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop)
+          python3 tools/rmk-install/make-notices.py "$temp/notices"
+          bash tools/rmk-install/package-release.sh "$version" "$(git rev-parse HEAD)" tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$temp/candidate" "$temp/notices"
+          started=$(date +%s)
+          bash tools/rmk-install/verify-v02-upgrade.sh "$temp/candidate" "$version" "$temp/fixture" v0.3.3
+          echo "Actual public v0.3.3 to local fixture then rollback seconds: $(( $(date +%s) - started ))"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qualification-only-prior-v033-proof
+          path: release-proof/
+          if-no-files-found: error

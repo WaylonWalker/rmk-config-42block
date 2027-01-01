@@ -2,7 +2,7 @@
 # Tickle My Keys native RMK tools installer. Public release assets only.
 set -euo pipefail
 umask 077
-VERSION_DEFAULT=v0.3.3
+VERSION_DEFAULT=v0.3.4
 REPO=WaylonWalker/rmk-config-42block
 UNIT=tmk-rmk-owner.service
 PROFILE_UNIT=tmk-rmk-owner@.service
