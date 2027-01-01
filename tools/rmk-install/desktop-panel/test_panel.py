@@ -283,5 +283,75 @@ else: sys.exit(2)
             finally:
                 child.terminate();child.wait(timeout=5);sel.close();child.stdout.close();child.stderr.close()
 
+
+class SetupTests(unittest.TestCase):
+    def test_popup_launch_and_show(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            shell=root/"quickshell"/"shell.qml";shell.parent.mkdir();shell.write_text("")
+            proc=subprocess.CompletedProcess
+            responses=[proc([],1,b"",b"no instance"),proc([],0,b"--no-duplicate --daemonize",b""),proc([],0,b"",b""),proc([],0,b"",b"")]
+            with patch.object(panel,"installed_panel_dir",return_value=root),patch.object(panel.shutil,"which",return_value="/usr/bin/qs"),patch.object(panel.subprocess,"run",side_effect=responses) as run:
+                self.assertTrue(panel.popup("toggle"))
+                args=[c.args[0] for c in run.call_args_list]
+                self.assertEqual(args[0],["/usr/bin/qs","-p",str(shell),"ipc","call","tmk","toggle"])
+                self.assertEqual(args[2],["/usr/bin/qs","-n","-d","-p",str(shell)])
+                self.assertEqual(run.call_args_list[2].kwargs["env"]["TMK_PANEL_SHOW"],"1")
+                self.assertEqual(args[3][-1],"show")
+            with patch.object(panel.shutil,"which",return_value=None):
+                self.assertFalse(panel.popup("show"))
+            with patch.object(panel,"installed_panel_dir",return_value=root),patch.object(panel.shutil,"which",return_value="/usr/bin/qs"),patch.object(panel.subprocess,"run",side_effect=subprocess.TimeoutExpired("qs",3)) as run:
+                with self.assertRaises(ValueError):panel.popup("toggle")
+                self.assertEqual(run.call_count,1)
+            with patch.object(panel,"installed_panel_dir",return_value=root),patch.object(panel.shutil,"which",return_value="/usr/bin/qs"),patch.object(panel.subprocess,"run",return_value=proc([],1,b"",b"")) as run:
+                with self.assertRaises(ValueError):panel.popup("close")
+                self.assertEqual(run.call_count,1)
+
+    def test_waybar_explicit_patch_preserves_comments_and_backup(self):
+        contents='''{
+  // existing notes and URL https://foo/bar
+  "modules-right": ["clock", /* legacy */ "custom/rmk",],
+  "custom/rmk": {"exec":"original command"},
+  "unrelated": {"url":"https://example.org/x,]"},
+}'''
+        with tempfile.TemporaryDirectory() as d:
+            cfg=Path(d)/"config.jsonc";cfg.write_text(contents)
+            p=panel.waybar_plan(cfg,"right",None)
+            self.assertFalse(p["writes"])
+            self.assertEqual(p["before"],["clock","custom/rmk"])
+            self.assertEqual(p["after"],["clock","custom/tmk"])
+            self.assertEqual(cfg.read_text(),contents)
+            with self.assertRaises(ValueError):panel.waybar_apply(cfg,"right",None,"0"*64)
+            self.assertEqual(cfg.read_text(),contents)
+            result=panel.waybar_apply(cfg,"right",None,p["sha256"])
+            self.assertTrue(result["changed"]);self.assertEqual(Path(result["backup"]).read_text(),contents)
+            actual=cfg.read_text()
+            self.assertIn("// existing notes and URL https://foo/bar",actual)
+            self.assertIn('/* legacy */ "custom/tmk"',actual)
+            self.assertIn('"custom/rmk": {"exec":"original command"}',actual)
+            self.assertIn('"url":"https://example.org/x,]"',actual)
+            p2=panel.waybar_plan(cfg,"right",None)
+            self.assertFalse(panel.waybar_apply(cfg,"right",None,p2["sha256"])["changed"])
+            self.assertEqual(panel.parse_jsonc((HERE/"waybar.jsonc").read_text())["custom/tmk"],panel.waybar_module())
+
+    def test_config_selection_and_refusals(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg=Path(d)/"config"
+            for src in ('{"include":["x"],"modules-right":[]}', '{"modules-left":["custom/rmk"]}', '{"custom/tmk":{"exec":"other"}}', '[{"modules-right":[]}]'):
+                cfg.write_text(src); p=panel.waybar_plan(cfg,"right",None)
+                self.assertTrue(p["manual"])
+                with self.assertRaises(ValueError):panel.waybar_apply(cfg,"right",None,p["sha256"])
+                self.assertEqual(cfg.read_text(),src)
+            cfg.write_text('{"modules-right":[],"modules-right":[]}')
+            with self.assertRaises(ValueError):panel.waybar_plan(cfg,"right",None)
+            for src in ('{}','{"modules-right":[]}', '{"modules-right":["clock",] /* tail */}', '{"modules-right":["clock"]}'):
+                cfg.write_text(src);p=panel.waybar_plan(cfg,"right",None)
+                patched=panel.waybar_patch(src,p)
+                self.assertEqual(panel.parse_jsonc(patched)["modules-right"],p["after"])
+            cfg.write_text('{}');link=Path(d)/"link";link.symlink_to(cfg)
+            p=panel.waybar_plan(link,"right",None)
+            with self.assertRaises(ValueError):panel.waybar_apply(link,"right",None,p["sha256"])
+
 if __name__ == "__main__":
     unittest.main()
