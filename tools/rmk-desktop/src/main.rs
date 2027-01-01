@@ -1156,6 +1156,20 @@ impl Desktop {
         self.remembered.forget(id);
     }
     #[cfg(target_os="linux")]
+    fn active_local_nickname(&self)->Option<String>{
+        let status=self.status.as_ref().filter(|s|s.connected)?;
+        let id=if self.ephemeral_usb||self.ephemeral_ble{
+            remembered_ui::verified_identity(self.selected.as_ref()?,status)?
+        }else if let Some((product,serial))=self.ephemeral_edit.as_ref(){
+            if status.device.as_ref()!=Some(product)||status.owner_identity.as_ref()!=Some(serial)||status.transport.as_deref()!=Some("usb"){return None}
+            remembered_boards::Identity::usb(product,serial).ok()?
+        }else if let Some(profile)=self.expected_profile.as_ref(){
+            if status.device.as_deref()!=Some(profile.product.as_str())||status.owner_identity.as_deref()!=Some(profile.serial.as_str()){return None}
+            remembered_boards::Identity::usb(&profile.product,&profile.serial).ok()?
+        }else{return None};
+        self.remembered.records().iter().find(|r|r.identity==id).and_then(|r|r.label.clone())
+    }
+    #[cfg(target_os="linux")]
     fn draw_offline_remembered(&mut self,ui:&mut egui::Ui){
         use remembered_boards::Link;
         let records=self.remembered.records().to_vec();
@@ -1171,6 +1185,7 @@ impl Desktop {
             egui::Frame::new().fill(bench::PLATE_RAISE).stroke(Stroke::new(1.,bench::ETCH_SOFT)).corner_radius(4).inner_margin(7).show(ui,|ui|{
                 ui.set_min_width(162.);ui.label(record.label.as_deref().unwrap_or(&id.product));
                 ui.small(format!("{transport} · {detail}"));ui.small(serial);
+                self.remembered.draw_rename(ui,record);
                 if ui.add_enabled(!self.remembered.busy(),egui::Button::new("Forget").small()).on_hover_text("Remove only this local remembered record; no device, pairing or owner changes.").clicked(){self.forget_local_board(id.clone());}
             });
         }
@@ -1220,13 +1235,15 @@ impl Desktop {
             return
         }
         let Some(wait)=self.usb_replug.as_ref()else{return};
-        let label=wait.device.name.clone();let elapsed=wait.started.elapsed().as_secs_f32();
+        let label=wait.device.name.clone();
+        #[cfg(target_os="linux")]let label=remembered_ui::unique_memory(self.remembered.records(),&wait.device).and_then(|r|r.label.clone()).unwrap_or(label);
+        let elapsed=wait.started.elapsed().as_secs_f32();let seen_absent=wait.seen_absent;
         ui.group(|ui|{
             ui.horizontal(|ui|{
                 discovery_refresh::cable_visual(ui,elapsed);
                 ui.vertical(|ui|{
                     ui.label(RichText::new(format!("{label} disconnected")).strong());
-                    ui.label("Unplug, then reconnect the same USB cable. We’ll reopen read-only.");
+                    ui.label(if seen_absent{"Plug this keyboard back in. We’ll reopen read-only."}else{"Unplug, then reconnect the same USB cable. We’ll reopen read-only."});
                 });
             });
             if ui.small_button("Cancel reconnect").clicked(){self.cancel_usb_replug();}
@@ -2305,6 +2322,7 @@ impl eframe::App for Desktop {
         let board = self.selected.as_ref().map(|d| d.name.clone())
             .or_else(|| self.status.as_ref().and_then(|s| s.device.clone()))
             .unwrap_or_else(|| if self.socket.is_some() { "Shared keyboard".into() } else { "No board selected".into() });
+        #[cfg(target_os="linux")]let board=self.active_local_nickname().unwrap_or(board);
         let transport = self.status.as_ref().and_then(|status| status.transport.clone());
         let battery = self.status.as_ref().filter(|status| status.connected)
             .and_then(|status| status.battery_percent).map(|percent| format!("{percent}%"));
@@ -2387,6 +2405,7 @@ impl eframe::App for Desktop {
             if self.helper.is_some(){
                 bench::etch(ui, "BOARDS");
                 ui.add_space(4.);
+                #[cfg(target_os="linux")]let memory=self.remembered.records().to_vec();
                 if let Some(registry)=self.registry.clone(){
                     let has_profiles=!registry.profiles.is_empty();
                     for p in registry.profiles{
@@ -2394,6 +2413,8 @@ impl eframe::App for Desktop {
                         let selected=self.selected_profile.as_ref()==Some(id);
                         let pinned=registry.pinned_profile.as_ref()==Some(id);
                         let name=p.alias.as_deref().or(p.device.as_deref()).unwrap_or("Board");
+                        #[cfg(target_os="linux")]let local=ProfileIdentity::from_state(&p).ok().and_then(|profile|remembered_boards::Identity::usb(&profile.product,&profile.serial).ok()).and_then(|identity|memory.iter().find(|r|r.identity==identity));
+                        #[cfg(target_os="linux")]let name=local.and_then(|r|r.label.as_deref()).unwrap_or(name);
                         let live=if selected{self.status.as_ref().filter(|s|s.connected).and_then(|s|s.transport.as_deref()).map(str::to_uppercase)}else{None};
                         let service_active=if selected{self.owner_state.as_ref().map(|s|s.active).unwrap_or(p.active)}else{p.active};
                         let detail = live.as_deref().unwrap_or(if selected && reported_offline {
@@ -2407,11 +2428,15 @@ impl eframe::App for Desktop {
                         if ui.add_enabled(!self.busy,egui::Button::new(RichText::new(label).font(FontId::proportional(12.)).color(if selected{ACCENT}else{INK}))
                             .fill(if selected{bench::LIME_DEEP}else{bench::PLATE_RAISE}).stroke(if selected{Stroke::new(1.0_f32,ACCENT)}else{Stroke::new(1.0_f32,bench::ETCH_SOFT)}).min_size(Vec2::new(176.,40.))).clicked(){self.select_board(id);}
                         if selected&&!pinned && bench::ghost(ui,"Pin in Waybar",!self.busy){self.owner_action(OwnerAction::Pin(id.clone()));}
+                        #[cfg(target_os="linux")]
+                        if let Some(record)=local{
+                            self.remembered.draw_rename(ui,record);
+                            if ui.add_enabled(!self.remembered.busy(),egui::Button::new("Forget local record").small()).on_hover_text("Retain this managed owner and its enrollment.").clicked(){self.forget_local_board(record.identity.clone());}
+                        }
                     }
                     if !registry.service_available{ui.label(RichText::new("User service unavailable").font(FontId::proportional(11.)).color(ERR));}
                     if bench::ghost(ui,"Add another board",!self.busy&&registry.service_available&&has_profiles){self.add_board();}
                 }
-                #[cfg(target_os="linux")]let memory=self.remembered.records().to_vec();
                 for (index,d,live) in self.detected_board_rows(){
                     let selected=live||index.is_some_and(|i|self.enrollment_usb==Some(i)||self.enrollment_ble==Some(i));
                     let detail=if live{
@@ -2439,6 +2464,7 @@ impl eframe::App for Desktop {
                     }
                     #[cfg(target_os="linux")]
                     if let Some(record)=remembered{
+                        self.remembered.draw_rename(ui,record);
                         if ui.add_enabled(!self.remembered.busy(),egui::Button::new("Forget").small()).on_hover_text("Forget only this local remembered record.").clicked(){self.forget_local_board(record.identity.clone());}
                     }
                 }

@@ -111,18 +111,69 @@ sleep 1
 import -window root "$out/explicit-read-only.png"
 memory="$XDG_CONFIG_HOME/ticklemykeys/rmk/remembered/boards-v1.json"
 verify_memory(){
-  python3 - "$memory" <<'PY'
+  python3 - "$memory" "${1:-}" <<'PY'
 import json,sys
 v=json.load(open(sys.argv[1]))
 assert v['schema_version']==1 and len(v['boards'])==1
 r=v['boards'][0];assert r['identity']['product']=='autoscan-sam' and r['identity']['link']=={'transport':'usb','serial':'rynk:fixture-one'}
+assert r['label']==(sys.argv[2] or None)
 PY
+}
+wait_memory(){
+  for i in $(seq 1 20); do if verify_memory "${1:-}" 2>/dev/null; then return; fi; sleep .2; done
+  verify_memory "${1:-}"
+}
+click_sidebar_word(){
+  local word="$1"
+  for i in $(seq 1 20); do
+    import -window root "$out/sidebar-current.png"
+    convert "$out/sidebar-current.png" -crop 204x850+0+45 +repage -resize 300% -colorspace Gray -negate -contrast-stretch 5%x5% "$out/sidebar-action-ocr.png"
+    tesseract "$out/sidebar-action-ocr.png" stdout --psm 6 tsv 2>/dev/null >"$out/sidebar-action.tsv"
+    coords=$(python3 - "$word" "$out/sidebar-action.tsv" <<'PY'
+import csv,sys
+for r in csv.DictReader(open(sys.argv[2]),delimiter='\t'):
+ if r.get('level')=='5' and r.get('text','').strip().casefold()==sys.argv[1].casefold():
+  print((int(r['left'])+int(r['width'])//2)//3,45+(int(r['top'])+int(r['height'])//2)//3);break
+PY
+)
+    if [[ -n "$coords" ]]; then read -r x y <<< "$coords"; xdotool mousemove "$x" "$y" click 1; return; fi
+    sleep .5
+  done
+  return 1
+}
+type_nickname(){
+  sleep .4
+  xdotool key --clearmodifiers ctrl+a
+  xdotool type --clearmodifiers --delay 20 "$1"
+  sleep .4
 }
 for i in $(seq 1 20); do if [[ -f "$memory" ]]; then break; fi; sleep .2; done
 verify_memory
+# Live remembered row: explicit draft/cancel must not persist anything.
+xdotool mousemove 155 78 click 1
+sleep .4
+click_sidebar_word Rename
+type_nickname "Draft only"
+verify_memory
+click_sidebar_word Cancel
+verify_memory
+# Save the nickname through the actual UI, not by editing the file.
+click_sidebar_word Rename
+type_nickname "Workshop Sam"
+verify_memory
+click_sidebar_word Save
+wait_memory "Workshop Sam"
+import -window root "$out/renamed-online.png"
 printf off > "$tmp/present"
 sleep 3
 import -window root "$out/waiting-replug.png"
+# Offline record offers exactly the same explicit local editor.
+click_sidebar_word Rename
+type_nickname "Workshop Sam Offline"
+verify_memory "Workshop Sam"
+click_sidebar_word Save
+wait_memory "Workshop Sam Offline"
+import -window root "$out/renamed-offline.png"
 printf other > "$tmp/present"
 sleep 3
 test "$(grep -c ' --selected-usb-serial rynk:fixture-one --watch$' "$tmp/argv.log")" = 1
@@ -136,11 +187,40 @@ test "$(grep -c ' --selected-usb-serial rynk:fixture-one --watch$' "$tmp/argv.lo
 test "$(grep -c ' --selected-usb-serial rynk:fixture-one --layout$' "$tmp/argv.log")" = 2
 sleep 1
 import -window root "$out/reconnected-read-only.png"
-verify_memory
+verify_memory "Workshop Sam Offline"
 cp "$memory" "$out/synthetic-remembered.json"
+# Reopen the real GUI while disconnected: local nickname must persist
+# without a fresh read or any selection/claim.
+printf off > "$tmp/present"
+sleep 2
+kill "$pid"; wait "$pid" 2>/dev/null || true; pid=
+"$bin" --backend "$tmp/rmk-status" >>"$out/native.log" 2>&1 & pid=$!
+for i in $(seq 1 20); do snapshot; if grep -qi 'Workshop Sam' "$out/current.txt"; then break; fi; sleep .5; done
+grep -qi 'Workshop Sam' "$out/current.txt"
+verify_memory "Workshop Sam Offline"
+import -window root "$out/renamed-after-reopen.png"
+click_sidebar_word Forget
+for i in $(seq 1 20); do
+  if python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["boards"]==[]' "$memory" 2>/dev/null; then break; fi
+  sleep .2
+done
+python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["boards"]==[]' "$memory"
+cp "$memory" "$out/synthetic-forgotten.json"
+kill "$pid"; wait "$pid" 2>/dev/null || true; pid=
+"$bin" --backend "$tmp/rmk-status" >>"$out/native.log" 2>&1 & pid=$!
+sleep 2
+snapshot
+! grep -qi 'Workshop Sam' "$out/current.txt"
+printf on > "$tmp/present"
+for i in $(seq 1 20); do snapshot; if grep -qi 'autoscan' "$out/current.txt"; then break; fi; sleep .5; done
+grep -qi 'autoscan' "$out/current.txt"
+! grep -qi 'Workshop Sam' "$out/current.txt"
+python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["boards"]==[]' "$memory"
+test "$(grep -c ' --selected-usb-serial rynk:fixture-one --watch$' "$tmp/argv.log")" = 2
+import -window root "$out/forgotten-after-reopen.png"
 cp "$tmp/argv.log" "$out/argv.log"
 grep -q '^status --list --transport usb$' "$out/argv.log"
 grep -q '^status --list --transport ble$' "$out/argv.log"
 ! grep -Ev '^(owner list|status --list( --transport (usb|ble))?|status --transport usb --device autoscan-sam --exact-device --selected-usb-serial rynk:fixture-one --(layout|watch))$' "$out/argv.log"
 ! grep -Ei 'panicked|Application Not Responding' "$out/native.log"
-printf '%s\n' 'Actual native passive rows + explicit read-only open, unplug, wrong same-name serial refused, exact serial replug reopened read-only; no non-read-only action.' > "$out/result.txt"
+printf '%s\n' 'Actual native passive rows + exact read-only replug, explicit local nickname save/cancel online and offline, persisted after process reopen, forget persists and passive discovery does not recreate; no non-read-only device action.' > "$out/result.txt"
