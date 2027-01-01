@@ -1,0 +1,77 @@
+name: Rebased optional native command and controller qualification
+on:
+  push:
+    branches: [dot/tmk-navigation-rebased-qa-20270101]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact source
+        run: |
+          test "$(git rev-parse HEAD^)" = 2af0a5182c66ce39ee6a559c71255c062237e81e
+          test "$(git rev-parse HEAD^^{tree})" = 99837e9240cdcba7f3c19c90703a2696e9bb2b91
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            tools/rmk-desktop -> target
+            tools/rmk-status -> target
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev libudev-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr
+      - name: Exact feature tests and status backend
+        run: |
+          (cd tools/rmk-status && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu)
+          (cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --features navigation-controller-preview --bin rmk-desktop)
+          (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --features navigation-controller-preview --bin rmk-desktop)
+      - name: Inspect actual native read-only command schema
+        run: |
+          mkdir -p navigation-proof
+          tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop --navigation-schema >navigation-proof/schema.json
+          python3 - <<'PY'
+          import json
+          obj=json.load(open('navigation-proof/schema.json'))
+          assert obj['schema']=='tmk.navigation.v1'
+          assert len(obj['actions'])==15
+          assert len({a['id'] for a in obj['actions']})==15
+          assert all(not a['device_mutation'] for a in obj['actions'])
+          assert obj['controller_transport']=='gilrs_native_focus_only_preview' and not obj['controller_hardware_verified']
+          PY
+          git rev-parse HEAD^ >navigation-proof/SOURCE-COMMIT
+      - name: Actual focused navigation, presets, remap and conflict
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          temp=$(mktemp -d)
+          export HOME="$temp/home" XDG_STATE_HOME="$temp/state" XDG_CONFIG_HOME="$temp/config" XDG_RUNTIME_DIR="$temp/run"
+          mkdir -p "$HOME" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME/ticklemykeys" "$XDG_RUNTIME_DIR";chmod 700 "$XDG_RUNTIME_DIR"
+          printf 'graphite\n' >"$XDG_CONFIG_HOME/ticklemykeys/workbench-theme"
+          proof="$PWD/navigation-proof";log="$proof/events.txt";fixtures="$PWD/tools/rmk-desktop/tests/fixtures"
+          socket="$XDG_RUNTIME_DIR/tmk-rmk/navigation.sock"
+          bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+          backend="$PWD/tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status"
+          python3 "$fixtures/navigation_readonly_owner.py" "$socket" "$log" >"$proof/owner.log" 2>&1 &
+          owner=$!;trap 'kill "$owner" 2>/dev/null || true;wait "$owner" 2>/dev/null || true;rm -rf "$temp"' EXIT
+          for _ in $(seq 1 50);do test -S "$socket"&&break;sleep .1;done;test -S "$socket"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1440x1000x24" bash "$fixtures/navigation_actual.sh" "$bin" "$backend" "$socket" "$fixtures" "$proof"
+      - name: Screenshot and exact source receipt
+        if: always()
+        run: |
+          mkdir -p navigation-proof
+          git rev-parse HEAD^ >navigation-proof/SOURCE-COMMIT
+          (cd navigation-proof && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum >SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: navigation-rebased-actual-proof
+          path: navigation-proof/

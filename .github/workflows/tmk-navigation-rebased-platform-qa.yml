@@ -1,0 +1,62 @@
+name: Optional locked controller prototype platform qualification
+on:
+  push:
+    branches: [dot/tmk-navigation-rebased-qa-20270101]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact locked source
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD^)" = 2af0a5182c66ce39ee6a559c71255c062237e81e
+          test "$(git rev-parse HEAD^^{tree})" = 99837e9240cdcba7f3c19c90703a2696e9bb2b91
+          test "$(git rev-parse HEAD^:tools/rmk-desktop/Cargo.lock)" = db7b53f2eb46f2d4eced8d2b808ef822c2b9de06
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: tools/rmk-desktop -> target
+      - name: Linux native prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends pkg-config libudev-dev libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev
+      - name: Native optional controller build and synthetic focus tests
+        shell: bash
+        run: |
+          cd tools/rmk-desktop
+          host=$(rustc +stable -vV | awk '/^host:/ {print $2}')
+          test -n "$host"
+          cargo +stable test --locked --release --target "$host" --features navigation-controller-preview --bin rmk-desktop navigation_controller::tests
+      - name: NonLinux owner paths refuse without launching helper
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          cd tools/rmk-desktop
+          host=$(rustc +stable -vV | awk '/^host:/ {print $2}')
+          cargo +stable test --locked --release --target "$host" --features navigation-controller-preview --bin rmk-desktop nonlinux_temporary_owner_paths_fail_before_spawn
+      - name: Exact source receipt
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p controller-proof
+          git rev-parse HEAD^ >controller-proof/SOURCE-COMMIT
+          git diff --exit-code -- tools/rmk-desktop/Cargo.lock
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: controller-locked-${{ runner.os }}
+          path: controller-proof/
