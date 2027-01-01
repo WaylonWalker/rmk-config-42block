@@ -2447,6 +2447,8 @@ impl eframe::App for Desktop {
         }
         let mut show_wpm = false;
         let mut show_diagnostics = false;
+        #[cfg(target_os="linux")] let mut leave_edit=false;
+        #[cfg(target_os="linux")] let mut recheck_edit=false;
         let diagnostic_available=!self.wiring_guide.open;
         #[cfg(target_os="linux")] let diagnostic_available=diagnostic_available&&!self.editor.active()&&!self.edit_guide_open;
         #[cfg(all(target_os="linux",feature="first-flash-beta"))] let diagnostic_available=diagnostic_available&&!self.firmware_transfer.open;
@@ -2469,9 +2471,9 @@ impl eframe::App for Desktop {
                         false, "Time since the last owner status report.");
                     #[cfg(target_os="linux")]
                     if self.takeover_pending.is_some(){
-                        if bound_owner{bench::etch(ui,"Edit");if ui.button("Read only").clicked(){self.disconnect();}}
-                        else if self.ephemeral_edit.is_some(){ui.label("Opening Edit…");if ui.button("Cancel Edit").clicked(){self.disconnect();}}
-                        else if self.takeover_uncertain{ui.label("Edit closure not verified");if ui.button("Check previous keyboard").clicked(){self.recheck_takeover();}}
+                        if bound_owner{bench::etch(ui,"Edit");if ui.button("Read only").clicked(){leave_edit=true;}}
+                        else if self.ephemeral_edit.is_some(){ui.label("Opening Edit…");if ui.button("Cancel Edit").clicked(){leave_edit=true;}}
+                        else if self.takeover_uncertain{ui.label("Edit closure not verified");if ui.button("Check previous keyboard").clicked(){recheck_edit=true;}}
                         else{ui.label("Returning to Read only…");}
                     } else if connected {if bound_owner {bench::etch(ui,mode);} else {bench::etch(ui,"Read only");if ui.button("Edit").clicked() { self.edit_guide_open = true; }}}
                     #[cfg(not(target_os="linux"))]
@@ -2500,6 +2502,8 @@ impl eframe::App for Desktop {
                     }
                 });
             });
+        #[cfg(target_os="linux")] if leave_edit{self.disconnect();ctx.request_repaint();return;}
+        #[cfg(target_os="linux")] if recheck_edit{self.recheck_takeover();ctx.request_repaint();return;}
         if show_diagnostics {
             self.practice_open=false;self.practice.clear();
             self.game_open=false;self.game.clear();
