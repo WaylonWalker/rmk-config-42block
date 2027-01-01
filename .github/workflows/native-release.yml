@@ -88,6 +88,7 @@ jobs:
           bash -n tools/rmk-install/verify-profile-fixtures.sh
           bash -n tools/rmk-install/verify-legacy-upgrade.sh
           bash -n tools/rmk-install/verify-v02-upgrade.sh
+          python3 -B tools/rmk-install/test-public-release-locks.py
           bash tools/rmk-install/test-install.sh
           python3 tools/rmk-install/test-owner.py
   package:
