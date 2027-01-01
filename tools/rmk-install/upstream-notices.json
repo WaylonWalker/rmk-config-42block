@@ -368,5 +368,33 @@
     "packages": [
       "khronos_api"
     ]
+  },
+  {
+    "path": "licenses/clipboard-win-5.5.1/LICENSE",
+    "source": "https://github.com/DoumanAsh/clipboard-win/blob/f5c82a7986ab40b61fc11969cdc10a243e73c175/LICENSE",
+    "git_blob_sha1": "36b7cd93cdfbac762f5be4c6ce276df2ea6305c2",
+    "version": "5.5.1",
+    "packages": [
+      "clipboard-win"
+    ]
+  },
+  {
+    "path": "licenses/hexf-parse-0.2.1/upstream-Cargo.toml",
+    "source": "https://github.com/lifthrasiir/hexf/blob/4225763d744183d720f575ae96d04161b4d08ea0/parse/Cargo.toml",
+    "git_blob_sha1": "2833f557b25322ab20cc78254e057f132c6e6a0e",
+    "version": "0.2.1",
+    "packages": [
+      "hexf-parse"
+    ],
+    "kind": "declaration"
+  },
+  {
+    "path": "licenses/hexf-parse-0.2.1/CC0-1.0.txt",
+    "source": "https://github.com/spdx/license-list-data/blob/67703f3a37fea2bb626dd88c4ac8adb7f8113209/text/CC0-1.0.txt",
+    "git_blob_sha1": "0e259d42c996742e9e3cba14c677129b2c1b6311",
+    "version": "0.2.1",
+    "packages": [
+      "hexf-parse"
+    ]
   }
 ]
