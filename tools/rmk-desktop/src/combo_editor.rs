@@ -475,6 +475,10 @@ mod tests{
         let Phase::PairReview(ref mut c)=p.phase else{panic!("expected exact review")};c.choice=Some(PairChoice::PreserveValues);
         let req=p.confirm_pair().unwrap();assert_eq!(json!(req)["data"]["choice"],"preserve_values");
         assert_eq!(json!(req)["data"]["rewritten_slots"],json!([]));assert!(p.applying());assert!(p.confirm_pair().is_none());
+        p.receive(2,Ok(envelope(&s,2,json!({"ok":true,"stage":"key_combo_apply","row":0,"col":0,"choice":"preserve_values",
+            "receipt":{"status":"verified","write_attempted":true,"lock_verified":true,"reconnect":false,"reason":null,
+            "planned_steps":1,"attempted_steps":1,"acknowledged_steps":1,"verified_prefix_steps":1,"observed_exact_prefix":1}}))),Some(&s));
+        assert!(matches!(p.phase,Phase::PairComplete(PairChoice::PreserveValues,1)));
     }
     fn old()->Value{json!({"actions":[],"output":"No","layer":null})}
     fn draft()->DraftWire{DraftWire{triggers:vec![editor_state::hid("A").unwrap(),editor_state::hid("B").unwrap()],output:editor_state::hid("Enter").unwrap(),layer:Some(0)}}
