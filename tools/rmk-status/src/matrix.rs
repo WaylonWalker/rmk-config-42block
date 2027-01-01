@@ -61,11 +61,14 @@ fn prompt(value:&str){
     // A closed terminal must trigger cleanup instead of a print panic.
     if writeln!(std::io::stderr().lock(),"{value}").is_err(){CANCELLED.store(true,Ordering::Relaxed)}
 }
-pub(super) fn refusal(reason:&str,relock_verified:bool,identity_verified:bool){
-    phase(json!({"schema":SCHEMA,"phase":"refused","status":"hold","reason":reason,
+fn refusal_value(reason:&str,relock_verified:bool,identity_verified:bool)->Value{
+    json!({"schema":SCHEMA,"phase":"refused","status":"hold","reason":reason,
         "identity_verified":identity_verified,"relock_verified":relock_verified,
         "configuration_writes":false,"enrollment_changes":false,"capture_saved":false,
-        "next_step":if relock_verified{"Review the reported selection or retry explicitly."}else{"Do not continue configuration. If a device was opened, disconnect its USB cable to end the diagnostic session; relock was not verified."}}));
+        "next_step":if relock_verified{"Review the reported selection or retry explicitly."}else{"Do not continue configuration. If a device was opened, disconnect its USB cable to end the diagnostic session; relock was not verified."}})
+}
+pub(super) fn refusal(reason:&str,relock_verified:bool,identity_verified:bool){
+    phase(refusal_value(reason,relock_verified,identity_verified));
 }
 
 /// Exact pinned server returns a fixed 32-byte zero-padded vector. Every
@@ -103,8 +106,28 @@ impl Aggregate {
             "released":released,"held_at_end":self.previous.contains(p),"mapped":physical.contains(p)})).collect();
         json!({"schema":SCHEMA,"phase":"complete","status":status,"rows":rows,"cols":cols,
             "identity_verified":true,"relock_verified":true,"positions":positions,"samples":self.samples,
-            "window_ms":5000,"configuration_writes":false,"enrollment_changes":false,"capture_saved":false,
-            "note":"Electrical coordinates only, zero-based. No_press is not proof of hardware failure; repeat and compare a known working key."})
+            "window_ms":5000,"test_capture_performed":true,"configuration_writes":false,"enrollment_changes":false,"capture_saved":false,
+            "note":"Firmware-reported processed-event coordinates only, zero-based, not a raw GPIO sample. No_press is not proof of hardware failure; compare a known working key."})
+    }
+}
+// A failed clearance is not a test. Retain only the latest nonempty
+// checked processed-event bitmap from the clearance window, not a series.
+enum CaptureOutcome{Test(Aggregate),BaselineNotClear(BTreeSet<Pos>)}
+fn final_receipt(result:Result<CaptureOutcome,String>,locked:bool,rows:u8,cols:u8,physical:&BTreeSet<Pos>,challenge:&[Pos])->(Value,bool){
+    if !locked{return (refusal_value("Diagnostic relock could not be verified; all observations discarded",false,true),false)}
+    match result{
+        Ok(CaptureOutcome::Test(data))=>(data.result(rows,cols,physical),true),
+        Ok(CaptureOutcome::BaselineNotClear(last))=>{
+            let positions:Vec<_>=last.iter().map(|p|json!({"row":p.0,"col":p.1,"reported_pressed":true,
+                "challenge":challenge.contains(p),"mapped":physical.contains(p)})).collect();
+            (json!({"schema":SCHEMA,"phase":"baseline_not_clear","status":"hold",
+                "reason":"Firmware still reports pressed positions after release clearance; no five-second test started",
+                "rows":rows,"cols":cols,"identity_verified":true,"relock_verified":true,
+                "test_capture_performed":false,"positions":positions,"configuration_writes":false,
+                "enrollment_changes":false,"capture_saved":false,
+                "note":"Final checked firmware processed-event bitmap only; not a raw GPIO sample. Challenge marks a reported challenge coordinate, not proof of a stuck switch. Stop and investigate release behavior, no automatic retry."}),false)
+        }
+        Err(reason)=>(refusal_value(&reason,true,true),false),
     }
 }
 trait MatrixIo {
@@ -132,7 +155,7 @@ impl MatrixIo for ExactClient<'_>{
 }
 #[derive(Clone,Copy)]
 struct Timing{unlock:Duration,release:Duration,window:Duration,step:Duration,poll:Duration,relock_wait:Duration}
-const TIMING:Timing=Timing{unlock:Duration::from_secs(15),release:Duration::from_secs(5),window:Duration::from_secs(5),
+const TIMING:Timing=Timing{unlock:Duration::from_secs(15),release:Duration::from_secs(10),window:Duration::from_secs(5),
     step:Duration::from_millis(100),poll:Duration::from_millis(150),relock_wait:Duration::from_millis(650)};
 fn valid_challenge(lock:&LockStatus,physical:&BTreeSet<Pos>)->Result<Vec<Pos>,String>{
     let keys:Vec<_>=lock.key_positions.iter().copied().collect();
@@ -142,7 +165,7 @@ fn valid_challenge(lock:&LockStatus,physical:&BTreeSet<Pos>)->Result<Vec<Pos>,St
     }
     Ok(keys)
 }
-async fn capture_armed(io:&impl MatrixIo,rows:u8,cols:u8,challenge:&[Pos],flag:&AtomicBool,t:Timing)->Result<Aggregate,String>{
+async fn capture_armed(io:&impl MatrixIo,rows:u8,cols:u8,challenge:&[Pos],flag:&AtomicBool,t:Timing)->Result<CaptureOutcome,String>{
     let deadline=Instant::now()+t.unlock;
     loop{
         cancelled(flag)?;
@@ -155,15 +178,27 @@ async fn capture_armed(io:&impl MatrixIo,rows:u8,cols:u8,challenge:&[Pos],flag:&
         }
         sleep(t.poll).await;
     }
-    phase(json!({"schema":SCHEMA,"phase":"release","message":"Release all challenge keys now. No test observations yet."}));
-    prompt("Release all challenge keys. Wait for TESTING.");
-    // Release samples only gate clearance; never accumulate them in the result.
+    phase(json!({"schema":SCHEMA,"phase":"release","clearance_window_ms":10000,"message":"Release all challenge keys now. No test observations yet."}));
+    prompt("Release all challenge keys now (up to 10 seconds). Wait for TESTING.");
+    // Release samples gate clearance. Keep the last valid snapshot only;
+    // never accumulate presses or start the five-second test without two
+    // empty samples. A nonempty final baseline can explain a safe HOLD.
     let deadline=Instant::now()+t.release;
     let mut clear=0;
+    let mut last=None;
     loop{
         cancelled(flag)?;
-        if Instant::now()>=deadline{return Err("Release all keys before testing; clearance timed out".into())}
-        if decode_bitmap(rows,cols,&io.bitmap().await?)?.is_empty(){clear+=1}else{clear=0}
+        if Instant::now()>=deadline{
+            if let Some(state)=last.filter(|s:&BTreeSet<Pos>|!s.is_empty()){
+                io.identity().await?;
+                return Ok(CaptureOutcome::BaselineNotClear(state))
+            }
+            return Err("Release all keys before testing; clearance timed out without a final nonempty sample".into())
+        }
+        let snapshot=decode_bitmap(rows,cols,&io.bitmap().await?)?;
+        if Instant::now()>=deadline{continue}
+        if snapshot.is_empty(){clear+=1}else{clear=0}
+        last=Some(snapshot);
         if clear>=2{break}
         sleep(t.step).await;
     }
@@ -183,7 +218,7 @@ async fn capture_armed(io:&impl MatrixIo,rows:u8,cols:u8,challenge:&[Pos],flag:&
     cancelled(flag)?;
     if result.samples==0{return Err("No complete samples inside diagnostic window".into())}
     io.identity().await?;
-    Ok(result)
+    Ok(CaptureOutcome::Test(result))
 }
 async fn verify_relock(io:&impl MatrixIo,t:Timing)->bool{
     // Lock clears unlocked state; firmware's armed-attempt flag can remain
@@ -193,7 +228,7 @@ async fn verify_relock(io:&impl MatrixIo,t:Timing)->bool{
     if !io.status().await.is_ok_and(|lock|lock.locked&&!lock.unlocking){return false}
     io.identity().await.is_ok()
 }
-async fn armed_and_cleanup(io:&impl MatrixIo,rows:u8,cols:u8,challenge:&[Pos],flag:&AtomicBool,t:Timing)->(Result<Aggregate,String>,bool){
+async fn armed_and_cleanup(io:&impl MatrixIo,rows:u8,cols:u8,challenge:&[Pos],flag:&AtomicBool,t:Timing)->(Result<CaptureOutcome,String>,bool){
     let result=capture_armed(io,rows,cols,challenge,flag,t).await;
     let locked=verify_relock(io,t).await;
     let result=if cancelled(flag).is_err(){Err("Cancelled by user; observations discarded".into())}else{result};
@@ -248,11 +283,9 @@ pub(super) async fn run(client:&Client,product:&str,serial:&str)->Result<(),Stri
     }
     prompt("Hold the listed challenge keys now (15 second limit).");
     let (result,locked)=armed_and_cleanup(&io,rows,cols,&challenge,&CANCELLED,TIMING).await;
-    if !locked{refusal("Diagnostic relock could not be verified; all observations discarded",false,true);return Ok(())}
-    match result{
-        Ok(data)=>{COMPLETED.store(phase(data.result(rows,cols,&physical)),Ordering::Relaxed);},
-        Err(reason)=>refusal(&reason,true,true),
-    }
+    let (receipt,complete)=final_receipt(result,locked,rows,cols,&physical,&challenge);
+    let written=phase(receipt);
+    COMPLETED.store(complete&&written,Ordering::Relaxed);
     Ok(())
 }
 #[cfg(test)]
@@ -278,16 +311,16 @@ mod tests {
         let mut v=LockStatus{locked,unlocking,remaining_keys:if locked{1}else{0},key_positions:Default::default()};
         v.key_positions.push((0,0)).unwrap();v
     }
-    struct Fake{calls:RefCell<Vec<&'static str>>,bitmaps:RefCell<VecDeque<Result<Vec<u8>,String>>>,relock_ok:bool,status:LockStatus,poll_status:LockStatus,identity_ok:bool}
+    struct Fake{calls:RefCell<Vec<&'static str>>,bitmaps:RefCell<VecDeque<Result<Vec<u8>,String>>>,relock_ok:bool,status:LockStatus,poll_status:LockStatus,identity_ok:bool,repeat_bitmap:Vec<u8>}
     impl MatrixIo for Fake{
         async fn status(&self)->Result<LockStatus,String>{self.calls.borrow_mut().push("status");Ok(self.status.clone())}
         async fn poll(&self)->Result<LockStatus,String>{self.calls.borrow_mut().push("poll");Ok(self.poll_status.clone())}
-        async fn bitmap(&self)->Result<Vec<u8>,String>{self.calls.borrow_mut().push("bitmap");self.bitmaps.borrow_mut().pop_front().unwrap_or(Ok(vec![0;32]))}
+        async fn bitmap(&self)->Result<Vec<u8>,String>{self.calls.borrow_mut().push("bitmap");self.bitmaps.borrow_mut().pop_front().unwrap_or_else(||Ok(self.repeat_bitmap.clone()))}
         async fn relock(&self)->Result<(),String>{self.calls.borrow_mut().push("lock");if self.relock_ok{Ok(())}else{Err("link lost".into())}}
         async fn identity(&self)->Result<(),String>{self.calls.borrow_mut().push("identity");if self.identity_ok{Ok(())}else{Err("Identity mismatch".into())}}
     }
     fn fake(bitmaps:Vec<Result<Vec<u8>,String>>,relock_ok:bool,status:LockStatus)->Fake{
-        Fake{calls:RefCell::new(Vec::new()),bitmaps:RefCell::new(bitmaps.into()),relock_ok,status,poll_status:lock(false,false),identity_ok:true}
+        Fake{calls:RefCell::new(Vec::new()),bitmaps:RefCell::new(bitmaps.into()),relock_ok,status,poll_status:lock(false,false),identity_ok:true,repeat_bitmap:vec![0;32]}
     }
     fn quick()->Timing{Timing{unlock:Duration::from_millis(60),release:Duration::from_millis(150),window:Duration::from_millis(100),
         step:Duration::from_millis(3),poll:Duration::from_millis(3),relock_wait:Duration::ZERO}}
@@ -306,11 +339,29 @@ mod tests {
         let mut pressed=vec![0;32];pressed[1]=2;
         let f=fake(vec![Ok(vec![0;32]),Ok(vec![0;32]),Ok(pressed),Ok(vec![0;32])],true,lock(true,false));
         let (r,verified)=armed_and_cleanup(&f,2,2,&[(0,0)],&AtomicBool::new(false),quick()).await;
-        assert!(verified);let r=r.unwrap();assert_eq!(r.observed.get(&(1,1)),Some(&true));
+        assert!(verified);let CaptureOutcome::Test(r)=r.unwrap()else{panic!("expected cleared test")};assert_eq!(r.observed.get(&(1,1)),Some(&true));
         assert_eq!(f.calls.borrow().last(),Some(&"identity"));
         let f=fake(vec![Err("disconnect".into())],false,lock(true,false));
         let (r,verified)=armed_and_cleanup(&f,2,2,&[(0,0)],&AtomicBool::new(false),quick()).await;
         assert!(r.is_err()&&!verified);assert_eq!(f.calls.borrow().last(),Some(&"lock"));
+    }
+    #[tokio::test]async fn nonempty_release_baseline_is_not_a_test_and_exposes_only_after_relock(){
+        let mut f=fake(vec![],true,lock(true,false));
+        f.repeat_bitmap[0]=1; f.repeat_bitmap[1]=2;
+        let t=quick();
+        let (result,safe)=armed_and_cleanup(&f,2,2,&[(0,0)],&AtomicBool::new(false),t).await;
+        assert!(safe);
+        let positions=match &result{Ok(CaptureOutcome::BaselineNotClear(p))=>p.clone(),_=>panic!("expected clearance HOLD")};
+        let physical=BTreeSet::from([(0,0),(1,1)]);
+        let (receipt,ok)=final_receipt(result,safe,2,2,&physical,&[(0,0)]);
+        assert!(!ok);assert_eq!(receipt["phase"],"baseline_not_clear");assert_eq!(receipt["status"],"hold");
+        assert_eq!(receipt["test_capture_performed"],false);assert_eq!(receipt["positions"][0]["challenge"],true);
+        assert_eq!(receipt["positions"][1]["challenge"],false);assert_eq!(receipt["positions"][0]["reported_pressed"],true);
+        assert!(!receipt.to_string().contains("samples"));assert!(!receipt.to_string().contains("timestamp"));
+        let (unsafe_receipt,ok)=final_receipt(Ok(CaptureOutcome::BaselineNotClear(positions)),false,2,2,&physical,&[(0,0)]);
+        assert!(!ok);assert_eq!(unsafe_receipt["relock_verified"],false);assert!(unsafe_receipt.get("positions").is_none());
+        let (error,ok)=final_receipt(Err("malformed".into()),true,2,2,&physical,&[(0,0)]);
+        assert!(!ok);assert!(error.get("positions").is_none());
     }
     #[tokio::test]async fn physical_challenge_timeout_reads_no_matrix_and_relocks(){
         let mut f=fake(vec![],true,lock(true,false));f.poll_status=lock(true,true);

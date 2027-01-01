@@ -72,7 +72,7 @@ Read-only by default. Auto prefers USB; BLE uses already-connected devices.\n\
 --edit-preview / --edit-apply   Legacy unbound commands; identity-bound owner refuses them; use the matching guarded viewer\n\
 --paired-ble-id JSON   Selected paired BLE OS identity for one read-only layout or serial-pinned watch\n\
 --selected-usb-serial SERIAL   Exact enumerated USB serial + product, temporary read-only layout/watch; no reconnect or enrollment\n\
---matrix-check  Linux human-only exact USB 5-second matrix diagnostic. Explicit consent and device-reported physical unlock; verifies relock. No history or writes.\n\
+--matrix-check  Linux human-only exact USB 5-second firmware-reported matrix diagnostic. Explicit consent and device-reported physical unlock; verifies relock. No history or writes.\n\
 --expected-serial SERIAL --expected-product PRODUCT   Required for paired BLE watch; no automatic reconnect or enrollment\n\
 --list          Discover available devices without opening/configuring them\n\
 --layout        Read live physical geometry and complete keymap once (read-only)\n\
