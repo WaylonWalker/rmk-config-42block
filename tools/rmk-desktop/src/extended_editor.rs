@@ -128,7 +128,7 @@ impl Draft{
                 });}if let Some(i)=remove{custom.remove(i);}
                 ui.menu_button("Add ignored physical key",|ui|for &(r,c) in &self.physical{
                     let value=json!({"Pos":{"row":r,"col":c}});
-                    if ui.add_enabled(custom.len()<self.max_custom&&!custom.contains(&value),egui::Button::new(format!("Row {r} / col {c}"))).clicked(){custom.push(value);ui.close();}
+                    if ui.add_enabled(custom.len()<self.max_custom&&!custom.contains(&value),egui::Button::new(format!("Row {r} / col {c}"))).clicked(){custom.push(value);ui.close_menu();}
                 });
             },
             Kind::Fork=>{
