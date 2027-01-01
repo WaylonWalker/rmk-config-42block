@@ -91,18 +91,27 @@ fn connect(path:&Path,cancelled:&impl Fn()->bool)->Result<UnixStream,String>{
     Ok(UnixStream::from(fd))
 }
 #[derive(Serialize)]
-struct Wire<'a>{version:u8,request:&'a Request}
+struct Wire<'a,T>{version:u8,request:&'a T}
 pub fn exchange(path:&Path,request:&Request,cancelled:impl Fn()->bool)->Result<BoundReply,String>{
     let runtime=std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR missing")?;
     exchange_at(Path::new(&runtime),path,request,cancelled,EDIT_TIMEOUT)
 }
 fn exchange_at(runtime:&Path,path:&Path,request:&Request,cancelled:impl Fn()->bool,timeout:Duration)->Result<BoundReply,String>{
     let (session,capture,id)=request.binding();
+    exchange_versioned(runtime,path,session,capture,id,&Wire{version:1,request},cancelled,timeout,MAX_REPLY)
+}
+pub(crate) fn exchange_behavior(path:&Path,request:&crate::combo_editor::Request,cancelled:impl Fn()->bool)->Result<BoundReply,String>{
+    let runtime=std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR missing")?;
+    let (session,capture,id)=request.binding();
+    exchange_versioned(Path::new(&runtime),path,session,capture,id,&Wire{version:2,request},cancelled,Duration::from_secs(145),128*1024)
+}
+fn exchange_versioned<T:Serialize>(runtime:&Path,path:&Path,session:&Session,capture:u64,id:u64,wire:&Wire<'_,T>,
+    cancelled:impl Fn()->bool,timeout:Duration,max_reply:usize)->Result<BoundReply,String>{
     if path.to_str()!=Some(session.socket.as_str())||!session.valid()||capture==0||id==0{
         return Err("Invalid selected owner request binding".into())
     }
     let stamp=inspect(runtime,path)?;
-    let mut line=serde_json::to_vec(&Wire{version:1,request}).map_err(|e|e.to_string())?;
+    let mut line=serde_json::to_vec(wire).map_err(|e|e.to_string())?;
     line.push(b'\n');
     if line.len()>MAX_REQUEST{return Err("Owner request exceeds versioned frame bound".into())}
     let mut stream=connect(path,&cancelled)?;
@@ -130,7 +139,7 @@ fn exchange_at(runtime:&Path,path:&Path,request:&Request,cancelled:impl Fn()->bo
         match stream.read(&mut buf){
             Ok(0)=>return Err("Owner closed before a complete response".into()),
             Ok(n)=>{
-                if reply.len()+n>MAX_REPLY{return Err("Owner reply exceeds bound".into())}
+                if reply.len()+n>max_reply{return Err("Owner reply exceeds bound".into())}
                 reply.extend_from_slice(&buf[..n]);
                 if let Some(i)=reply.iter().position(|&b|b==b'\n'){
                     if i+1!=reply.len(){return Err("Unexpected extra bytes in owner response".into())}

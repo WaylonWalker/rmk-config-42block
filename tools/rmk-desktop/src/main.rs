@@ -32,6 +32,8 @@ mod edit_access;
 mod take_control;
 #[cfg(target_os="linux")]
 mod behavior_inspector;
+#[cfg(target_os="linux")]
+mod combo_editor;
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Stroke, Vec2};
 use serde::Deserialize;
 use portable::*;
@@ -409,6 +411,8 @@ enum Request {
     #[cfg(target_os="linux")]
     ReadBehaviors(u64,u64,PathBuf),
     #[cfg(target_os="linux")]
+    ComboEdit(u64,PathBuf,combo_editor::Request),
+    #[cfg(target_os="linux")]
     Edit(u64,PathBuf,editor_transport::Request),
     Owner(u64,PathBuf,OwnerAction),
     Stop,
@@ -420,6 +424,8 @@ enum Event {
     SharedLayout(u64, u64, Result<LayoutReply, String>),
     #[cfg(target_os="linux")]
     Behaviors(u64,u64,Result<behavior_inspector::Snapshot,String>),
+    #[cfg(target_os="linux")]
+    ComboEdit(u64,u64,Result<editor_state::BoundReply,String>),
     #[cfg(target_os="linux")]
     Edit(u64,u64,Result<editor_state::BoundReply,String>),
     Owner(u64,Result<OwnerState,String>),
@@ -709,6 +715,13 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Even
                 let result=editor_transport::exchange(&path,&request,||epoch.load(Ordering::Acquire)!=generation);
                 let _=events.send(Event::Edit(generation,id,result));
             }
+            #[cfg(target_os="linux")]
+            Ok(Request::ComboEdit(generation,path,request))=>{
+                let id=request.request_id();
+                let result=if epoch.load(Ordering::Acquire)!=generation{Err("Obsolete queued behavior operation".into())}
+                    else{editor_transport::exchange_behavior(&path,&request,||epoch.load(Ordering::Acquire)!=generation)};
+                let _=events.send(Event::ComboEdit(generation,id,result));ctx.request_repaint();
+            },
             #[cfg(target_os="linux")]
             Ok(Request::ReadBehaviors(generation,id,path))=>{
                 if epoch.load(Ordering::Acquire)!=generation{continue}
@@ -1009,6 +1022,8 @@ struct Desktop {
     editor_reopen:Option<editor_state::Selection>,
     #[cfg(target_os="linux")]
     behavior_panel:behavior_inspector::Panel,
+    #[cfg(target_os="linux")]
+    combo_panel:combo_editor::Panel,
 }
 impl Desktop {
     fn new(backend: PathBuf, socket: Option<PathBuf>, profile:Option<String>,ctx:egui::Context) -> Self {
@@ -1065,6 +1080,8 @@ impl Desktop {
             editor_reopen:None,
             #[cfg(target_os="linux")]
             behavior_panel:behavior_inspector::Panel::default(),
+            #[cfg(target_os="linux")]
+            combo_panel:combo_editor::Panel::default(),
         };
         if this.socket.is_some(){this.connect_shared();}
         else if this.helper.is_some(){this.owner_action(OwnerAction::List);}
@@ -1089,7 +1106,7 @@ impl Desktop {
         self.training=TrainingState::default();
         self.layer_usage.reset();
         self.wpm_history.reset_observation();
-        #[cfg(target_os="linux")] {self.editor.observe(None);self.editor_highlight=None;self.editor_reopen=None;self.behavior_panel.reset();}
+        #[cfg(target_os="linux")] {self.editor.observe(None);self.editor_highlight=None;self.editor_reopen=None;self.behavior_panel.reset();self.combo_panel.reset();}
         if self.ephemeral_edit.take().is_some(){self.socket=None;}
         #[cfg(target_os="linux")] {self.take_control_readiness.clear();self.acquired_edit_session=None;self.direct_edit_readiness.clear();}
         self.ephemeral_ble=false;self.ephemeral_usb=false;self.ephemeral_serial=None;self.serial_lease_review=None;self.usb_readiness.clear();self.pending_usb_edit=None;
@@ -1456,7 +1473,7 @@ impl Desktop {
             (self.socket.is_some()&&self.helper.is_none())||
             (self.helper.is_none()&&self.launch_profile.is_some()){return false}
         #[cfg(target_os="linux")]
-        if self.editor.active()||self.edit_guide_open||self.behavior_panel.open||self.behavior_panel.is_pending(){return false}
+        if self.editor.active()||self.edit_guide_open||self.behavior_panel.open||self.behavior_panel.is_pending()||self.combo_panel.open||self.combo_panel.pending(){return false}
         #[cfg(all(target_os="linux",feature="first-flash-beta"))]
         if self.firmware_transfer.open||self.firmware_transfer.active_transfer()||!self.firmware_mutations.clear(){return false}
         true
@@ -2041,7 +2058,7 @@ impl Desktop {
     fn behavior_read_allowed(&self)->bool {
         !self.busy&&!self.direct_edit_uncertain&&!self.takeover_uncertain&&
             (self.direct_edit_pending.is_none()&&self.takeover_pending.is_none()||self.bound_edit_owner())&&
-            !self.editor.active()&&!self.edit_guide_open&&self.pending_refresh.is_none()
+            !self.editor.active()&&!self.edit_guide_open&&!self.combo_panel.open&&self.pending_refresh.is_none()
     }
     #[cfg(target_os="linux")]
     fn read_behavior_panel(&mut self){
@@ -2130,6 +2147,24 @@ impl Desktop {
             in_default_physical_layout:physical_positions.contains(&(pos.row,pos.col)),physical_positions,
             locked:lock.locked,unlocking:lock.unlocking,guarded_single_hid_enabled:true};
         selection.editable().then_some(selection)
+    }
+    #[cfg(target_os="linux")]
+    fn combo_selection(&self)->Option<combo_editor::Selection>{
+        if !self.bound_edit_owner(){return None}
+        let reply=self.layout.as_ref()?;let layout=reply.layout.as_ref()?;let variant=layout.variants.get(layout.default_variant)?;
+        let keymap=reply.keymap.as_ref()?;
+        let selected=variant.keys.iter().find_map(|key|self.editor_selection(editor_state::Position{layer:0,row:u8::try_from(key.row).ok()?,col:u8::try_from(key.col).ok()?}))?;
+        let mut triggers=selected.physical_positions.iter().filter_map(|&(r,c)|keymap.action(0,usize::from(r),usize::from(c)).and_then(editor_state::exact_hid).map(str::to_owned)).collect::<Vec<_>>();
+        triggers.sort();triggers.dedup();
+        Some(combo_editor::Selection{session:selected.session,capture_id:selected.capture_id,revision:selected.layout_revision,physical:selected.physical_positions,triggers})
+    }
+    #[cfg(target_os="linux")]
+    fn send_combo_request(&mut self,request:combo_editor::Request){
+        let id=request.request_id();
+        let sent=self.socket.clone().is_some_and(|path|self.tx.send(Request::ComboEdit(self.generation,path,request)).is_ok());
+        if !sent{let live=self.combo_selection();self.combo_panel.receive(id,Err("Owner worker unavailable".into()),live.as_ref());}
+        #[cfg(feature="first-flash-beta")]
+        if sent{self.firmware_mutations.submitted();}
     }
     #[cfg(target_os="linux")]
     fn on_editor_layout_capture(&mut self){
@@ -2221,7 +2256,7 @@ impl Desktop {
     fn firmware_transfer_quiescent(&self,backlog:bool)->bool{
         !backlog&&!self.busy&&!self.ephemeral_usb&&self.ephemeral_edit.is_none()&&self.takeover_pending.is_none()&&self.direct_edit_pending.is_none()&&self.firmware_mutations.clear()&&
         self.pending_enrollment.is_none()&&self.pending_refresh.is_none()&&
-        !self.training.pending&&!self.editor.active()&&!self.edit_guide_open&&!self.behavior_panel.is_pending()&&
+        !self.training.pending&&!self.editor.active()&&!self.edit_guide_open&&!self.behavior_panel.is_pending()&&!self.combo_panel.pending()&&!self.combo_panel.open&&
         self.maintenance.transfer_quiescent()
     }
     fn drain(&mut self) -> bool {
@@ -2232,7 +2267,7 @@ impl Desktop {
             // Consume completion before generation filtering, including stale
             // operations; never clear this fence merely because UI busy changed.
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
-            if matches!(&event,Event::Owner(..)|Event::Registry(..)|Event::SerialLease(..)|Event::Edit(..)){
+            if matches!(&event,Event::Owner(..)|Event::Registry(..)|Event::SerialLease(..)|Event::Edit(..)|Event::ComboEdit(..)){
                 self.firmware_mutations.settled();
             }
             match event {
@@ -2278,6 +2313,10 @@ impl Desktop {
                 Event::Behaviors(g,id,result) if g==self.generation=>{
                     let current=self.status.as_ref().and_then(behavior_inspector::Identity::from_status);
                     self.behavior_panel.receive(id,result,current.as_ref());
+                },
+                #[cfg(target_os="linux")]
+                Event::ComboEdit(g,id,result) if g==self.generation=>{
+                    let live=self.combo_selection();self.combo_panel.receive(id,result,live.as_ref());
                 },
                 #[cfg(target_os="linux")]
                 Event::Edit(g,id,result) if g==self.generation=>self.receive_edit(id,result),
@@ -2719,12 +2758,25 @@ impl eframe::App for Desktop {
         #[cfg(target_os="linux")] {self.remembered.poll();self.advance_usb_edit();self.tick_take_control(Instant::now());self.tick_direct_edit_recovery(Instant::now());}
         #[cfg(target_os="linux")]
         {
+            let live=if self.combo_panel.open||self.behavior_panel.open{self.combo_selection()}else{None};
+            if self.combo_panel.open{
+                if let Some(request)=self.combo_panel.observe(live.as_ref()){self.send_combo_request(request);}
+                match self.combo_panel.show(ctx){
+                    Some(combo_editor::Action::Send(request))=>self.send_combo_request(request),
+                    Some(combo_editor::Action::Refresh)=>{self.clear_layout();self.refresh_shared();},
+                    Some(combo_editor::Action::Back)=>{self.combo_panel.reset();self.behavior_panel.reset();self.behavior_panel.open=true;self.clear_layout();self.refresh_shared();},
+                    Some(combo_editor::Action::Disconnect)=>self.disconnect(),
+                    None=>{}
+                }
+                ctx.request_repaint_after(frame_poll_interval(backlog,ctx.input(|i|i.focused)));return
+            }
             let current=self.status.as_ref().and_then(behavior_inspector::Identity::from_status);
             self.behavior_panel.observe(current.as_ref());
             if self.behavior_panel.open{
-                match self.behavior_panel.show(ctx){
+                match self.behavior_panel.show(ctx,live.is_some()){
                     Some(behavior_inspector::Action::Close)=>self.behavior_panel.close(),
                     Some(behavior_inspector::Action::Read)=>self.read_behavior_panel(),
+                    Some(behavior_inspector::Action::EditCombos)=>if let Some(s)=live{if let Some(request)=self.combo_panel.begin(s){self.send_combo_request(request);}},
                     None=>{}
                 }
                 ctx.request_repaint_after(frame_poll_interval(backlog,ctx.input(|i|i.focused)));return
@@ -3447,6 +3499,8 @@ mod tests {
             Event::Behaviors(g,id,r)=>format!("Behaviors({g}, {id}, {})",r.is_ok()),
             #[cfg(target_os="linux")]
             Event::Edit(g,id,r)=>format!("Edit({g}, {id}, {})",r.is_ok()),
+            #[cfg(target_os="linux")]
+            Event::ComboEdit(g,id,r)=>format!("ComboEdit({g}, {id}, {})",r.is_ok()),
             Event::Devices(g,_)=>format!("Devices({g})"),
             Event::Owner(g,_)=>format!("Owner({g})"),Event::Registry(g,_)=>format!("Registry({g})"),
             Event::SerialLease(g,_)=>format!("SerialLease({g})"),
@@ -3516,6 +3570,8 @@ mod tests {
             editor_reopen:None,
             #[cfg(target_os="linux")]
             behavior_panel:behavior_inspector::Panel::default(),
+            #[cfg(target_os="linux")]
+            combo_panel:combo_editor::Panel::default(),
         };
         (d,requests)
     }

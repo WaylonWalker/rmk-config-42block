@@ -93,7 +93,7 @@ impl Tab{
     const ALL:[Self;5]=[Self::Combos,Self::Macros,Self::Morse,Self::Sticky,Self::Forks];
     fn name(self)->&'static str{match self{Self::Combos=>"Combos",Self::Macros=>"Macros",Self::Morse=>"Morse",Self::Sticky=>"Sticky",Self::Forks=>"Forks"}}
 }
-pub(crate) enum Action{Close,Read}
+pub(crate) enum Action{Close,Read,EditCombos}
 #[derive(Default)]
 pub(crate) struct Panel{pub(crate) open:bool,seq:u64,pending:Option<(u64,Identity)>,snapshot:Option<Snapshot>,error:Option<String>,tab:Tab}
 impl Panel{
@@ -123,7 +123,7 @@ impl Panel{
             Err(e)=>self.error=Some(e)
         }
     }
-    pub(crate) fn show(&mut self,ctx:&egui::Context)->Option<Action>{
+    pub(crate) fn show(&mut self,ctx:&egui::Context,combo_edit_available:bool)->Option<Action>{
         let mut action=None;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(20))).show(ctx,|ui|{
             ui.horizontal(|ui|{
@@ -133,10 +133,14 @@ impl Panel{
                     if ui.add_enabled(!self.is_pending(),egui::Button::new("Read again")).clicked(){action=Some(Action::Read);}
                 });
             });
-            ui.label(RichText::new("Read-only · live selected owner · no changes").color(MUTED));
+            ui.label(RichText::new("Live selected owner · inspection only").color(MUTED));
             ui.add_space(10.);
             ui.horizontal_wrapped(|ui|for tab in Tab::ALL{if ui.selectable_label(self.tab==tab,tab.name()).clicked(){self.tab=tab;}});
             ui.separator();
+            if self.tab==Tab::Combos{
+                if ui.add_enabled(combo_edit_available&&!self.is_pending(),egui::Button::new("Edit combos")).clicked(){action=Some(Action::EditCombos);}
+                if !combo_edit_available{ui.label(RichText::new("Guarded USB required to edit.").color(MUTED));}
+            }
             if self.is_pending(){ui.spinner();ui.label(RichText::new("Reading keyboard behavior…").color(ACCENT));return}
             if let Some(e)=&self.error{ui.label(RichText::new(e).color(ERR));return}
             let Some(s)=&self.snapshot else{ui.label("Read the selected keyboard to see its actual behavior.");return};

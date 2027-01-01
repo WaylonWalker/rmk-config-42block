@@ -171,7 +171,7 @@ impl BoundState {
             Request::InspectCombos(_)=>{
                 if let Err(e)=self.gate.behavior_inspect(uid,socket,&id.session,id.capture_id,id.request_id){self.invalidate();return (edit::rejected(e),false)}
                 let result=match behavior_combo_transaction::inspect(link,&binding).await{
-                    Ok(c) if !cancelled()=>{let eligibility=behavior_combo_policy::validate_snapshot(&c.map);json!({"ok":true,"stage":"combo_inspect","slots":c.map.combos,"max_combo_keys":c.map.limits.max_combo_keys,"editable":eligibility.is_ok(),"reason":eligibility.err(),"write_attempted":false})},
+                    Ok(c) if !cancelled()=>{let eligibility=behavior_combo_policy::validate_snapshot(&c.map);json!({"ok":true,"stage":"combo_inspect","slots":c.map.combos,"max_combo_keys":c.map.limits.max_combo_keys,"ble_enabled":c.map.limits.ble_enabled,"num_ble_profiles":c.map.limits.num_ble_profiles,"editable":eligibility.is_ok(),"reason":eligibility.err(),"write_attempted":false})},
                     Ok(_)=>edit::rejected("Combo inspection cancelled"),Err(e)=>edit::rejected(e),
                 };
                 (envelope(result),false)
@@ -558,6 +558,59 @@ mod tests {
             let mut line=String::new();BufReader::new(a).read_line(&mut line).await.unwrap();peer.await.unwrap().unwrap();
             assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["write_attempted"],false);assert!(requests.try_recv().is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn combo_bound_owner_add_edit_delete_exactly_one_set_each(){
+        use behavior_combo_policy::{Limits,Snapshot};
+        use behavior_combo_transaction::{Capture,Link};
+        use rynk::rmk_types::{action::KeyAction,combo::Combo,protocol::rynk::LockStatus};
+        use std::cell::{Cell,RefCell};
+        fn hid(n:&str)->KeyAction{serde_json::from_value(json!({"Single":{"Key":{"Hid":n}}})).unwrap()}
+        struct Fake{capture:RefCell<Capture>,writes:Cell<usize>,polls:Cell<usize>,locks:Cell<usize>}
+        impl Fake{fn status(&self)->LockStatus{let c=self.capture.borrow();LockStatus{locked:c.map.locked,unlocking:false,remaining_keys:if c.map.locked{1}else{0},key_positions:[(0,3)].into_iter().collect()}}}
+        impl Link for Fake{
+            async fn snapshot(&self)->Result<Capture,String>{Ok(self.capture.borrow().clone())}
+            async fn unlock_poll(&self)->Result<LockStatus,String>{self.polls.set(self.polls.get()+1);self.capture.borrow_mut().map.locked=false;Ok(self.status())}
+            async fn lock(&self)->Result<(),String>{self.locks.set(self.locks.get()+1);self.capture.borrow_mut().map.locked=true;Ok(())}
+            async fn lock_status(&self)->Result<LockStatus,String>{Ok(self.status())}
+            async fn write_slot_once(&self,slot:u8,new:Combo)->Result<(),String>{
+                assert!(!self.capture.borrow().map.locked);self.writes.set(self.writes.get()+1);self.capture.borrow_mut().map.combos[slot as usize]=new;Ok(())
+            }
+        }
+        let socket=gate::SocketBinding{path:"/tmp/test.sock".into(),uid:1000,dev:1,ino:2};
+        let mut owner=BoundState::new(socket.clone(),[9;16]).unwrap();
+        let identity=gate::Identity{product:"fixture".into(),serial:"rynk:fixture".into(),vendor_id:0x4c4b,product_id:0x4643};
+        let session=owner.start(&identity,&identity).unwrap();
+        let keys=|| (0..4).map(|c|(gate::Position{layer:0,row:0,col:c},json!(hid(["A","B","C","D"][c as usize])))).collect();
+        let first=owner.gate.capture(keys(),true,false).unwrap();
+        let fake=Fake{capture:RefCell::new(Capture{map:Snapshot{binding:combo_binding(&session,first),limits:Limits{
+            rows:1,cols:4,layers:1,max_combos:2,max_combo_keys:2,storage_enabled:true,ble_enabled:false,num_ble_profiles:0},
+            locked:true,unlocking:false,challenge:vec![(0,3)],physical:(0..4).map(|c|(0,c)).collect(),
+            actions:["A","B","C","D"].into_iter().map(hid).collect(),current_layer:0,default_layer:0,indirect_empty:true,
+            combos:vec![Combo::empty(),Combo::empty()]},evidence:json!({"fixture":true})}),
+            writes:Cell::new(0),polls:Cell::new(0),locks:Cell::new(0)};
+        let clock=Instant::now();let editing=AtomicBool::new(false);let mut capture=first;
+        for (i,(triggers,output,layer)) in [(vec!["A","B"],hid("Enter"),Some(0)),(vec!["A","C"],hid("Space"),Some(0)),(vec![],KeyAction::No,None)].into_iter().enumerate(){
+            if i>0{capture=owner.gate.capture(keys(),true,false).unwrap();fake.capture.borrow_mut().map.binding.capture_id=capture;}
+            let ident=|request_id|json!({"session":session,"capture_id":capture,"request_id":request_id});
+            let ins=json!({"version":2,"request":{"op":"inspect_combos","data":ident((i*3+1) as u64)}});
+            let (table,reconnect)=owner.process_behavior(&fake,behavior_wire::decode(ins.to_string().as_bytes()).unwrap().request,1000,&socket,&editing,&clock,||false).await;
+            assert!(!reconnect);assert_eq!(table["result"]["ok"],true);assert_eq!(table["result"]["editable"],true);
+            let old=table["result"]["slots"][0].clone();
+            let preview=json!({"version":2,"request":{"op":"preview_combo","data":{"identity":ident((i*3+2) as u64),"slot":0,"expected_old":old,
+                "draft":{"triggers":triggers.iter().map(|n|json!(hid(n))).collect::<Vec<_>>(),"output":output,"layer":layer}}}});
+            let (p,reconnect)=owner.process_behavior(&fake,behavior_wire::decode(preview.to_string().as_bytes()).unwrap().request,1000,&socket,&editing,&clock,||false).await;
+            assert!(!reconnect);assert_eq!(p["result"]["ok"],true,"{p}");assert_eq!(fake.writes.get(),i);
+            let receipt=&p["result"]["receipt"];
+            let apply=json!({"version":2,"request":{"op":"apply_combo","data":{"identity":ident((i*3+3) as u64),"slot":0,
+                "expected_old":receipt["old_definition"],"expected_new":receipt["new_definition"],"preview_request_id":receipt["request_id"],"token":receipt["token"]}}});
+            let (a,reconnect)=owner.process_behavior(&fake,behavior_wire::decode(apply.to_string().as_bytes()).unwrap().request,1000,&socket,&editing,&clock,||false).await;
+            assert!(!reconnect);assert_eq!(a["result"]["ok"],true,"{a}");assert_eq!(fake.writes.get(),i+1);
+            assert_eq!(fake.polls.get(),i+1);assert_eq!(fake.locks.get(),i+1);assert!(fake.capture.borrow().map.locked);
+        }
+        assert_eq!(json!(fake.capture.borrow().map.combos[0]),json!(Combo::empty()));
+        assert_eq!(json!(fake.capture.borrow().map.combos[1]),json!(Combo::empty()));
     }
 
 }
