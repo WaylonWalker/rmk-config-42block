@@ -13,9 +13,9 @@ pub fn set_palette(p:theme::Palette){ACTIVE_PALETTE.with(|slot|slot.set(p));}
 fn rgb(c:theme::Rgb)->Color32 { Color32::from_rgb(c.0,c.1,c.2) }
 fn alpha(c:Color32,a:u8)->Color32{Color32::from_rgba_unmultiplied(c.r(),c.g(),c.b(),a)}
 pub fn case()->Color32{rgb(palette().case)}
-pub fn plate()->Color32{rgb(palette().plate)}
+pub fn plate_color()->Color32{rgb(palette().plate)}
 pub fn raised()->Color32{rgb(palette().raised)}
-pub fn etch()->Color32{rgb(palette().etch)}
+pub fn etch_color()->Color32{rgb(palette().etch)}
 pub fn etch_soft()->Color32{rgb(palette().etch_soft)}
 pub fn key()->Color32{rgb(palette().key)}
 pub fn key_edge()->Color32{rgb(palette().key_edge)}
@@ -61,10 +61,10 @@ pub fn visuals() -> egui::Visuals {
     let mut v = if palette().dark {egui::Visuals::dark()} else {egui::Visuals::light()};
     v.override_text_color = Some(ink());
     v.panel_fill = case();
-    v.window_fill = plate();
+    v.window_fill = plate_color();
     v.extreme_bg_color = rgb(palette().extreme);
-    v.faint_bg_color = plate();
-    v.widgets.noninteractive.bg_fill = plate();
+    v.faint_bg_color = plate_color();
+    v.widgets.noninteractive.bg_fill = plate_color();
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, dim());
     v.widgets.inactive.bg_fill = raised();
     v.widgets.inactive.weak_bg_fill = raised();
@@ -82,7 +82,7 @@ pub fn visuals() -> egui::Visuals {
     v.hyperlink_color = accent();
     v.warn_fg_color = warning();
     v.error_fg_color = error();
-    v.window_stroke = Stroke::new(1.0_f32, etch());
+    v.window_stroke = Stroke::new(1.0_f32, etch_color());
     v.popup_shadow = egui::epaint::Shadow::NONE;
     v.window_shadow = egui::epaint::Shadow::NONE;
     for style in [&mut v.widgets.noninteractive,&mut v.widgets.inactive,&mut v.widgets.hovered,&mut v.widgets.active,&mut v.widgets.open] {style.corner_radius=egui::CornerRadius::same(4);}
@@ -112,7 +112,7 @@ pub fn rounded_key_quad(corners: [Pos2; 4], radius: f32) -> Vec<Pos2> {
 /// ticks and a faint split seam. `seam_x` is the mapped split center, if any.
 pub fn plate(p: &egui::Painter, rect: Rect, scale: f32, seam_x: Option<f32>) {
     let radius = (scale * 0.32).clamp(6., 18.);
-    p.rect_filled(rect, radius, plate());
+    p.rect_filled(rect, radius, plate_color());
     // Sparse, deterministic hairline grain gives the plate a brushed graphite
     // finish. It stays below keys, captions, and the matrix registration marks.
     let grain = Stroke::new(0.7_f32, alpha(ink(),10));
@@ -124,7 +124,7 @@ pub fn plate(p: &egui::Painter, rect: Rect, scale: f32, seam_x: Option<f32>) {
         let length = 7. + ((i % 5) as f32 * 3.);
         p.line_segment([Pos2::new(x, y), Pos2::new((x + length).min(rect.right() - 12.), y)], grain);
     }
-    p.rect_stroke(rect, radius, Stroke::new(1.25_f32, etch()), egui::StrokeKind::Inside);
+    p.rect_stroke(rect, radius, Stroke::new(1.25_f32, etch_color()), egui::StrokeKind::Inside);
     let inner = rect.shrink((scale * 0.16).clamp(3., 8.));
     p.rect_stroke(inner, radius * 0.7, Stroke::new(1.0_f32, etch_soft()), egui::StrokeKind::Inside);
     // Corner registration ticks, like a jig locating the board.
@@ -207,7 +207,7 @@ pub fn ghost(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
 
 
 pub fn panel(margin: egui::Margin) -> egui::Frame {
-    egui::Frame::new().fill(plate()).stroke(Stroke::new(1_f32, etch_soft()))
+    egui::Frame::new().fill(plate_color()).stroke(Stroke::new(1_f32, etch_soft()))
         .corner_radius(6).inner_margin(margin)
 }
 
@@ -280,7 +280,7 @@ pub fn workbench_identity(ui: &mut egui::Ui, board: &str) {
 pub fn tab(ui:&mut egui::Ui,label:&str,selected:bool,height:f32)->egui::Response{
     let t=RichText::new(label).font(mono_bold(11.)).color(if selected{accent_ink()}else{ink()});
     ui.add(egui::Button::new(t).fill(if selected{accent()}else{raised()})
-        .stroke(Stroke::new(if selected{2.}else{1.},if selected{accent()}else{etch()}))
+        .stroke(Stroke::new(if selected{2.}else{1.},if selected{accent()}else{etch_color()}))
         .min_size(Vec2::new(0.,height)))
 }
 

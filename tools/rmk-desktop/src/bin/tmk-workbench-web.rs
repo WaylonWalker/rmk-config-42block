@@ -194,7 +194,7 @@ impl eframe::App for BrowserWorkbench {
         egui::TopBottomPanel::top("browser_identity")
             .frame(
                 egui::Frame::new()
-                    .fill(bench::plate())
+                    .fill(bench::plate_color())
                     .inner_margin(egui::Margin::symmetric(12, 8)),
             )
             .show(ctx, |ui| {
@@ -250,7 +250,7 @@ impl eframe::App for BrowserWorkbench {
                     ui.vertical_centered(|ui| {
                         let (handle, _) =
                             ui.allocate_exact_size(egui::vec2(28., 3.), egui::Sense::hover());
-                        ui.painter().rect_filled(handle, 2., bench::etch());
+                        ui.painter().rect_filled(handle, 2., bench::etch_color());
                     });
                     egui::ScrollArea::vertical()
                         .id_salt("mobile-selected-content")

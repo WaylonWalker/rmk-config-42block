@@ -50,7 +50,7 @@ pub fn motion_toggle(ui:&mut egui::Ui){
         ui.ctx().data_mut(|d|d.insert_temp(id,value));
     }
 }
-pub fn frame()->egui::Frame{egui::Frame::new().fill(bench::plate()).stroke(Stroke::new(1.,bench::etch_soft())).corner_radius(12).inner_margin(16)}
+pub fn frame()->egui::Frame{egui::Frame::new().fill(bench::plate_color()).stroke(Stroke::new(1.,bench::etch_soft())).corner_radius(12).inner_margin(16)}
 fn label_status(ui:&mut egui::Ui,signal:Signal){
     ui.horizontal(|ui|{
         let (r,_)=ui.allocate_exact_size(Vec2::splat(9.),egui::Sense::hover());
@@ -104,7 +104,7 @@ pub fn illustration(ui:&mut egui::Ui,kind:Kind,signal:Signal,id:&str,height:f32)
             let slot=boxr(39.,0.,13.,28.);
             p.rect_filled(slot,6.*scale,bench::case());p.rect_stroke(slot,6.*scale,edge,egui::StrokeKind::Inside);
             p.line_segment([pt(39.,-7.),pt(39.,7.)],Stroke::new(2.*scale,outline()));
-            for i in 0..3 {p.line_segment([pt(68.+i as f32*13.,-23.),pt(68.+i as f32*13.,23.)],Stroke::new(1.*scale,bench::etch()));}
+            for i in 0..3 {p.line_segment([pt(68.+i as f32*13.,-23.),pt(68.+i as f32*13.,23.)],Stroke::new(1.*scale,bench::etch_color()));}
             let tip=26.-(1.-progress)*44.;let body=boxr(tip-31.,0.,46.,36.);
             let metal=boxr(tip-2.,0.,14.,22.);
             let cable=vec![pt(-132.,37.),pt(-117.,37.),pt(-105.,32.),pt(-100.,22.),pt(-100.,9.),pt(tip-56.,0.)];
@@ -112,7 +112,7 @@ pub fn illustration(ui:&mut egui::Ui,kind:Kind,signal:Signal,id:&str,height:f32)
             p.add(Shape::line(cable,Stroke::new(7.*scale,outline())));
             p.rect_filled(metal,6.*scale,bench::dim());p.rect_stroke(metal,6.*scale,edge,egui::StrokeKind::Inside);
             p.rect_filled(body,8.*scale,bench::raised());p.rect_stroke(body,8.*scale,accent,egui::StrokeKind::Inside);
-            for i in 0..3{p.line_segment([pt(tip-44.+i as f32*5.,-10.),pt(tip-44.+i as f32*5.,10.)],Stroke::new(1.*scale,bench::etch()));}
+            for i in 0..3{p.line_segment([pt(tip-44.+i as f32*5.,-10.),pt(tip-44.+i as f32*5.,10.)],Stroke::new(1.*scale,bench::etch_color()));}
             if signal.inserted(){p.circle_filled(pt(111.,-26.),3.2*scale,signal.color());}
             else{p.line_segment([pt(tip+13.,0.),pt(29.,0.)],Stroke::new(1.2*scale,bench::dim()));}
         }
@@ -127,7 +127,7 @@ pub fn illustration(ui:&mut egui::Ui,kind:Kind,signal:Signal,id:&str,height:f32)
             p.circle_filled(pt(0.,0.),34.*scale,bench::case());
             p.circle_stroke(pt(0.,0.),34.*scale,accent);
             p.add(Shape::line(bluetooth,accent));
-            for i in 0..3{let y=-14.+i as f32*14.;let col=if progress>i as f32/3.{if signal.inserted(){signal.color()}else{bench::cyan().gamma_multiply(0.7)}}else{bench::etch()};
+            for i in 0..3{let y=-14.+i as f32*14.;let col=if progress>i as f32/3.{if signal.inserted(){signal.color()}else{bench::cyan().gamma_multiply(0.7)}}else{bench::etch_color()};
                 p.circle_filled(pt(-45.,y),2.2*scale,col);p.circle_filled(pt(45.,y),2.2*scale,col);}
         }
     }

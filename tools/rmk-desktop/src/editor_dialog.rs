@@ -1,6 +1,6 @@
 //! Actual GUI controller for an already explicitly started bound owner.
 //! I/O remains in editor_transport + existing worker. No owner start/stop.
-use super::{ACCENT,BG,ERR,INK,MUTED,PANEL,Variant,Keymap,keyboard,hid_label,bench};
+use super::{Variant,Keymap,keyboard,hid_label,bench};
 use crate::{editor_state::{Editor,Selection,Phase,BoundReply,exact_hid,hid,ORDINARY},
     editor_transport::Request};
 use eframe::egui::{self,Color32,FontId,Align2,RichText,Stroke,Vec2};
@@ -81,14 +81,14 @@ impl Dialog{
         let mut action=None;
         let response=egui::Modal::new(egui::Id::new("guarded-key-editor"))
             .backdrop_color(Color32::from_black_alpha(155))
-            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1_f32,bench::etch()))
+            .frame(egui::Frame::new().fill(bench::plate_color()).stroke(Stroke::new(1_f32,bench::etch_color()))
               .corner_radius(14).inner_margin(egui::Margin::same(20)))
             .show(ctx,|ui|{
                 ui.set_width(620.);ui.set_max_width(620.);
                 ui.horizontal(|ui|{
-                    ui.label(RichText::new("GUARDED SINGLE-KEY EDIT").size(12.).strong().color(ACCENT));
+                    ui.label(RichText::new("GUARDED SINGLE-KEY EDIT").size(12.).strong().color(bench::accent()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                        ui.label(RichText::new("USB OWNER · EXPLICIT CONFIRM").size(12.).color(MUTED));
+                        ui.label(RichText::new("USB OWNER · EXPLICIT CONFIRM").size(12.).color(bench::dim()));
                     });
                 });
                 ui.add_space(6.);
@@ -96,11 +96,11 @@ impl Dialog{
                     Phase::Ready(_)=>"Review one key",Phase::Applying(_)=>"Hold the physical challenge",
                     Phase::Complete=>"Change verified",Phase::Uncertain(_)=>"Outcome unknown",
                     Phase::Rejected(_)=>"Change refused",Phase::Stale(_)=>"Preview stale",_=>"Edit one key"
-                }).size(27.).strong().color(INK));
+                }).size(27.).strong().color(bench::ink()));
                 muted(ui,format!("{} / {} / USB",target.session.product,target.session.serial));
                 ui.label(RichText::new(format!("L{} {} · Row {} / Col {}",target.position.layer,self.layer_name,target.position.row,target.position.col)).monospace().small());
                 ui.add_space(10.);
-                egui::Frame::new().fill(bench::raised()).stroke(Stroke::new(1_f32,bench::etch())).inner_margin(egui::Margin::same(12)).corner_radius(8).show(ui,|ui|{
+                egui::Frame::new().fill(bench::raised()).stroke(Stroke::new(1_f32,bench::etch_color())).inner_margin(egui::Margin::same(12)).corner_radius(8).show(ui,|ui|{
                     ui.horizontal(|ui|{
                         ui.vertical(|ui|{muted(ui,"CURRENT ACTION");cap(ui,&hid_label(old),false);});
                         change_arrow(ui);
@@ -116,7 +116,7 @@ impl Dialog{
                 ui.add_space(12.);
                 match phase{
                     Phase::Idle=>{
-                        ui.label(RichText::new("CHOOSE A REPLACEMENT").size(12.).strong().color(MUTED));
+                        ui.label(RichText::new("CHOOSE A REPLACEMENT").size(12.).strong().color(bench::dim()));
                         ui.add(egui::TextEdit::singleline(&mut self.query)
                             .hint_text("Search allowed key names, letters, digits…").desired_width(600.));
                         let q=self.query.trim().to_ascii_lowercase();
@@ -148,9 +148,9 @@ impl Dialog{
                     Phase::Ready(c)=>{
                         let remaining=c.expires_at_ms.saturating_sub(self.now()).div_ceil(1000);
                         ui.horizontal(|ui|{
-                            ui.label(RichText::new("PHYSICAL CHALLENGE").size(12.).strong().color(MUTED));
+                            ui.label(RichText::new("PHYSICAL CHALLENGE").size(12.).strong().color(bench::dim()));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                                ui.label(RichText::new(format!("Expires in {remaining}s")).monospace().color(ACCENT));
+                                ui.label(RichText::new(format!("Expires in {remaining}s")).monospace().color(bench::accent()));
                             });
                         });
                         challenge(ui,&c.challenge,geometry);
@@ -174,17 +174,17 @@ impl Dialog{
                         if button(ui,"Close",true,true){self.close();}
                     }
                     Phase::Uncertain(message)=>{
-                        ui.label(RichText::new("Do not retry this edit.").strong().size(18.).color(ERR));
+                        ui.label(RichText::new("Do not retry this edit.").strong().size(18.).color(bench::error()));
                         ui.label(message);muted(ui,"Reconnect the same board and read the layout and lock before another edit.");
                         if button(ui,"Close and re-read layout",true,false){self.close();action=Some(Action::Refresh);}
                     }
                     Phase::Rejected(message)|Phase::Stale(message)=>{
-                        ui.label(RichText::new(message).color(ERR));
+                        ui.label(RichText::new(message).color(bench::error()));
                         muted(ui,"A fresh locked layout is required before another edit.");
                         if button(ui,"Close and re-read layout",true,false){self.close();action=Some(Action::Refresh);}
                     }
                 }
-                if let Some(note)=&self.note{ui.add_space(8.);ui.label(RichText::new(note).small().color(ERR));}
+                if let Some(note)=&self.note{ui.add_space(8.);ui.label(RichText::new(note).small().color(bench::error()));}
             });
         if response.should_close(){
             let discard=matches!(self.editor.phase(),Phase::Waiting(_)|Phase::Ready(_));
@@ -195,21 +195,21 @@ impl Dialog{
 }
 
 
-fn muted(ui:&mut egui::Ui,text:impl Into<String>){ui.label(RichText::new(text.into()).size(13.).color(MUTED));}
+fn muted(ui:&mut egui::Ui,text:impl Into<String>){ui.label(RichText::new(text.into()).size(13.).color(bench::dim()));}
 fn button(ui:&mut egui::Ui,text:&str,enabled:bool,primary:bool)->bool{
-    ui.add_enabled(enabled,egui::Button::new(RichText::new(text).strong().color(if primary&&enabled{BG}else{INK}))
-        .fill(if primary&&enabled{ACCENT}else{bench::raised()}).min_size(Vec2::new(0.,38.))).clicked()
+    ui.add_enabled(enabled,egui::Button::new(RichText::new(text).strong().color(if primary&&enabled{bench::case()}else{bench::ink()}))
+        .fill(if primary&&enabled{bench::accent()}else{bench::raised()}).min_size(Vec2::new(0.,38.))).clicked()
 }
 fn cap(ui:&mut egui::Ui,text:&str,selected:bool){
     let (r,_)=ui.allocate_exact_size(Vec2::new(82.,58.),egui::Sense::hover());
-    ui.painter().rect_filled(r,8.,if selected{bench::accent_fill()}else{PANEL});
-    ui.painter().rect_stroke(r,8.,Stroke::new(1.5_f32,if selected{ACCENT}else{bench::etch()}),egui::StrokeKind::Inside);
+    ui.painter().rect_filled(r,8.,if selected{bench::accent_fill()}else{bench::plate_color()});
+    ui.painter().rect_stroke(r,8.,Stroke::new(1.5_f32,if selected{bench::accent()}else{bench::etch_color()}),egui::StrokeKind::Inside);
     let font=if text.chars().count()>5{12.}else if text.chars().count()>3{18.}else{30.};
-    ui.painter().text(r.center(),Align2::CENTER_CENTER,text,FontId::proportional(font),if selected{ACCENT}else{INK});
+    ui.painter().text(r.center(),Align2::CENTER_CENTER,text,FontId::proportional(font),if selected{bench::accent()}else{bench::ink()});
 }
 fn change_arrow(ui:&mut egui::Ui){
     let (r,_)=ui.allocate_exact_size(Vec2::new(42.,58.),egui::Sense::hover());
-    let c=r.center()+Vec2::new(0.,10.);let stroke=Stroke::new(2_f32,MUTED);
+    let c=r.center()+Vec2::new(0.,10.);let stroke=Stroke::new(2_f32,bench::dim());
     for pair in [[c-Vec2::new(14.,0.),c+Vec2::new(13.,0.)],
                  [c+Vec2::new(5.,-7.),c+Vec2::new(13.,0.)],
                  [c+Vec2::new(5.,7.),c+Vec2::new(13.,0.)]]{ui.painter().line_segment(pair,stroke);}
@@ -217,18 +217,18 @@ fn change_arrow(ui:&mut egui::Ui){
 fn receipt(ui:&mut egui::Ui,text:&str){
     ui.horizontal(|ui|{
         let (r,_)=ui.allocate_exact_size(Vec2::new(22.,22.),egui::Sense::hover());
-        let c=r.center();let stroke=Stroke::new(2_f32,ACCENT);
-        ui.painter().circle_stroke(c,8.,Stroke::new(1_f32,ACCENT));
+        let c=r.center();let stroke=Stroke::new(2_f32,bench::accent());
+        ui.painter().circle_stroke(c,8.,Stroke::new(1_f32,bench::accent()));
         ui.painter().line_segment([c+Vec2::new(-4.,0.),c+Vec2::new(-1.,3.)],stroke);
         ui.painter().line_segment([c+Vec2::new(-1.,3.),c+Vec2::new(5.,-4.)],stroke);
-        ui.label(RichText::new(text).color(ACCENT).strong().size(17.));
+        ui.label(RichText::new(text).color(bench::accent()).strong().size(17.));
     });
 }
 fn challenge(ui:&mut egui::Ui,positions:&[(u8,u8)],geometry:Option<(&Variant,&Keymap)>){
     let matches:Vec<_>=positions.iter().map(|&(r,c)|(usize::from(r),usize::from(c))).collect();
     ui.horizontal_wrapped(|ui|for &(r,c) in &matches{
         let label=geometry.map(|(_,k)|super::face_at(k,0,r,c)).unwrap_or_default();
-        ui.label(RichText::new(format!("{}  R{} C{}",label,r,c)).color(ACCENT).strong());
+        ui.label(RichText::new(format!("{}  R{} C{}",label,r,c)).color(bench::accent()).strong());
     });
     if let Some((v,k))=geometry{
         muted(ui,"Default physical geometry · labels from base layer, use positions");

@@ -1706,14 +1706,14 @@ fn activity_track(ui:&mut egui::Ui,width:f32,duration:Duration,total:Duration,co
             Stroke::new(1.0_f32,bench::ink().gamma_multiply(0.20)));
     }
     let label=if total.is_zero(){"—".to_owned()}else{format!("{} · {:.0}%",activity_seconds(duration),share*100.0)};
-    let text_color=if share>=0.56&&(color==bench::accent()||color==bench::cyan()){bench::accent_ink()}else{bench::bench::ink()};
+    let text_color=if share>=0.56&&(color==bench::accent()||color==bench::cyan()){bench::accent_ink()}else{bench::ink()};
     painter.text(rect.center(),egui::Align2::CENTER_CENTER,label,bench::mono_bold(9.),text_color);
 }
 impl Desktop {
     /// Summarize only layers the owner already reports while this GUI is open.
     /// The best-effort stream is not a complete key or layer event log.
     fn layer_activity(&self, ui: &mut egui::Ui) {
-        egui::Frame::new().fill(bench::plate()).stroke(Stroke::new(1.0_f32,bench::etch_soft()))
+        egui::Frame::new().fill(bench::plate_color()).stroke(Stroke::new(1.0_f32,bench::etch_soft()))
             .inner_margin(egui::Margin::same(12)).corner_radius(6).show(ui, |ui| {
                 ui.horizontal(|ui|{
                     ui.vertical(|ui|{
@@ -1741,7 +1741,7 @@ impl Desktop {
                         ("IDLE",idle,bench::cyan()),
                         ("UNCLASSIFIED",unclassified,bench::dim()),
                     ] {
-                        egui::Frame::new().fill(bench::plate()).stroke(Stroke::new(1.0_f32,bench::etch_soft()))
+                        egui::Frame::new().fill(bench::plate_color()).stroke(Stroke::new(1.0_f32,bench::etch_soft()))
                             .inner_margin(egui::Margin::symmetric(10,5)).corner_radius(4).show(ui,|ui|{
                                 ui.horizontal(|ui|{
                                     ui.label(RichText::new(label).font(bench::mono_bold(9.)).color(color));
@@ -1962,7 +1962,7 @@ impl eframe::App for Desktop {
         let mut show_wpm = false;
         let mode = if bound_owner { "Guarded edit" } else { "Read-only" };
         egui::TopBottomPanel::top("masthead")
-            .frame(egui::Frame::new().fill(bench::plate()).inner_margin(egui::Margin::symmetric(14, 8)))
+            .frame(egui::Frame::new().fill(bench::plate_color()).inner_margin(egui::Margin::symmetric(14, 8)))
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     bench::workbench_identity(ui, &board);
@@ -2010,7 +2010,7 @@ impl eframe::App for Desktop {
             });
         // ---- Bench rail: boards + management link controls ----------------
         if self.device_rail || !has_board {
-        egui::SidePanel::left("devices").resizable(false).default_width(204.).frame(egui::Frame::new().fill(bench::plate()).stroke(Stroke::new(1.0_f32, bench::etch_soft())).inner_margin(egui::Margin::same(13))).show(ctx, |ui| {
+        egui::SidePanel::left("devices").resizable(false).default_width(204.).frame(egui::Frame::new().fill(bench::plate_color()).stroke(Stroke::new(1.0_f32, bench::etch_soft())).inner_margin(egui::Margin::same(13))).show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui,|ui|{
             if self.update_cli.is_some(){
                 ui.collapsing("Updates",|ui|{
@@ -2276,7 +2276,7 @@ impl eframe::App for Desktop {
                                     let access = self.edit_access(edit_position);
                                     #[cfg(target_os="linux")]
                                     let edit_ready = access == edit_access::Access::Ready && edit_position.is_some() && !self.editor.active();
-                                    egui::Frame::new().fill(bench::plate()).stroke(Stroke::new(1.0_f32,bench::etch_soft())).inner_margin(egui::Margin::same(12)).corner_radius(6).show(ui,|ui|{
+                                    egui::Frame::new().fill(bench::plate_color()).stroke(Stroke::new(1.0_f32,bench::etch_soft())).inner_margin(egui::Margin::same(12)).corner_radius(6).show(ui,|ui|{
                                         ui.horizontal(|ui|{
                                             inspector_cap(ui, &face_at(k,l,r,c));
                                             ui.add_space(10.);
@@ -2306,7 +2306,7 @@ impl eframe::App for Desktop {
                         }
                     } else { ui.label(RichText::new("Device did not return a layout.").font(FontId::proportional(12.)).color(bench::dim())); }
                 } else {
-                    egui::Frame::new().fill(bench::plate()).stroke(Stroke::new(1.0_f32,bench::etch_soft())).corner_radius(8).inner_margin(egui::Margin::same(22)).show(ui, |ui| {
+                    egui::Frame::new().fill(bench::plate_color()).stroke(Stroke::new(1.0_f32,bench::etch_soft())).corner_radius(8).inner_margin(egui::Margin::same(22)).show(ui, |ui| {
                         ui.set_min_width((ui.available_width()-12.).max(1.));
                         ui.label(RichText::new("No live layout").font(bench::display(20.)).color(bench::ink()));
                         ui.label(RichText::new("The board appears here when the selected device reports its actual geometry and keymap.").font(FontId::proportional(12.)).color(bench::dim()));

@@ -415,7 +415,7 @@ pub(crate) fn render_keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Opti
         p.add(shape(a));
         if let Some(b) = b { p.add(shape(b)); }
         let center = map(Pos2::new(key.rect.x, key.rect.y));
-        let legend_color = if focused { bench::accent() } else { bench::bench::ink() };
+        let legend_color = if focused { bench::accent() } else { bench::ink() };
         // Tap/hold dual-role legends stack: tap above, hold below a hairline.
         if let Some((tap, hold)) = face.split_once('/') {
             let tap = compact(tap); let hold = compact(hold);
@@ -424,7 +424,7 @@ pub(crate) fn render_keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Opti
             let tf = fit(&tap, base).max(6.); let hf = fit(&hold, base*0.82).max(5.5);
             p.text(center + Vec2::new(0., -tf*0.42), egui::Align2::CENTER_CENTER, tap, bench::mono_bold(tf), legend_color);
             p.line_segment([center + Vec2::new(-key.rect.w*scale*0.26, tf*0.18), center + Vec2::new(key.rect.w*scale*0.26, tf*0.18)],
-                Stroke::new(1.0_f32, if focused { bench::accent() } else { bench::etch() }));
+                Stroke::new(1.0_f32, if focused { bench::accent() } else { bench::etch_color() }));
             p.text(center + Vec2::new(0., tf*0.52 + hf*0.3), egui::Align2::CENTER_CENTER, hold, bench::mono(hf), if focused { bench::accent() } else { bench::dim() });
         } else {
             let face = compact(&face);

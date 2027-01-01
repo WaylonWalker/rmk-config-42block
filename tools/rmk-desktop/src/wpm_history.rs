@@ -489,7 +489,7 @@ impl History {
             let offset = ((pointer.x - rect.left()) / rect.width() * span) as u64;
             let bin = (offset / plot.step) as usize;
             if let Some(value) = plot.bins.get(bin).and_then(|sample| sample.average(idle)) {
-                painter.vline(pointer.x, rect.y_range(), Stroke::new(1_f32, bench::etch()));
+                painter.vline(pointer.x, rect.y_range(), Stroke::new(1_f32, bench::etch_color()));
                 response.clone().on_hover_text(format!(
                     "{value:.0} WPM · {} ago",
                     duration(now.saturating_sub(range.0 + offset) / 1000)
