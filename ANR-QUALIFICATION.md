@@ -69,3 +69,9 @@ A fresh pair of Workbench runs added two 11-second hidden dwells per build. The 
 - Under quiet and regular hidden load the candidate used 1.18% and at most 4.54% of one logical CPU, respectively. The 500 Hz burst used 47.71% of one logical CPU. CPU efficiency under sustained high-rate telemetry remains open. Repeat the same burst with upstream pacing in the separate eframe assessment.
 - A package provenance reviewer and a protocol reviewer independently checked the archive and harness approach. A third reviewer audited ANR detection, timing, CPU and evidence limitations. Subsequent source inspection and the ordered probe corrected the repeated-serial timing issue.
 - The beta remains hardware-held. Use this evidence to qualify the narrow responsiveness mitigation only. Keep native/browser UI, protected editor and first-flash regression coverage on the isolated eframe assessment branch before considering a release.
+
+### Verified beta for Dot
+
+Download the original [hardware-hold beta artifact](https://github.com/WaylonWalker/rmk-config-42block/actions/runs/53057559063/artifacts/18367553427) from the successful CI run. Verify the candidate SHA256 above, extract, and run `bash ./start-workbench.sh` from that directory. The GitHub artifact records the same archive digest and is retained through 2027-03-31. This handoff uses the exact verified package and excludes the separate migration experiment.
+
+A follow-up confirmed the nested dialog helper's message named Workbench in the stalled baseline. Dialog detection in the matrix scanned all disposable workspaces.
