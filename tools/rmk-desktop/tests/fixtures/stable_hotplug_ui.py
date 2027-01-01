@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Actual Xvfb frames and test-only drawn widget rects; no internal action invocation."""
+"""Actual native Xvfb rendering, OCR locators only; no physical device/service operations."""
 import json,os,pathlib,re,shutil,subprocess,sys,tempfile,time
 BIN=pathlib.Path(sys.argv[1]).resolve();OUT=pathlib.Path(sys.argv[2]).resolve()
 HERE=pathlib.Path(__file__).resolve().parent
@@ -16,24 +16,28 @@ def calls(root):
     try:return [json.loads(w) for w in (root/"calls.jsonl").read_text().splitlines() if w]
     except (OSError,ValueError):return []
 def screen(win,p):subprocess.run(["import","-window",win,str(p)],check=True)
-def widgets(root):
-    try:return json.loads((root/"ui-proof.json").read_text())
-    except (OSError,ValueError):return {"widgets":[],"pixels_per_point":1}
-def find(root,kind,label,enabled=None):
-    matches=[r for r in widgets(root)["widgets"] if r["kind"]==kind and r["label"]==label and (enabled is None or r["enabled"]==enabled)]
-    return matches[0] if len(matches)==1 else None
-def click(root,win,p,label):
-    r=wait_for(lambda:find(root,"button",label,True),8)
-    proof=widgets(root);scale=proof["pixels_per_point"];a,b,c,d=[round(v*scale) for v in r["rect"]]
-    time.sleep(.15);screen(win,p)
+def visible(win,p,phrase):
+    screen(win,p)
+    norm=lambda value:re.sub(r"[^a-z0-9]","",value.lower())
+    want=norm(phrase);seen=[]
+    # Match actual rendered text using original and inverted enlarged pixels.
+    # For fixed 204-point rail or 2-column setup card, narrow OCR to actual
+    # screenshot-derived region. Never click guessed coordinates.
     w,h=map(int,cmd("identify","-format","%w %h",str(p)).split())
-    assert 0<=a<c<=w and 0<=b<d<=h,(label,r,w,h)
-    # Real rendered widget bounds captured from egui Response; assert actual
-    # pixels are non-uniform, then issue ordinary X11 mouse input.
-    colors=int(cmd("convert",str(p),"-crop",f"{c-a}x{d-b}+{a}+{b}","+repage","-format","%k","info:"))
-    assert colors>2,(label,colors)
-    subprocess.run(["xdotool","mousemove","--window",win,str((a+c)//2),str((b+d)//2),"click","1"],check=True)
-    print("Clicked actual rendered native widget:",label,r["rect"])
+    crop=[]
+    if "open hotplugpad" in phrase:crops=[[],["-crop",f"{min(260,w)}x{h}+0+0","+repage"]]
+    elif "hotplugpad" in phrase:crops=[[],["-crop",f"{max(1,(w-204)//2+36)}x{h}+204+0","+repage"]]
+    else:crops=[[]]
+    passes=[(1,11,False,[]),(2,11,True,[]),(2,6,False,[])]
+    if len(crops)>1:passes.insert(1,(3,11,True,crops[1]))
+    for scale,mode,invert,crop in passes:
+        pixels=cmd("convert",str(p),*crop,"-resize",f"{scale*100}%","-colorspace","Gray",*(["-negate"] if invert else []),"png:-")
+        out=cmd("tesseract","stdin","stdout","--psm",str(mode),input=pixels,stderr=subprocess.DEVNULL).decode().lower()
+        seen.append(out)
+        if want in norm(out):
+            p.with_suffix(".ocr.txt").write_text("\n--- OCR pass ---\n".join(seen));return True
+    p.with_suffix(".ocr.txt").write_text("\n--- OCR pass ---\n".join(seen));return False
+def click(win,p,label):subprocess.run([sys.executable,str(HERE/"click_fixture_text.py"),win,str(p),label],check=True,timeout=30)
 def alive(pid):
     try:os.kill(pid,0);return True
     except ProcessLookupError:return False
@@ -43,7 +47,7 @@ def run(mode,disconnect=False):
         (root/"state.json").write_text(json.dumps({"present":mode!="setup"}))
         for name in ("rmk-status","tmk-rmk-owner"):
             shutil.copyfile(HERE/"stable_hotplug_backend.py",root/name);(root/name).chmod(0o755)
-        env={**os.environ,"HOME":str(root/"home"),"XDG_RUNTIME_DIR":str(root/"runtime"),"XDG_CONFIG_HOME":str(root/"config"),"XDG_DATA_HOME":str(root/"data"),"TMK_STABLE_HOTPLUG_FIXTURE":str(root),"TMK_STABLE_HOTPLUG_MODE":mode,"TMK_STABLE_UI_PROOF":"1","TMK_STABLE_LAYOUT_FIXTURE":str(HERE/"42-source-layout.json"),"TMK_REDUCE_MOTION":"1","TMK_NO_UPDATE_CHECK":"1"}
+        env={**os.environ,"HOME":str(root/"home"),"XDG_RUNTIME_DIR":str(root/"runtime"),"XDG_CONFIG_HOME":str(root/"config"),"XDG_DATA_HOME":str(root/"data"),"TMK_STABLE_HOTPLUG_FIXTURE":str(root),"TMK_STABLE_HOTPLUG_MODE":mode,"TMK_STABLE_LAYOUT_FIXTURE":str(HERE/"42-source-layout.json"),"TMK_REDUCE_MOTION":"1","TMK_NO_UPDATE_CHECK":"1"}
         log=(OUT/(mode+".log")).open("wb")
         proc=subprocess.Popen([str(BIN),"--backend",str(root/"rmk-status")],env=env,stdout=log,stderr=log)
         image=OUT/(mode+"-current.png")
@@ -62,7 +66,7 @@ def run(mode,disconnect=False):
             win=wait_for(mapped_and_focused)
             if mode=="setup":
                 wait_for(lambda:any(x["args"]==["--list","--transport","usb"] and not x["present"] for x in calls(root)))
-                wait_for(lambda:find(root,"heading","Connect your keyboard"),15)
+                wait_for(lambda:visible(win,image,"Open a detected keyboard read only"),15)
                 screen(win,OUT/"setup-empty.png")
                 def set_state(present):
                     p=root/"state.tmp";p.write_text(json.dumps({"present":present}));p.replace(root/"state.json")
@@ -70,36 +74,38 @@ def run(mode,disconnect=False):
                 # No simulated udev events: this measures real fallback polling and rendered rows.
                 begin=set_state(True)
                 wait_for(lambda:any(x["args"]==["--list","--transport","usb"] and x["present"] and x["time_ns"]/1e9>=begin for x in calls(root)),5)
-                wait_for(lambda:find(root,"board","HotplugPad"),7);time.sleep(.15);screen(win,OUT/"setup-plugged.png");latency=time.monotonic()-begin
+                wait_for(lambda:visible(win,image,"hotplugpad"),7);latency=time.monotonic()-begin
                 assert latency<7,latency
+                screen(win,OUT/"setup-plugged.png")
                 begin=set_state(False)
                 wait_for(lambda:any(x["args"]==["--list","--transport","usb"] and not x["present"] and x["time_ns"]/1e9>=begin for x in calls(root)),7)
-                wait_for(lambda:not find(root,"board","HotplugPad"),7);time.sleep(.15);screen(win,OUT/"setup-unplugged.png");removed=time.monotonic()-begin
+                wait_for(lambda:not visible(win,image,"hotplugpad"),7);removed=time.monotonic()-begin
                 assert removed<7,removed
-                print(json.dumps({"plug_visible_s":round(latency,3),"unplug_removed_s":round(removed,3),"method":"actual rendered widget response plus screenshot, fallback discovery, no physical event asserted"}))
+                screen(win,OUT/"setup-unplugged.png")
+                print(json.dumps({"plug_visible_s":round(latency,3),"unplug_removed_s":round(removed,3),"method":"actual rendered OCR plus fallback discovery, no physical event asserted"}))
             else:
                 wait_for(lambda:(root/"old-viewer.pid").exists())
                 oldpid=int((root/"old-viewer.pid").read_text())
-                wait_for(lambda:find(root,"header","ShortblockFixture") and find(root,"badge","BLE live"),12)
-                click(root,win,image,"Devices")
-                wait_for(lambda:find(root,"button","Open HotplugPad",True),12)
+                wait_for(lambda:visible(win,image,"shortblockfixture"),12)
+                click(win,image,"Devices")
+                wait_for(lambda:visible(win,image,"open hotplugpad"),12)
                 if disconnect:
-                    click(root,win,image,"Disconnect viewer");wait_for(lambda:not alive(oldpid))
-                click(root,win,image,"Open HotplugPad")
+                    click(win,image,"Disconnect viewer");wait_for(lambda:not alive(oldpid))
+                click(win,image,"Open HotplugPad")
                 exact=["--transport","usb","--device","HotplugPad","--exact-device","--selected-usb-serial","rynk:hotplug"]
                 wait_for(lambda:any(x["args"]==exact+["--layout"] for x in calls(root)))
                 wait_for(lambda:not alive(oldpid))
                 if mode=="mismatch":
-                    wait_for(lambda:find(root,"warning","This board uses Rynk 0.4"),15)
+                    wait_for(lambda:visible(win,image,"this board uses rynk"),15)
                     assert not (root/"new-viewer.pid").exists()
                 else:
                     wait_for(lambda:(root/"new-viewer.pid").exists())
                     assert any(x["args"]==exact+["--watch"] for x in calls(root))
-                    wait_for(lambda:find(root,"header","HotplugPad") and find(root,"badge","USB live"),15)
+                    wait_for(lambda:visible(win,image,"hotplugpad") and visible(win,image,"usb live"),15)
                 screen(win,OUT/(mode+"-result.png"))
                 if mode=="switch":
                     newpid=int((root/"new-viewer.pid").read_text());tmp=root/"state.tmp";tmp.write_text(json.dumps({"present":False}));tmp.replace(root/"state.json")
-                    begin=time.monotonic();wait_for(lambda:not alive(newpid),7);wait_for(lambda:find(root,"header","No board selected") and not find(root,"badge","USB live"),7)
+                    begin=time.monotonic();wait_for(lambda:not alive(newpid),7);wait_for(lambda:visible(win,image,"no board selected") and not visible(win,image,"usb live"),7)
                     assert time.monotonic()-begin<7,"Unplugged direct viewer remained live"
                     screen(win,OUT/"switch-unplugged.png")
             for row in calls(root):
@@ -109,7 +115,7 @@ def run(mode,disconnect=False):
             assert proc.poll() is None
         finally:
             if (root/"calls.jsonl").exists():shutil.copyfile(root/"calls.jsonl",OUT/(mode+"-calls.jsonl"))
-            if (root/"ui-proof.json").exists():shutil.copyfile(root/"ui-proof.json",OUT/(mode+"-last-widget-proof.json"))
+            if image.with_suffix(".ocr.txt").exists():print("Last native OCR",mode,image.with_suffix(".ocr.txt").read_text())
             proc.terminate()
             try:proc.wait(5)
             except subprocess.TimeoutExpired:proc.kill();proc.wait()

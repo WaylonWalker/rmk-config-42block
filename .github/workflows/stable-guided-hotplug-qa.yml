@@ -1,4 +1,4 @@
-name: Exact stable guided read-only hotplug qualification (no release)
+name: Exact v0.3.3 stable guided native fixture (no release)
 on:
   push:
     branches: [dot/tmk-stable-guided-hotplug-qa-v3-20270101]
@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: f9ccebb4a1d50c64076da9d0564512280aaaa976
+          ref: fbdb4cf27d7c3868f9fbcc283a5650c15f946a2d
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -24,8 +24,8 @@ jobs:
             tools/rmk-status -> target
       - name: Verify exact independent stable protocol source
         run: |
-          test "$(git rev-parse HEAD)" = "f9ccebb4a1d50c64076da9d0564512280aaaa976"
-          test "$(git rev-parse HEAD^{tree})" = "c4bf685d413446ad13d4f3f391e0dd7f680082fe"
+          test "$(git rev-parse HEAD)" = "fbdb4cf27d7c3868f9fbcc283a5650c15f946a2d"
+          test "$(git rev-parse HEAD^{tree})" = "f30be7b9b54e33378e3a0e10c7b871b8a942e503"
           grep -F '357ec559547a709292ce95663c8834aefffebd3c' tools/rmk-status/Cargo.toml
       - name: Native dependencies
         timeout-minutes: 8
@@ -37,9 +37,6 @@ jobs:
           (cd tools/rmk-status && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu)
           (cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu)
           (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop)
-      - name: Build test-only widget rectangle proof binary (default native already built)
-        run: |
-          (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --features native-fixture-proof --bin rmk-desktop)
       - name: Actual synthetic render and read-only switch fixtures
         shell: bash
         run: |
