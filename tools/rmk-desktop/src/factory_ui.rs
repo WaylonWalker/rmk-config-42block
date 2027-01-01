@@ -23,6 +23,15 @@ const SCRIPTS: [(&str,&[u8]);3] = [
     ("tmk_factory_build.py",include_bytes!("../../tmk-factory/tmk_factory_build.py")),
     ("tmk_factory_cli.py",include_bytes!("../../tmk-factory/tmk_factory_cli.py")),
 ];
+const TEMPLATE: [(&str,&[u8]);7]=[
+    ("Cargo.toml",include_bytes!("../../tmk-factory/template/Cargo.toml")),
+    ("Cargo.lock",include_bytes!("../../tmk-factory/template/Cargo.lock")),
+    ("src/main.rs",include_bytes!("../../tmk-factory/template/src/main.rs")),
+    ("build.rs",include_bytes!("../../tmk-factory/template/build.rs")),
+    ("rust-toolchain.toml",include_bytes!("../../tmk-factory/template/rust-toolchain.toml")),
+    (".cargo/config.toml",include_bytes!("../../tmk-factory/template/.cargo/config.toml")),
+    ("memory.x",include_bytes!("../../tmk-factory/template/memory.x")),
+];
 const MAX_JSON: usize=65536;
 const MAX_LOG: usize=4096;
 
@@ -49,6 +58,16 @@ fn fresh_workspace()->Result<PathBuf,String>{
         if fs::DirBuilder::new().mode(0o700).create(&p).is_ok(){return Ok(p)}
     }
     Err("Cannot create private local build workspace".into())
+}
+fn materialize_template(work:&Path)->Result<PathBuf,String>{
+    let root=work.join("template");
+    fs::DirBuilder::new().mode(0o700).create(&root).map_err(|_|"Cannot prepare built-in pinned source".to_owned())?;
+    for (name,data) in TEMPLATE{
+        let dest=root.join(name);
+        fs::create_dir_all(dest.parent().ok_or("Invalid built-in template".to_owned())?).map_err(|_|"Cannot prepare built-in source folder".to_owned())?;
+        write_new(&dest,data)?;
+    }
+    Ok(root)
 }
 fn new_uuid()->Result<String,String>{
     let mut b=[0u8;16];File::open("/dev/urandom").and_then(|mut f|f.read_exact(&mut b)).map_err(|_|"Local random source unavailable".to_owned())?;
@@ -281,10 +300,11 @@ fn work(job:Job,cancel:Arc<AtomicBool>,tx:Sender<Update>){
         let digest=sealed["project_sha256"].as_str().filter(|x|sha(x)).ok_or("Invalid sealed project receipt".to_owned())?.to_owned();
         if let Some(expected)=&job.expected{need(expected==&digest,"Recipe changed since validation")?}
         let path=|p:&Path|p.to_string_lossy().to_string();
+        let source=if job.kind==Kind::Prepare&&job.source.as_os_str().is_empty(){materialize_template(&work)?}else{job.source.clone()};
         let args=match job.kind{
             Kind::Validate=>vec!["validate".into(),"--complete".into(),project.clone()],
             Kind::Import=>unreachable!(),
-            Kind::Prepare=>{let mut a=vec!["prepare".into(),project.clone(),"--source".into(),path(&job.source),"--output".into(),path(&job.output),"--cache".into(),path(&job.cache)];if job.offline{a.push("--offline".into())}a},
+            Kind::Prepare=>{let mut a=vec!["prepare".into(),project.clone(),"--source".into(),path(&source),"--output".into(),path(&job.output),"--cache".into(),path(&job.cache)];if job.offline{a.push("--offline".into())}a},
             Kind::Build=>{
                 // Verify selected staged project's digest using the same CLI before compiling.
                 let (existing,_)=run_child(&work,"existing",&["validate".into(),"--complete".into(),path(&job.output.join("project.json"))],false,&cancel,&tx)?;
@@ -351,7 +371,7 @@ impl FactoryPanel{
         let paths=(||->Result<_,String>{
             if kind==Kind::Validate{return Ok((PathBuf::new(),PathBuf::new(),PathBuf::new()))}
             let output=absolute(&self.output_path)?;let cache=absolute(&self.cache_path)?;
-            let source=if kind==Kind::Prepare{absolute(&self.source_path)?}else{PathBuf::new()};
+            let source=if kind==Kind::Prepare&&!self.source_path.trim().is_empty(){absolute(&self.source_path)?}else{PathBuf::new()};
             Ok((source,output,cache))
         })();
         let (source,output,cache)=match paths{Ok(v)=>v,Err(e)=>{self.notice=e;return}};
@@ -467,7 +487,9 @@ impl FactoryPanel{
     }
     fn build_card(&mut self,ui:&mut egui::Ui){
         card(ui,"05","Local build",|ui|{
-            path_field(ui,"Pinned repository checkout",&mut self.source_path);path_field(ui,"New source directory",&mut self.output_path);path_field(ui,"Private build cache",&mut self.cache_path);
+            ui.label(egui::RichText::new("Built-in pinned firmware source").color(bench::LIME));
+            ui.collapsing("Advanced source override",|ui|{path_field(ui,"Exact pinned checkout (optional)",&mut self.source_path);});
+            path_field(ui,"New source directory",&mut self.output_path);path_field(ui,"Private build cache",&mut self.cache_path);
             ui.checkbox(&mut self.offline,"Offline mode (cached dependencies only)");
             ui.label(egui::RichText::new("First build may download pinned public dependencies. Tools must already be installed.").color(bench::DIM));
             let valid=self.validated.as_ref().is_some_and(|(old,_,_)|self.draft.body().as_ref().is_ok_and(|b|b==old));
@@ -513,6 +535,7 @@ impl FactoryPanel{
             });
             if let Some(r)=&self.receipt{card(ui,"✓","Result",|ui|{ui.label(egui::RichText::new(if r["build_status"]=="compiled-local-unqualified"{"Verified local build receipt"}else{"Validated project receipt"}).color(bench::LIME));
                 if let Some(ms)=r["elapsed_ms"].as_u64(){ui.label(format!("Compile: {:.2}s",ms as f64/1000.0));}
+                if let Some(count)=r.pointer("/dependency_lock/package_count").and_then(Value::as_u64){ui.label(format!("{count} pinned lock entries · local dependency cache"));}
                 ui.label(egui::RichText::new("Source only · No flash authority").color(bench::DIM));});}
             if !self.details.is_empty(){ui.collapsing("Technical details",|ui|{ui.monospace(&self.details);});}
         });
@@ -557,6 +580,12 @@ mod tests{
         assert_eq!(Draft::from_body(&b).unwrap(),d);
         let panel=FactoryPanel::for_selected_board("tmk-sam");
         assert_eq!(panel.selected_label,"tmk-sam");assert!(panel.draft.model_uuid.is_empty());assert!(panel.draft.body().is_err());
+    }
+    #[test]fn built_in_template_materializes_only_seven_expected_files(){
+        let dir=fresh_workspace().unwrap();let root=materialize_template(&dir).unwrap();
+        for (name,data) in TEMPLATE{let p=root.join(name);assert_eq!(read_bounded(&p,131072).unwrap(),data);}
+        assert!(materialize_template(&dir).is_err());
+        assert!(!settle_workspace(Some(&dir),false));assert!(!dir.exists());
     }
     #[test]fn verified_child_exit_removes_private_job_scratch(){
         let dir=fresh_workspace().unwrap();
