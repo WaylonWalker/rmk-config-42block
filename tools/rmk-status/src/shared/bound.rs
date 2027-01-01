@@ -2,6 +2,7 @@
 //! Shares the existing socket controls, client status, and edit.rs transaction.
 use super::*;
 use crate::edit_identity as gate;
+pub(crate) mod readonly;
 use std::{collections::{BTreeMap,BTreeSet},time::Instant};
 
 #[derive(Debug)]

@@ -1,0 +1,7 @@
+# Native standalone behavior inspection transition (source candidate)
+
+The read-only behavior panel may be opened from an already selected temporary USB viewer, without enabling Edit, enrollment, a service restart, or a second claimant. Opening it explicitly ends only Workbench's own direct watcher. The worker records exact product/serial selection and prior generation, clean EOF and zero exit, and absence of the exact serial lease. The release proof is consumed once; stale generation, different serial, a reappearing lease, force kill or unsuccessful exit must never start the reader.
+
+The new temporary reader uses `--temporary-read-serial` from the backend-only reader. Its private child is held until parent EOF, clean exit, and exact path absent through the same existing lifecycle fence. Status and layout must match the selected board and explicitly advertise read-only; no edit session is accepted. Returning from the behavior panel keeps this temporary read-only owner (no repeated USB opens). Close inspection ends it. Cancelling acquisition, unplugging, or any uncertain closure leaves the exact connection fenced until an explicit selected-board inspection resolves it. No automatic replug, edit or firmware action.
+
+The new native fixture is synthetic and exercises previous direct watcher clean EOF versus unsuccessful prior release; existing real selected-owner Xvfb fixture qualifies behavior tabs. Actual SAM hardware remains to be tested.

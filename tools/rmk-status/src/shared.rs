@@ -504,6 +504,7 @@ async fn owner_loop(opt:&Options,state:watch::Sender<Status>,mut layouts:mpsc::R
 }
 
 pub(super) async fn serve(opt:&Options)->Result<(),String> {
+    if opt.bound_read.is_some(){return bound::readonly::serve(opt).await}
     if opt.bound_edit.is_some(){return bound::serve(opt).await}
     let path=opt.socket.as_ref().ok_or("Missing socket path")?;
     let uid=safe_path(path,true)?;

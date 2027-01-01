@@ -8,8 +8,9 @@ use std::{sync::mpsc::{self,Receiver,SyncSender,TryRecvError},thread};
 
 enum Work{Remember(Identity),Forget(Identity),Rename(Identity,String)}
 struct RenameDraft{identity:Identity,label:String,focus:bool}
+fn nickname_field_id(identity:&Identity)->egui::Id{egui::Id::new(("tmk-local-nickname-field-v1",identity))}
 struct Reply{mutation:bool,result:Result<Vec<RememberedBoard>,String>}
-pub(super)struct Client{tx:Option<SyncSender<Work>>,rx:Receiver<Reply>,records:Vec<RememberedBoard>,pending:usize,rename_draft:Option<RenameDraft>,pub error:Option<String>}
+pub(super)struct Client{tx:Option<SyncSender<Work>>,rx:Receiver<Reply>,records:Vec<RememberedBoard>,pending:usize,rename_draft:Option<RenameDraft>,forget_draft:Option<Identity>,pub error:Option<String>}
 impl Client{
     pub(super)fn new(ctx:egui::Context)->Self{
         let(tx,requests)=mpsc::sync_channel::<Work>(8);let(events,rx)=mpsc::sync_channel(9);
@@ -25,9 +26,9 @@ impl Client{
             }
         });
         let error=worker.as_ref().err().map(|_|"Local remembered boards worker unavailable".to_owned());
-        Self{tx:worker.ok().map(|_|tx),rx,records:vec![],pending:0,rename_draft:None,error}
+        Self{tx:worker.ok().map(|_|tx),rx,records:vec![],pending:0,rename_draft:None,forget_draft:None,error}
     }
-    #[cfg(test)]pub(super)fn disabled()->Self{let(_,rx)=mpsc::sync_channel(1);Self{tx:None,rx,records:vec![],pending:0,rename_draft:None,error:None}}
+    #[cfg(test)]pub(super)fn disabled()->Self{let(_,rx)=mpsc::sync_channel(1);Self{tx:None,rx,records:vec![],pending:0,rename_draft:None,forget_draft:None,error:None}}
     pub(super)fn records(&self)->&[RememberedBoard]{&self.records}
     pub(super)fn busy(&self)->bool{self.pending>0}
     fn submit(&mut self,work:Work)->bool{
@@ -35,9 +36,9 @@ impl Client{
         else{self.error=Some("Could not update local remembered boards. Try again.".into());false}
     }
     pub(super)fn remember(&mut self,id:Identity){let _=self.submit(Work::Remember(id));}
-    pub(super)fn forget(&mut self,id:Identity){if self.rename_draft.as_ref().is_some_and(|d|d.identity==id){self.rename_draft=None;}let _=self.submit(Work::Forget(id));}
+    pub(super)fn forget(&mut self,id:Identity){if self.rename_draft.as_ref().is_some_and(|d|d.identity==id){self.rename_draft=None;}if self.forget_draft.as_ref()==Some(&id){self.forget_draft=None;}let _=self.submit(Work::Forget(id));}
     fn begin_rename(&mut self,record:&RememberedBoard){
-        self.rename_draft=Some(RenameDraft{identity:record.identity.clone(),label:record.label.clone().unwrap_or_else(||record.identity.product.clone()),focus:true});
+        self.forget_draft=None;self.rename_draft=Some(RenameDraft{identity:record.identity.clone(),label:record.label.clone().unwrap_or_else(||record.identity.product.clone()),focus:true});
     }
     fn save_rename(&mut self)->bool{
         if self.busy(){return false}
@@ -51,27 +52,61 @@ impl Client{
         ui.push_id(&record.identity,|ui|{
             let active=self.rename_draft.as_ref().is_some_and(|d|d.identity==record.identity);
             if !active{
-                if ui.add_enabled(!self.busy(),egui::Button::new("Rename").small()).on_hover_text("Set a nickname on this computer only.").clicked(){self.begin_rename(record);}
+                if ui.add_enabled(!self.busy(),egui::Button::new(egui::RichText::new("Rename").size(13.)).min_size(egui::Vec2::new(62.,28.))).on_hover_text("Set a nickname on this computer only.").clicked(){self.begin_rename(record);}
                 return
             }
             let busy=self.busy();let mut save=false;let mut cancel=false;
             if let Some(draft)=self.rename_draft.as_mut(){
-                let response=ui.add(egui::TextEdit::singleline(&mut draft.label).hint_text("Local nickname").char_limit(64).desired_width(158.));
+                // This exact ID survives changing parent layout/row index and
+                // transitions between live and remembered-offline rendering.
+                // It is local UI identity only, never device authority.
+                let response=ui.add(egui::TextEdit::singleline(&mut draft.label).id(nickname_field_id(&record.identity)).hint_text("Local nickname").char_limit(64).desired_width(158.));
                 if draft.focus{response.request_focus();draft.focus=false;}
                 let valid=normalize_label(&draft.label).is_ok();
                 if !valid{ui.small("1–64 printable characters");}
                 ui.horizontal(|ui|{
-                    save=ui.add_enabled(valid&&!busy,egui::Button::new("Save").small()).clicked();
-                    cancel=ui.small_button("Cancel").clicked();
+                    save=ui.add_enabled(valid&&!busy,egui::Button::new(egui::RichText::new("Save").size(13.)).min_size(egui::Vec2::new(54.,28.))).clicked();
+                    cancel=ui.add(egui::Button::new(egui::RichText::new("Cancel").size(13.)).min_size(egui::Vec2::new(60.,28.))).clicked();
                 });
             }
             if cancel{self.rename_draft=None;}else if save{let _=self.save_rename();}
         });
     }
+    /// Contextual local actions. The explicit confirmation returns an intent
+    /// to Desktop, which cancels any pending auto-remember/replug as before.
+    /// It never edits owner registry, pairing, or firmware.
+    fn begin_forget(&mut self,record:&RememberedBoard){
+        self.rename_draft=None;
+        self.forget_draft=Some(record.identity.clone());
+    }
+    fn confirm_forget(&mut self,record:&RememberedBoard)->bool{
+        if self.busy()||self.forget_draft.as_ref()!=Some(&record.identity){return false}
+        self.forget_draft=None;true
+    }
+    pub(super)fn draw_actions(&mut self,ui:&mut egui::Ui,record:&RememberedBoard,managed:bool)->bool{
+        ui.push_id((&record.identity,"board-actions"),|ui|{
+            if self.forget_draft.as_ref()==Some(&record.identity){
+                ui.label(egui::RichText::new("Forget this saved board?").strong().size(12.));
+                ui.label(egui::RichText::new(if managed{"Only its local nickname/record is removed. Managed owner and Bluetooth pairing stay."}else{"Only the local record is removed. Device, Bluetooth pairing and configuration stay."}).size(11.).color(crate::bench::DIM));
+                let mut confirm=false;
+                ui.horizontal_wrapped(|ui|{
+                    confirm=ui.add_enabled(!self.busy(),egui::Button::new(egui::RichText::new("Forget locally").size(13.)).min_size(egui::Vec2::new(94.,30.))).clicked();
+                    if ui.add(egui::Button::new(egui::RichText::new("Cancel").size(13.)).min_size(egui::Vec2::new(60.,28.))).clicked(){self.forget_draft=None;}
+                });
+                return confirm&&self.confirm_forget(record)
+            }
+            let renaming=self.rename_draft.as_ref().is_some_and(|d|d.identity==record.identity);
+            if renaming{self.draw_rename(ui,record);return false}
+            ui.horizontal_wrapped(|ui|{
+                self.draw_rename(ui,record);
+                if ui.add_enabled(!self.busy(),egui::Button::new(egui::RichText::new("Forget").size(13.)).min_size(egui::Vec2::new(60.,28.))).on_hover_text("Remove only this local saved record.").clicked(){self.begin_forget(record);}
+            });false
+        }).inner
+    }
     pub(super)fn poll(&mut self){
         loop{match self.rx.try_recv(){
             Ok(reply)=>{if reply.mutation{self.pending=self.pending.saturating_sub(1);}
-                match reply.result{Ok(records)=>{if self.rename_draft.as_ref().is_some_and(|d|!records.iter().any(|r|r.identity==d.identity)){self.rename_draft=None;}self.records=records;self.error=None;},Err(e)=>self.error=Some(e)}
+                match reply.result{Ok(records)=>{if self.rename_draft.as_ref().is_some_and(|d|!records.iter().any(|r|r.identity==d.identity)){self.rename_draft=None;}if self.forget_draft.as_ref().is_some_and(|id|!records.iter().any(|r|r.identity==*id)){self.forget_draft=None;}self.records=records;self.error=None;},Err(e)=>self.error=Some(e)}
             }
             Err(TryRecvError::Empty)=>break,
             Err(TryRecvError::Disconnected)=>{self.tx=None;self.pending=0;break}
@@ -105,17 +140,51 @@ pub(super)fn unique_memory<'a>(records:&'a[RememberedBoard],d:&Device)->Option<&
 #[cfg(test)]mod tests{
     use super::*;
     fn status(product:&str,transport:&str,serial:&str)->Status{Status{connected:true,device:Some(product.into()),transport:Some(transport.into()),direct_serial:Some(serial.into()),..Default::default()}}
+    #[test]fn rename_text_focus_survives_parent_row_move_without_storage_write(){
+        let(tx,requests)=mpsc::sync_channel(8);let(_,rx)=mpsc::sync_channel(1);
+        let identity=Identity::usb("shortblock","rynk:fixture").unwrap();
+        let record=RememberedBoard{identity:identity.clone(),label:Some("Original".into())};
+        let mut client=Client{tx:Some(tx),rx,records:vec![record.clone()],pending:0,rename_draft:None,error:None};
+        let ctx=egui::Context::default();let id=nickname_field_id(&identity);
+        client.begin_rename(&record);
+        let frame=|ctx:&egui::Context,client:&mut Client,scope:&str,events:Vec<egui::Event>|{
+            let _=ctx.run(egui::RawInput{focused:true,events,..Default::default()},|ctx|{
+                egui::CentralPanel::default().show(ctx,|ui|{
+                    ui.push_id(scope,|ui|{client.draw_rename(ui,&record);});
+                });
+            });
+        };
+        frame(&ctx,&mut client,"first-row",vec![]);
+        assert!(ctx.memory(|m|m.has_focus(id)));
+        frame(&ctx,&mut client,"reordered-row",vec![]);
+        assert!(ctx.memory(|m|m.has_focus(id)));
+        frame(&ctx,&mut client,"offline-row",vec![egui::Event::Text(" draft".into())]);
+        assert!(ctx.memory(|m|m.has_focus(id)));
+        assert!(client.rename_draft.as_ref().unwrap().label.contains(" draft"));
+        assert!(requests.try_recv().is_err());assert_eq!(client.records[0].label.as_deref(),Some("Original"));
+        let another=Identity::usb("shortblock","rynk:other").unwrap();assert_ne!(nickname_field_id(&another),id);
+    }
     #[test]fn rename_only_explicit_save_and_exact_identity(){
         let (tx,requests)=mpsc::sync_channel(8);let(_,rx)=mpsc::sync_channel(1);
         let id=Identity::usb("shortblock","rynk:s").unwrap();
         let rec=RememberedBoard{identity:id.clone(),label:None};
-        let mut c=Client{tx:Some(tx),rx,records:vec![rec.clone()],pending:0,rename_draft:None,error:None};
+        let mut c=Client{tx:Some(tx),rx,records:vec![rec.clone()],pending:0,rename_draft:None,forget_draft:None,error:None};
         c.begin_rename(&rec);c.rename_draft.as_mut().unwrap().label="  Workshop Sam  ".into();
         assert!(requests.try_recv().is_err());
         assert!(c.save_rename());assert!(matches!(requests.try_recv(),Ok(Work::Rename(ref actual,ref label)) if actual==&id&&label=="Workshop Sam"));
         assert!(c.rename_draft.is_none());c.pending=0;
         c.begin_rename(&rec);c.rename_draft.as_mut().unwrap().label=" ".into();assert!(!c.save_rename());assert!(requests.try_recv().is_err());
         c.rename_draft=None;assert!(requests.try_recv().is_err());
+    }
+    #[test]fn forget_intent_is_exact_and_never_submitted_without_desktop_confirmation(){
+        let (tx,requests)=mpsc::sync_channel(8);let(_,rx)=mpsc::sync_channel(1);
+        let id=Identity::usb("sam","rynk:a").unwrap();let other=Identity::usb("sam","rynk:b").unwrap();
+        let a=RememberedBoard{identity:id.clone(),label:None};let b=RememberedBoard{identity:other,label:None};
+        let mut c=Client{tx:Some(tx),rx,records:vec![a.clone(),b.clone()],pending:0,rename_draft:None,forget_draft:None,error:None};
+        c.begin_forget(&a);assert!(!c.confirm_forget(&b));assert!(requests.try_recv().is_err());
+        assert!(c.confirm_forget(&a));assert!(requests.try_recv().is_err()); // only Desktop handles returned intent
+        c.forget(id.clone());assert!(matches!(requests.try_recv(),Ok(Work::Forget(x)) if x==id));
+        assert!(!c.confirm_forget(&a));
     }
     #[test]fn only_verified_runtime_identity_and_no_cross_link_dedup(){
         let usb=Device{name:"shortblock".into(),transport:"usb".into(),usb_serial:Some("rynk:s".into()),..Default::default()};

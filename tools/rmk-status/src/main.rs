@@ -51,6 +51,7 @@ struct Options {
     key_edit: Option<EditCli>,
     follow: Option<follow::Enrollment>,
     bound_edit: Option<shared::bound::BoundSelection>,
+    bound_read: Option<shared::bound::BoundSelection>,
     temporary_bound_edit:bool,
     paired_ble_id:Option<String>,
     selected_usb_serial:Option<String>,
@@ -81,16 +82,18 @@ Read-only by default. Auto prefers USB; BLE uses already-connected devices.\n\
 --list          Discover available devices without opening/configuring them\n\
 --layout        Read live physical geometry and complete keymap once (read-only)\n\
 --behaviors     Read behavior summaries from an exact selected private owner socket (read-only)\n\
+--temporary-read-serial SERIAL  Temporary exact USB read-only owner; requires --serve and private socket; parent stdin EOF ends it\n\
 --watch         Emit changed JSON lines; reconnect automatically\n\
 --waybar        Format output for a Waybar custom module (combine with --watch)\n\
 Default is one JSON snapshot. No device is a valid disconnected status.\n";
 
 fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String> {
     let mut args = args.into_iter();
-    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, behaviors:false, exact_device: false, socket: None, serve: false, stop: false, allow_key_edits: false, key_edit: None, follow: None, bound_edit:None,temporary_bound_edit:false,paired_ble_id:None,selected_usb_serial:None,expected_serial:None,expected_product:None,matrix_check:false };
+    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, behaviors:false, exact_device: false, socket: None, serve: false, stop: false, allow_key_edits: false, key_edit: None, follow: None, bound_edit:None,bound_read:None,temporary_bound_edit:false,paired_ble_id:None,selected_usb_serial:None,expected_serial:None,expected_product:None,matrix_check:false };
     let mut follow_serial=None;
     let mut ble_id=None;
     let mut bound_serial=None;
+    let mut read_serial=None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => return Ok(None),
@@ -120,6 +123,10 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
                 follow_serial=Some(args.next().ok_or("--follow-serial needs SERIAL")?);
             },
             "--temporary-bound-edit" => { if opt.temporary_bound_edit{return Err("Duplicate temporary edit option".into())} opt.temporary_bound_edit=true; },
+            "--temporary-read-serial" => {
+                if read_serial.is_some(){return Err("Specify one temporary read serial".into())}
+                read_serial=Some(args.next().ok_or("--temporary-read-serial needs SERIAL")?);
+            },
             "--bound-edit-serial" => {
                 if bound_serial.is_some(){return Err("Specify one bound edit serial".into())}
                 bound_serial=Some(args.next().ok_or("--bound-edit-serial needs SERIAL")?);
@@ -169,7 +176,7 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
             _ => return Err(format!("unknown argument {arg}")),
         }
     }
-    if opt.behaviors && (opt.socket.is_none()||opt.device.is_some()||opt.transport!=Transport::Auto||opt.watch||opt.waybar||opt.list||opt.layout||opt.exact_device||opt.serve||opt.stop||opt.allow_key_edits||opt.key_edit.is_some()||opt.temporary_bound_edit||opt.selected_usb_serial.is_some()||opt.matrix_check||opt.paired_ble_id.is_some()||follow_serial.is_some()||ble_id.is_some()||bound_serial.is_some()||opt.expected_serial.is_some()||opt.expected_product.is_some()){
+    if opt.behaviors && (opt.socket.is_none()||opt.device.is_some()||opt.transport!=Transport::Auto||opt.watch||opt.waybar||opt.list||opt.layout||opt.exact_device||opt.serve||opt.stop||opt.allow_key_edits||opt.key_edit.is_some()||opt.temporary_bound_edit||opt.selected_usb_serial.is_some()||opt.matrix_check||opt.paired_ble_id.is_some()||follow_serial.is_some()||ble_id.is_some()||bound_serial.is_some()||read_serial.is_some()||opt.expected_serial.is_some()||opt.expected_product.is_some()){
         return Err("--behaviors requires only an explicitly selected private owner --socket; no other mode".into())
     }
     if opt.list && (opt.watch || opt.waybar || opt.layout) { return Err("--list cannot be combined with --watch, --waybar or --layout".into()); }
@@ -183,6 +190,13 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
         }
         let product=opt.device.clone().ok_or("Auto-follow requires exact USB product via --device")?;
         opt.follow=Some(follow::Enrollment::new(product,follow_serial.ok_or("Auto-follow needs --follow-serial")?,ble_id.ok_or("Auto-follow needs --ble-id")?)?);
+    }
+    if read_serial.is_some(){
+        if !opt.serve||opt.socket.is_none()||!opt.exact_device||opt.transport!=Transport::Usb||opt.device.is_none()||
+            opt.allow_key_edits||opt.key_edit.is_some()||bound_serial.is_some()||opt.temporary_bound_edit||opt.follow.is_some()||opt.watch||opt.layout||opt.behaviors||opt.list||opt.waybar||opt.stop||opt.matrix_check||opt.paired_ble_id.is_some()||opt.selected_usb_serial.is_some()||opt.expected_product.is_some()||opt.expected_serial.is_some(){
+            return Err("Temporary read-only owner requires exact selected USB, private socket and no other mode".into())
+        }
+        opt.bound_read=Some(shared::bound::BoundSelection::new(opt.device.clone().unwrap(),read_serial.take().unwrap(),opt.transport)?);
     }
     if bound_serial.is_some() {
         if !opt.serve||!opt.allow_key_edits||opt.socket.is_none()||!opt.exact_device||opt.follow.is_some()||
@@ -394,8 +408,8 @@ fn known_product(name: &str) -> bool {
 
 impl Status {
     fn disconnected(opt: &Options, error: Option<String>) -> Self {
-        Self { device: opt.device.clone(), owner_identity:opt.follow.as_ref().map(|e|e.serial.clone()).or_else(||opt.bound_edit.as_ref().map(|e|e.expected_serial().to_owned())),
-            guarded_single_hid_enabled:opt.bound_edit.as_ref().map(|_|false),error, ..Self::default() }
+        Self { device: opt.device.clone(), owner_identity:opt.follow.as_ref().map(|e|e.serial.clone()).or_else(||opt.bound_edit.as_ref().map(|e|e.expected_serial().to_owned())).or_else(||opt.bound_read.as_ref().map(|e|e.expected_serial().to_owned())),
+            guarded_single_hid_enabled:opt.bound_edit.as_ref().or(opt.bound_read.as_ref()).map(|_|false),error, ..Self::default() }
     }
     fn layer(&mut self, v: u8, labels: &[String]) {
         self.layer = Some(v);
@@ -757,6 +771,19 @@ async fn run_direct(opt:&Options,labels:&[String]){
 mod tests {
     use super::*;
     use rynk::rmk_types::{ble::BleState, connection::UsbState};
+    #[cfg(target_os="linux")]
+    #[test]
+    fn temporary_reader_requires_exact_usb_and_no_write_or_other_modes(){
+        let base=["--serve","--socket","/tmp/test.sock","--exact-device","--transport","usb","--device","tmk-sam","--temporary-read-serial","rynk:test"];
+        let opt=parse(base.map(str::to_owned)).unwrap().unwrap();assert!(opt.bound_read.is_some()&&opt.bound_edit.is_none()&&!opt.allow_key_edits);
+        for extra in ["--allow-key-edits","--temporary-bound-edit","--watch","--layout","--behaviors","--stop","--matrix-check","--list","--waybar"]{
+            let mut args=base.to_vec();args.push(extra);assert!(parse(args.into_iter().map(str::to_owned)).is_err());
+        }
+        let mut args=base.to_vec();args.extend(["--bound-edit-serial","rynk:test"]);assert!(parse(args.into_iter().map(str::to_owned)).is_err());
+        let mut bad=base;bad[5]="ble";assert!(parse(bad.map(str::to_owned)).is_err());
+        let mut bad=base;bad[9]="rynk:RMK";assert!(parse(bad.map(str::to_owned)).is_err());
+        assert!(parse(["--temporary-read-serial","rynk:test"].map(str::to_owned)).is_err());
+    }
     #[cfg(target_os="linux")]
     #[test]
     fn behavior_read_requires_private_owner_socket_only(){
