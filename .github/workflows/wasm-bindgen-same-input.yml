@@ -1,0 +1,144 @@
+name: Compare signed prebuilt and source-built wasm-bindgen on identical input (no publication)
+on:
+  push:
+    branches: [dot/tmk-wasm-bindgen-same-input-20270101]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: c826621d271efb1590d4f440f5eb61f5a1185954
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: bundle
+          save-if: false
+          workspaces: tools/rmk-desktop -> target
+      - name: Admit only the exact cryptographically verified immutable upstream asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = c826621d271efb1590d4f440f5eb61f5a1185954
+          started=$(date +%s)
+          mkdir -p "$RUNNER_TEMP/tmk-pinned-wasm-bindgen"
+          if python3 - "$RUNNER_TEMP/tmk-pinned-wasm-bindgen" <<'PY'
+          import hashlib,io,json,pathlib,re,subprocess,sys,tarfile
+          root=pathlib.Path(sys.argv[1]); repo="wasm-bindgen/wasm-bindgen"; version="0.2.131"
+          release_id=496571426; asset_id=936568948
+          basename=f"wasm-bindgen-{version}-x86_64-unknown-linux-musl"
+          name=basename+".tar.gz"; archive=root/name
+          size=17060830; digest="98086fb6ceb07d67906c476c7d1ea86fa1a0c6b8ccf5d1023acdaf7088fec862"
+          source="8b1d0ffa7a9ac8cf50caa1faf43351628d0d889f"
+          def gh(path):
+              return json.loads(subprocess.check_output(["gh","api","repos/"+repo+"/"+path]))
+          release=gh("releases/"+str(release_id))
+          assert release["id"]==release_id and release["tag_name"]==version and release["immutable"] is True and not release["draft"] and not release["prerelease"]
+          candidates=[a for a in release["assets"] if a["name"]==name]
+          assert len(candidates)==1 and (candidates[0]["id"],candidates[0]["size"],candidates[0]["digest"],candidates[0]["state"])==(asset_id,size,"sha256:"+digest,"uploaded")
+          tag=gh("git/ref/tags/"+version)
+          assert tag["object"]["sha"]==source and tag["object"]["type"]=="commit"
+          subprocess.run(["curl","--fail","--location","--silent","--show-error","--proto","=https","--proto-redir","=https","--max-time","60","--max-filesize",str(size),
+                          f"https://github.com/{repo}/releases/download/{version}/{name}","-o",str(archive)],check=True)
+          data=archive.read_bytes()
+          assert len(data)==size and hashlib.sha256(data).hexdigest()==digest
+          # GitHub's immutable release attestation identifies the official
+          # repository, release and exact asset bytes. Mandatory, not silently
+          # replaced with a same-origin checksum when verification fails.
+          subprocess.run(["gh","release","verify-asset",version,str(archive),"--repo",repo],check=True)
+          # Publisher build-level attestation, if provided, is additional
+          # evidence; do not claim it exists just because the release is signed.
+          provenance=subprocess.run(["gh","attestation","verify",str(archive),"--repo",repo,"--source-ref","refs/tags/"+version],capture_output=True,text=True)
+          if provenance.returncode==0:
+              print("Independent build provenance verified:",provenance.stdout[:1200])
+          else:
+              print("Independent build attestation not verified; signed immutable release asset was verified.")
+          expected=basename+"/wasm-bindgen"
+          with tarfile.open(fileobj=io.BytesIO(data),mode="r:gz") as t:
+              members=[m for m in t.getmembers() if m.name==expected]
+              assert len(members)==1 and members[0].isfile() and 0<members[0].size<=64*1024*1024
+              selected=t.extractfile(members[0]).read()
+          assert selected.startswith(b"\x7fELF")
+          binary=root/"wasm-bindgen"
+          with binary.open("xb") as f:f.write(selected)
+          binary.chmod(0o755)
+          output=subprocess.check_output([str(binary),"--version"],text=True).strip()
+          assert output==f"wasm-bindgen {version}",output
+          print("Exact official immutable release asset admitted; extracted regular binary only.",output)
+          PY
+          then
+            echo "$RUNNER_TEMP/tmk-pinned-wasm-bindgen" >> "$GITHUB_PATH"
+            echo prebuilt > "$RUNNER_TEMP/tmk-wasm-source"
+          else
+            echo 'Official archive not admitted: falling back to the original locked source installation; no unverified binary is used.'
+            cargo install wasm-bindgen-cli --version 0.2.131 --locked
+            echo source-fallback > "$RUNNER_TEMP/tmk-wasm-source"
+          fi
+          echo "Wasm tool admission/install seconds: $(( $(date +%s) - started ))"
+      - name: Build exact locked WASM demo
+        run: |
+          set -euo pipefail
+          test "$(wasm-bindgen --version)" = 'wasm-bindgen 0.2.131'
+          started=$(date +%s)
+          bash tools/rmk-desktop/web/build.sh
+          echo "Exact locked WASM build seconds: $(( $(date +%s) - started ))"
+      - name: Test pinned Rynk codec
+        run: |
+          rustc +stable --edition=2024 --test tools/rmk-desktop/src/web_hid.rs -o "$RUNNER_TEMP/tmk-web-hid-test"
+          "$RUNNER_TEMP/tmk-web-hid-test"
+      - name: Smoke test same WebHID fixture and offline demo in Chrome
+        env:
+          TMK_CHROMIUM: google-chrome
+        run: |
+          mkdir -p workbench-browser-proof
+          node tools/rmk-desktop/web/smoke.mjs "file://$PWD/tools/rmk-desktop/web-dist/index.html" "$PWD/workbench-browser-proof/browser"
+      - name: Same raw input, same output path, exact source and signed prebuilt byte comparison
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(cat "$RUNNER_TEMP/tmk-wasm-source")" = prebuilt
+          source_root="$RUNNER_TEMP/tmk-source-wasm-bindgen"
+          started=$(date +%s)
+          cargo install --root "$source_root" wasm-bindgen-cli --version 0.2.131 --locked
+          echo "Original pinned source tool build seconds in same runner: $(( $(date +%s) - started ))"
+          official="$RUNNER_TEMP/tmk-pinned-wasm-bindgen/wasm-bindgen"
+          source="$source_root/bin/wasm-bindgen"
+          test "$("$official" --version)" = 'wasm-bindgen 0.2.131'
+          test "$("$source" --version)" = 'wasm-bindgen 0.2.131'
+          raw="$PWD/tools/rmk-desktop/target/wasm32-unknown-unknown/release/tmk-workbench-web.wasm"
+          sha256sum "$raw"
+          scratch=$(mktemp -d)
+          trap 'rm -rf -- "$scratch"' EXIT
+          mkdir "$scratch/out"
+          "$official" --target web --no-typescript --out-dir "$scratch/out" --out-name tmk_workbench_web "$raw"
+          mv "$scratch/out" "$scratch/official"
+          mkdir "$scratch/out"
+          "$source" --target web --no-typescript --out-dir "$scratch/out" --out-name tmk_workbench_web "$raw"
+          python3 - "$scratch" <<'PY'
+          import hashlib,json,pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          def files(path):
+              return {str(p.relative_to(path)):p.read_bytes() for p in path.rglob("*") if p.is_file() and not p.is_symlink()}
+          official=files(root/"official"); source=files(root/"out")
+          print("Official same-input output:",json.dumps({n:hashlib.sha256(b).hexdigest() for n,b in official.items()},sort_keys=True))
+          print("Source same-input output:",json.dumps({n:hashlib.sha256(b).hexdigest() for n,b in source.items()},sort_keys=True))
+          assert official==source,"Tools produce different generated bytes on identical raw input"
+          print("Signed official and pinned source-built CLI generated identical files from the exact same raw WASM and output path.")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: signed-prebuilt-same-input-browser-proof
+          path: |
+            tools/rmk-desktop/web-dist
+            workbench-browser-proof/
+          if-no-files-found: warn
