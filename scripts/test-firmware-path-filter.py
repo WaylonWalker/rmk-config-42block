@@ -19,6 +19,7 @@ APP_WORKFLOWS = {
     ".github/workflows/panel-setup-qualification.yml",
     ".github/workflows/public-stable-cli-update.yml",
     ".github/workflows/stable-hotplug-fixture.yml",
+    ".github/workflows/theme-resolver.yml",
     ".github/workflows/workbench-web.yml",
 }
 
