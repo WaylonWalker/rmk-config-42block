@@ -14,7 +14,7 @@ def run(*args):
     return subprocess.check_output(args,text=True).strip()
 
 def capture(win,path):
-    subprocess.run(["import","-window",win,str(path)],check=True)
+    subprocess.run(["import","-window","root",str(path)],check=True)
     assert path.is_file() and path.stat().st_size>1000
 
 def ocr(path,psm="11"):
@@ -45,10 +45,22 @@ def click_label(win,path,label,timeout=20):
                 selected=matches[0]
                 a=min(int(r["left"]) for r in selected);b=max(int(r["left"])+int(r["width"]) for r in selected)
                 y=min(int(r["top"]) for r in selected);z=max(int(r["top"])+int(r["height"]) for r in selected)
-                subprocess.run(["xdotool","mousemove","--window",win,str((a+b)//2),str((y+z)//2),"click","1"],check=True)
+                subprocess.run(["xdotool","mousemove",str((a+b)//2),str((y+z)//2),"click","1"],check=True)
                 return
         time.sleep(.4)
     raise RuntimeError("Could not locate exact button: "+label)
+
+def header_words(path,win):
+    # Diagnose/capture the actual composited root. OCR-only crop expands
+    # the status header; raw PNG is always retained untouched.
+    geom=run("xdotool","getwindowgeometry","--shell",win)
+    g={k:int(v) for line in geom.splitlines() if "=" in line for k,v in [line.split("=",1)] if k in ("X","Y","WIDTH","HEIGHT")}
+    width,height=g["WIDTH"],min(180,g["HEIGHT"])
+    region=f"{width}x{height}+{g['X']}+{g['Y']}"
+    for mode in ("6","11"):
+        data=subprocess.check_output(["convert",str(path),"-crop",region,"+repage","-resize","300%","-colorspace","Gray","-negate","-contrast-stretch","2%x2%","png:-"])
+        out=subprocess.check_output(["tesseract","stdin","stdout","--psm",mode],input=data,stderr=subprocess.DEVNULL).decode()
+        yield " ".join(out.split())
 
 def wait_text(win,path,phrase,seconds):
     end=time.monotonic()+seconds
@@ -57,7 +69,9 @@ def wait_text(win,path,phrase,seconds):
         for mode in ("11","6"):
             words=" ".join(r["text"] for line in ocr(path,mode) for r in line)
             if phrase.lower() in words.lower():return
-        time.sleep(.8)
+        for words in header_words(path,win):
+            if phrase.lower() in words.lower():return
+        time.sleep(.4)
     raise RuntimeError("Visible state not found: "+phrase)
 
 def main(binary,repo,root,out):
