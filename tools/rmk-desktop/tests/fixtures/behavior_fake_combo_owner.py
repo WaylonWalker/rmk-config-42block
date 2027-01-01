@@ -14,6 +14,7 @@ def hid(n):return {"Single":{"Key":{"Hid":n}}}
 def name(a):return a.get("Single",{}).get("Key",{}).get("Hid","Unsupported") if isinstance(a,dict) else a
 def empty():return dict(actions=[],output="No",layer=None)
 slots=[empty(),empty()]
+if os.environ.get('TMK_PAIRED_FIXTURE')=='1':slots[0]=dict(actions=[hid('A'),hid('B')],output=hid('Enter'),layer=0)
 capture=0;pending=None
 lock=threading.Lock()
 def note(s):
@@ -26,8 +27,9 @@ def behavior_summary():
     return dict(schema="tmk.behaviors.v1",connected=True,identity=dict(product=session["product"],serial=session["serial"],transport="usb",generation=1,instance=session["instance"]),
                 combos=dict(state="available",slots=len(slots),rows=[dict(slot=i,configured=bool(c["actions"]),triggers=[name(a) for a in c["actions"]],output=name(c["output"]),layer=c["layer"]) for i,c in enumerate(slots)],reason=None),
                 macros=section("No slots"),morse=section("No slots"),sticky=section("No slots"),forks=section("No slots"),timings=None,macro_space_bytes=0,macro_writable=False)
-def effect(d):
-    tr=[dict(action=a,coordinates=[[0,names.index(name(a))]] if name(a) in names else []) for a in d["actions"]]
+def effect(d,key_names=None):
+    key_names=names if key_names is None else key_names
+    tr=[dict(action=a,coordinates=[[0,key_names.index(name(a))]] if name(a) in key_names else []) for a in d["actions"]]
     return dict(triggers=tr,reachable=bool(tr) and all(t["coordinates"] for t in tr),empty=not tr,layer=d["layer"],output=d["output"])
 def handle(conn):
     global capture,pending,slots
@@ -60,6 +62,30 @@ def handle(conn):
             if op=="inspect_combos":
                 note("inspect")
                 send(f,envelope(i,dict(ok=True,stage="combo_inspect",slots=slots,max_combo_keys=2,editable=True,reason=None,write_attempted=False,ble_enabled=False,num_ble_profiles=0)));return
+            if op=="preview_key_combo":
+                if pending is not None or req.get("row")!=0 or req.get("col")!=0 or req.get("expected_old")!=hid("A") or req.get("candidate_name")!="F":
+                    send(f,envelope(i,reject("fixture wrong paired key")));return
+                old=slots[0];new=dict(actions=[hid("F"),hid("B")],output=hid("Enter"),layer=0)
+                future=["F",*names[1:]]
+                def review(choice,after,steps):
+                    change=dict(slot=0,before=effect(old),after=effect(after,future),before_definition=old,after_definition=after,matching_original_values_after=effect(old,future))
+                    return dict(choice=choice,row=0,col=0,old_key=hid("A"),new_key=hid("F"),selected=[change],key_value_alternative_changes=[0],step_count=steps,instruction="Synthetic paired review.")
+                token="abc-"+str(capture);pending=(i["request_id"],capture,token,new)
+                note("preview:paired")
+                send(f,envelope(i,dict(ok=True,stage="key_combo_preview",receipt=dict(token=token,request_id=i["request_id"],expires_in_seconds=60,row=0,col=0,old_key=hid("A"),new_key=hid("F"),
+                    recommended="preserve_physical",preserve_physical=review("preserve_physical",new,2),preserve_values=review("preserve_values",old,1),
+                    physical_hold=None,values_hold=None,physical_rewrite_slots=[0],challenge=[[0,4]],write_attempted=False))));return
+            if op=="apply_key_combo":
+                if pending is None:send(f,envelope(i,reject("fixture no paired preview")));return
+                reqid,cap,token,new=pending
+                choice=req.get("choice")
+                if cap!=capture or req.get("preview_request_id")!=reqid or i["request_id"]<=reqid or req.get("token")!=token or req.get("row")!=0 or req.get("col")!=0 or req.get("expected_old")!=hid("A") or req.get("expected_new")!=hid("F") or choice not in ("preserve_physical","preserve_values") or req.get("rewritten_slots")!=([0] if choice=="preserve_physical" else []):
+                    send(f,envelope(i,reject("fixture wrong paired confirmation")));return
+                pending=None;names[0]="F";steps=1
+                if choice=="preserve_physical":slots[0]=new;steps=2
+                note("apply:paired:"+choice)
+                send(f,envelope(i,dict(ok=True,stage="key_combo_apply",row=0,col=0,choice=choice,receipt=dict(status="verified",write_attempted=True,lock_verified=True,reconnect=False,reason=None,
+                    attempted_steps=steps,acknowledged_steps=steps,verified_prefix_steps=steps,observed_exact_prefix=steps,planned_steps=steps))));return
             if req.get("slot")!=0 or req.get("expected_old")!=slots[0]:
                 send(f,envelope(i,reject("fixture slot mismatch")));return
             if op=="preview_combo":
