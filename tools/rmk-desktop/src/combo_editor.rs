@@ -165,11 +165,11 @@ struct ExtIntent{kind:Kind,index:u8,old:Value,request_id:u64,requested:Instant}
 struct ExtConfirm{intent:ExtIntent,after:Value,token:Option<String>,expires:u64,challenge:Vec<(u8,u8)>,review:Value}
 enum Phase{BatchWaiting(BatchIntent),BatchReview(BatchConfirm),BatchApplying(BatchIntent,PairChoice,u64,usize,Vec<(u8,u8)>),BatchComplete(usize,usize),ExtLoading(Kind,u8,u64),ExtDraft(extended_editor::Draft),ExtWaiting(ExtIntent),ExtReview(ExtConfirm),ExtApplying(Kind,u8,u64,Vec<(u8,u8)>),ExtComplete(Kind,u8),PairWaiting(PairIntent),PairReview(PairConfirm),PairApplying(PairIntent,PairChoice,u64,usize,Vec<(u8,u8)>),PairComplete(PairChoice,usize),Idle,Reading(u64),Ready,Draft(DraftUi),Previewing(Intent),Review(Confirm),Applying(Confirm,u64),Complete,
     Refused(String),Uncertain(String),Stale(String),AwaitFresh(Selection)}
-pub(crate) enum Action{Send(Request),Back,Refresh,Disconnect}
-pub(crate) struct Panel{pub open:bool,selection:Option<Selection>,seq:u64,phase:Phase,table:Option<Inspect>,inflight_apply:Option<u64>}
-impl Default for Panel{fn default()->Self{Self{open:false,selection:None,seq:0,phase:Phase::Idle,table:None,inflight_apply:None}}}
+pub(crate) enum Action{Send(Request),Back,BackKeyboard(Option<(Selection,Vec<BatchKey>)>),Refresh,Disconnect}
+pub(crate) struct Panel{pub open:bool,selection:Option<Selection>,seq:u64,phase:Phase,table:Option<Inspect>,inflight_apply:Option<u64>,batch_recover:Option<(Selection,Vec<BatchKey>)>}
+impl Default for Panel{fn default()->Self{Self{open:false,selection:None,seq:0,phase:Phase::Idle,table:None,inflight_apply:None,batch_recover:None}}}
 impl Panel{
-    pub(crate) fn reset(&mut self){self.open=false;self.selection=None;self.phase=Phase::Idle;self.table=None;self.inflight_apply=None;}
+    pub(crate) fn reset(&mut self){self.open=false;self.selection=None;self.phase=Phase::Idle;self.table=None;self.inflight_apply=None;self.batch_recover=None;}
     pub(crate) fn pending(&self)->bool{self.inflight_apply.is_some()||matches!(self.phase,Phase::Reading(_)|Phase::Previewing(_)|Phase::Applying(..)|Phase::PairWaiting(_)|Phase::PairApplying(..)|Phase::BatchWaiting(_)|Phase::BatchApplying(..)|Phase::ExtLoading(..)|Phase::ExtWaiting(_)|Phase::ExtApplying(..))}
     pub(crate) fn applying(&self)->bool{self.inflight_apply.is_some()||matches!(self.phase,Phase::Applying(..)|Phase::PairApplying(..)|Phase::BatchApplying(..)|Phase::ExtApplying(..))}
     fn id(&mut self)->Option<Identity>{
@@ -183,7 +183,7 @@ impl Panel{
     pub(crate) fn begin_batch(&mut self,s:Selection,keys:Vec<BatchKey>)->Option<Request>{
         if self.open||keys.is_empty()||keys.len()>8||!keys.windows(2).all(|w|(w[0].row,w[0].col)<(w[1].row,w[1].col))||
             keys.iter().any(|k|!s.physical.contains(&(k.row,k.col))||editor_state::exact_hid(&k.old).is_none()||editor_state::exact_hid(&k.new).is_none()||k.old==k.new){return None}
-        self.open=true;self.selection=Some(s);self.table=None;let identity=self.id()?;
+        self.batch_recover=Some((s.clone(),keys.clone()));self.open=true;self.selection=Some(s);self.table=None;let identity=self.id()?;
         self.phase=Phase::BatchWaiting(BatchIntent{keys:keys.clone(),id:identity.request_id,requested:Instant::now()});
         Some(Request::PreviewBatch(BatchPreview{identity,keys}))
     }
@@ -194,7 +194,7 @@ impl Panel{
         let slots=review.rewritten_slots.clone();let planned=review.step_count;let i=c.intent.clone();let token=c.receipt.token.clone();let challenge=c.receipt.challenge.clone();
         let identity=self.id()?;let id=identity.request_id;
         let req=Request::ApplyBatch(BatchApply{identity,keys:i.keys.clone(),preview_request_id:i.id,token,choice,rewritten_slots:slots});
-        self.inflight_apply=Some(id);self.phase=Phase::BatchApplying(i,choice,id,planned,challenge);Some(req)
+        self.batch_recover=None;self.inflight_apply=Some(id);self.phase=Phase::BatchApplying(i,choice,id,planned,challenge);Some(req)
     }
     pub(crate) fn begin_pair(&mut self,s:Selection,target:editor_state::Selection,candidate:String)->Option<Request>{
         if self.open||target.position.layer!=0||target.session!=s.session||target.capture_id!=s.capture_id||target.layout_revision!=s.revision||
@@ -462,6 +462,7 @@ impl Panel{
     pub(crate) fn show(&mut self,ctx:&egui::Context,geometry:Option<(&super::Variant,&super::Keymap)>)->Option<Action>{
         if !self.open{return None}
         let product=self.selection.as_ref().map(|s|s.session.product.clone());
+        let batch_flow=self.batch_recover.is_some()||matches!(self.phase,Phase::BatchWaiting(_)|Phase::BatchReview(_)|Phase::BatchApplying(..)|Phase::BatchComplete(..));
         let mut action=None;let mut edit=None;let mut submit=None;let mut confirm=false;let mut pair_confirm=false;let mut batch_confirm=false;let mut ext_preview=false;let mut ext_confirm=false;let mut refresh=false;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(20))).show(ctx,|ui|{
             ui.horizontal(|ui|{
@@ -471,7 +472,8 @@ impl Panel{
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                     if matches!(self.phase,Phase::Uncertain(_)){
                         if ui.add_enabled(!self.applying(),egui::Button::new("Disconnect to recover")).clicked(){action=Some(Action::Disconnect)}
-                    }else if ui.add_enabled(!self.applying(),egui::Button::new("Back to behaviors")).clicked(){action=Some(Action::Back)}
+                    }else if batch_flow{if ui.add_enabled(!self.applying(),egui::Button::new("Back to keyboard")).clicked(){action=Some(Action::BackKeyboard(self.batch_recover.clone()));}}
+                    else if ui.add_enabled(!self.applying(),egui::Button::new("Back to behaviors")).clicked(){action=Some(Action::Back)}
                 });
             });
             if let Some(s)=&self.selection{ui.label(RichText::new(format!("{} · {} · Guarded USB",s.session.product,s.session.serial)).color(MUTED));}
@@ -517,7 +519,7 @@ impl Panel{
                 Phase::ExtComplete(kind,index)=>{ui.heading(RichText::new("Behavior change verified").color(ACCENT));ui.label(format!("{} · {}",kind.title(),kind.slot_label(*index)));ui.label("Keyboard updated and checked. Lock restored.");ui.label("Persistence across reboot not tested.");},
                 Phase::BatchWaiting(_)=>{ui.spinner();ui.label("Checking your draft and shortcuts. Nothing has been written.");},
                 Phase::BatchApplying(_,_,_,_,challenge)=>{ui.spinner();ui.heading("Updating your keyboard…");ui.label("Hold the highlighted keys.");crate::editor_dialog::batch_diagram(ui,challenge,geometry,product.as_deref());},
-                Phase::BatchComplete(keys,combos)=>{ui.heading(RichText::new("Changes verified").color(ACCENT));ui.label(format!("{keys} keys and {combos} shortcuts updated. Exact readback and lock verified."));ui.label("Reboot persistence not tested.");if ui.button("Read fresh combo table").clicked(){refresh=true;}},
+                Phase::BatchComplete(keys,combos)=>{ui.heading(RichText::new("Changes verified").color(ACCENT));ui.label(format!("{keys} keys and {combos} shortcuts updated. Exact readback and lock verified."));ui.label("Reboot persistence not tested.");if ui.button("Done").clicked(){action=Some(Action::BackKeyboard(None));}},
                 Phase::BatchReview(c)=>{
                     ui.heading(format!("{} key changes",c.intent.keys.len()));
                     let left=c.receipt.expires_in_seconds.saturating_sub(c.intent.requested.elapsed().as_secs());
@@ -702,6 +704,13 @@ mod tests{
         physical:vec![(0,0),(0,1),(0,2)],triggers:vec!["A".into(),"B".into(),"C".into()]}}
     fn envelope(s:&Selection,id:u64,v:Value)->BoundReply{
         serde_json::from_value(json!({"session":s.session,"capture_id":s.capture_id,"request_id":id,"result":v})).unwrap()
+    }
+    #[test]
+    fn batch_cancel_retains_only_local_draft_before_confirmation(){
+        let s=selected();let keys=vec![BatchKey{row:0,col:0,old:editor_state::hid("A").unwrap(),new:editor_state::hid("E").unwrap()}];
+        let mut panel=Panel::default();assert!(matches!(panel.begin_batch(s.clone(),keys.clone()),Some(Request::PreviewBatch(_))));
+        assert_eq!(panel.batch_recover,Some((s.clone(),keys.clone())));assert!(panel.confirm_batch().is_none());
+        panel.reset();assert!(panel.batch_recover.is_none());
     }
     #[test]
     fn paired_review_requires_explicit_choice_and_exact_target(){

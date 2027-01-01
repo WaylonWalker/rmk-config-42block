@@ -11,11 +11,11 @@ pub enum Action{Send(Request),Refresh,RefreshEditor(Selection),PairedReview(Sele
 pub enum OpenError{RefreshRequired,Other(String)}
 pub struct Dialog{
     editor:Editor,target:Option<Selection>,layer_name:String,candidate:Option<String>,
-    query:String,open:bool,clock:Instant,pending:Option<u64>,note:Option<String>,combo_preserve:bool,batch:Vec<crate::combo_editor::BatchKey>,batch_origin:Option<Selection>,capture:bool,quick_mode:bool,quick_target:bool,
+    query:String,open:bool,clock:Instant,pending:Option<u64>,note:Option<String>,combo_preserve:bool,batch:Vec<crate::combo_editor::BatchKey>,batch_origin:Option<Selection>,capture:bool,quick_mode:bool,quick_target:bool,restore_pending:Option<(crate::combo_editor::Selection,Vec<crate::combo_editor::BatchKey>)>,
 }
 impl Default for Dialog {
     fn default()->Self{Self{editor:Editor::default(),target:None,layer_name:String::new(),candidate:None,
-        query:String::new(),open:false,clock:Instant::now(),pending:None,note:None,combo_preserve:false,batch:vec![],batch_origin:None,capture:true,quick_mode:false,quick_target:false}}
+        query:String::new(),open:false,clock:Instant::now(),pending:None,note:None,combo_preserve:false,batch:vec![],batch_origin:None,capture:true,quick_mode:false,quick_target:false,restore_pending:None}}
 }
 impl Dialog{
     fn now(&self)->u64{self.clock.elapsed().as_millis().try_into().unwrap_or(u64::MAX)}
@@ -37,8 +37,11 @@ impl Dialog{
         assert!(self.close());
     }
     pub(crate) fn draft_map(&self,map:&Keymap)->Option<Keymap>{batch_map(map,&self.batch)}
-    pub fn has_batch(&self)->bool{!self.batch.is_empty()}
-    pub fn clear_batch(&mut self){self.batch.clear();self.batch_origin=None;self.quick_target=false;self.quick_mode=false;}
+    pub fn has_batch(&self)->bool{!self.batch.is_empty()||self.restore_pending.is_some()}
+    pub fn clear_batch(&mut self){self.batch.clear();self.batch_origin=None;self.quick_target=false;self.quick_mode=false;self.restore_pending=None;}
+    pub fn queue_restore(&mut self,old:crate::combo_editor::Selection,keys:Vec<crate::combo_editor::BatchKey>){self.restore_pending=Some((old,keys));}
+    pub fn take_restore(&mut self)->Option<(crate::combo_editor::Selection,Vec<crate::combo_editor::BatchKey>)>{self.restore_pending.take()}
+    pub fn restore_batch(&mut self,origin:Selection,keys:Vec<crate::combo_editor::BatchKey>){self.clear_batch();self.target=Some(origin.clone());self.batch_origin=Some(origin);self.batch=keys;self.quick_mode=true;self.note=Some("Draft restored. Nothing was written.".into());}
     pub fn quick_mode(&self)->bool{self.quick_mode}
     pub fn enable_quick(&mut self){self.quick_mode=true;self.quick_target=false;}
     pub fn quick_select(&mut self,target:Selection){
