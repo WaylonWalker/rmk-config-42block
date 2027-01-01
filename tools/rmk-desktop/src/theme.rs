@@ -46,7 +46,7 @@ impl Preference {
 pub struct Palette {
     pub dark:bool, pub case:Rgb, pub plate:Rgb, pub raised:Rgb, pub etch:Rgb, pub etch_soft:Rgb,
     pub key:Rgb, pub key_edge:Rgb, pub ink:Rgb, pub dim:Rgb, pub faint:Rgb, pub accent:Rgb,
-    pub accent_fill:Rgb, pub accent_ink:Rgb, pub cyan:Rgb, pub error:Rgb, pub extreme:Rgb,
+    pub accent_fill:Rgb, pub accent_ink:Rgb, pub cyan:Rgb, pub error:Rgb, pub warning:Rgb, pub extreme:Rgb,
 }
 impl Palette {
     fn derive(dark:bool, bg:Rgb, fg:Rgb, accent:Rgb, cyan:Rgb, error:Rgb)->Option<Self>{
@@ -64,17 +64,26 @@ impl Palette {
         let accent=legible(accent,&surfaces,4.5)?;
         let cyan=legible(cyan,&surfaces,4.5)?;
         let error=legible(error,&surfaces,4.5)?;
+        let warning=legible(Rgb::hex(if dark{0xebbe6f}else{0x8c580c}),&surfaces,4.5)?;
         let accent_fill=bg.mix(accent,0.17);
         let accent_ink=legible(if dark{BLACK}else{WHITE},&[accent],4.5)?;
         // Selection text uses the standard legible ink, not the accent on tint.
         if ink.contrast(accent_fill)<4.5 {return None;}
         let key_edge=legible(bg.mix(fg,0.36),&[key,plate],3.)?;
-        Some(Self{dark,case:bg,plate,raised,key,ink,dim,faint,accent,accent_fill,accent_ink,cyan,error,
+        Some(Self{dark,case:bg,plate,raised,key,ink,dim,faint,accent,accent_fill,accent_ink,cyan,error,warning,
             etch:key_edge,etch_soft:bg.mix(fg,0.21),key_edge,extreme:bg.mix(if dark{BLACK}else{WHITE},0.18)})
     }
     pub fn bundled(p:Preference, system_dark:bool)->Self {
+        static PRESETS:std::sync::OnceLock<[Palette;6]>=std::sync::OnceLock::new();
+        let presets=PRESETS.get_or_init(||[Self::preset(Preference::Graphite),Self::preset(Preference::Paper),
+            Self::preset(Preference::MarkataDark),Self::preset(Preference::MarkataLight),
+            Self::preset(Preference::Arctic),Self::preset(Preference::Plum)]);
+        let i=match p {Preference::FollowSystem=>if system_dark{0}else{1},Preference::Graphite=>0,Preference::Paper=>1,Preference::MarkataDark=>2,Preference::MarkataLight=>3,Preference::Arctic=>4,Preference::Plum=>5};
+        presets[i]
+    }
+    fn preset(p:Preference)->Self{
         let (dark,bg,fg,a,c,e)=match p {
-            Preference::FollowSystem=>return Self::bundled(if system_dark{Preference::Graphite}else{Preference::Paper},system_dark),
+            Preference::FollowSystem=>unreachable!("resolved before preset"),
             Preference::Graphite=>(true,0x141619,0xe8eae6,0xd5f25a,0x65b8c6,0xff977e),
             Preference::Paper=>(false,0xf5f5ef,0x242923,0x557507,0x166b7a,0x9b382a),
             // Markata v0.18 default palettes (MIT): gray/blue values; derived TMK tokens.
@@ -174,7 +183,7 @@ mod tests {
     use super::*;
     fn check(p:Palette){
         for s in [p.case,p.plate,p.raised,p.key] {
-            for c in [p.ink,p.dim,p.faint,p.accent,p.cyan,p.error] {assert!(c.contrast(s)>=4.5,"{:?} on {:?}: {}",c,s,c.contrast(s));}
+            for c in [p.ink,p.dim,p.faint,p.accent,p.cyan,p.error,p.warning] {assert!(c.contrast(s)>=4.5,"{:?} on {:?}: {}",c,s,c.contrast(s));}
         }
         assert!(p.accent_ink.contrast(p.accent)>=4.5);
         assert!(p.ink.contrast(p.accent_fill)>=4.5);
