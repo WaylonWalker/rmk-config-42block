@@ -10,7 +10,10 @@ mod guide_viewport;
 mod first_flash;
 #[cfg(all(target_os="linux",feature="first-flash-beta"))]
 mod first_flash_transfer;
-#[cfg(all(target_os="linux",feature="first-flash-beta"))]
+#[cfg(all(target_os="linux",feature="first-flash-beta",not(feature="shortblock-update-preview")))]
+mod first_flash_gui;
+#[cfg(all(target_os="linux",feature="shortblock-update-preview"))]
+#[path="shortblock_update_preview.rs"]
 mod first_flash_gui;
 mod portable;
 mod practice;
@@ -2324,7 +2327,7 @@ impl eframe::App for Desktop {
             let guide_available=guide_available&&!self.firmware_transfer.open;
             if bench::ghost(ui,"Assembly / wiring guide",guide_available){self.wiring_guide.open=true;}
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
-            if bench::ghost(ui,"Experimental local firmware",true){self.firmware_transfer.open=true;}
+            if bench::ghost(ui,if cfg!(feature="shortblock-update-preview"){"Shortblock update preflight"}else{"Experimental local firmware"},true){self.firmware_transfer.open=true;}
             if self.needs_onboarding(){
                 egui::ScrollArea::vertical().show(ui,|ui|{ui.set_max_width(560.);self.show_onboarding(ui);for e in &self.errors{ui.label(RichText::new(e).color(ERR));}});
                 return;
