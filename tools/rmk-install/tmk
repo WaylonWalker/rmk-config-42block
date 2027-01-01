@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Unified TMK CLI draft: no raw device claims, no keylogging, no auto-unlock."""
-import argparse, hashlib, json, os, pathlib, re, stat, subprocess, sys, time, types, urllib.request
+import argparse, difflib, hashlib, json, os, pathlib, re, stat, subprocess, sys, signal, time, types, urllib.request
 from collections import deque
 
 HERE=pathlib.Path(__file__).resolve().parent
@@ -12,6 +12,15 @@ MAX=1024*1024
 PROFILE=re.compile(r"(?:default|board-[0-9a-f]{12})")
 VERSION=re.compile(r"v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)")
 FIELDS=("connected","session_generation","transport","layer","layer_name","battery_percent","charge_state","profile","connected_profiles","bonded_profiles","active_transport","preferred_transport","wpm","sleeping","leds","error_present")
+
+def styled(text, code, stream=None):
+    stream = sys.stdout if stream is None else stream
+    if stream.isatty() and "NO_COLOR" not in os.environ and os.environ.get("TERM") not in (None, "", "dumb"):
+        return f"\033[{code}m{text}\033[0m"
+    return text
+
+def terminal_ui():
+    return sys.stdout.isatty() and os.environ.get("TERM") not in (None, "", "dumb")
 
 def need(ok,msg):
     if not ok:raise ValueError(msg)
@@ -154,7 +163,7 @@ def render(s):
     profile="—"if s["profile"]is None else f"BT{s['profile']}"
     battery="—"if s["battery_percent"]is None else f"{s['battery_percent']}%"
     return ("TMK  •  "+s["device"]+"  ["+s["profile_id"]+"]\n"
-            +("● LIVE"if s["connected"]else"○ OFFLINE")+"  |  transport "+val("transport")+"\n"
+            +(styled("● LIVE","1;32")if s["connected"]else styled("○ OFFLINE","1;33"))+"  |  transport "+val("transport")+"\n"
             +"Layer     "+val("layer_name")+"  ("+val("layer")+")\n"
             +"WPM       "+val("wpm")+"\n"
             +"Battery   "+battery+"  "+val("charge_state")+"\n"
@@ -1205,6 +1214,51 @@ def layer_inspect(a):
                 "effective_binding_inferred":False,"plan_eligibility_checked":False,"device_writes":False,"apply_authorized":False}
 
 
+BEHAVIOR_FILES={"tmk":MAX,"tmk-rmk-owner":MAX,"rmk-status":32*MAX}
+BEHAVIOR_CATEGORIES=("combos","macros","morse","sticky","forks")
+
+def behavior_inspect(a):
+    check_owner_capability_package(BEHAVIOR_FILES)
+    need(bool(a.usb_device)==bool(a.serial),"Explicit USB product and serial are required together")
+    argv=[OWNER,"behaviors","--profile",a.profile] if a.profile else [OWNER,"behaviors","--usb-device",a.usb_device,"--serial",a.serial]
+    d=small_json(argv,timeout=110)
+    # Never pass through arbitrary helper fields or a raw behavior row.
+    fields={"schema","status","profile_id","device","transport","session_generation","selection","wire_protocol","identity_verified","access","device_writes","service_changes","enrollment_changes","macro_contents_exposed","sections","macro_space_bytes","firmware_declares_macros_writable","timings"}
+    if a.usb_device:fields.add("temporary_reader_closed")
+    need(set(d)==fields and d.get("schema")=="tmk.behaviors.summary.v1" and d.get("status")=="ok" and d.get("profile_id")==a.profile and d.get("selection")==("enrolled-profile" if a.profile else "explicit-usb"),"Malformed selected behavior summary")
+    need(d.get("wire_protocol")=="0.4" and clean_text(d.get("device")) is not None and d["transport"] in ("usb","ble") and type(d["session_generation"]) is int and 0<d["session_generation"]<2**64 and d["identity_verified"] is True and d["access"]=="read-only","Unverified behavior identity")
+    need(all(d[k] is False for k in ("device_writes","service_changes","enrollment_changes","macro_contents_exposed")),"Unexpected behavior authority")
+    if a.usb_device:need(d["device"]==a.usb_device and d["transport"]=="usb" and d["session_generation"]==1 and d["temporary_reader_closed"] is True,"Temporary reader closure not proved")
+    def number(n,ceiling):return type(n) is int and 0<=n<=ceiling
+    cap=d["macro_space_bytes"]
+    need(number(cap,65535) and type(d["firmware_declares_macros_writable"]) is bool,"Invalid macro capacity")
+    sections=d["sections"];need(isinstance(sections,dict) and set(sections)==set(BEHAVIOR_CATEGORIES),"Malformed behavior sections")
+    for name,v in sections.items():
+        base={"state","reported_slots","configured_count"}
+        need(isinstance(v,dict) and base<=set(v) and v["state"] in ("available","unavailable","unsupported") and number(v["reported_slots"],255),"Malformed behavior count")
+        slots=v["reported_slots"]
+        if v["state"]=="available":
+            need(1<=slots<=64,"Behavior slots exceed read bounds")
+            if name=="sticky":
+                need(set(v)==base|{"default_profile_read","named_profiles_read"} and v["configured_count"] is None and v["default_profile_read"] is True and type(v["named_profiles_read"]) is int and v["named_profiles_read"]==slots-1,"Malformed sticky profile count")
+            elif name=="macros":
+                need(set(v)==base|{"encoded_bytes_read","operation_count","text_step_count"} and number(v["configured_count"],slots) and number(v["encoded_bytes_read"],slots*cap) and number(v["operation_count"],slots*cap) and number(v["text_step_count"],v["operation_count"]),"Malformed redacted macro counts")
+            else:need(set(v)==base and number(v["configured_count"],slots),"Malformed configured behavior count")
+        else:need(set(v)==base and v["configured_count"] is None and (v["state"]!="unsupported" or slots==0),"Unavailable behavior cannot supply counts")
+    timings=d["timings"];time_fields={"combo_timeout_ms","tap_interval_ms","tap_capslock_interval_ms","morse_prior_idle_time_ms"}
+    need(timings is None or (isinstance(timings,dict) and set(timings)==time_fields and all(number(v,65535) for v in timings.values())),"Malformed behavior timings")
+    return d
+
+def behavior_discovery():
+    check_owner_capability_package(BEHAVIOR_FILES)
+    d=small_json([OWNER,"behavior-usb-devices"],timeout=20)
+    need(set(d)=={"schema","devices","access","device_writes"} and d["schema"]=="tmk.behaviors.usb-devices.v1" and d["access"]=="local-discovery" and d["device_writes"] is False and isinstance(d["devices"],list) and len(d["devices"])<=128,"Malformed USB behavior discovery")
+    seen=set()
+    for row in d["devices"]:
+        need(isinstance(row,dict) and set(row)=={"device","serial","enrolled_profile"} and clean_text(row["device"]) is not None and isinstance(row["serial"],str) and re.fullmatch(r"rynk:[!-~]{1,27}",row["serial"]) and row["serial"][5:].lower()!="rmk" and row["serial"] not in seen and (row["enrolled_profile"] is None or isinstance(row["enrolled_profile"],str) and PROFILE.fullmatch(row["enrolled_profile"])),"Malformed USB identity")
+        seen.add(row["serial"])
+    return d
+
 def native_schema():
     # Actual implemented operations only, not the larger agent API proposal.
     operations=[
@@ -1241,6 +1295,13 @@ def native_schema():
     if owner_capability_available(LAYER_PLAN_FILES):
         operations.append(("config.layer-plan",["tmk","config","layer-plan","--profile","ID","--layer","L","--row","R","--col","C","--expect","OLD_ACTION","--set","NEW_ACTION","--json"],"read-guard-check","enrolled-usb-profile"))
     else:unavailable.append("config.layer-plan")
+    if owner_capability_available(BEHAVIOR_FILES):
+        operations.extend([
+            ("behaviors.inspect",["tmk","behaviors","inspect","--profile","ID","--json"],"sensitive-read","exact-enrolled-read-only-profile"),
+            ("behaviors.inspect-usb",["tmk","behaviors","inspect","--usb-device","NAME","--serial","SERIAL","--json"],"explicit-local-read-claim","exact-unowned-usb"),
+            ("behaviors.usb-devices",["tmk","behaviors","usb-devices","--json"],"sensitive-local-discovery","usb-selection"),
+        ])
+    else:unavailable.extend(("behaviors.inspect","behaviors.inspect-usb","behaviors.usb-devices"))
     if owner_capability_available(INVENTORY_FILES):
         operations.append(("inventory",["tmk","inventory","--profile","ID","--json"],"sensitive-read","enrolled-profile"))
         operations.append(("macro.references",["tmk","macro","references","--profile","ID","--slot","N","--json"],"sensitive-read","enrolled-profile"))
@@ -1281,7 +1342,7 @@ def native_schema():
             "native_owner_bridge": False,
         },
         "unavailable":unavailable,
-        "note":"Board-specific capabilities require inspect. Firmware operations require verified packaged helpers. Skill installation requires an exact checksum-verified current package and explicit reviewed destination. No second device claim, direct fallback or hardware writes."}
+        "note":"Board-specific capabilities require inspect. Firmware operations require verified packaged helpers. Skill installation requires an exact checksum-verified current package and explicit reviewed destination. No second device claim, automatic direct fallback or hardware writes."}
 
 
 AGENT_SKILL="""---
@@ -1290,7 +1351,7 @@ description: Inspect local TMK RMK keyboards through native CLI discovery, statu
 ---
 # TMK agent skill — read-only slice v1
 
-For setup diagnostics, `tmk setup inspect --profile ID --json` reports local owner readiness without claiming a keyboard or revealing serial/socket details. For first setup of the inactive unconfigured default owner only, explicitly add `--check-stale` to inspect the default socket; a stale observation never authorizes recovery. Use the GUI for explicit enrollment or reviewed recovery. Owner readiness is not a live device connection.
+Behavior inspection, when listed in the runtime schema: `tmk behaviors inspect --profile ID --json` requests only redacted live behavior counts and timing values from the exact enrolled read-only owner. For an explicitly unowned USB keyboard, use `tmk behaviors usb-devices --json` locally, ask the user to select the exact product and serial, then `tmk behaviors inspect --usb-device NAME --serial SERIAL --json`. This opens a temporary read-only lease only if absent, closes it before returning success, and refuses busy/unknown/failed teardown without takeover or retry. Never expose discovery serials externally. Unavailable counts are null, not zero; sticky profiles report default/named reads, not occupancy. Macro counts and firmware writable declaration are not write authority, remaining capacity, or macro text. No editing, unlock, enrollment or service changes.\n\nFor setup diagnostics, `tmk setup inspect --profile ID --json` reports local owner readiness without claiming a keyboard or revealing serial/socket details. For first setup of the inactive unconfigured default owner only, explicitly add `--check-stale` to inspect the default socket; a stale observation never authorizes recovery. Use the GUI for explicit enrollment or reviewed recovery. Owner readiness is not a live device connection.
 
 1. Run `tmk --version-json` and `tmk schema --json`; only the machine command registry is authoritative.
 2. Run `tmk devices --json`; ask the user to select an exact enrolled profile if ambiguous. Do not select by name alone or change the pin. Read `tmk status --profile ID --json` and `tmk inspect --profile ID --json` for live support. Offline/null telemetry is not live.
@@ -1317,6 +1378,44 @@ The top-level `browser` field from `tmk schema --json` describes the browser can
 `tmk skill show` has no filesystem side effect. When skill.install.plan and skill.install.confirm are in the runtime registry, ask the user to choose their own absolute home skill directory ending in tmk-agent (e.g. $HOME/.config/opencode/skills/tmk-agent with an existing parent). Use `tmk skill install --dest ABSOLUTE_DIR --plan --json`, show exact destination, source/content hashes and action, obtain explicit user approval, then repeat with `--confirm DIGEST` instead of --plan. No auto-selection, overwrite, network, service, MCP or agent settings changes. A digest does not replace human consent. If unavailable, only provide readable skill text for manual review.
 """
 
+def completion_tree(parser, path=""):
+    results={}
+    tokens=[]
+    for action in parser._actions:
+        tokens.extend(f for f in action.option_strings if not f.startswith("--expected"))
+        if isinstance(action,argparse._SubParsersAction):
+            tokens.extend(action.choices)
+            for name,child in action.choices.items():
+                results.update(completion_tree(child,(path+" "+name).strip()))
+        elif action.choices and not isinstance(action.choices,str):
+            tokens.extend(str(x) for x in action.choices)
+    results[path]=sorted(set(tokens))
+    return results
+
+def shell_completions(parser,shell):
+    tree=completion_tree(parser)
+    if shell=="fish":
+        lines=["# TMK completions; generated from the CLI parser", "complete -c tmk -f"]
+        for path,tokens in sorted(tree.items()):
+            condition="not __fish_seen_subcommand_from "+" ".join(t for t in tree[""] if not t.startswith("-")) if not path else "__fish_seen_subcommand_from "+path.split()[-1]
+            for token in tokens:
+                if token.startswith("--"): arg="-l "+token[2:]
+                elif token.startswith("-"): arg="-s "+token[1:]
+                else:arg="-a "+token
+                lines.append(f"complete -c tmk -n '{condition}' {arg}")
+        return "\n".join(lines)+"\n"
+    if shell=="bash":
+        lines=["_tmk_complete() {", "  local path='' word i", "  for ((i=1;i<COMP_CWORD;i++)); do", '    word="${COMP_WORDS[i]}"', '    case "$path $word" in']
+        lines.extend(f'      " {path}"|"{path}") path="{path}";;' for path in tree if path)
+        lines.extend(["    esac","  done",'  case "$path" in'])
+        lines.extend(f'    "{path}") COMPREPLY=( $(compgen -W "{" ".join(tokens)}" -- "${{COMP_WORDS[COMP_CWORD]}}") );;' for path,tokens in tree.items())
+        return "\n".join(lines+["  esac","}","complete -F _tmk_complete tmk"])+"\n"
+    lines=["#compdef tmk","_tmk() {","  local path='' word i","  local -a suggestions","  for ((i=2;i<CURRENT;i++)); do",'    word="$words[i]"','    case "$path $word" in']
+    lines.extend(f'      " {path}"|"{path}") path="{path}";;' for path in tree if path)
+    lines.extend(["    esac","  done",'  case "$path" in'])
+    lines.extend(f'    "{path}") suggestions=({" ".join(tokens)});;' for path,tokens in tree.items())
+    return "\n".join(lines+["  esac","  _describe 'TMK commands and options' suggestions","}","_tmk"])+"\n"
+
 def command_parsers(parser,prefix=()):
     for action in parser._actions:
         if not isinstance(action,argparse._SubParsersAction):continue
@@ -1327,17 +1426,26 @@ def command_parsers(parser,prefix=()):
 
 
 def parse(argv):
-    p=argparse.ArgumentParser(prog="tmk",description="TMK keyboard workbench and local owner tools. Device commands use one exact enrolled owner and do not open a second transport.")
+    p=argparse.ArgumentParser(prog="tmk",usage="tmk [options] <command> [arguments]",allow_abbrev=False,formatter_class=argparse.RawDescriptionHelpFormatter,description="Tickle My Keys — keyboard Workbench and local owner tools. Device commands use explicit exact identities; no second transport or automatic fallback.")
     p.add_argument("--skill",action="store_true",help="Print the agent workflow and complete help generated from this installed CLI")
-    p.add_argument("--version",action="store_true");p.add_argument("--version-json",action="store_true")
-    sub=p.add_subparsers(dest="command")
-    g=sub.add_parser("gui");g.add_argument("--profile",type=profile);g.add_argument("--x11",action="store_true",help="Explicit X11/XWayland compatibility launch")
+    p.add_argument("--version","-V",action="store_true",help="Show installed version");p.add_argument("--version-json",action="store_true",help="Show installed release manifest as JSON")
+    sub=p.add_subparsers(dest="command",prog="tmk")
+    v=sub.add_parser("version",help="Show installed version");v.add_argument("--json",action="store_true",help="Show installed release manifest")
+    c=sub.add_parser("completions",help="Generate shell completions");c.add_argument("shell",choices=("bash","fish","zsh"))
+    g=sub.add_parser("gui",help="Open Workbench");g.add_argument("--profile",type=profile);g.add_argument("--x11",action="store_true",help="Explicit X11/XWayland compatibility launch")
     d=sub.add_parser("devices",help="List explicitly enrolled boards");d.add_argument("--json",action="store_true")
     setup=sub.add_parser("setup",help="Inspect local owner readiness; no changes");setup_sub=setup.add_subparsers(dest="setup_command",required=True)
     setup_view=setup_sub.add_parser("inspect",help="Inspect exact profile local owner readiness");setup_view.add_argument("--profile",type=profile,required=True);setup_view.add_argument("--check-stale",action="store_true",help="Explicit first-setup inactive default socket probe; no recovery");setup_view.add_argument("--json",action="store_true")
     sc=sub.add_parser("schema",help="List actual CLI operations");sc.add_argument("--json",action="store_true")
     sk=sub.add_parser("skill",help="Read or explicitly install the bundled native agent skill");ss=sk.add_subparsers(dest="skill_command",required=True);ss.add_parser("show",help="Print the packaged native agent skill",description="Print the packaged skill text without filesystem or device access")
     si=ss.add_parser("install",help="Plan or confirm one reviewed local skill file",description="Write only the packaged skill file to one explicit home directory after a separate reviewed plan");si.add_argument("--dest",required=True,type=pathlib.Path);sg=si.add_mutually_exclusive_group(required=True);sg.add_argument("--plan",action="store_true");sg.add_argument("--confirm");si.add_argument("--json",action="store_true")
+    behavior=sub.add_parser("behaviors",help="Read behavior counts only; no edit or macro contents")
+    bs=behavior.add_subparsers(dest="behavior_command",required=True)
+    bi=bs.add_parser("inspect",help="Inspect one explicitly selected read-only owner or unowned exact USB keyboard")
+    group=bi.add_mutually_exclusive_group(required=True);group.add_argument("--profile",type=profile);group.add_argument("--usb-device",type=search_text)
+    bi.add_argument("--serial",type=search_text,help="Exact local Rynk USB serial required with --usb-device")
+    bi.add_argument("--json",action="store_true")
+    bd=bs.add_parser("usb-devices",help="List exact local USB identities; no claim or enrollment");bd.add_argument("--json",action="store_true")
     inv=sub.add_parser("inventory",help="Read typed physical layer/macro-reference counts; no macro contents");inv.add_argument("--profile",type=profile,required=True);inv.add_argument("--json",action="store_true")
     macro=sub.add_parser("macro",help="Inspect configured direct macro references only");ms=macro.add_subparsers(dest="macro_command",required=True)
     mr=ms.add_parser("references",help="Find exact physical bindings of one explicit macro slot; no contents");mr.add_argument("--profile",required=True,type=profile);mr.add_argument("--slot",required=True,type=bounded_index);mr.add_argument("--limit",type=result_limit,default=100);mr.add_argument("--json",action="store_true")
@@ -1392,12 +1500,21 @@ def parse(argv):
         t=sub.add_parser(name,help=description,description=description);t.add_argument("--profile",required=True,type=profile)
         if name=="status":t.add_argument("--json",action="store_true",help="Explicit machine-readable snapshot (default)")
     u=sub.add_parser("update",help="Check latest stable TMK tools release; no changes");u.add_argument("--check",required=True,action="store_true");u.add_argument("--json",action="store_true")
-    u=sub.add_parser("upgrade",help="Upgrade to an explicit exact verified release");u.add_argument("--version",dest="target_version",required=True,type=checked_version);u.add_argument("--yes",action="store_true")
-    u=sub.add_parser("uninstall",help="Remove installer-owned launchers/services only");u.add_argument("--yes",action="store_true")
+    u=sub.add_parser("upgrade",help="Upgrade exact installer-owned package only; not an optional beta archive");u.add_argument("--version",dest="target_version",required=True,type=checked_version);u.add_argument("--yes",action="store_true")
+    u=sub.add_parser("uninstall",help="Remove installer-owned launchers/services only; not an optional beta archive");u.add_argument("--yes",action="store_true")
     hp=sub.add_parser("help",help="Show help for a command")
     hp.add_argument("topic",nargs="*",help="Top-level or nested command name")
 
+    def configure(parser):
+        parser.allow_abbrev=False
+        parser.formatter_class=argparse.RawDescriptionHelpFormatter
+        for action in parser._actions:
+            if isinstance(action,argparse._SubParsersAction):
+                for child in action.choices.values():configure(child)
+    configure(p)
     examples={
+        ("version",):"tmk version --json",
+        ("completions",):"tmk completions fish",
         ("gui",):"tmk gui\n  tmk gui --profile default",
         ("devices",):"tmk devices\n  tmk devices --json",
         ("setup",):"tmk setup inspect --profile default --json",
@@ -1406,6 +1523,9 @@ def parse(argv):
         ("skill",):"tmk skill show\n  tmk skill install --dest /home/me/.config/opencode/skills/tmk-agent --plan --json",
         ("skill","show"):"tmk skill show",
         ("skill","install"):"tmk skill install --dest /home/me/.config/opencode/skills/tmk-agent --plan --json",
+        ("behaviors",):"tmk behaviors inspect --profile default --json",
+        ("behaviors","inspect"):"tmk behaviors inspect --profile default --json\n  tmk behaviors inspect --usb-device NAME --serial SERIAL --json",
+        ("behaviors","usb-devices"):"tmk behaviors usb-devices --json",
         ("inventory",):"tmk inventory --profile default --json",
         ("macro",):"tmk macro references --profile default --slot 0 --json",
         ("macro","references"):"tmk macro references --profile default --slot 0 --json",
@@ -1437,6 +1557,9 @@ def parse(argv):
         if path in registry:registry[path].epilog="Examples:\n  "+example.replace("\n  ","\n  ")
     p.epilog="Examples:\n  tmk gui\n  tmk devices --json\n  tmk status --profile default --json\n  tmk schema --json\n  tmk --skill"
     p._tmk_command_parsers=registry
+    if argv and not argv[0].startswith("-") and argv[0] not in sub.choices:
+        candidate=difflib.get_close_matches(argv[0],sub.choices,n=1,cutoff=0.55)
+        if candidate:p.error(f"Unknown command {argv[0]!r}. Did you mean 'tmk {candidate[0]}'? See tmk --help.")
     a=p.parse_args(argv)
     if (a.version and a.version_json) or ((a.version or a.version_json)and (a.command or a.skill)):p.error("Version flags are standalone")
     if a.skill and a.command:p.error("--skill is standalone")
@@ -1458,7 +1581,7 @@ def main(argv=None):
     if a.skill:
         sys.stdout.write(skill_text(p));return 0
     if not(a.version or a.version_json or a.command):
-        print("TMK keyboard workbench and local owner tools.")
+        print(styled("TMK · Tickle My Keys","1;32"))
         print("\nExamples: tmk gui · tmk devices --json · tmk status --profile default --json")
         print("\nUse `tmk --help` for commands and `tmk --skill` for the current agent contract.")
         return 0
@@ -1469,15 +1592,20 @@ def main(argv=None):
         if command is None:p.error(f"Unknown help topic {' '.join(a.topic)!r}")
         command.print_help();return 0
     try:
-        if a.version or a.version_json:
-            os.execv(GUI,[str(GUI),"--version-json"if a.version_json else"--version"])
+        if a.version or a.version_json or a.command=="version":
+            os.execv(GUI,[str(GUI),"--version-json"if a.version_json or (a.command=="version" and a.json) else"--version"])
+        if a.command=="completions":
+            print(shell_completions(p,a.shell),end="");return 0
         if a.command=="gui":
             os.execv(GUI,[str(GUI)]+(["--x11"]if a.x11 else [])+(["--profile",a.profile]if a.profile else []))
         if a.command=="devices":
             rows=devices()
             if a.json:write_json({"schema":1,"profiles":rows})
             else:
-                for r in rows:print(f"{r['profile_id']}  {r['alias'] or r['device'] or 'Unknown'}  {'active' if r['active'] else 'stopped'}"+("  [pinned]"if r['pinned']else""))
+                if rows and terminal_ui():print(styled(f"{'PROFILE':<22} {'BOARD':<28} OWNER","1"))
+                for r in rows:
+                    state=styled("active","32") if r["active"] else styled("stopped","33")
+                    print(f"{r['profile_id']:<22} {(r['alias'] or r['device'] or 'Unknown'):<28} {state}"+("  [pinned]"if r["pinned"]else""))
                 if not rows:print("No enrolled board. Open tmk gui to enroll.")
             return 0
         if a.command=="setup":
@@ -1489,6 +1617,11 @@ def main(argv=None):
         if a.command=="skill":
             if a.skill_command=="show":print(AGENT_SKILL,end="");return 0
             return run_skill_install(a)
+        if a.command=="behaviors":
+            try:
+                write_json(behavior_discovery() if a.behavior_command=="usb-devices" else behavior_inspect(a));return 0
+            except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError):
+                write_json({"schema":"tmk.behaviors.refusal.v1","status":"refused","error_code":"BEHAVIOR_READ_UNAVAILABLE_OR_UNVERIFIED_CLOSURE","device_writes":False,"service_changes":False,"enrollment_changes":False,"macro_contents_exposed":False,"next_step":"Check the selected keyboard and existing connection in the workbench; do not take over, retry automatically, or archive a lease."});return 1
         if a.command=="macro":
             try:write_json(macro_references_snapshot(a.profile,a.slot,a.limit));return 0
             except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError):
@@ -1533,12 +1666,19 @@ def main(argv=None):
                 return 1
             return 0
         if a.command=="tui":
-            need(sys.stdout.isatty(),"Interactive terminal required; use tmk events for pipes")
+            need(terminal_ui(),"Interactive terminal required; use tmk events for pipes")
+            def terminate(signum,_frame):
+                raise SystemExit(128+signum)
+            previous_handler=signal.signal(signal.SIGTERM,terminate)
             try:
-                for s in frames(a.profile,True):print("\x1b[2J\x1b[H"+render(s),flush=True)
+                print("\x1b[?1049h\x1b[?25l",end="",flush=True)
+                for s in frames(a.profile,True):print("\x1b[H"+render(s)+"\x1b[J",end="",flush=True)
+                return 0
             except (ValueError,OSError,subprocess.SubprocessError):
-                print("\x1b[2J\x1b[H○ OFFLINE — selected owner unavailable. No direct fallback.",flush=True);return 1
-            return 0
+                raise ValueError("Selected owner unavailable; no direct fallback.")
+            finally:
+                signal.signal(signal.SIGTERM,previous_handler)
+                print("\x1b[?25h\x1b[?1049l",end="",flush=True)
         if a.command=="update":
             state=update_check()
             if a.json:write_json(state)
@@ -1550,6 +1690,6 @@ def main(argv=None):
     except KeyboardInterrupt:return 130
     except BrokenPipeError:return 0
     except (ValueError,OSError,subprocess.SubprocessError)as e:
-        print(f"tmk: {e}",file=sys.stderr);return 1
+        print(styled("tmk:","1;31",sys.stderr)+f" {e}",file=sys.stderr);return 1
 
 if __name__=="__main__":sys.exit(main())

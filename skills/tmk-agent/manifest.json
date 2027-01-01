@@ -672,6 +672,51 @@
       "scope": "explicit-file-and-mounted-usb-bootloader",
       "state": "merged-source-66-conditional-unreleased",
       "output": "read-only reviewed candidate snapshot and exact local UF2 evidence, re-observed candidate; no physical model inference, bootloader/runtime continuity, recovery proof, flash token, hardware transfer or write"
+    },
+    {
+      "id": "behaviors.inspect",
+      "argv": [
+        "tmk",
+        "behaviors",
+        "inspect",
+        "--profile",
+        "ID",
+        "--json"
+      ],
+      "state": "source-candidate-unreleased",
+      "access": "sensitive-read",
+      "scope": "exact-enrolled-read-only-profile",
+      "output": "redacted counts, timing scalars"
+    },
+    {
+      "id": "behaviors.inspect-usb",
+      "argv": [
+        "tmk",
+        "behaviors",
+        "inspect",
+        "--usb-device",
+        "NAME",
+        "--serial",
+        "SERIAL",
+        "--json"
+      ],
+      "state": "source-candidate-unreleased",
+      "access": "explicit-local-read-claim",
+      "scope": "exact-unowned-usb",
+      "output": "redacted counts only after clean child exit"
+    },
+    {
+      "id": "behaviors.usb-devices",
+      "argv": [
+        "tmk",
+        "behaviors",
+        "usb-devices",
+        "--json"
+      ],
+      "state": "source-candidate-unreleased",
+      "access": "sensitive-local-discovery",
+      "scope": "usb-selection",
+      "output": "local exact USB selection identities"
     }
   ],
   "wire_constraints": {
