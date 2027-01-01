@@ -14,8 +14,8 @@ Item {
         function action(args) { actions = actions.concat([args]) }
         function select(id) {
             snapshot = {available:true,boards:[
-                {id:"default",name:"One",connected:true,session_generation:1,profile:0,wpm:42,layer:2,layer_name:"NAV",bt_name:"Desktop",battery_percent:86},
-                {id:"board-0123456789ab",name:"Two",connected:true,session_generation:1,profile:0,wpm:99,layer:3,bt_name:"Deck",battery_percent:90}
+                {id:"default",name:"Shortblock (fixture)",connected:true,session_generation:1,profile:0,wpm:42,layer:2,layer_name:"NAV",bt_name:"Desktop",battery_percent:86,active_transport:"usb"},
+                {id:"board-0123456789ab",name:"SAM (fixture)",connected:true,session_generation:1,profile:0,wpm:99,layer:3,bt_name:"Deck",battery_percent:90,active_transport:"ble"}
             ], selected:id,density:"small",fields:["layer","wpm","bt"],follow:false,mode:"structured",controls:{structured_fields:true,follow_activity:true}}
         }
     }
@@ -47,6 +47,26 @@ Item {
             mock.select("board-0123456789ab")
             wait(100)
             grabImage(indicator).save("indicator-proof.png")
+        }
+        function test_guide_captures() {
+            mock.select("default")
+            for (let density of ["small","medium","large"]) {
+                mock.snapshot = Object.assign({}, mock.snapshot, {density:density})
+                wait(120)
+                verify(indicator.text.includes("42"))
+                if (density === "large") verify(indicator.text.includes("86%") && indicator.text.includes("USB"))
+                let img=grabImage(indicator)
+                verify(img.width>20 && img.height>15)
+                img.save("guide-indicator-"+density+".png")
+            }
+            mock.snapshot = Object.assign({},mock.snapshot,{density:"medium"})
+            wait(120)
+            grabImage(control).save("guide-control-shortblock.png")
+            mock.select("board-0123456789ab")
+            mock.snapshot = Object.assign({},mock.snapshot,{density:"medium"})
+            wait(120)
+            verify(indicator.text.includes("99 WPM") && indicator.text.includes("Deck"))
+            grabImage(control).save("guide-control-sam.png")
         }
         function test_explicit_alias_target() {
             let edit = findChild(control,"editBtName")
