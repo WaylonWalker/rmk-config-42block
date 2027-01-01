@@ -1,0 +1,30 @@
+name: Guarded combo and keep-position plan qualification
+on:
+  push:
+    branches: [dot/tmk-keep-position-combo-plan-qa-20270101]
+permissions:
+  contents: read
+jobs:
+  policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+      - name: Exact source candidates
+        run: |
+          test "$(git rev-parse HEAD^)" = "21e6da04d45da26a4196b4de5a41ee3b8f30d5d3"
+          test "$(git rev-parse HEAD^^)" = "1ccc55425a1764f678d5ae2e22652a110a7c8ce7"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/behavior-keep-position-qa.yml"
+          git diff --exit-code HEAD^^ HEAD^ -- tools/rmk-status/src/behavior_combo_transaction.rs tools/rmk-status/tests/behavior_combo_transaction.rs
+      - name: Native dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config
+      - name: Actual pinned types, transaction faults, exact partial prefixes
+        working-directory: tools/rmk-status
+        run: |
+          cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --test behavior_combo_policy --test behavior_combo_transaction --test behavior_keep_position_policy
