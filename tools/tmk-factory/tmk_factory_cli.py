@@ -47,6 +47,7 @@ def main():
     n=s.add_parser("new",help="create an editable sealed project draft");n.add_argument("output")
     n=s.add_parser("seal",help="seal an edited recipe body");n.add_argument("input");n.add_argument("output")
     n=s.add_parser("validate",help="validate sealed recipe metadata");n.add_argument("project");n.add_argument("--complete",action="store_true")
+    n=s.add_parser("inspect",help="read a private sealed recovery recipe (contains keymap)");n.add_argument("project")
     n=s.add_parser("stage",help="generate verified local source only");n.add_argument("project");n.add_argument("--source",default=str(ROOT));n.add_argument("--output",required=True)
     n=s.add_parser("prepare",help="stage and compile a complete recipe in one local command");n.add_argument("project");n.add_argument("--source",default=str(ROOT));n.add_argument("--output",required=True);tools(n,True)
     n=s.add_parser("plan",help="show exact local build plan");n.add_argument("source");tools(n)
@@ -63,12 +64,14 @@ def main():
             project.write_new(a.output,value)
             progress.emit("ready_project_only",recipe_sha256=value["sha256"])
             result={"project_sha256":value["sha256"],"status":"saved-local-draft","flash_authority":False}
-        elif a.command=="validate":
+        elif a.command in ("validate","inspect"):
             progress.emit("validating_project")
             body=project.open_project(project.read(a.project))
-            project.validate(body,a.complete)
+            complete=a.command=="inspect" or a.complete
+            project.validate(body,complete)
             progress.emit("ready_project_only",recipe_sha256=project.digest(body))
-            result={"project_sha256":project.digest(body),"status":"validated","complete_requested":a.complete,"flash_authority":False}
+            result={"project_sha256":project.digest(body),"status":"validated","complete_requested":complete,"flash_authority":False}
+            if a.command=="inspect":result["body"]=body
         elif a.command in ("stage","prepare"):
             progress.emit("validating_project")
             body=project.open_project(project.read(a.project))
