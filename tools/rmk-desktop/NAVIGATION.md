@@ -26,7 +26,7 @@ The five keyboard presets are Standard, Vim-inspired, Emacs-inspired, VS Code-in
 5. Idle, focused native Workbench with no widget focus may open the palette or dispatch a configured app-navigation chord. Unmatched keys remain normal input.
 6. Unfocused window is inert. No global shortcuts, background keyboard reader, device event stream, or hidden telemetry.
 
-The typed registry currently includes palette open, find keys, show boards, practice, diagnostics, key course, assembly guide, WPM history, read-only behaviors, list previous/next, panel previous/next, open command and back. Commands use the same normal Workbench routes, recheck availability before activating, and provide an unavailable reason rather than circumventing an existing safety gate. There is no bind/flash/write/force control action in this registry.
+The typed registry currently includes palette open, find keys, show boards, practice, diagnostics, key course, assembly guide, WPM history, read-only behaviors, list previous/next, panel previous/next, open command and back. Commands use the same normal Workbench routes, recheck availability before activating, and provide an unavailable reason rather than circumventing an existing safety gate. There is no bind/flash/write/force control action in this registry. Five optional commands view the previous/next layer, follow the live layer, or view the previous/next physical layout; these change only the host's current picture, never the active keyboard layer. Each checks exact connected geometry identity and bounds twice, for availability and dispatch. They have no default chords; custom Page Up/Down combinations are supported.
 
 ## Settings and agent contract
 

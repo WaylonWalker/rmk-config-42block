@@ -4,12 +4,13 @@ use std::{collections::BTreeMap,fmt};
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord,Serialize,Deserialize)]
 #[serde(rename_all="snake_case")]
-pub enum Action { OpenCommands, FindKeys, Boards, Practice, Diagnostics, KeyCourse, WiringGuide, WpmHistory, Behaviors, Previous, Next, PreviousPanel, NextPanel, Activate, Back }
+pub enum Action { OpenCommands, FindKeys, Boards, Practice, Diagnostics, KeyCourse, WiringGuide, WpmHistory, Behaviors, PreviousLayer, NextLayer, FollowLive, PreviousLayout, NextLayout, Previous, Next, PreviousPanel, NextPanel, Activate, Back }
 impl Action {
-    pub const ALL:[Self;15]=[Self::OpenCommands,Self::FindKeys,Self::Boards,Self::Practice,Self::Diagnostics,Self::KeyCourse,Self::WiringGuide,Self::WpmHistory,Self::Behaviors,Self::Previous,Self::Next,Self::PreviousPanel,Self::NextPanel,Self::Activate,Self::Back];
-    pub const COMMANDS:[Self;8]=[Self::FindKeys,Self::Boards,Self::Practice,Self::Diagnostics,Self::KeyCourse,Self::WiringGuide,Self::WpmHistory,Self::Behaviors];
-    pub fn label(self)->&'static str {match self {Self::OpenCommands=>"Open command palette",Self::FindKeys=>"Find a key or layer",Self::Boards=>"Show boards",Self::Practice=>"Typing practice",Self::Diagnostics=>"Diagnostics",Self::KeyCourse=>"Key course",Self::WiringGuide=>"Assembly / wiring guide",Self::WpmHistory=>"WPM history",Self::Behaviors=>"Keyboard behaviors",Self::Previous=>"Previous command",Self::Next=>"Next command",Self::PreviousPanel=>"Previous panel",Self::NextPanel=>"Next panel",Self::Activate=>"Open selected command",Self::Back=>"Back / close"}}
-    pub fn unavailable_reason(self)->&'static str {match self {Self::FindKeys|Self::Practice=>"Connect a keyboard and read its layout first.",Self::WpmHistory=>"Choose a saved board or read a connected keyboard.",Self::Behaviors=>"This connection does not currently allow read-only behavior inspection.",_=>"Finish the current view or operation first."}}
+    pub const ALL:[Self;20]=[Self::OpenCommands,Self::FindKeys,Self::Boards,Self::Practice,Self::Diagnostics,Self::KeyCourse,Self::WiringGuide,Self::WpmHistory,Self::Behaviors,Self::PreviousLayer,Self::NextLayer,Self::FollowLive,Self::PreviousLayout,Self::NextLayout,Self::Previous,Self::Next,Self::PreviousPanel,Self::NextPanel,Self::Activate,Self::Back];
+    pub const COMMANDS:[Self;13]=[Self::FindKeys,Self::Boards,Self::Practice,Self::Diagnostics,Self::KeyCourse,Self::WiringGuide,Self::WpmHistory,Self::Behaviors,Self::PreviousLayer,Self::NextLayer,Self::FollowLive,Self::PreviousLayout,Self::NextLayout];
+    pub const PREVIEW:[Self;5]=[Self::PreviousLayer,Self::NextLayer,Self::FollowLive,Self::PreviousLayout,Self::NextLayout];
+    pub fn label(self)->&'static str {match self {Self::OpenCommands=>"Open command palette",Self::FindKeys=>"Find a key or layer",Self::Boards=>"Show boards",Self::Practice=>"Typing practice",Self::Diagnostics=>"Diagnostics",Self::KeyCourse=>"Key course",Self::WiringGuide=>"Assembly / wiring guide",Self::WpmHistory=>"WPM history",Self::Behaviors=>"Keyboard behaviors",Self::PreviousLayer=>"View previous layer",Self::NextLayer=>"View next layer",Self::FollowLive=>"Follow live layer",Self::PreviousLayout=>"View previous keyboard layout",Self::NextLayout=>"View next keyboard layout",Self::Previous=>"Previous command",Self::Next=>"Next command",Self::PreviousPanel=>"Previous panel",Self::NextPanel=>"Next panel",Self::Activate=>"Open selected command",Self::Back=>"Back / close"}}
+    pub fn unavailable_reason(self)->&'static str {match self {Self::FindKeys|Self::Practice=>"Connect a keyboard and read its layout first.",Self::WpmHistory=>"Choose a saved board or read a connected keyboard.",Self::Behaviors=>"This connection does not currently allow read-only behavior inspection.",Self::PreviousLayer|Self::NextLayer=>"No layer in that direction in the current verified layout.",Self::FollowLive=>"Already following, or no verified live layer.",Self::PreviousLayout|Self::NextLayout=>"No keyboard layout in that direction.",_=>"Finish the current view or operation first."}}
     pub fn scope(self)->Scope {match self {Self::Previous|Self::Next|Self::PreviousPanel|Self::NextPanel|Self::Activate|Self::Back=>Scope::CommandList,_=>Scope::Workbench}}
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum Scope {Workbench,CommandList,CommandSearch}
@@ -28,9 +29,9 @@ impl Context {
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord,Serialize,Deserialize)]
 #[serde(rename_all="snake_case")]
-pub enum Key { A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z, Num0,Num1,Num2,Num3,Num4,Num5,Num6,Num7,Num8,Num9,Up,Down,Left,Right,Enter,Escape,Space,Tab,Backspace,F1,F2,F3,F4,F5,F6,F7,F8,F9,F10,F11,F12 }
+pub enum Key { A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z, Num0,Num1,Num2,Num3,Num4,Num5,Num6,Num7,Num8,Num9,Up,Down,Left,Right,PageUp,PageDown,Enter,Escape,Space,Tab,Backspace,F1,F2,F3,F4,F5,F6,F7,F8,F9,F10,F11,F12 }
 impl Key {
-    fn label(self)->String {match self {Self::Up=>"↑".into(),Self::Down=>"↓".into(),Self::Left=>"←".into(),Self::Right=>"→".into(),Self::Escape=>"Esc".into(),Self::Num0=>"0".into(),Self::Num1=>"1".into(),Self::Num2=>"2".into(),Self::Num3=>"3".into(),Self::Num4=>"4".into(),Self::Num5=>"5".into(),Self::Num6=>"6".into(),Self::Num7=>"7".into(),Self::Num8=>"8".into(),Self::Num9=>"9".into(),x=>format!("{x:?}")}}
+    fn label(self)->String {match self {Self::Up=>"↑".into(),Self::Down=>"↓".into(),Self::Left=>"←".into(),Self::Right=>"→".into(),Self::PageUp=>"Page Up".into(),Self::PageDown=>"Page Down".into(),Self::Escape=>"Esc".into(),Self::Num0=>"0".into(),Self::Num1=>"1".into(),Self::Num2=>"2".into(),Self::Num3=>"3".into(),Self::Num4=>"4".into(),Self::Num5=>"5".into(),Self::Num6=>"6".into(),Self::Num7=>"7".into(),Self::Num8=>"8".into(),Self::Num9=>"9".into(),x=>format!("{x:?}")}}
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -123,6 +124,25 @@ impl Settings{
         settings.validate(mac)?;Ok(settings)
     }
 }
+/// Pure local-visual navigation, never an actual keyboard layer/firmware change.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct PreviewContext{pub layers:usize,pub viewed:Option<usize>,pub live:Option<usize>,pub variants:usize,pub variant:usize,pub explicit:bool}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum PreviewChange{Layer(Option<usize>),Variant(usize)}
+impl PreviewContext{
+    pub fn change(self,action:Action)->Option<PreviewChange>{
+        let current=self.viewed.filter(|x|*x<self.layers);
+        let variant=(self.variant<self.variants).then_some(self.variant);
+        match action{
+            Action::PreviousLayer=>Some(PreviewChange::Layer(Some(current?.checked_sub(1)?))),
+            Action::NextLayer=>Some(PreviewChange::Layer(Some(current?.checked_add(1).filter(|x|*x<self.layers)?))),
+            Action::FollowLive=>if self.explicit&&self.live.is_some_and(|x|x<self.layers){Some(PreviewChange::Layer(None))}else{None},
+            Action::PreviousLayout=>Some(PreviewChange::Variant(variant?.checked_sub(1)?)),
+            Action::NextLayout=>Some(PreviewChange::Variant(variant?.checked_add(1).filter(|x|*x<self.variants)?)),
+            _=>None
+        }
+    }
+}
 /// One registry for the native palette, settings, and an agent/CLI capability
 /// reader. This is describing app navigation, not a remote command endpoint.
 pub fn schema(mac:bool)->serde_json::Value{
@@ -175,6 +195,19 @@ pub fn resolve_pad(context:Context,button:PadButton,swap_accept_back:bool)->Opti
         assert_eq!(s.resolve(Context{guarded:true,..ctx},Chord::plain(Key::Enter),false),None);
         assert_eq!(s.resolve(Context{practice:true,..ctx},Chord::plain(Key::Enter),false),None);
         assert_eq!(s.resolve(Context{list_focused:true,..ctx},Chord::plain(Key::Enter),false),None);
+    }
+    #[test]fn visual_preview_routes_are_bounded_and_never_mutate_board(){
+        let base=PreviewContext{layers:3,viewed:Some(0),live:Some(0),variants:2,variant:0,explicit:false};
+        assert_eq!(base.change(Action::PreviousLayer),None);assert_eq!(base.change(Action::NextLayer),Some(PreviewChange::Layer(Some(1))));
+        assert_eq!(base.change(Action::PreviousLayout),None);assert_eq!(base.change(Action::NextLayout),Some(PreviewChange::Variant(1)));
+        assert_eq!(base.change(Action::FollowLive),None);
+        let end=PreviewContext{viewed:Some(2),variant:1,explicit:true,..base};
+        assert_eq!(end.change(Action::NextLayer),None);assert_eq!(end.change(Action::NextLayout),None);
+        assert_eq!(end.change(Action::PreviousLayer),Some(PreviewChange::Layer(Some(1))));assert_eq!(end.change(Action::PreviousLayout),Some(PreviewChange::Variant(0)));
+        assert_eq!(end.change(Action::FollowLive),Some(PreviewChange::Layer(None)));
+        let invalid=PreviewContext{viewed:Some(99),live:None,variant:99,..end};
+        for action in Action::PREVIEW{assert_eq!(invalid.change(action),None);}
+        let schema=schema(false);assert!(schema["actions"].as_array().unwrap().iter().all(|a|a["device_mutation"]==false));
     }
     #[test]fn controller_contract_swaps_only_accept_and_back(){let list=Context{list_focused:true,..idle()};assert_eq!(resolve_pad(list,PadButton::South,false),Some(Action::Activate));assert_eq!(resolve_pad(list,PadButton::South,true),Some(Action::Back));assert_eq!(resolve_pad(list,PadButton::DpadLeft,true),Some(Action::PreviousPanel));assert_eq!(resolve_pad(idle(),PadButton::South,false),None);}
 }

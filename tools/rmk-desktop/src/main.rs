@@ -2013,6 +2013,25 @@ impl Desktop {
         #[cfg(all(target_os="linux",feature="factory-source-beta"))]let safe=safe&&self.factory_project.is_none();
         safe
     }
+    #[cfg(feature="navigation-preview")]
+    fn navigation_preview_context(&self)->Option<navigation::PreviewContext>{
+        let status=self.status.as_ref().filter(|s|s.connected)?;
+        let reply=self.layout.as_ref().filter(|r|r.connected)?;
+        if self.layout_stale||status.device.is_none()||status.device!=reply.device||status.transport!=reply.transport||
+            status.owner_identity!=reply.owner_identity||status.session_generation!=reply.session_generation||status.direct_serial!=reply.direct_serial{return None}
+        let exact_identity=if status.owner_identity.is_some(){status.session_generation.is_some()}else{status.direct_serial.is_some()};
+        if !exact_identity{return None}
+        let layers=reply.keymap.as_ref()?.layers.min(256);let variants=reply.layout.as_ref()?.variants.len();
+        let search=self.search.preview().map(|hit|hit.layer);
+        Some(navigation::PreviewContext{layers,viewed:search.or(self.preview_layer).or(status.layer),live:status.layer,variants,variant:self.variant,explicit:search.is_some()||self.preview_layer.is_some()})
+    }
+    #[cfg(feature="navigation-preview")]
+    fn apply_navigation_preview(&mut self,action:navigation::Action){
+        if !self.navigation_safe(){return}
+        let Some(change)=self.navigation_preview_context().and_then(|c|c.change(action))else{return};
+        match change{navigation::PreviewChange::Layer(layer)=>self.preview_layer=layer,navigation::PreviewChange::Variant(variant)=>self.variant=variant}
+        self.selected_key=None;self.search.previewing=false;self.live_key_preview.stop();
+    }
     /// A different exact USB board may be opened from the existing read-only
     /// viewer. Do not clear an ownership or mutation fence to switch views.
     fn board_switch_quiescent(&self)->bool{
@@ -3735,6 +3754,7 @@ impl eframe::App for Desktop {
             if has_live_map{allowed.extend([Action::FindKeys,Action::Practice,Action::WpmHistory]);}
             else if self.expected_profile.is_some(){allowed.push(Action::WpmHistory);}
             #[cfg(target_os="linux")]if self.behavior_read_allowed(){allowed.push(Action::Behaviors);}
+            if let Some(preview)=self.navigation_preview_context(){allowed.extend(Action::PREVIEW.into_iter().filter(|a|preview.change(*a).is_some()));}
             if self.navigation.open{self.live_key_preview.stop();self.navigation.show(ctx,&allowed);if !self.navigation.open{ctx.request_repaint();}return;}
             let guard=navigation::Context{window_focused:ctx.input(|i|i.focused),..Default::default()};
             let action=self.navigation.take_pending(guard).or_else(||self.navigation.workbench_shortcut(ctx,guard));
@@ -3799,6 +3819,7 @@ impl eframe::App for Desktop {
             Action::WiringGuide=>{self.wiring_guide.open=true;ctx.request_repaint();},
             Action::WpmHistory=>{show_wpm=true;},
             #[cfg(target_os="linux")]Action::Behaviors=>{show_behaviors=true;},
+            Action::PreviousLayer|Action::NextLayer|Action::FollowLive|Action::PreviousLayout|Action::NextLayout=>self.apply_navigation_preview(action),
             _=>{}
         }}
         let mode = if bound_owner { "Edit" } else { "Read only" };
@@ -5115,6 +5136,25 @@ esac
     fn enrolled_layout(serial:&str,g:u64,transport:&str)->LayoutReply{
         serde_json::from_value(serde_json::json!({"connected":true,"device":"shortblock","transport":transport,
             "owner_identity":serial,"session_generation":g,"keymap":{"rows":1,"cols":1,"layers":1,"labels":["A"],"actions":["No"]}})).unwrap()
+    }
+    #[cfg(feature="navigation-preview")]
+    #[test]fn navigation_preview_actions_change_only_verified_host_view(){
+        use navigation::Action;
+        let (mut d,requests)=test_viewer();let mut status=enrolled_status("rynk:abc",7,"usb");status.layer=Some(0);d.status=Some(status);
+        d.layout=Some(serde_json::from_value(serde_json::json!({
+            "connected":true,"device":"shortblock","transport":"usb","owner_identity":"rynk:abc","session_generation":7,
+            "layout":{"default_variant":0,"variants":[{"name":"First","keys":[{"row":0,"col":0,"rect":{"x":0,"y":0,"w":1,"h":1}}]},{"name":"Second","keys":[{"row":0,"col":0,"rect":{"x":1,"y":0,"w":1,"h":1}}]}]},
+            "keymap":{"rows":1,"cols":1,"layers":2,"labels":["A","B"],"actions":["No","No"]}
+        })).unwrap());
+        d.selected_key=Some((0,0,0));d.apply_navigation_preview(Action::NextLayer);
+        assert_eq!(d.preview_layer,Some(1));assert_eq!(d.status.as_ref().unwrap().layer,Some(0));assert!(d.selected_key.is_none());
+        d.apply_navigation_preview(Action::NextLayer);assert_eq!(d.preview_layer,Some(1));
+        d.apply_navigation_preview(Action::NextLayout);assert_eq!(d.variant,1);
+        d.apply_navigation_preview(Action::FollowLive);assert!(d.preview_layer.is_none());assert_eq!(d.status.as_ref().unwrap().layer,Some(0));
+        d.layout_stale=true;d.apply_navigation_preview(Action::PreviousLayout);assert_eq!(d.variant,1);
+        d.layout_stale=false;d.status.as_mut().unwrap().session_generation=Some(8);
+        assert!(d.navigation_preview_context().is_none());d.apply_navigation_preview(Action::PreviousLayout);assert_eq!(d.variant,1);
+        assert!(requests.try_recv().is_err());
     }
     #[test]
     fn enrolled_usb_ble_transition_discards_old_layout_and_preserves_socket(){

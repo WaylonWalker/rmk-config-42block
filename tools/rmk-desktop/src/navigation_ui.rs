@@ -32,7 +32,7 @@ fn from_egui(k:egui::Key,m:egui::Modifiers)->Option<Chord>{
     let key=match k{
         E::A=>Key::A,E::B=>Key::B,E::C=>Key::C,E::D=>Key::D,E::E=>Key::E,E::F=>Key::F,E::G=>Key::G,E::H=>Key::H,E::I=>Key::I,E::J=>Key::J,E::K=>Key::K,E::L=>Key::L,E::M=>Key::M,E::N=>Key::N,E::O=>Key::O,E::P=>Key::P,E::Q=>Key::Q,E::R=>Key::R,E::S=>Key::S,E::T=>Key::T,E::U=>Key::U,E::V=>Key::V,E::W=>Key::W,E::X=>Key::X,E::Y=>Key::Y,E::Z=>Key::Z,
         E::Num0=>Key::Num0,E::Num1=>Key::Num1,E::Num2=>Key::Num2,E::Num3=>Key::Num3,E::Num4=>Key::Num4,E::Num5=>Key::Num5,E::Num6=>Key::Num6,E::Num7=>Key::Num7,E::Num8=>Key::Num8,E::Num9=>Key::Num9,
-        E::ArrowUp=>Key::Up,E::ArrowDown=>Key::Down,E::ArrowLeft=>Key::Left,E::ArrowRight=>Key::Right,E::Enter=>Key::Enter,E::Escape=>Key::Escape,E::Space=>Key::Space,E::Tab=>Key::Tab,E::Backspace=>Key::Backspace,
+        E::ArrowUp=>Key::Up,E::ArrowDown=>Key::Down,E::ArrowLeft=>Key::Left,E::ArrowRight=>Key::Right,E::PageUp=>Key::PageUp,E::PageDown=>Key::PageDown,E::Enter=>Key::Enter,E::Escape=>Key::Escape,E::Space=>Key::Space,E::Tab=>Key::Tab,E::Backspace=>Key::Backspace,
         E::F1=>Key::F1,E::F2=>Key::F2,E::F3=>Key::F3,E::F4=>Key::F4,E::F5=>Key::F5,E::F6=>Key::F6,E::F7=>Key::F7,E::F8=>Key::F8,E::F9=>Key::F9,E::F10=>Key::F10,E::F11=>Key::F11,E::F12=>Key::F12,
         _=>return None,
     };
