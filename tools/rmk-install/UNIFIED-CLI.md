@@ -14,7 +14,7 @@ The canonical CLI shipped in v0.3.2; v0.3.3 is a stable connection and viewer-sw
 - `tmk doctor [--json]`: local package, PATH, registry and service diagnostics. `tmk restart --profile ID` explicitly restarts only the exact selected active read-only owner without changing enablement.
 - `tmk help [COMMAND]`, `tmk version`, `tmk completions bash|fish|zsh` and terminal-aware output; JSON and redirected output never contain color codes.
 - `tmk uninstall [--yes]`: verified local installer and explicit current-version lease. No curl-to-shell fallback.
-- Workbench checks asynchronously at most daily per version (cache includes errors); `TMK_NO_UPDATE_CHECK=1` disables automatic checks. Manual checks remain available. Updates are suggested, never automatically installed.
+- Workbench checks asynchronously per installed version: successful results are cached for a day; an unavailable network check is retried after five minutes while the app is focused (not every frame). A check already in another window is rechecked after ten seconds, using the same locked cache. `TMK_NO_UPDATE_CHECK=1` disables automatic checks. Manual checks remain available. Updates are suggested, never automatically installed.
 
 ## Help and agent skill
 

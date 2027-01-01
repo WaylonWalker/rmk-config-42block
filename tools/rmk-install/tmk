@@ -175,8 +175,23 @@ def update_check():
     return choose_update(current,json.loads(data))
 
 
-# The GUI uses this separate, bounded daily check; status/Waybar never
+# The GUI uses this separate, bounded cached check; status/Waybar never
 # touch the network. Explicit update --check always performs a fresh check.
+# Successful automatic checks remain daily. A transient offline start must
+# not suppress the next update notification for an entire day.
+UPDATE_CACHE_OK_SECONDS = 86400
+UPDATE_CACHE_RETRY_SECONDS = 300
+
+def cached_update_result(previous,current,now):
+    stamp=previous.get("checked_unix")
+    latest=previous.get("latest_stable")
+    need(latest is None or isinstance(latest,str) and VERSION.fullmatch(latest),"Invalid cached version")
+    ttl=UPDATE_CACHE_RETRY_SECONDS if latest is None else UPDATE_CACHE_OK_SECONDS
+    need(type(stamp) is int and 0<=now-stamp<ttl and previous.get("installed")==current,"Stale update cache")
+    return {"schema":1,"installed":current,"latest_stable":latest,
+            "update_available":latest is not None and release_version(latest)>release_version(current),
+            "check_status":"cached" if latest else "unavailable"}
+
 def cached_update_check():
     checked_local_installer()
     current=(HERE/"VERSION").read_text().strip()
@@ -192,13 +207,7 @@ def cached_update_check():
     now=int(time.time())
     try:
         previous=json.loads(checked_local_file(path,4096))
-        stamp=previous.get("checked_unix")
-        need(isinstance(stamp,int) and 0<=now-stamp<86400 and previous.get("installed")==current,"Stale update cache")
-        latest=previous.get("latest_stable")
-        need(latest is None or isinstance(latest,str) and VERSION.fullmatch(latest),"Invalid cached version")
-        return {"schema":1,"installed":current,"latest_stable":latest,
-                "update_available":latest is not None and release_version(latest)>release_version(current),
-                "check_status":"cached" if latest else "unavailable"}
+        return cached_update_result(previous,current,now)
     except (OSError,ValueError,TypeError,AttributeError):
         pass
     # Record the attempt before making a network request: offline starts and
@@ -214,11 +223,7 @@ def cached_update_check():
         # Re-read after lock (another process may have completed).
         try:
             previous=json.loads(checked_local_file(path,4096))
-            stamp=previous.get("checked_unix")
-            if isinstance(stamp,int) and 0<=now-stamp<86400 and previous.get("installed")==current:
-                latest=previous.get("latest_stable")
-                if latest is None or isinstance(latest,str) and VERSION.fullmatch(latest):
-                    return {"schema":1,"installed":current,"latest_stable":latest,"update_available":latest is not None and release_version(latest)>release_version(current),"check_status":"cached" if latest else "unavailable"}
+            return cached_update_result(previous,current,now)
         except (OSError,ValueError,TypeError,AttributeError):pass
         def save(latest):
             with tempfile.NamedTemporaryFile(mode="w",dir=cache,delete=False,encoding="utf-8") as f:
