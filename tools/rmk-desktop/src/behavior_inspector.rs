@@ -134,6 +134,7 @@ impl Panel{
                 if ui.button("← Back to keyboard").on_hover_text("Return to the selected keyboard without changing settings").clicked(){action=Some(Action::Close);}
                 ui.heading(RichText::new("Keyboard behavior").font(bench::display(25.)).color(bench::ink()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                    if bench::close_icon(ui,"Close keyboard behavior"){action=Some(Action::Close);}
                     if ui.add_enabled(!self.is_pending()&&can_read,egui::Button::new("Read again")).on_hover_text("Refresh the behavior summary from the same selected owner").clicked(){action=Some(Action::Read);}
                 });
             });

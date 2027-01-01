@@ -203,7 +203,7 @@ impl PanelState {
             painter.text(center,egui::Align2::CENTER_CENTER,format!("{} {}",portable::compact(&k.face),glyph),bench::mono_bold((scale*0.25).clamp(8.,15.)),if flashed{bench::accent_ink()}else if active{bench::ink()}else if e==Evidence::Untested{bench::dim()}else{color});
         }
         ui.horizontal_wrapped(|ui|{
-            ui.colored_label(bench::accent(),"✓ manual · OS focused response");ui.colored_label(bench::error(),"! no response");ui.colored_label(bench::warning(),"– skipped");ui.colored_label(bench::dim(),"Untested");
+            ui.colored_label(bench::accent(),"✓ Observed");ui.colored_label(bench::error(),"! No response");ui.colored_label(bench::warning(),"– Skipped");ui.colored_label(bench::dim(),"Untested");
         });
     }
     fn focus_meter(&mut self,ui:&mut egui::Ui,s:&Snapshot,live:bool){
@@ -211,10 +211,10 @@ impl PanelState {
         let eligible=self.os.free||s.keys[self.cursor].auto_key.is_some();
         ui.horizontal_wrapped(|ui|{
             if ui.checkbox(&mut self.os.free,"Free typing").changed(){self.os.pending=None;self.os.focus_pending=true;self.os.armed=false;}
-            ui.label(RichText::new("Focused OS key test · any keyboard").small().color(bench::dim()));
+            ui.label(RichText::new("Any keyboard · OS response only").small().color(bench::dim()));
         });
         let eligible=eligible||self.os.free;
-        let (rect,_)=ui.allocate_exact_size(Vec2::new(ui.available_width().min(420.),46.),egui::Sense::hover());
+        let (rect,_)=ui.allocate_exact_size(Vec2::new(ui.available_width().min(480.),48.),egui::Sense::hover());
         let response=ui.interact(rect,ui.make_persistent_id("diagnostic-os-test-area"),egui::Sense::click());
         let focused=ui.input(|i|i.focused);
         if (self.os.focus_pending||response.clicked_by(egui::PointerButton::Primary))&&focused{
@@ -243,7 +243,7 @@ impl PanelState {
         ui.painter().rect_filled(rect,8.,bench::raised());
         ui.painter().rect_stroke(rect,8.,Stroke::new(1.5_f32,edge),egui::StrokeKind::Inside);
         ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,text,bench::display(13.),if active{bench::accent()}else{bench::ink()});
-        ui.label(RichText::new("OS press + release marks a matching unique key. Any keyboard can emit it; this is not a device-confirmed response. Duplicated, remapped or special bindings need manual observation.").small().color(bench::dim()));
+        ui.label(RichText::new("Press and release to record automatically. This is not a device-confirmed response.").small().color(bench::dim()));
     }
     fn findings(&self,ui:&mut egui::Ui,reference:Reference){
         let sourced=matches!(reference,Reference::Matched(_));
@@ -279,55 +279,66 @@ impl PanelState {
         if !self.open{return}
         if self.snapshot.is_some()&&current.as_ref()!=self.snapshot.as_ref(){self.invalid=true;self.os.stop();}
         let mut close=false;let mut restart=false;
-        egui::TopBottomPanel::top("tmk-diagnostics-top").show(ctx,|ui|{
-            ui.horizontal_wrapped(|ui|{
-                ui.heading("Maintenance · Key diagnostics");
-                if ui.button("Close").clicked(){close=true;}
-                if ui.add_enabled(current.is_some(),egui::Button::new("Reset test")).clicked(){restart=true;}
+        egui::TopBottomPanel::top("tmk-diagnostics-top").frame(
+            egui::Frame::new().fill(bench::plate_color()).inner_margin(egui::Margin::symmetric(18,12))
+        ).show(ctx,|ui|{
+            ui.horizontal(|ui|{
+                if bench::back_icon(ui,"Back to keyboard"){close=true;}
+                ui.heading("Key diagnostics");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                    if bench::close_icon(ui,"Close diagnostics"){close=true;}
+                    if bench::ghost(ui,"Reset test",current.is_some()){restart=true;}
+                });
             });
-            ui.label(RichText::new("Focused OS and manual observed responses · no device scan").small().color(bench::dim()));
         });
-        egui::CentralPanel::default().show(ctx,|ui|{
+        egui::CentralPanel::default().frame(
+            egui::Frame::new().fill(bench::case()).inner_margin(egui::Margin::same(20))
+        ).show(ctx,|ui|{
             egui::ScrollArea::vertical().show(ui,|ui|{
+              super::centered_work_area(ui,940.,|ui|{
+                ui.spacing_mut().item_spacing.y=8.;
                 if self.invalid{
-                    ui.colored_label(bench::error(),"The device, layout or connection changed. This test is no longer current.");
-                    ui.label("Re-read the selected board, then restart the test. Stale evidence cannot be exported.");return;
+                    ui.colored_label(bench::warning(),"The keyboard or layout changed.");
+                    ui.label("Re-read the selected board, then restart. Old observations cannot be exported.");return;
                 }
                 let Some(s)=self.snapshot.clone()else{
                     ui.heading("Connect and read a layout first");
-                    ui.label("Close this page, select the actual keyboard and read its default physical layout. No board is guessed.");return;
+                    ui.label("Return to Keyboard, select the actual board and read its layout.");return;
                 };
                 let live=layer==Some(s.layer);
-                if !live{self.os.stop();ui.colored_label(bench::warning(),format!("Return to tested layer {} before recording observations.",s.layer));}
-                ui.horizontal_wrapped(|ui|{
-                    ui.label("Confirm physical model:");
-                    egui::ComboBox::from_id_salt("diag-model").selected_text(self.model.label()).show_ui(ui,|ui|{
-                        for m in Model::ALL{if ui.selectable_value(&mut self.model,m,m.label()).changed(){self.copied=false;}}
-                    });
-                });
-                if self.model==Model::Sam{ui.colored_label(bench::warning(),"SAM HOLD · 18 vs 21 positions and thumb overlay not verified. Skip absent or unverified positions. Mark no response only when you know the actual physical key was pressed; no physical wiring conclusion.");}
+                if !live{self.os.stop();ui.colored_label(bench::warning(),format!("Return to layer {} before recording observations.",s.layer));}
                 let n=self.counts();let total=self.trials.len();
+                ui.label(RichText::new("Test keys").font(bench::display(21.)).color(bench::ink()));
                 ui.add(egui::ProgressBar::new((total-n[0]) as f32/total as f32).text(format!("{} / {} reviewed",total-n[0],total)));
                 ui.label(format!("{} observed · {} missing response · {} skipped · {} untested",n[1],n[2],n[3],n[0]));
                 self.draw_map(ui,&s);
+                ui.add_space(6.);
                 if !self.results{
-                    let k=&s.keys[self.cursor];ui.heading(format!("Step {} / {} · R{} C{}",self.cursor+1,total,k.pos.row,k.pos.col));
-                    ui.label(RichText::new(format!("Press the highlighted key: {}",k.face)).size(19.).strong());
-                    if !k.can_observe{ui.label("This action may not emit an ordinary OS key. Record an observed behavior or skip; absence is not a failure.");}else if k.auto_key.is_none(){ui.label("This binding cannot be identified uniquely from OS key events. Use the manual controls.");}
-                    ui.horizontal_wrapped(|ui|{
-                        if ui.add_enabled(live,egui::Button::new("Observed response")).clicked(){self.observe(Evidence::ObservedResponse);}
-                        if ui.add_enabled(live&&k.can_observe,egui::Button::new("No response observed")).clicked(){self.observe(Evidence::ObservedNoResponse);}
-                        if ui.button("Skip / unsure").clicked(){self.observe(Evidence::Skipped);}
+                    let k=&s.keys[self.cursor];
+                    bench::panel(egui::Margin::same(14)).show(ui,|ui|{
+                        ui.set_min_width(ui.available_width());
+                        ui.label(RichText::new(format!("Step {} / {}",self.cursor+1,total)).font(bench::mono(14.)).color(bench::dim()));
+                        ui.label(RichText::new(format!("Press the highlighted key: {}",k.face)).size(22.).strong());
+                        if !k.can_observe{ui.label("This binding may not emit an ordinary key. Check its behavior or skip.");}
+                        else if k.auto_key.is_none(){ui.label("Several keys can produce this response. Check this key manually.");}
+                        self.focus_meter(ui,&s,live&&!self.results);
+                        if !self.results {
+                            let k=&s.keys[self.cursor];
+                            ui.horizontal_wrapped(|ui|{
+                                if k.auto_key.is_none()&&bench::ghost(ui,"Works",live){self.observe(Evidence::ObservedResponse);}
+                                if bench::ghost(ui,"No response",live&&k.can_observe){self.observe(Evidence::ObservedNoResponse);}
+                                if bench::ghost(ui,"Skip / unsure",true){self.observe(Evidence::Skipped);}
+                            });
+                        }
                     });
-                    self.focus_meter(ui,&s,live&&!self.results);
                     ui.horizontal_wrapped(|ui|{
                         if ui.add_enabled(self.cursor>0,egui::Button::new("Back")).clicked(){self.move_by(-1);}
                         if ui.add_enabled(self.cursor+1<total,egui::Button::new("Next")).clicked(){self.move_by(1);}
-                        if ui.button("Review results").clicked(){self.results=true;self.os.stop();}
+                        if bench::ghost(ui,"Review results",true){self.results=true;self.os.stop();}
                     });
                 }else{
                     self.os.stop();ui.heading("Observed results");
-                    ui.label("Focused OS responses can come from any keyboard; confirm physical wiring manually before acting on findings.");
+                    ui.label("OS responses can come from any keyboard. Confirm actual wiring before making repairs.");
                     self.findings(ui,reference(&s,self.model));
                     ui.horizontal_wrapped(|ui|{
                         if ui.button("Review tests").clicked(){self.results=false;self.copied=false;}
@@ -335,8 +346,20 @@ impl PanelState {
                         if self.copied{ui.label("Copied position outcomes only; no typing or device identity.");}
                     });
                 }
-                ui.add_space(8.);
-                ui.label(RichText::new("Device-confirmed scan is unavailable here. A future explicitly armed Rynk matrix check must verify the current session and relock, and never collect background input.").small().color(bench::dim()));
+                if self.model==Model::Sam{ui.colored_label(bench::warning(),"SAM switch population and thumb wiring remain unverified. Skip absent or unknown positions.");}
+                ui.collapsing("Details and physical model",|ui|{
+                    ui.horizontal_wrapped(|ui|{
+                        ui.label("Confirm physical model:");
+                        egui::ComboBox::from_id_salt("diag-model").selected_text(self.model.label()).show_ui(ui,|ui|{
+                            for m in Model::ALL{if ui.selectable_value(&mut self.model,m,m.label()).changed(){self.copied=false;}}
+                        });
+                    });
+                    let k=&s.keys[self.cursor];
+                    ui.label(format!("Layer {} · reported R{} C{}",s.layer,k.pos.row,k.pos.col));
+                    ui.label("The OS test only resolves uniquely matching ordinary key values; duplicate, remapped and special bindings need manual observation. No background input or device scan.");
+                    if !self.results&&k.auto_key.is_some()&&bench::ghost(ui,"Works (manual confirmation)",live){self.observe(Evidence::ObservedResponse);}
+                });
+              });
             });
         });
         if close{*self=Self::default();}else if restart{self.begin(current);}

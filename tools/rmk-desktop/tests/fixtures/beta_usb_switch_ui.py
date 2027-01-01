@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Actual native device rail: select exact newly detected USB, not an owner-service action."""
-import json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
+import csv, io, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
+from collections import defaultdict
 BIN=pathlib.Path(sys.argv[1]).resolve(); OUT=pathlib.Path(sys.argv[2]).resolve(); HERE=pathlib.Path(__file__).resolve().parent
 OUT.mkdir(parents=True,exist_ok=True)
 def cmd(*a,**kw):return subprocess.check_output(a,**kw)
@@ -30,16 +31,30 @@ def visible(win,p,phrase,rail=False):
             p.with_suffix(".ocr.txt").write_text("\n---\n".join(seen));return True
     p.with_suffix(".ocr.txt").write_text("\n---\n".join(seen));return False
 def recovery_button(win,p,activate=False):
-    # Frozen 1120x900 actual native fixture screenshot: lime button lies in
-    # exact USB card. OCR the rendered button itself before clicking; whole
-    # page OCR misses dark-on-lime text in the actual archived screenshot.
+    # Exact newly rendered action must be unique. Derive the click target
+    # from its OCR bounding box; nav can change header/body positions.
     screen(win,p)
     if cmd("identify","-format","%wx%h",str(p)).decode()!="1120x900":return False
-    crop=cmd("convert",str(p),"-crop","400x36+240+690","+repage","-resize","400%","-colorspace","Gray","-threshold","55%","png:-")
-    label=cmd("tesseract","stdin","stdout","--psm","7",input=crop,stderr=subprocess.DEVNULL,env={**os.environ,"OMP_THREAD_LIMIT":"1"}).decode().strip()
-    if label!="Recover & open":return False
-    if activate:subprocess.run(["xdotool","mousemove","--window",win,"302","708","click","1"],check=True)
-    return True
+    for crop,ox,oy,mode in [("850x420+220+450",220,450,11),("400x36+240+690",240,690,7),("400x36+240+720",240,720,7)]:
+        for threshold in ("55%","45%","65%"):
+            px=cmd("convert",str(p),"-crop",crop,"+repage","-resize","300%","-colorspace","Gray","-threshold",threshold,"png:-")
+            tsv=cmd("tesseract","stdin","stdout","--psm",str(mode),"tsv",input=px,stderr=subprocess.DEVNULL,env={**os.environ,"OMP_THREAD_LIMIT":"1"}).decode()
+            lines=defaultdict(list)
+            for row in csv.DictReader(io.StringIO(tsv),delimiter="\t"):
+                if row["text"].strip():lines[tuple(row[k] for k in ("block_num","par_num","line_num"))].append(row)
+            matches=[]
+            for line in lines.values():
+                for i in range(len(line)-2):
+                    group=line[i:i+3]
+                    if [r["text"].strip().lower() for r in group]!=["recover","&","open"]:continue
+                    x0=min(int(r["left"]) for r in group);x1=max(int(r["left"])+int(r["width"]) for r in group)
+                    y0=min(int(r["top"]) for r in group);y1=max(int(r["top"])+int(r["height"]) for r in group)
+                    matches.append((ox+round((x0+x1)/6),oy+round((y0+y1)/6)))
+            if len(matches)==1:
+                if activate:
+                    x,y=matches[0];subprocess.run(["xdotool","mousemove","--window",win,str(x),str(y),"click","1"],check=True)
+                return True
+    return False
 def click(win,p,phrase):
     subprocess.run([sys.executable,str(HERE/"click_fixture_text.py"),win,str(p),phrase],check=True,timeout=30)
 def run(mode):
@@ -86,6 +101,21 @@ def run(mode):
                     wait_for(lambda:visible(win,image,"Shortblock managed",True) and visible(win,image,"shortblock_9",True))
                     assert alive(oldpid) and sum(x["args"][-1:]==["--watch"] for x in calls(root))==1
                     screen(win,OUT/"wide-persistent.png")
+                    # Wide rail can only collapse after explicit control use.
+                    # Hover proves the actual rendered icon's accessible copy
+                    # before activating; moving away cannot re-open/collapse.
+                    subprocess.run(["xdotool","mousemove","--window",win,"31","24"],check=True)
+                    wait_for(lambda:visible(win,image,"Collapse boards"))
+                    screen(win,OUT/"wide-collapse-icon.png")
+                    subprocess.run(["xdotool","click","1","mousemove","--window",win,"600","550"],check=True)
+                    wait_for(lambda:not visible(win,image,"Shortblock managed",True) and not visible(win,image,"shortblock_9",True))
+                    assert visible(win,image,"Shortblock")
+                    screen(win,OUT/"wide-explicit-collapsed.png")
+                    subprocess.run(["xdotool","key","Return"],check=True)
+                    wait_for(lambda:visible(win,image,"Shortblock managed",True) and visible(win,image,"shortblock_9",True))
+                    screen(win,OUT/"wide-keyboard-expanded.png")
+                    assert alive(oldpid)
+
                 wait_for(lambda:visible(win,image,"shortblock_9",True))
                 # Exact enrolled BLE alias omitted; unproven alternate peer remains.
                 assert visible(win,image,"Bluetooth paired",True)

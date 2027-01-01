@@ -337,6 +337,9 @@ pub(crate) fn keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Key
 // The workbench passes the reported product so a source-verified CAD silhouette
 // can replace the derived plate envelope; the editor challenge passes None.
 pub(crate) fn render_keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer: usize, selected: Option<(usize,usize)>, matches: &[(usize,usize)], hero:bool, product:Option<&str>, route_marks:&[RouteMark]) -> Option<(usize,usize)> {
+    render_keyboard_with_preview(ui,variant,keymap,layer,selected,matches,hero,product,route_marks,&[])
+}
+pub(crate) fn render_keyboard_with_preview(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer: usize, selected: Option<(usize,usize)>, matches: &[(usize,usize)], hero:bool, product:Option<&str>, route_marks:&[RouteMark], preview:&[(usize,usize)]) -> Option<(usize,usize)> {
     let keys: Vec<_> = variant.keys.iter().filter_map(|key| {
         let a = (key.rect.x, key.rect.y);
         let polygon = geometry_points(key.rect, key.r, a)?;
@@ -399,6 +402,7 @@ pub(crate) fn render_keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Opti
         let mut face = raw.and_then(key_action_label).unwrap_or_else(||label.into());
         let pos=(key.row,key.col);
         let focused=selected==Some(pos);
+        let lit=preview.contains(&pos);
         let route_mark=route_marks.iter().find(|mark|mark.row==key.row&&mark.col==key.col);
         if let Some(source) = route_mark.and_then(|mark| mark.source_layer)
             && let Some(map) = keymap
@@ -410,12 +414,12 @@ pub(crate) fn render_keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Opti
             let center = r.iter().fold(Vec2::ZERO, |a, p| a + p.to_vec2()) / 4.0;
             let corners: Vec<Pos2> = r.map(|p| map((center + (p.to_vec2()-center)*0.90).to_pos2())).to_vec();
             let pts = bench::rounded_key_quad([corners[0],corners[1],corners[2],corners[3]], (scale*0.14).clamp(2.,7.));
-            bench::keycap(pts, focused, matched)
+            if lit{Shape::convex_polygon(pts,bench::accent(),Stroke::new(2.0_f32,bench::accent_ink()))}else{bench::keycap(pts, focused, matched)}
         };
         p.add(shape(a));
         if let Some(b) = b { p.add(shape(b)); }
         let center = map(Pos2::new(key.rect.x, key.rect.y));
-        let legend_color = bench::ink();
+        let legend_color = if lit {bench::accent_ink()} else {bench::ink()};
         // Tap/hold dual-role legends stack: tap above, hold below a hairline.
         if let Some((tap, hold)) = face.split_once('/') {
             let tap = compact(tap); let hold = compact(hold);

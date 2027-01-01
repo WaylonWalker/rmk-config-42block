@@ -22,10 +22,10 @@ def seen(win,phrase,name="current"):
         text=cmd("tesseract","stdin","stdout","--psm",str(mode),input=png,stderr=subprocess.DEVNULL,env={**os.environ,"OMP_THREAD_LIMIT":"1"}).decode()
         guesses.append(text)
         if norm(phrase) in norm(text):p.with_suffix(".txt").write_text("\n--\n".join(guesses));return True
-    # Painted lime focus surface is visibly rendered but whole-page OCR
-    # consistently omits it. Verified screenshot crop preserves original.
+    # Painted focus surface can be omitted by whole-page OCR. Search the
+    # centered test area; preserve original screenshot evidence.
     if cmd("identify","-format","%wx%h",str(p)).decode()=="1120x900":
-        px=cmd("convert",str(p),"-crop","430x300+0+350","+repage","-resize","300%","-colorspace","Gray","-threshold","55%","png:-")
+        px=cmd("convert",str(p),"-crop","940x480+90+260","+repage","-resize","300%","-colorspace","Gray","-threshold","55%","png:-")
         text=cmd("tesseract","stdin","stdout","--psm","6",input=px,stderr=subprocess.DEVNULL,env={**os.environ,"OMP_THREAD_LIMIT":"1"}).decode()
         guesses.append(text)
         if norm(phrase) in norm(text):p.with_suffix(".txt").write_text("\n--\n".join(guesses));return True
@@ -40,7 +40,7 @@ def click(win,phrase,name="click"):
         # Exact actual button lies in the local diagnostic panel. Try measured
         # button crop plus original broad panel, several contrasts. Never click
         # without an unambiguous rendered exact token sequence.
-        for crop,ox,oy,mode in [("420x47+8+478",8,478,7),("430x300+0+350",0,350,6)]:
+        for crop,ox,oy,mode in [("940x480+90+260",90,260,11),("560x440+90+280",90,280,6),("430x300+0+350",0,350,6)]:
             for threshold in ("45%","60%","55%","35%","65%"):
                 px=cmd("convert",str(p),"-crop",crop,"+repage","-resize","300%","-colorspace","Gray","-threshold",threshold,"png:-")
                 tsv=cmd("tesseract","stdin","stdout","--psm",str(mode),"tsv",input=px,stderr=subprocess.DEVNULL,env={**os.environ,"OMP_THREAD_LIMIT":"1"}).decode()
@@ -113,6 +113,13 @@ with tempfile.TemporaryDirectory(prefix="tmk-diag-os-") as temp:
             key("d");wait(lambda:seen(win,"1 observed","free-one"))
             key("q");time.sleep(.4);assert seen(win,"1 observed","free-duplicate")
             assert app.poll() is None
+            # New ordinary route-level close icon: require exact tooltip
+            # before clicking known top-right position; return to keyboard.
+            subprocess.run(["xdotool","mousemove","--window",win,"1085","28"],check=True)
+            wait(lambda:seen(win,"Close diagnostics","close-icon"))
+            subprocess.run(["xdotool","click","1"],check=True)
+            wait(lambda:seen(win,"Diagnostics","returned-to-keyboard") and seen(win,"Keyboard"))
+
             for line in (OUT/"calls.jsonl").read_text().splitlines():
                 args=json.loads(line);assert args[0]=="--socket" and args[-1] in ("--layout","--watch")
         finally:

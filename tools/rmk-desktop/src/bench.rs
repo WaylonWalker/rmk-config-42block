@@ -203,6 +203,55 @@ pub fn ghost(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
     response.clicked()
 }
 
+/// Familiar left-panel icon; real egui button owns mouse and keyboard focus.
+/// Compact mode retains an explicit label alongside the painted vector icon.
+pub fn sidebar_toggle(ui:&mut egui::Ui,expanded:bool,show_label:bool)->bool {
+    let label=if expanded{"Collapse boards"}else{"Show boards"};
+    let response=ui.add(egui::Button::new("").min_size(Vec2::new(if show_label{145.}else{34.},32.))
+        .fill(if expanded{accent_fill()}else{raised()})
+        .stroke(Stroke::new(1.0_f32,if expanded{accent()}else{etch_soft()})));
+    response.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,true,label));
+    let color=if expanded||response.has_focus(){accent()}else{ink()};
+    let center=if show_label{Pos2::new(response.rect.left()+17.,response.rect.center().y)}else{response.rect.center()};
+    let frame=Rect::from_center_size(center,Vec2::new(17.,14.));
+    let split=frame.left()+6.;
+    let painter=ui.painter();
+    if expanded {
+        painter.rect_filled(Rect::from_min_max(frame.min,Pos2::new(split,frame.bottom())),2.,accent_fill());
+    }
+    painter.rect_stroke(frame,2.,Stroke::new(1.4_f32,color),egui::StrokeKind::Inside);
+    painter.line_segment([Pos2::new(split,frame.top()+1.),Pos2::new(split,frame.bottom()-1.)],Stroke::new(1.2_f32,color));
+    if show_label {
+        painter.text(Pos2::new(response.rect.left()+33.,response.rect.center().y),egui::Align2::LEFT_CENTER,
+            label,FontId::proportional(13.),ink());
+    }
+    let clicked=response.clicked();
+    response.on_hover_text(label);
+    clicked
+}
+
+/// Safe route-level navigation for an existing close/back action. No device
+/// or transaction semantics are embedded in these accessible icon buttons.
+fn route_icon(ui:&mut egui::Ui,label:&str,back:bool)->bool {
+    let response=ui.add(egui::Button::new("").min_size(Vec2::new(34.,32.))
+        .fill(raised()).stroke(Stroke::new(1.0_f32,etch_soft())));
+    response.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,true,label));
+    let c=response.rect.center();
+    let stroke=Stroke::new(1.6_f32,if response.has_focus()||response.hovered(){accent()}else{ink()});
+    if back {
+        ui.painter().line_segment([c+Vec2::new(-5.,0.),c+Vec2::new(5.,0.)],stroke);
+        ui.painter().line_segment([c+Vec2::new(-5.,0.),c+Vec2::new(0.,-5.)],stroke);
+        ui.painter().line_segment([c+Vec2::new(-5.,0.),c+Vec2::new(0.,5.)],stroke);
+    } else {
+        ui.painter().line_segment([c+Vec2::new(-5.,-5.),c+Vec2::new(5.,5.)],stroke);
+        ui.painter().line_segment([c+Vec2::new(-5.,5.),c+Vec2::new(5.,-5.)],stroke);
+    }
+    let clicked=response.clicked();
+    response.on_hover_text(label);
+    clicked
+}
+pub fn close_icon(ui:&mut egui::Ui,label:&str)->bool{route_icon(ui,label,false)}
+pub fn back_icon(ui:&mut egui::Ui,label:&str)->bool{route_icon(ui,label,true)}
 
 pub fn panel(margin: egui::Margin) -> egui::Frame {
     egui::Frame::new().fill(plate_color()).stroke(Stroke::new(1_f32, etch_soft()))

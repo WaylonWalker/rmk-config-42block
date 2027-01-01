@@ -352,6 +352,9 @@ impl GameView {
                 if ui.button("← Back to Workbench").on_hover_text("Stop the focused test and return to Workbench").clicked(){self.pause("");close=true;}
                 ui.heading("Keyboard test");
                 ui.label(RichText::new("Read-only · focused OS logical input").small().color(bench::dim()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                    if bench::close_icon(ui,"Close keyboard test"){self.pause("");close=true;}
+                });
             });
             if close{return}
             ui.horizontal_wrapped(|ui|{
