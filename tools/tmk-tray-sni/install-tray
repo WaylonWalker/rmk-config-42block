@@ -107,8 +107,10 @@ def replace_checked(dest,oldhash,newsource,newhash,home):
         except BaseException:
             # Return the prior path only while the installed bytes are still
             # exactly ours. Preserve both if an external writer interfered.
-            if digest(dest)==newhash:exchange(staged,dest)
-            else:
+            try:
+                if digest(dest)!=newhash:raise RuntimeError("Installed bytes changed after exchange")
+                exchange(staged,dest)
+            except (OSError,RuntimeError):
                 print("Keep staged recovery file:",staged,file=sys.stderr)
                 staged=None
             raise
@@ -150,6 +152,10 @@ def main():
     else:
         if installed is not None:fail("Existing binary; inspect its SHA-256 and use --upgrade-reviewed")
         action="install"
+    if action in ("install","upgrade"):
+        helper=home/".local/bin/tmk-panel"
+        if not os.path.lexists(helper):fail("Install the separately released TMK desktop panel first")
+        if regular(helper).st_mode&0o111==0:fail("Existing tmk-panel is not executable")
     lock=active_lock(a.dry_run)
     try:
         print("Action:",action,"Destination:",dest)
@@ -171,14 +177,18 @@ def main():
         else:
             backup(dest,installed,home)
             if digest(dest)!=installed:fail("Installed binary changed")
-            with tempfile.TemporaryDirectory(prefix=".tmk-uninstall-",dir=dest.parent) as temp:
-                moved=Path(temp)/NAME
-                os.rename(dest,moved)
-                if digest(moved)!=installed:
-                    if not os.path.lexists(dest):os.rename(moved,dest)
-                    else:fail("Unexpected file changed during uninstall; original preserved in "+str(moved))
-                    fail("Uninstall interrupted by changed file")
-                moved.unlink()
+            temp=Path(tempfile.mkdtemp(prefix=".tmk-uninstall-",dir=dest.parent))
+            moved=temp/NAME
+            os.rename(dest,moved)
+            try:
+                exact=digest(moved)==installed
+            except (OSError,RuntimeError):exact=False
+            if not exact:
+                if not os.path.lexists(dest):
+                    os.rename(moved,dest);temp.rmdir()
+                else:print("Keep staged recovery file:",moved,file=sys.stderr)
+                fail("Uninstall interrupted by changed file")
+            moved.unlink();temp.rmdir()
             fsync_dir(dest.parent)
         print("Completed:",action,"No autostart, desktop configuration or system files changed.")
     finally:
