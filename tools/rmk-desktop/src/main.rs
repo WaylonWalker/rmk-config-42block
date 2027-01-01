@@ -1509,6 +1509,14 @@ impl Desktop {
         if let Some(d)=self.selected.as_ref().filter(|d|is_session(d)&&!is_saved(d)&&!rows.iter().any(|(_,other,_)|other==*d)){
             rows.push((None,d.clone(),true));
         }
+        // Presentation order must not follow completion order of the USB/BLE
+        // pollers. Keep original discovery indices for exact selection, but
+        // make the visible controls stationary across equivalent scan results.
+        rows.sort_by(|a,b|(
+            a.1.transport.as_str(),a.1.name.as_str(),a.1.usb_serial.as_deref(),a.1.ble_id.as_deref(),a.1.paired
+        ).cmp(&(
+            b.1.transport.as_str(),b.1.name.as_str(),b.1.usb_serial.as_deref(),b.1.ble_id.as_deref(),b.1.paired
+        )));
         rows
     }
     fn discover(&mut self) {
@@ -2912,6 +2920,9 @@ impl eframe::App for Desktop {
                 bench::etch(ui, "BOARDS");
                 ui.add_space(4.);
                 #[cfg(target_os="linux")]let memory=self.remembered.records().to_vec();
+                // Exactly one nickname editor per persisted identity even
+                // when discovery reports duplicate/ambiguous descriptors.
+                #[cfg(target_os="linux")]let mut rendered_nicknames=std::collections::HashSet::new();
                 if let Some(registry)=self.registry.clone(){
                     let has_profiles=!registry.profiles.is_empty();
                     for p in registry.profiles{
@@ -2935,7 +2946,7 @@ impl eframe::App for Desktop {
                             .fill(if selected{bench::LIME_DEEP}else{bench::PLATE_RAISE}).stroke(if selected{Stroke::new(1.0_f32,ACCENT)}else{Stroke::new(1.0_f32,bench::ETCH_SOFT)}).min_size(Vec2::new(176.,40.))).clicked(){self.select_board(id);}
                         if selected&&!pinned && bench::ghost(ui,"Pin in Waybar",!self.busy){self.owner_action(OwnerAction::Pin(id.clone()));}
                         #[cfg(target_os="linux")]
-                        if let Some(record)=local{
+                        if let Some(record)=local.filter(|r|rendered_nicknames.insert(r.identity.clone())){
                             self.remembered.draw_rename(ui,record);
                             if ui.add_enabled(!self.remembered.busy(),egui::Button::new("Forget local record").small()).on_hover_text("Retain this managed owner and its enrollment.").clicked(){self.forget_local_board(record.identity.clone());}
                         }
@@ -2969,7 +2980,7 @@ impl eframe::App for Desktop {
                         });
                     }
                     #[cfg(target_os="linux")]
-                    if let Some(record)=remembered{
+                    if let Some(record)=remembered.filter(|r|rendered_nicknames.insert(r.identity.clone())){
                         self.remembered.draw_rename(ui,record);
                         if ui.add_enabled(!self.remembered.busy(),egui::Button::new("Forget").small()).on_hover_text("Forget only this local remembered record.").clicked(){self.forget_local_board(record.identity.clone());}
                     }
@@ -4303,6 +4314,27 @@ mod tests {
         d.ephemeral_usb=true;d.ephemeral_serial=a.usb_serial.clone();
         d.layout=Some(LayoutReply::default());d.status=Some(Status{connected:true,device:Some(a.name.clone()),transport:Some("usb".into()),direct_serial:a.usb_serial.clone(),..Status::default()});
         (d,requests,a)
+    }
+    #[test]
+    fn detected_rows_keep_stable_visual_identity_order_across_transport_refresh(){
+        use discovery_refresh::{Scan,Transport};
+        let (mut d,_requests,a)=replug_reader_fixture();
+        let mut b=a.clone();b.name="other-sam".into();b.usb_serial=Some("rynk:another-sam".into());
+        let ble=Device{name:"tmk-sam".into(),transport:"ble".into(),ble_id:Some("fixture-paired-os-id".into()),paired:Some(true),..Default::default()};
+        d.devices=vec![a.clone(),ble.clone(),b.clone()];
+        let order=|d:&Desktop|d.detected_board_rows().into_iter().map(|(i,device,live)|{
+            if let Some(i)=i{assert_eq!(d.devices[i],device);}
+            (device,live)
+        }).collect::<Vec<_>>();
+        let before=order(&d);
+        let g=d.generation;
+        d.apply_auto_discovery(Scan{generation:g,transport:Transport::Usb,result:Ok(vec![b.clone(),a.clone()])});
+        assert_eq!(order(&d),before);
+        d.apply_auto_discovery(Scan{generation:g,transport:Transport::Ble,result:Ok(vec![ble.clone()])});
+        assert_eq!(order(&d),before);
+        assert_eq!(d.selected.as_ref(),Some(&a));
+        assert_eq!(d.ephemeral_serial,a.usb_serial);
+        assert_eq!(before.iter().filter(|(_,live)|*live).count(),1);
     }
     #[test]
     fn replug_requires_confirmed_absence_then_unique_exact_usb_and_read_only_target(){

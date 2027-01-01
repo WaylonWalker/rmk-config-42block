@@ -8,6 +8,7 @@ use std::{sync::mpsc::{self,Receiver,SyncSender,TryRecvError},thread};
 
 enum Work{Remember(Identity),Forget(Identity),Rename(Identity,String)}
 struct RenameDraft{identity:Identity,label:String,focus:bool}
+fn nickname_field_id(identity:&Identity)->egui::Id{egui::Id::new(("tmk-local-nickname-field-v1",identity))}
 struct Reply{mutation:bool,result:Result<Vec<RememberedBoard>,String>}
 pub(super)struct Client{tx:Option<SyncSender<Work>>,rx:Receiver<Reply>,records:Vec<RememberedBoard>,pending:usize,rename_draft:Option<RenameDraft>,pub error:Option<String>}
 impl Client{
@@ -56,7 +57,10 @@ impl Client{
             }
             let busy=self.busy();let mut save=false;let mut cancel=false;
             if let Some(draft)=self.rename_draft.as_mut(){
-                let response=ui.add(egui::TextEdit::singleline(&mut draft.label).hint_text("Local nickname").char_limit(64).desired_width(158.));
+                // This exact ID survives changing parent layout/row index and
+                // transitions between live and remembered-offline rendering.
+                // It is local UI identity only, never device authority.
+                let response=ui.add(egui::TextEdit::singleline(&mut draft.label).id(nickname_field_id(&record.identity)).hint_text("Local nickname").char_limit(64).desired_width(158.));
                 if draft.focus{response.request_focus();draft.focus=false;}
                 let valid=normalize_label(&draft.label).is_ok();
                 if !valid{ui.small("1–64 printable characters");}
@@ -105,6 +109,30 @@ pub(super)fn unique_memory<'a>(records:&'a[RememberedBoard],d:&Device)->Option<&
 #[cfg(test)]mod tests{
     use super::*;
     fn status(product:&str,transport:&str,serial:&str)->Status{Status{connected:true,device:Some(product.into()),transport:Some(transport.into()),direct_serial:Some(serial.into()),..Default::default()}}
+    #[test]fn rename_text_focus_survives_parent_row_move_without_storage_write(){
+        let(tx,requests)=mpsc::sync_channel(8);let(_,rx)=mpsc::sync_channel(1);
+        let identity=Identity::usb("shortblock","rynk:fixture").unwrap();
+        let record=RememberedBoard{identity:identity.clone(),label:Some("Original".into())};
+        let mut client=Client{tx:Some(tx),rx,records:vec![record.clone()],pending:0,rename_draft:None,error:None};
+        let ctx=egui::Context::default();let id=nickname_field_id(&identity);
+        client.begin_rename(&record);
+        let frame=|ctx:&egui::Context,client:&mut Client,scope:&str,events:Vec<egui::Event>|{
+            let _=ctx.run(egui::RawInput{focused:true,events,..Default::default()},|ctx|{
+                egui::CentralPanel::default().show(ctx,|ui|{
+                    ui.push_id(scope,|ui|{client.draw_rename(ui,&record);});
+                });
+            });
+        };
+        frame(&ctx,&mut client,"first-row",vec![]);
+        assert!(ctx.memory(|m|m.has_focus(id)));
+        frame(&ctx,&mut client,"reordered-row",vec![]);
+        assert!(ctx.memory(|m|m.has_focus(id)));
+        frame(&ctx,&mut client,"offline-row",vec![egui::Event::Text(" draft".into())]);
+        assert!(ctx.memory(|m|m.has_focus(id)));
+        assert!(client.rename_draft.as_ref().unwrap().label.contains(" draft"));
+        assert!(requests.try_recv().is_err());assert_eq!(client.records[0].label.as_deref(),Some("Original"));
+        let another=Identity::usb("shortblock","rynk:other").unwrap();assert_ne!(nickname_field_id(&another),id);
+    }
     #[test]fn rename_only_explicit_save_and_exact_identity(){
         let (tx,requests)=mpsc::sync_channel(8);let(_,rx)=mpsc::sync_channel(1);
         let id=Identity::usb("shortblock","rynk:s").unwrap();
