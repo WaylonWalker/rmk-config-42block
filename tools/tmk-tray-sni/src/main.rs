@@ -3,7 +3,7 @@
 use ksni::{Tray, TrayMethods, ToolTip, Category, Status, Orientation, MenuItem};
 use ksni::menu::StandardItem;
 use serde::Deserialize;
-use std::{collections::HashSet, env, io, os::unix::fs::{MetadataExt, PermissionsExt}, path::{Path,PathBuf}, process::Stdio, time::Duration};
+use std::{collections::HashSet, env, io, os::{fd::AsRawFd,unix::fs::{MetadataExt, PermissionsExt,OpenOptionsExt}}, path::{Path,PathBuf}, process::Stdio, time::Duration};
 use tokio::{io::{AsyncBufReadExt,BufReader},process::Command,sync::{mpsc,watch},time};
 
 const MAX: usize = 65_536;
@@ -75,7 +75,7 @@ fn status(b:&Board)->String {
 impl Snapshot {
     fn title(&self)->String {format!("Tickle My Keys · {} connected / {} enrolled",self.boards.iter().filter(|b|b.connected).count(),self.boards.len())}
     fn description(&self)->String {
-        let mut lines:Vec<_>=self.boards.iter().map(|b|format!("{}{} — {}",if self.selected.as_deref()==Some(&b.id) {"• "}else{""},html(&b.name),html(&status(b)))).collect();
+        let mut lines:Vec<_>=self.boards.iter().map(|b|format!("{}{} — {}",if self.selected.as_deref()==Some(b.id.as_str()) {"• "}else{""},html(&b.name),html(&status(b)))).collect();
         if !self.available {lines.push("Owner status unavailable".into())}
         if self.mode=="legacy-display" {lines.push("Legacy display; individual fields unavailable".into())}
         lines.join("<br/>")
@@ -89,7 +89,7 @@ fn argv(a:&Action,s:&Snapshot)->Option<Vec<String>> {
         Action::Select(id) if s.contains(id) => vec!["select".into(),id.clone()],
         Action::Open(Some(id)) if s.contains(id) => vec!["open".into(),"--profile".into(),id.clone()],
         Action::Open(None) => vec!["open".into()],
-        Action::Cycle(next) if !s.boards.is_empty() => vec![if *next {"next"}else{"previous"}.into()],
+        Action::Cycle(next) if !s.boards.is_empty() => vec![(if *next {"next"}else{"previous"}).into()],
         Action::Density => vec!["density".into(),"cycle".into()],
         _ => return None,
     };
@@ -112,7 +112,7 @@ impl Tray for TmkTray {
     fn menu(&self)->Vec<MenuItem<Self>> {
         let mut out=vec![StandardItem{label:label(&self.snap.title()),enabled:false,..Default::default()}.into(),MenuItem::Separator];
         for b in &self.snap.boards {
-            let id=b.id.clone(); let selected=self.snap.selected.as_deref()==Some(&id);
+            let id=b.id.clone(); let selected=self.snap.selected.as_deref()==Some(id.as_str());
             out.push(StandardItem{label:label(&format!("{}{} — {}",if selected{"✓ "}else{""},b.name,status(b))),activate:Box::new(move|t:&mut Self|{if t.snap.contains(&id){t.send(Action::Select(id.clone()))}}),..Default::default()}.into());
         }
         out.push(MenuItem::Separator);
@@ -146,19 +146,63 @@ async fn line<R:tokio::io::AsyncBufRead+Unpin>(r:&mut R)->io::Result<Option<Vec<
         if done{return Ok(Some(out))}
     }
 }
-async fn supervise(path:PathBuf,tx:watch::Sender<Snapshot>) {
-    let mut delay=3;
-    loop {
-        if let Ok(mut child)=Command::new(&path).args(["watch","--format","json"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn() {
-            let mut r=BufReader::new(child.stdout.take().expect("piped stdout"));
-            while let Ok(Some(b))=line(&mut r).await {
-                match decode(&b){Ok(s)=>{delay=3;tx.send_if_modified(|old|if *old!=s{*old=s;true}else{false});},Err(_)=>break}
-            }
+fn tray_lock()->io::Result<std::fs::File> {
+    let uid=unsafe{libc::geteuid()};
+    let root=PathBuf::from(env::var_os("XDG_RUNTIME_DIR").ok_or(io::Error::other("XDG_RUNTIME_DIR missing"))?);
+    let m=std::fs::symlink_metadata(&root)?;
+    if !root.is_absolute() || !m.is_dir() || m.uid()!=uid || m.permissions().mode()&0o077!=0 {
+        return Err(io::Error::other("Expected real private per-user runtime directory"))
+    }
+    let lock=std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW).open(root.join("tmk-tray-sni.lock"))?;
+    let m=lock.metadata()?;
+    if !m.is_file() || m.uid()!=uid || m.nlink()!=1 || m.permissions().mode()&0o077!=0 {
+        return Err(io::Error::other("Unsafe tray lock"))
+    }
+    if unsafe{libc::flock(lock.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0 {
+        return Err(io::Error::other("A TMK status tray is already running"))
+    }
+    Ok(lock)
+}
+async fn clear(tx:&watch::Sender<Snapshot>) {
+    tx.send_if_modified(|old|if *old!=Snapshot::default(){*old=Snapshot::default();true}else{false});
+}
+async fn stop_child(child:&mut tokio::process::Child) {
+    // The process group was created only for this exact subscriber and its
+    // read-only command children; never signal a managed owner service.
+    if let Some(pid)=child.id() {
+        let pg=unsafe{libc::getpgid(pid as i32)};
+        if pg==pid as i32 {unsafe{libc::kill(-pg,libc::SIGTERM)};}
+        else {unsafe{libc::kill(pid as i32,libc::SIGTERM)};}
+        if time::timeout(Duration::from_secs(3),child.wait()).await.is_err() {
+            if pg==pid as i32 {unsafe{libc::kill(-pg,libc::SIGKILL)};}
             let _=child.kill().await;
             let _=child.wait().await;
         }
-        tx.send_if_modified(|old|if *old!=Snapshot::default(){*old=Snapshot::default();true}else{false});
-        time::sleep(Duration::from_secs(delay)).await;delay=(delay*2).min(30);
+    }
+}
+async fn supervise(path:PathBuf,tx:watch::Sender<Snapshot>,mut stop:watch::Receiver<bool>) {
+    let mut delay=3;
+    loop {
+        if *stop.borrow(){break}
+        if let Ok(mut child)=Command::new(&path).args(["watch","--format","json"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0).kill_on_drop(true).spawn() {
+            let mut r=BufReader::new(child.stdout.take().expect("piped stdout"));
+            loop {
+                tokio::select! {
+                    _=stop.changed()=>break,
+                    value=line(&mut r)=>match value{
+                        Ok(Some(b))=>match decode(&b){Ok(s)=>{delay=3;tx.send_if_modified(|old|if *old!=s{*old=s;true}else{false});},Err(_)=>break},
+                        _=>break
+                    }
+                }
+            }
+            clear(&tx).await;
+            stop_child(&mut child).await;
+        }
+        clear(&tx).await;
+        if *stop.borrow(){break}
+        tokio::select!{_=stop.changed()=>break,_=time::sleep(Duration::from_secs(delay))=>{}}
+        delay=(delay*2).min(30);
     }
 }
 async fn act(path:&Path,a:Action,snap:&Snapshot) {
@@ -173,11 +217,13 @@ async fn main()->Result<(),Box<dyn std::error::Error>> {
     if env::args_os().nth(1).is_some_and(|a|a=="--version"){println!("tmk-tray-sni {}",env!("CARGO_PKG_VERSION"));return Ok(())}
     if env::args_os().len()!=1{return Err("Unknown argument (see --help)".into())}
     let path=helper()?;
+    let _lock=tray_lock()?;
     let (tx,mut actions)=mpsc::channel(8);
     let tray=TmkTray{snap:Snapshot::default(),tx};
     let handle=tray.spawn().await?;
     let (state,mut updates)=watch::channel(Snapshot::default());
-    let reader=tokio::spawn(supervise(path.clone(),state));
+    let (stop,stop_rx)=watch::channel(false);
+    let mut reader=tokio::spawn(supervise(path.clone(),state,stop_rx));
     let mut term=tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut running_action:Option<tokio::task::JoinHandle<()>>=None;
     loop {
@@ -194,7 +240,8 @@ async fn main()->Result<(),Box<dyn std::error::Error>> {
             }
         }
     }
-    reader.abort();let _=reader.await;
+    let _=stop.send(true);
+    if time::timeout(Duration::from_secs(5),&mut reader).await.is_err(){reader.abort();let _=reader.await;}
     if let Some(task)=running_action{task.abort();let _=task.await;}
     handle.shutdown().await;
     Ok(())
