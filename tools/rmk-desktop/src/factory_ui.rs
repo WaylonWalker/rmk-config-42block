@@ -33,6 +33,7 @@ const TEMPLATE: [(&str,&[u8]);7]=[
     ("memory.x",include_bytes!("../../tmk-factory/template/memory.x")),
 ];
 const MAX_JSON: usize=65536;
+fn trace_fixture(s:&str){if std::env::var("TMK_FACTORY_SYNTHETIC_TRACE").ok().as_deref()==Some("1"){eprintln!("FACTORY TRACE {s}");}}
 const MAX_LOG: usize=4096;
 
 fn sha(s:&str)->bool{s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f'))}
@@ -224,7 +225,7 @@ fn update_channel(wake:Option<FactoryWake>)->(Updates,Receiver<Update>){
 fn send(tx:&Updates,u:Update){
     // Publish the typed event before requesting repaint. No wake for a
     // disconnected receiver, and no device/background global event polling.
-    if tx.inner.send(u).is_ok(){if let Some(wake)=&tx.wake{wake();}}
+    if tx.inner.send(u).is_ok(){trace_fixture("update accepted");if let Some(wake)=&tx.wake{trace_fixture("wake requested");wake();trace_fixture("wake returned");}}else{trace_fixture("update receiver closed");}
 }
 fn repaint_wake(ctx:&egui::Context)->FactoryWake{
     let ctx=ctx.clone();Arc::new(move||ctx.request_repaint())
@@ -251,6 +252,7 @@ fn run_child(work:&Path,label:&str,args:&[String],progress:bool,cancel:&AtomicBo
     cmd.args(["-B","-E","-s"]).arg(work.join("tmk_factory_cli.py"));
     if progress{cmd.arg("--progress-file").arg(&ev);}
     cmd.args(args).current_dir(work).stdin(Stdio::null()).stdout(outfile).stderr(errfile).process_group(0);
+    trace_fixture(&format!("{label}: spawn"));
     let mut child=cmd.spawn().map_err(|_|"Python 3 is not available; install prerequisites explicitly".to_owned())?;
     let pid=child.id() as i32;let mut parser=Progress::default();let mut seen=0;let mut stop=None;let mut error=None;
     let exit=loop{
@@ -263,7 +265,7 @@ fn run_child(work:&Path,label:&str,args:&[String],progress:bool,cancel:&AtomicBo
                     else if error.is_none(){
                         for line in &completed[seen..]{
                             let parsed=serde_json::from_slice::<Event>(line).map_err(|_|"Invalid progress event".to_owned()).and_then(|e|{parser.accept(&e)?;Ok(e)});
-                            match parsed{Ok(e)=>{send(tx,Update::Stage(e));seen+=1},Err(e)=>{error=Some(e);break}}
+                            match parsed{Ok(e)=>{trace_fixture(&format!("{label}: stage {}",e.stage));send(tx,Update::Stage(e));seen+=1},Err(e)=>{error=Some(e);break}}
                         }
                     }
                     if done.is_some()&&raw.last()!=Some(&b'\n'){error=Some("Incomplete final progress record".into())}
@@ -282,7 +284,7 @@ fn run_child(work:&Path,label:&str,args:&[String],progress:bool,cancel:&AtomicBo
         }
         thread::sleep(Duration::from_millis(35));
     };
-    let gone=group_absent(pid);
+    let gone=group_absent(pid);trace_fixture(&format!("{label}: exit {} group closed {gone}",exit.success()));
     if !gone{return Err(Failure{message:"Compiler process group did not close; do not start another build".into(),details:read_log(&err),uncertain:true})}
     if let Some(message)=error{return Err(Failure{message,details:read_log(&err),uncertain:false})}
     if stop.is_some()||cancel.load(Ordering::Acquire){return Err(Failure{message:"Build cancelled. No firmware transfer started.".into(),details:read_log(&err),uncertain:false})}
@@ -416,8 +418,8 @@ impl FactoryPanel{
         let mut end=false;
         if let Some(rx)=&self.running{loop{
             match rx.try_recv(){
-                Ok(Update::Stage(e))=>self.stage=e.stage,
-                Ok(Update::Done{kind,digest,receipt,project,scratch_retained})=>{
+                Ok(Update::Stage(e))=>{trace_fixture(&format!("UI received stage {}",e.stage));self.stage=e.stage},
+                Ok(Update::Done{kind,digest,receipt,project,scratch_retained})=>{trace_fixture("UI received terminal success");
                     if kind==Kind::Import{match Draft::from_body(&receipt["body"]){Ok(d)=>{self.draft=d;self.validated=Some((receipt["body"].clone(),digest,project));self.notice="Recovery recipe opened. Recheck the actual board wiring before building.".into();self.draft.wiring_confirmed=false;self.draft.connector_confirmed=false;self.validated=None;self.receipt=None},Err(e)=>self.notice=e}}
                     else{if kind==Kind::Validate{if let Some(body)=self.active_body.take(){self.validated=Some((body,digest,project));}}
                         self.notice=if kind==Kind::Validate{"Project validated. Build source when ready.".into()}else{"Local source compiled. No firmware was flashed.".into()};self.receipt=Some(receipt);}
@@ -429,7 +431,7 @@ impl FactoryPanel{
             }
         }}
         if end{self.running=None;self.cancel=None;self.active_body=None;
-            if let Some(worker)=self.worker.take(){if worker.join().is_err(){self.blocked=true;self.notice="Worker ended unexpectedly. Stop and inspect local process.".into();}}
+            if let Some(worker)=self.worker.take(){trace_fixture("UI joining worker");if worker.join().is_err(){self.blocked=true;self.notice="Worker ended unexpectedly. Stop and inspect local process.".into();}}
         }
     }
     fn identity_card(&mut self,ui:&mut egui::Ui){
@@ -512,6 +514,8 @@ impl FactoryPanel{
         });
     }
     pub fn show(&mut self,ctx:&egui::Context,ui:&mut egui::Ui){
+        static FRAME:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);let n=FRAME.fetch_add(1,Ordering::Relaxed);
+        if n<8||n%60==0{trace_fixture(&format!("UI frame {n} busy {}",self.busy()));}
         self.poll();
         ui.horizontal_wrapped(|ui|{
             ui.label(egui::RichText::new("Build firmware source").font(bench::display(28.)).color(bench::INK));
