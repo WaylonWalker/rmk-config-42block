@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory(prefix="tmk-layer-rarity-") as t:
                 if subprocess.run(["xdotool","windowfocus","--sync",win],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:return None
                 return win
             win=wait(locate)
-            wait(lambda:"neversampled" in ocr(win,"initial") and "followlive" in ocr(win,"initial"),35)
+            wait(lambda:"noverifieddiagnosticfixturecaseoutline" in ocr(win,"initial"),35)
             subprocess.run(["xdotool","mousemove","--window",win,"900","770"],check=True)
             def panel():
                 seen=ocr(win,"layer-panel")
