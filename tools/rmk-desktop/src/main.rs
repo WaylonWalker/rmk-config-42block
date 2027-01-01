@@ -5,6 +5,7 @@ mod maintenance;
 mod diagnostic_core;
 mod maintenance_diagnostics;
 mod wiring_guide;
+mod guide_viewport;
 #[cfg(all(target_os="linux",feature="first-flash-beta"))]
 mod first_flash;
 #[cfg(all(target_os="linux",feature="first-flash-beta"))]
@@ -2095,6 +2096,21 @@ impl eframe::App for Desktop {
         #[cfg(not(target_os="linux"))]
         let bound_owner=false;
         ctx.request_repaint_after(frame_poll_interval(backlog, ctx.input(|i| i.focused)));
+        // The guide is a full work-surface route, not a floating dialog.
+        // Status/transfer polling above remains live; no other editor, overlay or
+        // maintenance UI is drawn or accepts input behind this route.
+        if self.wiring_guide.open {
+            #[cfg(not(all(target_os="linux",feature="first-flash-beta")))]
+            let _=self.wiring_guide.show(ctx);
+            #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+            {
+                let can_continue=self.firmware_transfer.can_accept_wiring_handoff();
+                if let Some(id)=self.wiring_guide.show(ctx,can_continue){
+                    if self.firmware_transfer.from_wiring_guide(&id){self.wiring_guide.open=false;}
+                }
+            }
+            return;
+        }
         // ---- Instrument rail: identity · viewing/live · link lamp ---------
         let connected = self.status.as_ref().is_some_and(|s| s.connected);
         let live_layer = self.status.as_ref().filter(|s| s.connected).and_then(|s| s.layer);
@@ -2300,7 +2316,13 @@ impl eframe::App for Desktop {
         }
         // ---- Work surface: search · layers · plate · inspector · details --
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(18, 14))).show(ctx, |ui| {
-            if bench::ghost(ui,"Wiring guide",true){self.wiring_guide.open=true;}
+            #[cfg(target_os="linux")]
+            let guide_available=!self.editor.active() && !self.edit_guide_open;
+            #[cfg(not(target_os="linux"))]
+            let guide_available=true;
+            #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+            let guide_available=guide_available&&!self.firmware_transfer.open;
+            if bench::ghost(ui,"Assembly / wiring guide",guide_available){self.wiring_guide.open=true;}
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
             if bench::ghost(ui,"Experimental local firmware",true){self.firmware_transfer.open=true;}
             if self.needs_onboarding(){
@@ -2483,15 +2505,6 @@ impl eframe::App for Desktop {
                 });
             });
         });
-        #[cfg(not(all(target_os="linux",feature="first-flash-beta")))]
-        let _=self.wiring_guide.show(ctx);
-        #[cfg(all(target_os="linux",feature="first-flash-beta"))]
-        {
-            let can_continue=self.firmware_transfer.can_accept_wiring_handoff();
-            if let Some(id)=self.wiring_guide.show(ctx,can_continue){
-                if self.firmware_transfer.from_wiring_guide(&id){self.wiring_guide.open=false;}
-            }
-        }
         let active_layer=self.status.as_ref().filter(|status|status.connected).and_then(|status|status.layer);
         let active_name=self.status.as_ref().and_then(|status|status.layer_name.as_deref());
         self.training.overlay=training_overlay(ctx,&self.training,active_layer,active_name);

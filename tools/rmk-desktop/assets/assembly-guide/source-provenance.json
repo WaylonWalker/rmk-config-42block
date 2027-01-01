@@ -1,0 +1,26 @@
+{
+  "schema": "tmk-guide-public-provenance-v1",
+  "sources": {
+    "42-key.svg": {
+      "public_url": "https://github.com/ticklemykeys/keyboards/blob/d33b57880cc5da6095d01373832c37b21225831e/docs/assembly/diagrams/42-key.svg",
+      "git_blob_sha1": "7dfa1614f1e7302b3b800274f38ff5466f4972b5",
+      "sha256": "c0d6f589a4c486322586833bcd8f206c50bd17977b9702a707f929b14bead4f3"
+    },
+    "wyatt-macro15.svg": {
+      "public_url": "https://github.com/ticklemykeys/keyboards/blob/d33b57880cc5da6095d01373832c37b21225831e/docs/assembly/diagrams/wyatt-macro15.svg",
+      "git_blob_sha1": "82126b981921d5f49e6f1e444ca947ae7690a492",
+      "sha256": "4f9c5804b981d401cb60a7ee64f70eb2941ebc29201b764de99f17189d37abf6"
+    },
+    "power-reset-reference.svg": {
+      "public_url": "https://github.com/ticklemykeys/keyboards/blob/88309ffe04c9328426e639007643185365dbbb19/docs/assembly/diagrams/power-reset-reference.svg",
+      "git_blob_sha1": "279aacd927f22f1ff5e60a4d7aece9cb8bcf2489",
+      "sha256": "b13f29126edc141aef9ced81419c66568e131c08ed99fdb155ac2b7a9299bfb3"
+    },
+    "portajohn-outer-envelope.svg": {
+      "public_outline_url": "https://github.com/WaylonWalker/rmk-config-42block/blob/456879a0ea2a2a081a718c1407d72e8fd02ca26c/tools/rmk-desktop/assets/portajohn-original42-outline.json",
+      "outline_git_blob_sha1": "9fa014595dc89351014c733756b660d9049a6ac8",
+      "outline_sha256": "2022981fadde561d9004f8a171798ebf097061ae2e607bbda787106426babe9b",
+      "scope": "literal approved 104-point outer-envelope polygon only; no internal or exploded assembly"
+    }
+  }
+}
