@@ -2,6 +2,14 @@
 # Default native GUI runs helper-backed enrollment/identity checks itself.
 set -euo pipefail
 dir=$(dirname "$(readlink -f -- "$0")")
+# The former GUI entry point remains a compatibility launcher. In unified
+# packages, help and management commands resolve to the canonical CLI.
+if [[ -x $dir/tmk && $# -gt 0 ]]; then
+  case "$1" in
+    --help|-h|help|version|update|upgrade|rollback|uninstall|doctor|devices|status|restart|completions|gui|tui|events)
+      exec "$dir/tmk" "$@";;
+  esac
+fi
 case "${1:-}" in
   --version) [[ $# == 1 ]] || exit 2; cat "$dir/VERSION"; exit 0;;
   --version-json) [[ $# == 1 ]] || exit 2; cat "$dir/manifest.json"; exit 0;;

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Unified TMK CLI draft: no raw device claims, no keylogging, no auto-unlock."""
-import argparse, hashlib, json, os, pathlib, re, stat, subprocess, sys, time, types, urllib.request
+"""TMK keyboard management CLI. No raw device claims or automatic unlock."""
+import argparse, difflib, hashlib, json, os, pathlib, re, shutil, stat, subprocess, sys, tempfile, time, types, urllib.request
 from collections import deque
 
 HERE=pathlib.Path(__file__).resolve().parent
@@ -12,6 +12,15 @@ MAX=1024*1024
 PROFILE=re.compile(r"(?:default|board-[0-9a-f]{12})")
 VERSION=re.compile(r"v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)")
 FIELDS=("connected","session_generation","transport","layer","layer_name","battery_percent","charge_state","profile","connected_profiles","bonded_profiles","active_transport","preferred_transport","wpm","sleeping","leds","error_present")
+
+def styled(text, code, stream=None):
+    stream = sys.stdout if stream is None else stream
+    if stream.isatty() and "NO_COLOR" not in os.environ and os.environ.get("TERM") not in (None, "", "dumb"):
+        return f"\033[{code}m{text}\033[0m"
+    return text
+
+def terminal_ui():
+    return sys.stdout.isatty() and os.environ.get("TERM") not in (None, "", "dumb")
 
 def need(ok,msg):
     if not ok:raise ValueError(msg)
@@ -119,7 +128,7 @@ def render(s):
     profile="—"if s["profile"]is None else f"BT{s['profile']}"
     battery="—"if s["battery_percent"]is None else f"{s['battery_percent']}%"
     return ("TMK  •  "+s["device"]+"  ["+s["profile_id"]+"]\n"
-            +("● LIVE"if s["connected"]else"○ OFFLINE")+"  |  transport "+val("transport")+"\n"
+            +(styled("● LIVE","1;32")if s["connected"]else styled("○ OFFLINE","1;33"))+"  |  transport "+val("transport")+"\n"
             +"Layer     "+val("layer_name")+"  ("+val("layer")+")\n"
             +"WPM       "+val("wpm")+"\n"
             +"Battery   "+battery+"  "+val("charge_state")+"\n"
@@ -165,6 +174,67 @@ def update_check():
     need(len(data)<=MAX,"Release index exceeds size limit")
     return choose_update(current,json.loads(data))
 
+
+# The GUI uses this separate, bounded daily check; status/Waybar never
+# touch the network. Explicit update --check always performs a fresh check.
+def cached_update_check():
+    checked_local_installer()
+    current=(HERE/"VERSION").read_text().strip()
+    release_version(current)
+    if os.environ.get("TMK_NO_UPDATE_CHECK")=="1":
+        return {"schema":1,"installed":current,"latest_stable":None,"update_available":False,"check_status":"disabled"}
+    root=pathlib.Path(os.environ.get("XDG_CACHE_HOME") or pathlib.Path.home()/".cache")
+    cache=root/"ticklemykeys"/"tmk-update"
+    cache.mkdir(mode=0o700,parents=True,exist_ok=True)
+    info=cache.lstat()
+    need(stat.S_ISDIR(info.st_mode) and info.st_uid==os.getuid() and not info.st_mode&0o022,"Unsafe update cache")
+    path=cache/(current+".json")
+    now=int(time.time())
+    try:
+        previous=json.loads(checked_local_file(path,4096))
+        stamp=previous.get("checked_unix")
+        need(isinstance(stamp,int) and 0<=now-stamp<86400 and previous.get("installed")==current,"Stale update cache")
+        latest=previous.get("latest_stable")
+        need(latest is None or isinstance(latest,str) and VERSION.fullmatch(latest),"Invalid cached version")
+        return {"schema":1,"installed":current,"latest_stable":latest,
+                "update_available":latest is not None and release_version(latest)>release_version(current),
+                "check_status":"cached" if latest else "unavailable"}
+    except (OSError,ValueError,TypeError,AttributeError):
+        pass
+    # Record the attempt before making a network request: offline starts and
+    # simultaneous GUI launches do not hammer the server.
+    import fcntl
+    fd=os.open(cache/".lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+    with os.fdopen(fd,"rb") as lock:
+        info=os.fstat(lock.fileno())
+        need(stat.S_ISREG(info.st_mode) and info.st_uid==os.getuid() and not info.st_mode&0o022,"Unsafe update lock")
+        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            return {"schema":1,"installed":current,"latest_stable":None,"update_available":False,"check_status":"in_progress"}
+        # Re-read after lock (another process may have completed).
+        try:
+            previous=json.loads(checked_local_file(path,4096))
+            stamp=previous.get("checked_unix")
+            if isinstance(stamp,int) and 0<=now-stamp<86400 and previous.get("installed")==current:
+                latest=previous.get("latest_stable")
+                if latest is None or isinstance(latest,str) and VERSION.fullmatch(latest):
+                    return {"schema":1,"installed":current,"latest_stable":latest,"update_available":latest is not None and release_version(latest)>release_version(current),"check_status":"cached" if latest else "unavailable"}
+        except (OSError,ValueError,TypeError,AttributeError):pass
+        def save(latest):
+            with tempfile.NamedTemporaryFile(mode="w",dir=cache,delete=False,encoding="utf-8") as f:
+                tmp=pathlib.Path(f.name)
+                try:
+                    json.dump({"installed":current,"latest_stable":latest,"checked_unix":now},f);f.flush()
+                    os.replace(tmp,path)
+                finally:
+                    tmp.unlink(missing_ok=True)
+        save(None)
+        try:
+            state=update_check()
+        except (OSError,ValueError,TypeError):
+            return {"schema":1,"installed":current,"latest_stable":None,"update_available":False,"check_status":"unavailable"}
+        save(state["latest_stable"])
+        return {**state,"check_status":"fresh"}
 
 def checked_local_file(path, ceiling):
     fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK)
@@ -212,24 +282,81 @@ def checked_local_installer():
 
 def management_confirm(action, target, yes):
     if yes:return
-    need(sys.stdin.isatty(),"Explicit management confirmation required; use --yes")
-    phrase=f"{action} {target}"if action=="UPGRADE"else"UNINSTALL"
-    need(input(f"Type {phrase} to continue: ").strip()==phrase,"No management confirmation")
+    need(sys.stdin.isatty() and sys.stderr.isatty(),"Explicit management confirmation required; use --yes")
+    phrase=f"{action} {target}" if target else action
+    print(f"Type {phrase} to continue: ",end="",flush=True,file=sys.stderr)
+    need(sys.stdin.readline().strip()==phrase,"No management confirmation")
+
+def previous_release(current):
+    releases=[]
+    for entry in HERE.parent.iterdir():
+        if entry.is_dir() and not entry.is_symlink() and VERSION.fullmatch(entry.name) and release_version(entry.name)<release_version(current):
+            releases.append(entry.name)
+    need(releases,"No older installed release is cached")
+    return max(releases,key=release_version)
 
 def run_management(a):
     current,script=checked_local_installer()
-    if a.command=="upgrade":
+    if a.command in ("upgrade","update"):
         target=a.target_version
+        if target is None:
+            print("Checking stable releases…",file=sys.stderr)
+            state=update_check()
+            if not state["update_available"]:
+                print(f"TMK {current} is up to date.");return 0
+            target=state["latest_stable"]
         need(release_version(target)>release_version(current),"Upgrade requires a strictly newer exact version")
-        management_confirm("UPGRADE",target,a.yes)
-        # --yes here authorizes the upgrade, not replacing a user's
-        # unrelated commands. The installed helper refuses collisions.
+        action="UPGRADE"
         args=["--version",target,"--non-interactive"]
+    elif a.command=="rollback":
+        target=a.target_version or previous_release(current)
+        need(release_version(target)<release_version(current),"Rollback requires an older exact version")
+        need((HERE.parent/target).is_dir() and not (HERE.parent/target).is_symlink(),"Rollback requires a previously installed release")
+        action="ROLLBACK"
+        args=["--version",target,"--rollback","--non-interactive"]
+        if release_version(target)<(0,3,2):
+            need(release_version(target)==(0,3,1),"Only v0.3.1 is supported for a pre-CLI rollback")
+            print("v0.3.1 predates tmk; use tmk-rmk after rolling back.",file=sys.stderr)
     else:
-        management_confirm("UNINSTALL",None,a.yes)
-        args=["--uninstall","--non-interactive"]
+        action="UNINSTALL";target=None;args=["--uninstall","--non-interactive"]
+    if target:
+        print(f"{action.title()} TMK from {current} to {target}; enrollment and login enablement are preserved.",file=sys.stderr)
+    else:
+        print("Remove TMK launchers and managed services; retain enrollment, settings and releases.",file=sys.stderr)
+    management_confirm(action,target,a.yes)
     return subprocess.run(["/bin/bash","-s","--","--expected-current",current,*args],input=script,check=False).returncode
 
+def doctor():
+    checks=[]
+    def check(name,ok,detail):
+        checks.append({"name":name,"ok":bool(ok),"detail":detail})
+    try:
+        version,_=checked_local_installer()
+        check("installation",True,f"{version} · verified current package and installer")
+    except (ValueError,OSError,TypeError):
+        check("installation",False,"Invalid or stale installation; reinstall TMK from its official installer")
+    check("path",shutil.which("tmk") is not None and pathlib.Path(shutil.which("tmk")).resolve()==HERE/"tmk",
+          "Expected current tmk on PATH; add ~/.local/bin to PATH if missing")
+    for name in ("rmk-desktop","rmk-status","tmk-rmk-owner"):
+        check(name,os.access(HERE/name,os.X_OK),"Executable present" if os.access(HERE/name,os.X_OK) else "Missing executable; reinstall")
+    try:
+        d=small_json([OWNER,"list"],timeout=15)
+        check("registry",not d.get("error") and isinstance(d.get("profiles"),list),"Local enrollment registry")
+        check("user_service",d.get("service_available") is True,"systemd user service; use Workbench for enrollment/recovery")
+    except (OSError,ValueError,subprocess.SubprocessError,TypeError):
+        check("registry",False,"Cannot read owner registry; open tmk gui")
+    return {"schema":1,"ok":all(c["ok"] for c in checks),"checks":checks}
+
+def restart_selected(a):
+    row=small_json([OWNER,"status","--profile",a.profile])
+    need(row.get("profile_id")==a.profile and row.get("configured") is True and row.get("active") is True and row.get("service_available") is True and not row.get("error"),"Selected owner is not active and verified; see tmk devices")
+    values=[row.get(k) for k in ("device","owner_identity","socket")]
+    need(all(isinstance(v,str) and v and v.isprintable() for v in values),"Incomplete owner identity")
+    print(f"Restart read-only owner {a.profile}; other boards and login enablement are unchanged.",file=sys.stderr)
+    management_confirm("RESTART",a.profile,a.yes)
+    out=small_json([OWNER,"restart","--profile",a.profile,"--expected-device",values[0],"--expected-serial",values[1],"--expected-socket",values[2]],timeout=45)
+    need(out.get("profile_id")==a.profile and out.get("active") is True and out.get("enabled")==row.get("enabled") and not out.get("error"),"Owner restart not verified; open Workbench to inspect")
+    print(f"Restarted {a.profile}.");return 0
 
 def read_layout(pid):
     # Match owner inspect_layout's bounded 30s request. The helper verifies
@@ -911,6 +1038,10 @@ def native_schema():
         ("gui",["tmk","gui","--profile","ID"],"local-ui","enrolled-profile"),
         ("update.check",["tmk","update","--check","--json"],"read-public-index","package"),
         ("upgrade",["tmk","upgrade","--version","VERSION"],"explicit-confirmation","package"),
+        ("update",["tmk","update"],"explicit-confirmation","package"),
+        ("rollback",["tmk","rollback"],"explicit-confirmation","package"),
+        ("doctor",["tmk","doctor","--json"],"read","package"),
+        ("restart",["tmk","restart","--profile","ID"],"explicit-confirmation","enrolled-profile"),
         ("uninstall",["tmk","uninstall"],"explicit-confirmation","package")
     ]
     optional={"gui":["--x11"],"find":["--layer INDEX_OR_NAME","--row INDEX","--col INDEX","--limit COUNT","--paths"]}
@@ -976,11 +1107,56 @@ When `firmware.first-flash-plan` is available and the user explicitly asks to re
 `tmk skill show` has no filesystem side effect. When skill.install.plan and skill.install.confirm are in the runtime registry, ask the user to choose their own absolute home skill directory ending in tmk-agent (e.g. $HOME/.config/opencode/skills/tmk-agent with an existing parent). Use `tmk skill install --dest ABSOLUTE_DIR --plan --json`, show exact destination, source/content hashes and action, obtain explicit user approval, then repeat with `--confirm DIGEST` instead of --plan. No auto-selection, overwrite, network, service, MCP or agent settings changes. A digest does not replace human consent. If unavailable, only provide readable skill text for manual review.
 """
 
+def completion_tree(parser, path=""):
+    results={}
+    tokens=[]
+    for action in parser._actions:
+        tokens.extend(f for f in action.option_strings if not f.startswith("--expected"))
+        if isinstance(action,argparse._SubParsersAction):
+            tokens.extend(action.choices)
+            for name,child in action.choices.items():
+                results.update(completion_tree(child,(path+" "+name).strip()))
+        elif action.choices and not isinstance(action.choices,str):
+            tokens.extend(str(x) for x in action.choices)
+    results[path]=sorted(set(tokens))
+    return results
+
+def shell_completions(parser,shell):
+    tree=completion_tree(parser)
+    if shell=="fish":
+        lines=["# TMK completions; generated from the CLI parser", "complete -c tmk -f"]
+        for path,tokens in sorted(tree.items()):
+            condition="not __fish_seen_subcommand_from "+" ".join(t for t in tree[""] if not t.startswith("-")) if not path else "__fish_seen_subcommand_from "+path.split()[-1]
+            for token in tokens:
+                if token.startswith("--"): arg="-l "+token[2:]
+                elif token.startswith("-"): arg="-s "+token[1:]
+                else:arg="-a "+token
+                lines.append(f"complete -c tmk -n '{condition}' {arg}")
+        return "\n".join(lines)+"\n"
+    if shell=="bash":
+        lines=["_tmk_complete() {", "  local path='' word i", "  for ((i=1;i<COMP_CWORD;i++)); do", '    word="${COMP_WORDS[i]}"', '    case "$path $word" in']
+        lines.extend(f'      " {path}"|"{path}") path="{path}";;' for path in tree if path)
+        lines.extend(["    esac","  done",'  case "$path" in'])
+        lines.extend(f'    "{path}") COMPREPLY=( $(compgen -W "{" ".join(tokens)}" -- "${{COMP_WORDS[COMP_CWORD]}}") );;' for path,tokens in tree.items())
+        return "\n".join(lines+["  esac","}","complete -F _tmk_complete tmk"])+"\n"
+    lines=["#compdef tmk","_tmk() {","  local path='' word i","  local -a suggestions","  for ((i=2;i<CURRENT;i++)); do",'    word="$words[i]"','    case "$path $word" in']
+    lines.extend(f'      " {path}"|"{path}") path="{path}";;' for path in tree if path)
+    lines.extend(["    esac","  done",'  case "$path" in'])
+    lines.extend(f'    "{path}") suggestions=({" ".join(tokens)});;' for path,tokens in tree.items())
+    return "\n".join(lines+["  esac","  _describe 'TMK commands and options' suggestions","}","_tmk"])+"\n"
+
 def parse(argv):
-    p=argparse.ArgumentParser(prog="tmk",description="TMK keyboard workbench, one explicit read-only owner per board")
-    p.add_argument("--version",action="store_true");p.add_argument("--version-json",action="store_true")
+    p=argparse.ArgumentParser(prog="tmk",usage="tmk [options] <command> [arguments]",allow_abbrev=False,description="Tickle My Keys — manage your keyboard Workbench.",
+        epilog="Examples: tmk gui | tmk devices | tmk update --check | tmk doctor. Docs: https://ticklemykeys.com/")
+    p.add_argument("--version","-V",action="store_true",help="Show installed version");p.add_argument("--version-json",action="store_true",help="Show installed release manifest as JSON")
     sub=p.add_subparsers(dest="command")
-    g=sub.add_parser("gui");g.add_argument("--profile",type=profile);g.add_argument("--x11",action="store_true",help="Explicit X11/XWayland compatibility launch")
+    g=sub.add_parser("gui",help="Open Workbench");g.add_argument("--x11",action="store_true",help="Explicit X11/XWayland compatibility launch")
+    gg=g.add_mutually_exclusive_group();gg.add_argument("--profile",type=profile);gg.add_argument("--socket",type=pathlib.Path,help="Explicit existing owner socket")
+    h=sub.add_parser("help",help="Show command help");h.add_argument("topic",nargs="*")
+    v=sub.add_parser("version",help="Show installed version");v.add_argument("--json",action="store_true",help="Show installed release manifest")
+    doc=sub.add_parser("doctor",help="Diagnose local installation and user service");doc.add_argument("--json",action="store_true")
+    comp=sub.add_parser("completions",help="Generate shell completions");comp.add_argument("shell",choices=("bash","fish","zsh"))
+    restart=sub.add_parser("restart",help="Restart one explicitly selected running read-only owner");restart.add_argument("--profile",type=profile,required=True);restart.add_argument("--yes",action="store_true")
     d=sub.add_parser("devices",help="List explicitly enrolled boards");d.add_argument("--json",action="store_true")
     sc=sub.add_parser("schema",help="List actual CLI operations");sc.add_argument("--json",action="store_true")
     sk=sub.add_parser("skill",help="Read or explicitly install the bundled native agent skill");ss=sk.add_subparsers(dest="skill_command",required=True);ss.add_parser("show")
@@ -1026,23 +1202,58 @@ def parse(argv):
     for coord in ("layer","row","col"):lp.add_argument("--"+coord,type=bounded_index,required=True)
     lp.add_argument("--expect",type=layer_old,required=True);lp.add_argument("--set",dest="new_name",type=layer_new,required=True);lp.add_argument("--json",action="store_true")
     for name in ("status","tui","events"):
-        t=sub.add_parser(name);t.add_argument("--profile",required=True,type=profile)
+        t=sub.add_parser(name,help={"status":"Read one selected owner snapshot","tui":"Watch live status in a terminal","events":"Stream observed status as JSON lines"}[name]);t.add_argument("--profile",required=True,type=profile)
         if name=="status":t.add_argument("--json",action="store_true",help="Explicit machine-readable snapshot (default)")
-    u=sub.add_parser("update",help="Check latest stable TMK tools release; no changes");u.add_argument("--check",required=True,action="store_true");u.add_argument("--json",action="store_true")
+    u=sub.add_parser("update",help="Check or install the latest stable tools release")
+    modes=u.add_mutually_exclusive_group();modes.add_argument("--check",action="store_true",help="Only check for a newer release");modes.add_argument("--version",dest="target_version",type=checked_version,help="Install this exact newer version")
+    u.add_argument("--json",action="store_true",help="Machine-readable check");u.add_argument("--yes",action="store_true",help="Approve this update only");u.add_argument("--cached",action="store_true",help="Use daily cached check (Workbench)")
     u=sub.add_parser("upgrade",help="Upgrade to an explicit exact verified release");u.add_argument("--version",dest="target_version",required=True,type=checked_version);u.add_argument("--yes",action="store_true")
+    r=sub.add_parser("rollback",help="Restore a previously installed older tools version");r.add_argument("--version",dest="target_version",type=checked_version);r.add_argument("--yes",action="store_true")
     u=sub.add_parser("uninstall",help="Remove installer-owned launchers/services only");u.add_argument("--yes",action="store_true")
+    priority=("gui","devices","status","update","doctor","tui","version","help","completions","restart","rollback","uninstall")
+    sub._choices_actions.sort(key=lambda a:priority.index(a.dest) if a.dest in priority else len(priority))
+    def configure(parser):
+        parser.allow_abbrev=False
+        for action in parser._actions:
+            if isinstance(action,argparse._SubParsersAction):
+                for child in action.choices.values():configure(child)
+    configure(p)
+    if argv and argv[0]=="help":
+        # Match help subcommand to the actual nested parser, not execution.
+        parser=p
+        for name in argv[1:]:
+            children=next((x.choices for x in parser._actions if isinstance(x,argparse._SubParsersAction)),{})
+            if name not in children:p.error(f"Unknown help topic {name!r}; see tmk --help")
+            parser=children[name]
+        parser.print_help();raise SystemExit(0)
+    if argv and not argv[0].startswith("-") and argv[0] not in sub.choices:
+        candidate=difflib.get_close_matches(argv[0],sub.choices,n=1,cutoff=0.55)
+        if candidate:p.error(f"Unknown command {argv[0]!r}. Did you mean 'tmk {candidate[0]}'? See tmk --help.")
     a=p.parse_args(argv)
+    if a.command=="update" and ((a.json or a.cached) and not a.check or a.check and a.yes):p.error("--json/--cached require --check; --yes is for installation")
     if a.version and a.version_json or ((a.version or a.version_json)and a.command):p.error("Version flags are standalone")
     return p,a
 
 def main(argv=None):
     p,a=parse(sys.argv[1:]if argv is None else argv)
-    if not(a.version or a.version_json or a.command):p.print_help();return 0
+    if not(a.version or a.version_json or a.command):
+        print(styled("TMK · Tickle My Keys","1;32"))
+        print("Manage your keyboards and Workbench.\n\n  tmk gui              Open Workbench\n  tmk devices          List enrolled boards\n  tmk update --check   Check for a newer release\n  tmk doctor           Diagnose installation\n\nRun tmk --help for all commands.");return 0
     try:
-        if a.version or a.version_json:
-            os.execv(GUI,[str(GUI),"--version-json"if a.version_json else"--version"])
+        if a.version or a.version_json or a.command=="version":
+            os.execv(GUI,[str(GUI),"--version-json"if a.version_json or (a.command=="version" and a.json) else"--version"])
         if a.command=="gui":
-            os.execv(GUI,[str(GUI)]+(["--x11"]if a.x11 else [])+(["--profile",a.profile]if a.profile else []))
+            os.execv(GUI,[str(GUI)]+(["--x11"]if a.x11 else [])+(["--profile",a.profile]if a.profile else [])+(["--socket",str(a.socket)]if a.socket else []))
+        if a.command=="completions":
+            print(shell_completions(p,a.shell),end="");return 0
+        if a.command=="doctor":
+            result=doctor()
+            if a.json:write_json(result)
+            else:
+                for c in result["checks"]:
+                    print(styled("OK" if c["ok"] else "CHECK","1;32" if c["ok"] else "1;33"),f"{c['name']:<16} {c['detail']}")
+            return 0 if result["ok"] else 1
+        if a.command=="restart":return restart_selected(a)
         if a.command=="devices":
             rows=devices()
             if a.json:write_json({"schema":1,"profiles":rows})
@@ -1078,7 +1289,9 @@ def main(argv=None):
         if a.command=="status":
             # Drain one-shot generator before presenting success.
             values=list(frames(a.profile,False));need(len(values)==1,"Expected one snapshot")
-            write_json(values[0]);return 0
+            if a.json or not terminal_ui():write_json(values[0])
+            else:print(render(values[0]).split("\nStatus only")[0])
+            return 0
         if a.command=="events":
             last=0
             try:
@@ -1089,23 +1302,29 @@ def main(argv=None):
                 return 1
             return 0
         if a.command=="tui":
-            need(sys.stdout.isatty(),"Interactive terminal required; use tmk events for pipes")
+            need(terminal_ui(),"Interactive terminal required; use tmk events for pipes")
+            print("\x1b[?1049h\x1b[?25l",end="",flush=True)
             try:
-                for s in frames(a.profile,True):print("\x1b[2J\x1b[H"+render(s),flush=True)
+                for s in frames(a.profile,True):print("\x1b[H"+render(s)+"\x1b[J",end="",flush=True)
+                return 0
             except (ValueError,OSError,subprocess.SubprocessError):
-                print("\x1b[2J\x1b[H○ OFFLINE — selected owner unavailable. No direct fallback.",flush=True);return 1
-            return 0
-        if a.command=="update":
-            state=update_check()
+                raise ValueError("Selected owner unavailable; no direct fallback.")
+            finally:
+                print("\x1b[?25h\x1b[?1049l",end="",flush=True)
+        if a.command=="update" and a.check:
+            state=cached_update_check() if a.cached else update_check()
             if a.json:write_json(state)
-            else:print(f"Installed {state['installed']}, latest stable {state['latest_stable']} · "+("update available"if state["update_available"]else"no newer release found"))
-            return 0
-        if a.command in ("upgrade","uninstall"):
+            elif state["latest_stable"] is None:print("Update check unavailable or disabled.",file=sys.stderr)
+            else:
+                print(f"Installed {state['installed']}  |  Latest stable {state['latest_stable']}")
+                print(styled("Update available → run tmk update","1;33") if state["update_available"] else styled("Up to date","1;32"))
+            return 0 if state["latest_stable"] is not None or a.cached else 1
+        if a.command in ("update","upgrade","rollback","uninstall"):
             return run_management(a)
         raise ValueError("Unsupported command")
     except KeyboardInterrupt:return 130
     except BrokenPipeError:return 0
     except (ValueError,OSError,subprocess.SubprocessError)as e:
-        print(f"tmk: {e}",file=sys.stderr);return 1
+        print(styled("tmk:","1;31",sys.stderr)+f" {e}",file=sys.stderr);return 1
 
 if __name__=="__main__":sys.exit(main())

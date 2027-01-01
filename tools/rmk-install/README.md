@@ -1,6 +1,6 @@
 # Tickle My Keys · native RMK tools
 
-**v0.3.1 experimental candidate:** addresses the Linux Bluetooth host/runtime bridge panic, makes TMK discoverable by launcher search, and retains guided first setup and a temporary read-only Bluetooth viewer, independent enrolled boards and pinned Waybar. Native builds, isolated installer/upgrade tests and simulated transport/identity tests are not physical hardware validation. Release/tag/site publication requires a separate reviewed release action. Do not treat the source branch or a CI artifact as a public release.
+**v0.3.2 experimental candidate:** introduces the canonical TMK CLI and confirmed package updates, daily Workbench update notices, rollback, diagnostics and completions. Native builds, isolated installer/upgrade tests and simulated transport/identity tests are not physical hardware validation. Release/tag/site publication requires a separate reviewed release action. Do not treat the source branch or a CI artifact as a public release.
 
 Linux x86-64, glibc, Wayland or X11. A native keyboard workbench and Waybar-ready
 status tool for the experimental RMK firmware. No browser or firmware reflash
@@ -35,10 +35,10 @@ switches one current symlink; a failed installation rolls back prior launchers a
 
 ## Launch and connect
 
-Search **TMK** or open **TMK · Tickle My Keys (RMK Workbench)** from your desktop application menu, or:
+Search **TMK** or open **TMK · Tickle My Keys** from your desktop application menu, or:
 
 ```sh
-~/.local/bin/tmk-rmk
+~/.local/bin/tmk gui
 ```
 
 The default launcher starts the native GUI, which checks the adjacent
@@ -129,22 +129,41 @@ For local agent/CLI use: `tmk-rmk-owner list`, `tmk-rmk-owner status --profile I
 **Upgrading a running owner:** the installer deliberately leaves already-running read-only owners alone and does not change login enablement. A v0.1 owner may therefore continue using its old socket protocol until you explicitly restart that selected owner. In the current desktop, select the saved board and click **Restart selected owner** to load the new backend. The helper verifies the exact saved profile, product, serial, socket and managed systemd PID; it refuses a mismatched or foreign socket and does not restart other owners. A stopped owner still requires the separate **Start & enable at login** action. The pinned Waybar viewer needs the v0.2 owner protocol. No automatic firmware or keyboard writes.
 
 
-## Unified CLI (next archive schema; no new release published in this draft)
+## TMK CLI
 
-Existing v0.3.1 aliases remain compatible. The next reviewed Linux tools
-archive carries the `tmk` launcher and its own checksum-covered local installer.
-The source draft provides `tmk --version`, `tmk gui`, `tmk devices`,
-`tmk status --json --profile ID`, `tmk tui --profile ID`, and
-`tmk events --profile ID`. These use only the one exact enrolled owner,
-not a second USB or BLE connection. See [UNIFIED-CLI.md](UNIFIED-CLI.md)
-for the source/test contract and optional panel examples in the repository.
+Once the v0.3.2 candidate is published and the website bootstrap points at it, install using the instructions above. Existing v0.3.1 has no `tmk`; `tmk-rmk` is the old GUI launcher. After upgrading, it remains compatible, including `tmk-rmk --help`.
 
-`tmk update --check` is informational. `tmk upgrade --version vX.Y.Z`
-requires a strictly newer stable release and explicit authorization.
-`tmk uninstall` removes only installer-owned launchers and services, retains
-private enrollment and release cache, and requires authorization.
-Management uses the current package's checksum-verified local installer,
-not a downloaded shell script; upgrade downloads only the fixed exact
-release archive and its checksum. An operation-specific `--yes` does not
-approve replacing unrelated user files. No automatic update, restart,
-firmware flash, or keypress capture.
+```sh
+tmk --help
+tmk gui
+tmk devices
+tmk status --profile ID --json
+tmk tui --profile ID
+tmk doctor
+tmk update --check
+tmk update
+tmk rollback
+tmk restart --profile ID
+tmk uninstall
+```
+
+`tmk update` finds the newest stable tools release and asks for confirmation; use `tmk update --version vX.Y.Z` to install an exact newer version, or `--yes` to approve only that operation in automation. `tmk upgrade --version ...` remains compatible. `tmk rollback` defaults to the newest older installed release and verifies its exact public archive again (network required); use `--version` to choose another cached release. Rolling back to v0.3.1 removes the owned `tmk` launcher, restoring `tmk-rmk`. No older pre-CLI rollback is supported. Never downgrade implicitly.
+
+Both update and rollback preserve enrollment, preferences and running services. Relaunch Workbench after switching versions; when ready, explicitly restart the selected read-only owner using Workbench or `tmk restart --profile ID`. This does not change login enablement or stop another board. `tmk uninstall` removes managed launchers and services after confirmation; it retains enrollment, settings and release cache. Management executes the checksum-verified local installer with a current-version lease; it does not execute a new remote shell script. A package checksum supplies integrity, not an independent publisher signature.
+
+Workbench asynchronously checks for stable tools releases no more than once per day per installed version, caching attempts (including offline failures) in the XDG cache. Set `TMK_NO_UPDATE_CHECK=1` in your launch environment to disable automatic checks. The Updates panel can check manually. Nothing installs automatically; no firmware downloads or flashes, and no update network requests from owner status or Waybar polling.
+
+Commands use concise help when no command is supplied, conventional help and error exit codes, human output in terminals and stable JSON with `--json`. Color respects `NO_COLOR`, noninteractive pipes and dumb terminals. `tmk tui` is an optional live status view; Ctrl-C closes only the viewer. Generate shell completions in your preferred configuration directory, for example:
+
+```fish
+mkdir -p ~/.config/fish/completions
+tmk completions fish > ~/.config/fish/completions/tmk.fish
+```
+
+```bash
+source <(tmk completions bash)
+```
+
+For Zsh, save `tmk completions zsh` to `_tmk` in a directory in `fpath` before running `compinit`.
+
+See [UNIFIED-CLI.md](UNIFIED-CLI.md) for capabilities and protocol safety boundaries. No raw keypress capture or automatic keyboard changes.

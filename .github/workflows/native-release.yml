@@ -93,6 +93,8 @@ jobs:
   package:
     needs: installer-fixtures
     runs-on: ubuntu-22.04
+    env:
+      TMK_NO_UPDATE_CHECK: "1"
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -109,6 +111,19 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
           sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils imagemagick desktop-file-utils
+      - name: Verify actual v0.3.1 upgrade and rollback
+        shell: bash
+        run: |
+          # Pin actual immutable v0.3.1 archive; the test also upgrades and rolls
+          # back this legacy installation without a real controller.
+          fixture=$(mktemp -d)
+          trap 'rm -rf "$fixture"' EXIT
+          base=https://github.com/WaylonWalker/rmk-config-42block/releases/download/tmk-tools-v0.3.1
+          archive=rmk-tools-v0.3.1-linux-x86_64.tar.gz
+          for name in "$archive" "$archive.sha256"; do
+            curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 10 --max-time 180 "$base/$name" -o "$fixture/$name"
+          done
+          TMK_TEST_PUBLISHED_V031_DIR="$fixture" bash tools/rmk-install/test-install.sh
       - name: Test and build locked host
         working-directory: tools/rmk-status
         run: |
@@ -149,13 +164,16 @@ jobs:
           export PATH="$temp/fakebin:$PATH"
           bash tools/rmk-install/install.sh --from-dir "$PWD/release-dist" --version "$version" --non-interactive
           test "$("$HOME/.local/bin/tmk-rmk" --version)" = "$version"
+          test "$("$HOME/.local/bin/tmk" --version)" = "$version"
+          "$HOME/.local/bin/tmk" --help | grep -F 'Tickle My Keys'
+          "$HOME/.local/bin/tmk-rmk" --help | grep -F 'Tickle My Keys'
           "$HOME/.local/bin/tmk-rmk" --version-json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["source_revision"]==sys.argv[1] and d["version"]==sys.argv[2]' "$revision" "$version"
           "$HOME/.local/bin/rmk-status" --transport usb --device __ci_release_nonexistent__ --exact-device | python3 -c 'import json,sys; assert not json.load(sys.stdin)["connected"]'
           "$HOME/.local/bin/tmk-rmk-owner" status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["configured"] and not d["active"]'
           test -f "$XDG_CONFIG_HOME/systemd/user/tmk-rmk-owner.service"
           test ! -e "$XDG_CONFIG_HOME/systemd/user/default.target.wants/tmk-rmk-owner.service"
-          grep -Fx 'Name=TMK · Tickle My Keys (RMK Workbench)' "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
-          grep -Fx 'Keywords=TMK;Tickle My Keys;RMK;Keyboard;' "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
+          grep -Fx 'Name=TMK · Tickle My Keys' "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
+          grep -Fx 'Keywords=TMK;Tickle My Keys;Keyboard;' "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
           desktop-file-validate "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
           mkdir -p release-proof
           env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" \

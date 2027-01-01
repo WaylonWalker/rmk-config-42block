@@ -2,6 +2,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 python3 -B "$here/test_cli.py"
+python3 -B "$here/test_management_cli.py"
 python3 -B "$here/test_skill_install.py"
 python3 -B "$here/test_keymap_inventory.py"
 python3 -B "$here/test-bootloader-discovery.py"
@@ -21,7 +22,7 @@ cc -O2 "$work/fake.c" -o "$work/fixture"
 printf 'Fixture-only notices, not release attribution.\n' > "$work/notices.txt"
 bash "$here/package-release.sh" v0.3.1 "$source_sha" "$work/fixture" "$work/fixture" "$work/v0.3.1" "$work/notices.txt"
 bash "$here/package-release.sh" v0.3.2 "$source_sha" "$work/fixture" "$work/fixture" "$work/v0.3.2" "$work/notices.txt"
-install_it(){ bash "$here/install.sh" --non-interactive "$@"; }
+install_it(){ bash "$here/install.sh" --version v0.3.1 --non-interactive "$@"; }
 install_it --from-dir "$work/v0.3.1" --dry-run
 test ! -e "$HOME/.local/bin"
 install_it --from-dir "$work/v0.3.1"
@@ -155,6 +156,17 @@ test "$("$bin/tmk-rmk" --version)" = v0.3.2
 test -d "$root/releases/v0.3.1"
 test "$(readlink "$bin/tmk")" = "$root/current/tmk"
 test "$("$bin/tmk" --version)" = v0.3.2
+test "$("$bin/tmk" version)" = v0.3.2
+"$bin/tmk-rmk" --help | grep -F 'Tickle My Keys'
+"$bin/tmk" help update | grep -F -- '--check'
+"$bin/tmk" completions bash | bash -n
+"$bin/tmk" completions fish | grep -F 'complete -c tmk'
+"$bin/tmk" completions zsh | grep -F '#compdef tmk'
+grep -F '/tmk" gui' "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
+TMK_NO_UPDATE_CHECK=1 "$bin/tmk" update --check --cached --json | python3 -c 'import json,sys; assert json.load(sys.stdin)["check_status"]=="disabled"'
+# Headless fixture intentionally has no real user service or PATH setup.
+if "$bin/tmk" doctor --json > "$work/doctor.json"; then echo 'Broken fixture reported healthy' >&2; exit 1; fi
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert not d["ok"] and d["schema"]==1' "$work/doctor.json"
 "$bin/tmk" schema --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert "layout.get" in [x["id"] for x in d["operations"]] and "flash" in d["unimplemented"]'
 "$bin/tmk" skill show | grep -Fx 'name: tmk-agent'
 test -f "$root/current/install.sh" && test -f "$root/current/UNIFIED-CLI.md"
@@ -355,7 +367,7 @@ set -euo pipefail
 src= dest=
 while (($#)); do
  case "$1" in
-  https://github.com/WaylonWalker/rmk-config-42block/releases/download/tmk-tools-v0.3.3/rmk-tools-v0.3.3-linux-x86_64.tar.gz|https://github.com/WaylonWalker/rmk-config-42block/releases/download/tmk-tools-v0.3.3/rmk-tools-v0.3.3-linux-x86_64.tar.gz.sha256) src=$1;;
+  https://github.com/WaylonWalker/rmk-config-42block/releases/download/tmk-tools-v0.3.3/rmk-tools-v0.3.3-linux-x86_64.tar.gz|https://github.com/WaylonWalker/rmk-config-42block/releases/download/tmk-tools-v0.3.3/rmk-tools-v0.3.3-linux-x86_64.tar.gz.sha256|https://github.com/WaylonWalker/rmk-config-42block/releases/download/tmk-tools-v0.3.2/rmk-tools-v0.3.2-linux-x86_64.tar.gz|https://github.com/WaylonWalker/rmk-config-42block/releases/download/tmk-tools-v0.3.2/rmk-tools-v0.3.2-linux-x86_64.tar.gz.sha256|https://github.com/WaylonWalker/rmk-config-42block/releases/download/tmk-tools-v0.3.1/rmk-tools-v0.3.1-linux-x86_64.tar.gz|https://github.com/WaylonWalker/rmk-config-42block/releases/download/tmk-tools-v0.3.1/rmk-tools-v0.3.1-linux-x86_64.tar.gz.sha256) src=$1;;
   -o) shift; dest=$1;;
   --proto|--proto-redir|--retry|--connect-timeout|--max-time) shift;;
   --fail|--silent|--show-error|--location|--tlsv1.2) ;;
@@ -376,6 +388,12 @@ test "$(wc -l < "$work/curl-log")" = 2
 test "$("$bin/tmk" --version)" = v0.3.3
 test "$(readlink "$root/current")" = releases/v0.3.3
 test "$(readlink "$bin/tmk")" = "$root/current/tmk"
+# Roll back explicitly to the cached prior unified release using pinned
+# archive verification; no owner or registry mutation.
+PATH="$work/fixture-curl:$PATH" TMK_FIXTURE_RELEASE="$work/v0.3.2" TMK_FIXTURE_CURL_LOG="$work/curl-log" "$bin/tmk" rollback --yes
+test "$("$bin/tmk" version)" = v0.3.2
+PATH="$work/fixture-curl:$PATH" TMK_FIXTURE_RELEASE="$work/v0.3.3" TMK_FIXTURE_CURL_LOG="$work/curl-log" "$bin/tmk" update --version v0.3.3 --yes
+test "$("$bin/tmk" version)" = v0.3.3
 if "$root/releases/v0.3.2/tmk" uninstall --yes; then echo 'Stale installed CLI accepted' >&2; exit 1; fi
 test "$("$bin/tmk" --version)" = v0.3.3
 mkdir -p "$XDG_CONFIG_HOME/ticklemykeys/rmk"
@@ -401,6 +419,10 @@ if [[ -n ${TMK_TEST_PUBLISHED_V031_DIR:-} ]]; then
   install_it --version v0.3.2 --from-dir "$work/v0.3.2"
   test "$("$bin/tmk" --version)" = v0.3.2
   test -d "$root/releases/v0.3.1"
+  PATH="$work/fixture-curl:$PATH" TMK_FIXTURE_RELEASE="$TMK_TEST_PUBLISHED_V031_DIR" TMK_FIXTURE_CURL_LOG="$work/curl-log" "$bin/tmk" rollback --version v0.3.1 --yes
+  test "$("$bin/tmk-rmk" --version)" = v0.3.1
+  test ! -L "$bin/tmk"
+  install_it --version v0.3.2 --from-dir "$work/v0.3.2"
   "$bin/tmk" uninstall --yes
   test ! -L "$bin/tmk" && test -d "$root/releases/v0.3.1"
   echo 'PASS: exact immutable public v0.3.1 upgrade fixture'

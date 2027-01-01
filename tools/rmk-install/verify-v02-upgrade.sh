@@ -96,8 +96,8 @@ snapshot > "$work/v02-before"
 bash "$here/install.sh" --from-dir "$candidate" --version "$version" --non-interactive
 ! grep -Eq -- '(^| )(stop|restart|disable|enable|start)( |$)' "$TMK_V02_SERVICE_LOG"
 test "$("$bin/tmk-rmk" --version)" = "$version"
-grep -Fx 'Name=TMK · Tickle My Keys (RMK Workbench)' "$desktop"
-grep -Fx 'Keywords=TMK;Tickle My Keys;RMK;Keyboard;' "$desktop"
+grep -Fx 'Name=TMK · Tickle My Keys' "$desktop"
+grep -Fx 'Keywords=TMK;Tickle My Keys;Keyboard;' "$desktop"
 desktop-file-validate "$desktop"
 check_registry
 snapshot > "$work/v02-after"
