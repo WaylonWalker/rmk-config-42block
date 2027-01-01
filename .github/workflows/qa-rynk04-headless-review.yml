@@ -1,0 +1,154 @@
+name: Optional headless Rynk 0.4 firmware review qualification
+on:
+  push:
+    branches: [dot/tmk-rynk04-headless-linked-notices-20270101]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/rmk-desktop -> target
+          cache-on-failure: true
+      - name: Native dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev
+      - name: Fetch exact build-only artifact IDs and validate every member
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/uf2-reviewed" uf2-review-proof
+          python3 -B - <<'PY'
+          import hashlib,io,json,os,subprocess,zipfile
+          from pathlib import Path
+          catalog=json.loads(Path("tools/firmware-catalog/rynk04-review-source.json").read_text())
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          dest=Path(os.environ["RUNNER_TEMP"])/"uf2-reviewed"
+          proof=Path("uf2-review-proof")
+          for row in catalog["entries"]:
+              a=row["artifact"];u=row["uf2"];aid=a["id"]
+              base=f"repos/WaylonWalker/rmk-config-42block/actions/artifacts/{aid}"
+              meta=json.loads(subprocess.check_output(["gh","api",base]))
+              assert meta["id"]==aid and meta["name"]==a["name"] and not meta["expired"]
+              assert meta["size_in_bytes"]==a["zip_size_bytes"] and meta["digest"]=="sha256:"+a["zip_sha256"]
+              assert meta["workflow_run"]["id"]==catalog["workflow_run_id"] and meta["workflow_run"]["head_sha"]==catalog["source_sha"]
+              data=subprocess.check_output(["gh","api",base+"/zip"])
+              assert len(data)==a["zip_size_bytes"] and sha(data)==a["zip_sha256"]
+              with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                  expected={u["member"],"receipt.json","README.md","SHA256SUMS"}
+                  assert len(archive.infolist())==4 and set(archive.namelist())==expected
+                  assert all(not i.is_dir() and i.file_size<4*1024*1024 for i in archive.infolist())
+                  members={name:archive.read(name) for name in expected}
+              assert sha(members["receipt.json"])==a["receipt_sha256"]
+              assert {line.split("  ",1)[1]:line.split("  ",1)[0] for line in members["SHA256SUMS"].decode().splitlines()}=={name:sha(members[name]) for name in expected-{"SHA256SUMS"}}
+              receipt=json.loads(members["receipt.json"])
+              assert receipt["source_commit"]==catalog["source_sha"] and receipt["source_tree"]==catalog["source_tree"]
+              assert receipt["rmK_pin"]=="c803cdf737f6f0b3395a7a0021434176a7009082"
+              assert receipt["protocol"]=="Rynk 0.4" and receipt["physical_qualification"]=="HOLD" and receipt["transfer_admitted"] is False
+              assert receipt["publication"]=="none" and receipt["artifact_file"]==u["asset"]
+              assert receipt["rows"]==row["layout"]["rows"] and receipt["cols"]==row["layout"]["columns"] and len(receipt["populated_positions"])==row["layout"]["intended_positions"]
+              assert len(members[u["member"]])==u["size_bytes"]==receipt["uf2_bytes"]
+              assert sha(members[u["member"]])==u["sha256"]==receipt["uf2_sha256"]
+              assert receipt["uf2_blocks"]==u["blocks"] and int(receipt["uf2_address_start"],16)==u["start_address"] and int(receipt["uf2_address_end_exclusive"],16)==u["end_exclusive"]
+              assert int(receipt["allowed_flash_end_exclusive"],16)==u["allowed_end_exclusive"] and int(receipt["family_id"],16)==int(u["family_id"],16)
+              if row["id"]=="ironhorse":assert receipt["ironhorse_scope"]=="standalone central 42 only; no 9-key View peripheral"
+              (dest/u["asset"]).write_bytes(members[u["member"]])
+              (proof/(row["id"]+"-receipt.json")).write_bytes(members["receipt.json"])
+              print(row["id"],aid,u["sha256"],"verified",u["size_bytes"],"physical HOLD")
+          PY
+      - name: Lock-tested CLI, actual exact UF2 and review-only executable
+        working-directory: tools/rmk-desktop
+        env:
+          TMK_BETA_UF2_FIXTURE_DIR: ${{ runner.temp }}/uf2-reviewed
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo +stable test --locked --release --features first-flash-review-beta --bin tmk-firmware-review --target x86_64-unknown-linux-gnu
+          cargo +stable test --locked --release --features first-flash-review-beta --bin tmk-firmware-review --target x86_64-unknown-linux-gnu actual_beta_reviewed_uf2_manifest -- --ignored --nocapture
+          cargo +stable rustc --locked --release --features first-flash-review-beta --bin tmk-firmware-review --target x86_64-unknown-linux-gnu -- -C link-arg=-Wl,-Map="$RUNNER_TEMP/tmk-firmware-review.map"
+          bin=target/x86_64-unknown-linux-gnu/release/tmk-firmware-review
+          ! grep -aqF 'TMK-FIRMWARE.UF2' "$bin"
+          "$bin" --help > ../../uf2-review-proof/help.txt
+          "$bin" --version > ../../uf2-review-proof/version.txt
+          "$bin" catalog --json > ../../uf2-review-proof/catalog.json
+          "$bin" scan --json > ../../uf2-review-proof/synthetic-runner-scan.json
+          if "$bin" transfer --yes; then exit 1; fi
+          if "$bin" scan --json --receipt "$RUNNER_TEMP/must-not-create"; then exit 1; fi
+          test ! -e "$RUNNER_TEMP/must-not-create"
+          if "$bin" review --model unsupported --candidate impossible --uf2 /nonexistent --json > ../../uf2-review-proof/refusal.json; then exit 1; fi
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("../../uf2-review-proof")
+          c=json.loads((p/"catalog.json").read_text());s=json.loads((p/"synthetic-runner-scan.json").read_text());r=json.loads((p/"refusal.json").read_text())
+          expected=json.loads(Path("../firmware-catalog/rynk04-review-source.json").read_text())
+          rows={e["id"]:e for e in expected["entries"]}
+          assert c["schema"]=="tmk.firmware-review.catalog.v1" and {m["id"] for m in c["models"]}==set(rows)
+          for m in c["models"]:
+              row=rows[m["id"]];assert m["protocol"]=="0.4" and m["uf2_sha256"]==row["uf2"]["sha256"] and m["uf2_bytes"]==row["uf2"]["size_bytes"] and m["artifact_id"]==row["artifact"]["id"]
+              assert m["physical_qualification"]=="HOLD" and m["transfer_admitted"] is False and m["download_url"] is None
+          assert s["schema"]=="tmk.firmware-review.scan.v1" and all("usb_serial" not in v and "mount_path" not in v for v in s["controllers"])
+          assert all(x["device_writes"] is False and x["transfer_admitted"] is False for x in (c,s,r))
+          PY
+      - name: Prepare separate local archive, no installation or publication
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=79ba46c8206d57da709d6c455297e05846f52f17
+          test "$(git rev-parse "$source^{commit}")" = "$source"
+          test "$(git diff --name-only "$source" HEAD)" = '.github/workflows/qa-rynk04-headless-review.yml'
+          mkdir -p uf2-review-proof/package
+          python3 -B tools/rmk-desktop/make-firmware-review-notices.py "$RUNNER_TEMP/THIRD-PARTY-NOTICES.txt" uf2-review-proof/notices-receipt.json "$RUNNER_TEMP/tmk-firmware-review.map"
+          python3 - "$source" <<'PY'
+          import gzip,hashlib,io,sys,tarfile
+          from pathlib import Path
+          source=sys.argv[1]
+          dest=Path("uf2-review-proof/package")
+          bin=Path("tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/tmk-firmware-review")
+          files={"tmk-firmware-review":bin.read_bytes(),"README.md":Path("tools/rmk-desktop/firmware-review-README.md").read_bytes(),
+            "rynk04-review-source.json":Path("tools/firmware-catalog/rynk04-review-source.json").read_bytes(),
+            "SOURCE-COMMIT":(source+"\n").encode(),"THIRD-PARTY-NOTICES.txt":Path(__import__("os").environ["RUNNER_TEMP"],"THIRD-PARTY-NOTICES.txt").read_bytes(),"NOTICE-INVENTORY.json":Path("uf2-review-proof/notices-receipt.json").read_bytes()}
+          assert files["tmk-firmware-review"].startswith(b"\x7fELF")
+          import json
+          assert json.loads(files["NOTICE-INVENTORY.json"])["missing"]==[]
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          files["SHA256SUMS"]="".join(f"{sha(files[n])}  {n}\n" for n in sorted(files)).encode()
+          path=dest/f"tmk-firmware-review-{source[:12]}-linux-x86_64.tar.gz"
+          with path.open("xb") as out,gzip.GzipFile(filename="",fileobj=out,mode="wb",mtime=0) as gz,tarfile.open(fileobj=gz,mode="w",format=tarfile.USTAR_FORMAT) as tar:
+              for name,content in sorted(files.items()):
+                  info=tarfile.TarInfo(name);info.size=len(content);info.mode=0o755 if name=="tmk-firmware-review" else 0o644
+                  tar.addfile(info,io.BytesIO(content))
+          path.with_suffix(path.suffix+".sha256").write_text(f"{sha(path.read_bytes())}  {path.name}\n")
+          print(path,sha(path.read_bytes()),path.stat().st_size)
+          PY
+          (cd uf2-review-proof/package && sha256sum -c *.sha256)
+          extracted=$(mktemp -d)
+          archive=$(find uf2-review-proof/package -name '*.tar.gz')
+          tar -xzf "$archive" -C "$extracted"
+          (cd "$extracted" && sha256sum -c SHA256SUMS)
+          "$extracted/tmk-firmware-review" catalog --json > "$extracted/catalog.json"
+          cmp "$extracted/catalog.json" uf2-review-proof/catalog.json
+          readelf --version-info "$extracted/tmk-firmware-review" > uf2-review-proof/symbol-versions.txt
+          ldd "$extracted/tmk-firmware-review" | tee uf2-review-proof/linked-libraries.txt
+          ! grep -q 'not found' uf2-review-proof/linked-libraries.txt
+          git rev-parse HEAD > uf2-review-proof/QA-COMMIT
+          printf '%s\n' "$source" > uf2-review-proof/SOURCE-COMMIT
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: headless-firmware-review-proof
+          path: uf2-review-proof/
