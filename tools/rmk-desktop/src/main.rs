@@ -4415,6 +4415,15 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(target_os="linux"))]
+    #[test]
+    fn nonlinux_temporary_owner_paths_fail_before_spawn(){
+        let path=PathBuf::from("unavailable-owner-fixture");
+        let device=Device::default();
+        let epoch=AtomicU64::new(1);
+        assert!(matches!(start_temporary_edit(&path,&device,&path,&path,&epoch,1),Err((_,None))));
+        assert!(matches!(start_temporary_reader(&path,&device,&path,&path,&epoch,1),Err((_,None))));
+    }
     #[test]
     fn native_wayland_selection_matches_winit_and_x11_launcher() {
         assert!(wayland_session(Some("wayland-0"),None));
