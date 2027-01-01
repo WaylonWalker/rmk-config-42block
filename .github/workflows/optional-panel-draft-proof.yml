@@ -1,0 +1,59 @@
+name: Optional panel existing draft read-only proof
+on:
+  push:
+    branches: [dot/tmk-panel-draft-proof-20270101]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # GitHub returns draft releases only to users with push access. This
+    # credential has contents write, but the following script is GET-only.
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Verify existing exact tag, draft and both uploaded asset bytes (no mutation)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json,os,subprocess
+          root='tmk-desktop-panel-72c842c2f0c1'
+          archive=root+'.tar.gz'
+          source='72c842c2f0c1ca49a198630e6a9d2e43b8226e0e'
+          digest='3c0330f0b4777b4b16cd77d0d6fdcd1fe63f8147b84569a3b246b17127cbbdfc'
+          def api(path,extra=()):
+              return subprocess.check_output(['gh','api',*extra,'repos/'+os.environ['GITHUB_REPOSITORY']+'/'+path])
+          def sha(b): return hashlib.sha256(b).hexdigest()
+          def metadata(path): return json.loads(api(path))
+          tag=metadata('git/ref/tags/'+root)
+          assert tag['ref']=='refs/tags/'+root and tag['object']['type']=='commit' and tag['object']['sha']==source
+          latest=metadata('releases/latest')
+          assert latest['id']==501681437 and latest['tag_name']=='tmk-tools-v0.3.1' and not latest['draft'] and not latest['prerelease']
+          failed=metadata('actions/runs/53182770914')
+          assert failed['head_sha']=='f011eeca4d634786562806229d3924804f72ef4b' and failed['conclusion']=='failure'
+          pages=json.loads(api('releases?per_page=100',('--paginate','--slurp')))
+          matches=[r for page in pages for r in page if r['tag_name']==root]
+          assert len(matches)==1, f"Expected one exact draft, found {len(matches)}"
+          release=matches[0]
+          assert release['draft'] and release['prerelease'] and release['name']=='Optional TMK desktop panel · 72c842c2f0c1'
+          release=metadata('releases/'+str(release['id']))
+          assert release['tag_name']==root and release['draft'] and release['prerelease']
+          assets={a['name']:a for a in release['assets']}
+          assert len(release['assets'])==2 and set(assets)=={archive,archive+'.sha256'}
+          checks={archive:(22028,digest),archive+'.sha256':(len((digest+'  '+archive+'\n').encode()),sha((digest+'  '+archive+'\n').encode()))}
+          verified={}
+          for name,(size,hash_) in checks.items():
+              asset=assets[name]
+              assert asset['state']=='uploaded' and asset['size']==size and asset['digest']=='sha256:'+hash_
+              b=api('releases/assets/'+str(asset['id']),('-H','Accept: application/octet-stream'))
+              assert len(b)==size and sha(b)==hash_,name
+              verified[name]={'id':asset['id'],'size':size,'sha256':hash_}
+          receipt={'release_id':release['id'],'tag':root,'source':source,'stable_latest_id':latest['id'],'assets':verified,'draft':True,'prerelease':True}
+          print(json.dumps(receipt,sort_keys=True))
+          PY
