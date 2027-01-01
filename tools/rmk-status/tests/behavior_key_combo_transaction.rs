@@ -150,3 +150,14 @@ async fn externally_dropped_paired_future_poisoned_no_fresh_retry(){
     f.c.borrow_mut().map.locked=true;f.c.borrow_mut().map.binding.capture_id+=1;
     assert!(o.preview(&f,&f.binding(),3,0,0,json!(hid("W")),hid("Up"),||false).await.is_err());assert_eq!(f.writes.get(),1);
 }
+
+#[tokio::test]
+async fn four_wasd_changes_one_final_preview_one_challenge_exact_full_readback(){
+    use behavior_keep_position_policy::BatchKey;
+    let f=Fake::new(Fault::None);let mut o=Coordinator::default();
+    let keys=["W","A","S","D"].iter().zip(["Up","Left","Down","Right"]).enumerate().map(|(col,(old,new))|BatchKey{row:0,col:col as u8,old:json!(hid(old)),new:json!(hid(new))}).collect();
+    let p=o.preview_batch(&f,&f.binding(),1,keys,||false).await.unwrap();assert!(!p.write_attempted);assert_eq!(f.writes.get(),0);assert_eq!(f.polls.get(),0);
+    let r=o.confirm(&f,&f.binding(),2,1,&p.token,Choice::PreservePhysical,&[0,1],||false).await;
+    assert_eq!(r.status,Outcome::Verified);assert_eq!(r.attempted_steps,6);assert_eq!(r.verified_prefix_steps,6);assert_eq!(f.polls.get(),1);assert_eq!(f.locks.get(),1);assert_eq!(f.key_writes.get(),4);
+    assert_eq!(f.c.borrow().map.combos[0],chord(&["Up","Left"],"Enter"));assert_eq!(f.c.borrow().map.combos[1],chord(&["Up","Down"],"Escape"));
+}

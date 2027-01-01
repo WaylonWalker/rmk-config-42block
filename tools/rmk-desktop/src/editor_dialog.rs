@@ -6,16 +6,16 @@ use crate::{editor_state::{Editor,Selection,Phase,BoundReply,exact_candidate,exa
 use eframe::egui::{self,Color32,FontId,Align2,RichText,Stroke,Vec2};
 use std::time::Instant;
 
-pub enum Action{Send(Request),Refresh,RefreshEditor(Selection),PairedReview(Selection,String)}
+pub enum Action{Send(Request),Refresh,RefreshEditor(Selection),PairedReview(Selection,String),BatchReview(Vec<crate::combo_editor::BatchKey>)}
 #[derive(Debug,PartialEq,Eq)]
 pub enum OpenError{RefreshRequired,Other(String)}
 pub struct Dialog{
     editor:Editor,target:Option<Selection>,layer_name:String,candidate:Option<String>,
-    query:String,open:bool,clock:Instant,pending:Option<u64>,note:Option<String>,combo_preserve:bool,
+    query:String,open:bool,clock:Instant,pending:Option<u64>,note:Option<String>,combo_preserve:bool,batch:Vec<crate::combo_editor::BatchKey>,batch_origin:Option<Selection>,capture:bool,quick_mode:bool,quick_target:bool,
 }
 impl Default for Dialog {
     fn default()->Self{Self{editor:Editor::default(),target:None,layer_name:String::new(),candidate:None,
-        query:String::new(),open:false,clock:Instant::now(),pending:None,note:None,combo_preserve:false}}
+        query:String::new(),open:false,clock:Instant::now(),pending:None,note:None,combo_preserve:false,batch:vec![],batch_origin:None,capture:true,quick_mode:false,quick_target:false}}
 }
 impl Dialog{
     fn now(&self)->u64{self.clock.elapsed().as_millis().try_into().unwrap_or(u64::MAX)}
@@ -27,7 +27,7 @@ impl Dialog{
         if !matches!(self.editor.phase(),Phase::Idle){
             self.editor.reset_after_refresh(&target).map_err(|e|if e==FRESH_CAPTURE_REQUIRED{OpenError::RefreshRequired}else{OpenError::Other(e.into())})?;
         }
-        self.target=Some(target);self.layer_name=layer_name;self.candidate=None;self.query.clear();self.combo_preserve=false;
+        self.target=Some(target);self.layer_name=layer_name;self.candidate=None;self.query.clear();self.combo_preserve=false;self.capture=true;
         self.note=None;self.pending=None;self.open=true;Ok(())
     }
     #[cfg(test)]
@@ -36,7 +36,59 @@ impl Dialog{
         assert!(matches!(self.request_preview(Some(live)),Some(Action::Send(Request::Preview(_)))));
         assert!(self.close());
     }
-    pub fn observe(&mut self,live:Option<&Selection>){self.editor.observe(live)}
+    pub(crate) fn draft_map(&self,map:&Keymap)->Option<Keymap>{batch_map(map,&self.batch)}
+    pub fn has_batch(&self)->bool{!self.batch.is_empty()}
+    pub fn clear_batch(&mut self){self.batch.clear();self.batch_origin=None;self.quick_target=false;self.quick_mode=false;}
+    pub fn quick_mode(&self)->bool{self.quick_mode}
+    pub fn enable_quick(&mut self){self.quick_mode=true;self.quick_target=false;}
+    pub fn quick_select(&mut self,target:Selection){
+        if !self.quick_mode||target.position.layer!=0||exact_hid(&target.old).is_none(){self.quick_target=false;return}
+        self.target=Some(target.clone());self.candidate=self.batch.iter().find(|k|(k.row,k.col)==(target.position.row,target.position.col)).and_then(|k|exact_hid(&k.new).map(str::to_owned));self.note=None;self.quick_target=true;
+    }
+    pub fn pre_capture(&mut self,ctx:&egui::Context){
+        if !self.quick_mode||!self.quick_target{return}
+        let Some(target)=self.target.clone()else{return};
+        let events=ctx.input_mut(|i|{let events=i.events.clone();i.events.retain(|e|!matches!(e,egui::Event::Key{..}|egui::Event::Text(_)));events});
+        for event in events{if let egui::Event::Key{key,pressed:true,repeat:false,modifiers,..}=event{
+            if modifiers.ctrl||modifiers.alt||modifiers.shift||modifiers.mac_cmd||modifiers.command{self.note=Some("Modified bindings aren’t available in quick edit yet.".into());continue}
+            if key==egui::Key::Escape{self.quick_target=false;self.candidate=None;return}
+            if key==egui::Key::Enter&&self.candidate.is_some(){if self.add_batch(&target){self.quick_target=false;return}}
+            if let Some(n)=capture_name(key).filter(|n|candidate_allowed(&target,n)&&replacement(n).as_ref()!=Some(&target.old)){self.candidate=Some(n);self.note=None;}
+        }}
+    }
+    pub fn observe(&mut self,live:Option<&Selection>){
+        self.editor.observe(live);
+        if self.batch_origin.as_ref().is_some_and(|o|live.is_none_or(|l|l.session!=o.session||l.capture_id!=o.capture_id||l.layout_revision!=o.layout_revision)){self.clear_batch();}
+    }
+    fn add_batch(&mut self,target:&Selection)->bool{
+        let Some(candidate)=self.candidate.as_deref().filter(|s|ordinary(s))else{return false};
+        let Some(new)=replacement(candidate)else{return false};
+        if target.position.layer!=0||exact_hid(&target.old).is_none()||new==target.old{return false}
+        if self.batch_origin.as_ref().is_some_and(|o|o.session!=target.session||o.capture_id!=target.capture_id||o.layout_revision!=target.layout_revision){self.clear_batch();}
+        let (row,col)=(target.position.row,target.position.col);
+        if !self.batch.iter().any(|k|(k.row,k.col)==(row,col))&&self.batch.len()>=8{return false}
+        self.batch.retain(|k|(k.row,k.col)!=(row,col));self.batch.push(crate::combo_editor::BatchKey{row,col,old:target.old.clone(),new});self.batch.sort_by_key(|k|(k.row,k.col));
+        self.batch_origin=Some(target.clone());self.open=false;self.capture=false;self.quick_target=false;true
+    }
+    fn draft_bar(&mut self,ctx:&egui::Context)->Option<Action>{
+        if self.batch.is_empty()&&!self.quick_mode{return None}
+        let mut action=None;let mut discard=false;let mut remove=None;
+        egui::Window::new("Pending changes").id(egui::Id::new("draft-key-batch")).default_pos(egui::pos2(18.,95.)).default_width(235.).resizable(false).collapsible(false).show(ctx,|ui|{
+            ui.label(format!("{} of 8 keys · not written",self.batch.len()));
+            if self.quick_target{if let Some(t)=&self.target{ui.heading(format!("{} → {}",exact_hid(&t.old).map(hid_label).unwrap_or_default(),self.candidate.as_deref().map(candidate_label).unwrap_or_else(||"press a key".into())));ui.label("Press a key then Enter. Escape cancels this binding.");}}
+            if let Some(note)=&self.note{ui.label(note);}
+            for (i,k) in self.batch.iter().enumerate(){ui.horizontal(|ui|{
+                ui.label(format!("{} → {}",exact_hid(&k.old).map(hid_label).unwrap_or_default(),exact_hid(&k.new).map(hid_label).unwrap_or_default()));
+                if ui.small_button("Remove").clicked(){remove=Some(i);}
+            });}
+            ui.label("Select another physical key to keep editing.");
+            if ui.add_enabled(!self.batch.is_empty()&&!self.quick_target,egui::Button::new("Review changes")).clicked(){action=Some(Action::BatchReview(self.batch.clone()));discard=true;}
+            if ui.button("Discard draft").clicked(){discard=true;}
+        });
+        if let Some(i)=remove{self.batch.remove(i);}
+        if discard{self.clear_batch();}
+        action
+    }
     pub fn receive(&mut self,id:u64,result:Result<BoundReply,String>,live:Option<&Selection>)->bool{
         if self.pending!=Some(id){return false}
         self.pending=None;self.editor.observe(live);
@@ -91,11 +143,24 @@ impl Dialog{
     }
     pub fn show(&mut self,ctx:&egui::Context,live:Option<&Selection>,geometry:Option<(&Variant,&Keymap)>)->Option<Action>{
         self.observe(live);
-        if !self.open{return None}
+        if !self.open{return self.draft_bar(ctx)}
         let target=self.target.clone()?;
         let old=exact_candidate(&target.old).unwrap_or_else(||"Unavailable".into());
         let phase=self.editor.phase().clone();
         let mut action=None;
+        let batchable=target.position.layer==0&&exact_hid(&target.old).is_some()&&matches!(phase,Phase::Idle);
+        if batchable&&self.capture{
+            let (events,mods)=ctx.input(|i|(i.events.clone(),i.modifiers));
+            for event in events{if let egui::Event::Key{key,pressed:true,repeat:false,modifiers,..}=event{
+                if modifiers.ctrl||modifiers.alt||modifiers.shift||modifiers.mac_cmd||modifiers.command{self.note=Some("Modified bindings aren’t supported in this editor yet.".into());continue}
+                if key==egui::Key::Escape{self.open=false;self.capture=false;return None}
+                if key==egui::Key::Enter&&self.candidate.is_some(){if self.add_batch(&target){return None}}
+                if let Some(n)=capture_name(key).filter(|n|candidate_allowed(&target,n)&&replacement(n).as_ref()!=Some(&target.old)){
+                    self.candidate=Some(n);self.note=None;
+                }
+            }}
+            if mods.ctrl||mods.alt||mods.shift||mods.mac_cmd{self.note=Some("Release modifiers for an ordinary key binding.".into());}
+        }
         let response=egui::Modal::new(egui::Id::new("guarded-key-editor"))
             .backdrop_color(Color32::from_black_alpha(155))
             .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1_f32,BORDER))
@@ -103,9 +168,9 @@ impl Dialog{
             .show(ctx,|ui|{
                 ui.set_width(620.);ui.set_max_width(620.);
                 ui.horizontal(|ui|{
-                    ui.label(RichText::new("GUARDED SINGLE-KEY EDIT").size(12.).strong().color(ACCENT));
+                    ui.label(RichText::new("EDIT KEY").size(12.).strong().color(ACCENT));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                        ui.label(RichText::new("USB OWNER · EXPLICIT CONFIRM").size(12.).color(MUTED));
+                        ui.label(RichText::new("DRAFT · NOT WRITTEN").size(12.).color(MUTED));
                     });
                 });
                 ui.add_space(6.);
@@ -125,8 +190,8 @@ impl Dialog{
                         ui.add_space(12.);
                         ui.vertical(|ui|{
                             ui.set_max_width(260.);
-                            ui.label(RichText::new("One guarded action").strong());
-                            muted(ui,"Ordinary keys, transparent slots and momentary layer holds only. The device and coordinate are pinned.");
+                            ui.label(RichText::new("Choose a key").strong());
+                            muted(ui,"Press a key, then Enter to add it to your draft.");
                         });
                     });
                 });
@@ -134,8 +199,8 @@ impl Dialog{
                 match phase{
                     Phase::Idle=>{
                         ui.label(RichText::new("CHOOSE A REPLACEMENT").size(12.).strong().color(MUTED));
-                        ui.add(egui::TextEdit::singleline(&mut self.query)
-                            .hint_text("Search allowed key names, letters, digits…").desired_width(600.));
+                        if batchable{if ui.selectable_label(self.capture,"Capture a key · Enter to draft").clicked(){self.capture=true;}}
+                        let search=ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search allowed key names, letters, digits…").desired_width(600.));if search.gained_focus(){self.capture=false;}
                         if target.layers>1{
                             ui.horizontal_wrapped(|ui|{
                                 if candidate_allowed(&target,"Transparent")&&ui.selectable_label(self.candidate.as_deref()==Some("Transparent"),"Transparent · fall through").clicked(){self.candidate=Some("Transparent".into());}
@@ -160,7 +225,10 @@ impl Dialog{
                                 }
                             });
                         });
-                        if target.position.layer==0&&exact_hid(&target.old).is_some()&&self.candidate.as_deref().is_some_and(ordinary){
+                        if batchable&&self.candidate.as_deref().is_some_and(ordinary){
+                            if button(ui,"Add to draft",live==Some(&target),true){self.add_batch(&target);}
+                        }
+                        if target.position.layer==0&&exact_hid(&target.old).is_some()&&self.candidate.as_deref().is_some_and(ordinary)&&self.batch.is_empty(){
                             muted(ui,"Review both choices: preserve physical shortcut positions or keep the original key values.");
                             if button(ui,"Review both combo options",live==Some(&target),true){
                                 if let Some(candidate)=self.candidate.clone(){self.close();action=Some(Action::PairedReview(target.clone(),candidate));}
@@ -170,7 +238,7 @@ impl Dialog{
                         ui.horizontal(|ui|{
                             if button(ui,"Close",true,false){self.close();}
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                                if button(ui,"Check change",self.candidate.is_some()&&live==Some(&target),true){
+                                if button(ui,"Check change",self.batch.is_empty()&&self.candidate.is_some()&&live==Some(&target),false){
                                     action=self.request_preview(live);
                                 }
                             });
@@ -267,7 +335,7 @@ fn receipt(ui:&mut egui::Ui,text:&str){
         ui.label(RichText::new(text).color(ACCENT).strong().size(17.));
     });
 }
-fn challenge(ui:&mut egui::Ui,positions:&[(u8,u8)],geometry:Option<(&Variant,&Keymap)>){
+pub(crate) fn challenge(ui:&mut egui::Ui,positions:&[(u8,u8)],geometry:Option<(&Variant,&Keymap)>){
     let matches:Vec<_>=positions.iter().map(|&(r,c)|(usize::from(r),usize::from(c))).collect();
     ui.horizontal_wrapped(|ui|for &(r,c) in &matches{
         let label=geometry.map(|(_,k)|super::face_at(k,0,r,c)).unwrap_or_default();
@@ -306,4 +374,28 @@ mod tests {
         assert!(d.close());assert!(matches!(d.editor.phase(),Phase::Stale(_)));
         assert_eq!(d.open(s,"Base".into()),Err(OpenError::RefreshRequired));
     }
+}
+
+fn capture_name(key:egui::Key)->Option<String>{
+    let name=format!("{key:?}");
+    let x=match name.as_str(){"ArrowUp"=>"Up","ArrowDown"=>"Down","ArrowLeft"=>"Left","ArrowRight"=>"Right","Num0"=>"Kc0","Num1"=>"Kc1","Num2"=>"Kc2","Num3"=>"Kc3","Num4"=>"Kc4","Num5"=>"Kc5","Num6"=>"Kc6","Num7"=>"Kc7","Num8"=>"Kc8","Num9"=>"Kc9","Minus"=>"Minus","Equals"=>"Equal","OpenBracket"=>"LeftBracket","CloseBracket"=>"RightBracket","Period"=>"Dot","Backtick"=>"Grave","Questionmark"=>return None,_=>name.as_str()};
+    ordinary(x).then(||x.to_string())
+}
+
+pub(crate) fn batch_map(map:&Keymap,keys:&[crate::combo_editor::BatchKey])->Option<Keymap>{
+    if keys.is_empty(){return None}
+    let mut out=Keymap{rows:map.rows,cols:map.cols,layers:map.layers,labels:map.labels.clone(),actions:map.actions.clone(),layer_names:map.layer_names.clone()};
+    for k in keys{let i=out.index(0,usize::from(k.row),usize::from(k.col))?;
+        if out.actions.get(i)!=Some(&k.old){return None}
+        *out.actions.get_mut(i)?=k.new.clone();*out.labels.get_mut(i)?=exact_hid(&k.new)?.to_owned();
+    }
+    Some(out)
+}
+
+pub(crate) fn batch_diagram(ui:&mut egui::Ui,positions:&[(u8,u8)],geometry:Option<(&Variant,&Keymap)>,product:Option<&str>){
+    let matches:Vec<_>=positions.iter().map(|&(r,c)|(usize::from(r),usize::from(c))).collect();
+    if let Some((v,k))=geometry{
+        ui.horizontal_wrapped(|ui|for &(r,c) in &matches{ui.label(RichText::new(super::face_at(k,0,r,c)).strong().color(ACCENT));});
+        let _=super::render_keyboard(ui,v,Some(k),0,None,&matches,false,product,&[]);
+    }else{ui.label("Physical diagram unavailable. Open details before proceeding.");ui.collapsing("Details",|ui|{ui.label(format!("Positions: {positions:?}"));});}
 }

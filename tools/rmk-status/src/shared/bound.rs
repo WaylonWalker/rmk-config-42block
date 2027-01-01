@@ -198,6 +198,36 @@ impl BoundState {
                     Err(e)=>{self.invalidate();(envelope(edit::rejected(e)),false)}
                 }
             },
+            Request::PreviewBatch(req)=>{
+                let old=req.keys.iter().map(|k|(k.row,k.col,k.old.clone())).collect::<Vec<_>>();
+                let ticket=match self.gate.begin_batch_preview(uid,socket,&id.session,id.capture_id,id.request_id,&old,now()){Ok(t)=>t,Err(e)=>{self.invalidate();return (edit::rejected(e),false)}};
+                self.pending=None;self.undo=None;self.combo.invalidate();self.extended.invalidate();
+                match self.paired.preview_batch(link,&binding,id.request_id,req.keys,&cancelled).await{
+                    Ok(p) if !cancelled()=>{
+                        let new=json!(p.keys.iter().map(|k|json!({"row":k.row,"col":k.col,"key":k.new})).collect::<Vec<_>>());
+                        if let Err(e)=self.gate.finish_behavior_preview(&ticket,new,&p.token,&p.challenge,p.expires_in_seconds,now()){
+                            self.invalidate();return (envelope(edit::rejected(e)),false)
+                        }
+                        (envelope(json!({"ok":true,"stage":"batch_preview","receipt":p})),false)
+                    },
+                    Ok(_)=>{self.invalidate();(envelope(edit::rejected("Batch review cancelled")),false)},
+                    Err(e)=>{self.invalidate();(envelope(edit::rejected(e)),false)}
+                }
+            },
+            Request::ApplyBatch(req)=>{
+                let Some(_active)=ActiveEdit::acquire(editing)else{self.invalidate();return (edit::rejected("Owner stopping or edit active"),false)};
+                if req.keys.is_empty()||req.keys.len()>8{return (edit::rejected("Invalid bounded batch"),false)}
+                let old=json!(req.keys.iter().map(|k|json!({"row":k.row,"col":k.col,"key":k.old})).collect::<Vec<_>>());
+                let new=json!(req.keys.iter().map(|k|json!({"row":k.row,"col":k.col,"key":k.new})).collect::<Vec<_>>());
+                let ticket=match self.gate.begin_behavior_apply(uid,socket,&id.session,id.capture_id,id.request_id,req.preview_request_id,gate::BehaviorKind::KeyBatch,0,&old,&new,&req.token,now()){
+                    Ok(t)=>t,Err(e)=>{self.invalidate();return (edit::rejected(e),false)}
+                };
+                let receipt=self.paired.confirm(link,&binding,id.request_id,req.preview_request_id,&req.token,req.choice,&req.rewritten_slots,cancelled).await;
+                let reconnect=receipt.reconnect;
+                if self.gate.finish_behavior_apply(&ticket).is_err(){self.invalidate();return (interrupted_edit(),true)}
+                self.invalidate();self.undo=None;
+                (envelope(json!({"ok":receipt.status==behavior_combo_transaction::Outcome::Verified,"stage":"batch_apply","keys":req.keys,"choice":req.choice,"receipt":receipt})),reconnect)
+            },
             Request::PreviewKeyCombo(req)=>{
                 let Some(new)=edit::replacement(&req.candidate_name) else{self.invalidate();return (edit::rejected("Replacement is not allowed"),false)};
                 let ticket=match self.gate.begin_key_combo_preview(uid,socket,&id.session,id.capture_id,id.request_id,req.row,req.col,req.expected_old.clone(),now()){

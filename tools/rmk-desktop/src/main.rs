@@ -1395,7 +1395,7 @@ impl Desktop {
         self.training=TrainingState::default();
         self.layer_usage.reset();
         self.wpm_history.reset_observation();
-        #[cfg(target_os="linux")] {self.editor.observe(None);self.editor_highlight=None;self.editor_reopen=None;self.behavior_panel.reset();self.combo_panel.reset();}
+        #[cfg(target_os="linux")] {self.editor.observe(None);self.editor.clear_batch();self.editor_highlight=None;self.editor_reopen=None;self.behavior_panel.reset();self.combo_panel.reset();}
         let had_temporary_edit=self.ephemeral_edit.take().is_some();
         let had_temporary_reader=self.ephemeral_reader.take().is_some();
         if had_temporary_edit||had_temporary_reader{self.socket=None;}
@@ -2949,6 +2949,9 @@ impl Desktop {
             },
             Some(editor_dialog::Action::Refresh)=>{self.clear_layout();self.refresh_shared();}
             Some(editor_dialog::Action::RefreshEditor(previous))=>self.refresh_for_editor(previous),
+            Some(editor_dialog::Action::BatchReview(keys))=>{
+                if let Some(s)=self.combo_selection(){if let Some(request)=self.combo_panel.begin_batch(s,keys){self.send_combo_request(request);}}
+            },
             Some(editor_dialog::Action::PairedReview(target,candidate))=>{
                 if let Some(s)=self.combo_selection(){if let Some(request)=self.combo_panel.begin_pair(s,target,candidate){self.send_combo_request(request);}}
             },
@@ -2964,7 +2967,7 @@ impl Desktop {
     fn firmware_transfer_quiescent(&self,backlog:bool)->bool{
         !backlog&&!self.busy&&!self.ephemeral_usb&&self.ephemeral_edit.is_none()&&self.ephemeral_reader.is_none()&&!self.reader_opening&&self.takeover_pending.is_none()&&self.direct_edit_pending.is_none()&&self.firmware_mutations.clear()&&
         self.pending_enrollment.is_none()&&self.pending_refresh.is_none()&&
-        !self.training.pending&&!self.editor.active()&&!self.edit_guide_open&&!self.behavior_panel.is_pending()&&!self.combo_panel.pending()&&!self.combo_panel.open&&
+        !self.training.pending&&!self.editor.active()&&!self.editor.has_batch()&&!self.edit_guide_open&&!self.behavior_panel.is_pending()&&!self.combo_panel.pending()&&!self.combo_panel.open&&
         self.maintenance.transfer_quiescent()
     }
     fn drain(&mut self) -> bool {
@@ -3473,6 +3476,7 @@ impl Desktop {
 }
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(target_os="linux")] self.editor.pre_capture(ctx);
 
         #[cfg(all(target_os="linux",feature="first-flash-beta"))]
         {
@@ -3513,7 +3517,8 @@ impl eframe::App for Desktop {
             let live=if self.combo_panel.open||self.behavior_panel.open{self.combo_selection()}else{None};
             if self.combo_panel.open{
                 if let Some(request)=self.combo_panel.observe(live.as_ref()){self.send_combo_request(request);}
-                match self.combo_panel.show(ctx){
+                let geometry=self.layout.as_ref().and_then(|r|{let l=r.layout.as_ref()?;Some((l.variants.get(l.default_variant)?,r.keymap.as_ref()?))});
+                match self.combo_panel.show(ctx,geometry){
                     Some(combo_editor::Action::Send(request))=>self.send_combo_request(request),
                     Some(combo_editor::Action::Refresh)=>{self.clear_layout();self.refresh_shared();},
                     Some(combo_editor::Action::Back)=>{self.combo_panel.reset();self.behavior_panel.reset();self.behavior_panel.open=true;self.clear_layout();self.refresh_shared();},
@@ -3587,6 +3592,7 @@ impl eframe::App for Desktop {
         }
         #[cfg(target_os="linux")]
         let mut open_edit=None;
+        #[cfg(target_os="linux")] let mut quick_select=None;
         #[cfg(target_os="linux")]
         let bound_owner = self.bound_edit_owner();
         #[cfg(not(target_os="linux"))]
@@ -3912,6 +3918,7 @@ impl eframe::App for Desktop {
             let guide_available=true;
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
             let guide_available=guide_available&&!self.firmware_transfer.open;
+            #[cfg(target_os="linux")] if self.bound_edit_owner()&&!self.editor.active()&&!self.editor.quick_mode()&&bench::primary(ui,"Edit keys",true){self.editor.enable_quick();}
             if bench::ghost(ui,"Assembly / wiring guide",guide_available){self.wiring_guide.open=true;}
             #[cfg(all(target_os="linux",feature="factory-source-beta"))]
             if bench::ghost(ui,"Build firmware source",guide_available&&!self.busy&&!self.usb_reconnecting&&self.usb_replug.is_none()){
@@ -4036,17 +4043,21 @@ impl eframe::App for Desktop {
                             let layer = preview.map(|(layer, _, _)| layer).or(self.preview_layer).or(active).unwrap_or(0);
                             let selected = preview.or(self.selected_key).filter(|(l, _, _)| *l == layer).map(|(_, r, c)| (r, c));
                             let marks = if preview.is_some() { Vec::new() } else { route_marks(&self.training) };
-                            if let Some((r,c)) = render_keyboard(ui, v, reply.keymap.as_ref(), layer, selected, &[], true, reply.device.as_deref(), &marks) {
+                            #[cfg(target_os="linux")] let draft_map=reply.keymap.as_ref().and_then(|k|self.editor.draft_map(k));
+                            #[cfg(target_os="linux")] let draw_map=draft_map.as_ref().or(reply.keymap.as_ref());
+                            #[cfg(not(target_os="linux"))] let draw_map=reply.keymap.as_ref();
+                            if let Some((r,c)) = render_keyboard(ui, v, draw_map, layer, selected, &[], true, reply.device.as_deref(), &marks) {
                                 if preview.is_some() {
                                     self.preview_layer = Some(layer);
                                 }
                                 self.search.previewing = false;
                                 self.selected_key = Some((layer, r, c));
+                                #[cfg(target_os="linux")] if self.editor.quick_mode(){quick_select=u8::try_from(layer).ok().zip(u8::try_from(r).ok()).zip(u8::try_from(c).ok()).map(|((layer,row),col)|editor_state::Position{layer,row,col});}
                             }
                             ui.add_space(8.);
                             // Contextual inspector for the selected physical key.
                             if let Some((l,r,c))=self.selected_key.filter(|(l,_,_)|*l==layer) {
-                                if let Some(k)=&reply.keymap {
+                                if let Some(k)=draw_map {
                                     #[cfg(target_os="linux")]
                                     let edit_position=u8::try_from(l).ok().zip(u8::try_from(r).ok()).zip(u8::try_from(c).ok())
                                         .map(|((layer,row),col)|editor_state::Position{layer,row,col});
@@ -4133,6 +4144,7 @@ impl eframe::App for Desktop {
         let active_name=self.status.as_ref().and_then(|status|status.layer_name.as_deref());
         self.training.overlay=training_overlay(ctx,&self.training,active_layer,active_name);
         #[cfg(target_os="linux")] {
+            if let Some(pos)=quick_select{if let Some(s)=self.editor_selection(pos){self.editor.quick_select(s);}}
             if let Some(pos)=open_edit {self.open_editor(pos);}
             if self.edit_guide_open && !self.editor.active() {
                 let position = self.selected_key.and_then(|(layer, row, col)| Some(editor_state::Position {
