@@ -24,9 +24,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr
       - name: Exact backend and native tests
         run: |
-          cargo +stable test --manifest-path tools/rmk-status/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu
+          (cd tools/rmk-status && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu)
           cargo +stable test --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop
-          cargo +stable build --manifest-path tools/rmk-status/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu
+          (cd tools/rmk-status && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu)
           cargo +stable build --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu
       - name: Actual native behavior UI with fake selected owner
         shell: bash
