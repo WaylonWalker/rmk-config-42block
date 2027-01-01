@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 import tmk_factory as f
+from benchmark_compatible_cli import application
 from test_factory import example,ROOT
 
 CLI=ROOT/"tools/tmk-factory/tmk_factory_cli.py"
@@ -58,12 +59,35 @@ def smoke(root):
     assert [e["stage"] for e in ev1]==["validating_project","preparing_source","source_prepared","validating_source","source_validated","checking_toolchain","toolchain_verified","checking_cache","cache_locked","compiling","verifying_output","ready_source_only"]
     assert all(e.get("indeterminate") is True for e in ev1 if e["stage"]=="compiling")
     assert all(e["recipe_sha256"]==f.digest(example()) for e in ev1[1:])
-    second=run("--progress-file",root/"warm.ndjson","build",root/"source","--cache",root/"cache")
+    second=run("--progress-file",root/"warm.ndjson","build",root/"source","--cache",root/"cache","--offline")
     assert second.returncode==0,second.stderr
     r2=json.loads(second.stdout);ev2=events(root/"warm.ndjson")
     assert r1["elf_sha256"]==r2["elf_sha256"] and r1["root_rebuild_forced"] and not r2["root_rebuild_forced"]
     assert ev2[-1]["stage"]=="ready_source_only" and str(root) not in (root/"warm.ndjson").read_text()
-    print(json.dumps({"prepare_elapsed_ms":r1["elapsed_ms"],"warm_elapsed_ms":r2["elapsed_ms"],"source_only":True,"progress_stages":[e["stage"] for e in ev1]},sort_keys=True))
+    assert next(e for e in ev1 if e["stage"]=="compiling")["network_may_be_required"] is True
+    assert next(e for e in ev2 if e["stage"]=="compiling")["network_may_be_required"] is False
+    # These independent raw app hashes came from prior fresh-target verified
+    # comparison in run53180003004 and actual CLI run53181283783.
+    expected={"changed_key":"d95f426467538b0bcbc9c55afb41c4eff5344de7c7b6a7fc168cd08e5535b675",
+              "changed_pin":"a6b0f0dc7bd874a721e4d4446d2e7b5ce37f677a7cf4c69b6eb45ae5cf418394"}
+    changed={}
+    for name in expected:
+        body=example()
+        if name=="changed_key":body["keymap"][0][0]="D"
+        else:body["matrix"]["col_pins"][2]="P0_02"
+        f.write_new(root/(name+".json"),f.seal(body))
+        res=run("--progress-file",root/(name+".ndjson"),"prepare",root/(name+".json"),
+                "--output",root/name,"--cache",root/"cache","--offline")
+        assert res.returncode==0,res.stderr
+        receipt=json.loads(res.stdout)
+        assert receipt["root_rebuild_forced"] and receipt["compatible_dependency_key"]==r1["compatible_dependency_key"]
+        assert receipt["actual_cache_key"]!=r1["actual_cache_key"]
+        raw=application(receipt,root,name)
+        assert raw==expected[name],"raw app mismatch against independently qualified recipe"
+        changed[name]={"elapsed_ms":receipt["elapsed_ms"],"raw_app_sha256":raw}
+    assert (root/"cache"/"cargo-home"/"registry").is_dir() and (root/"cache"/"cargo-home"/"git").is_dir()
+    print(json.dumps({"prepare_elapsed_ms":r1["elapsed_ms"],"warm_elapsed_ms":r2["elapsed_ms"],"changed_offline":changed,
+                      "private_dependency_home":True,"source_only":True,"progress_stages":[e["stage"] for e in ev1]},sort_keys=True))
 
 if __name__=="__main__":
     if len(sys.argv)==3 and sys.argv[1]=="--smoke":smoke(pathlib.Path(sys.argv[2]))
