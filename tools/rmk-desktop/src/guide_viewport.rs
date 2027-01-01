@@ -169,7 +169,7 @@ impl Viewport {
         let (p,r,response)=self.frame(ui,logical);
         let map=|xy|screen_map(xy,bounds,r,underside);
         let scale=r.width()/bounds.width();
-        p.add(egui::Shape::closed_line(layout.outline.iter().map(|[x,y]|map(Pos2::new(*x,*y))).collect(),Stroke::new(1.6,bench::KEY_EDGE)));
+        p.add(egui::Shape::closed_line(layout.outline.iter().map(|[x,y]|map(Pos2::new(*x,*y))).collect(),Stroke::new(1.6_f32,bench::KEY_EDGE)));
         let mut nets:Vec<_>=layout.keys.iter().filter(|key|highlighted(key.row,key.col)).collect();
         nets.sort_by_key(|key|if row_net{key.col}else{key.row});
         // Dashed links connect only members of this net, not routing or solder sites.
@@ -178,7 +178,7 @@ impl Viewport {
             let n=((b-a).length()/8.).ceil().max(1.).min(400.)as usize;
             for i in (0..n).step_by(2) {
                 let s=i as f32/n as f32;let e=(i+1)as f32/n as f32;
-                p.line_segment([a+(b-a)*s,a+(b-a)*e],Stroke::new(1.5,bench::LIME));
+                p.line_segment([a+(b-a)*s,a+(b-a)*e],Stroke::new(1.5_f32,bench::LIME));
             }
         }
         for k in &layout.keys {
@@ -190,7 +190,7 @@ impl Viewport {
             let corners=if underside{[corners[0],corners[3],corners[2],corners[1]]}else{corners};
             let points=bench::rounded_key_quad(corners,(scale*0.11).clamp(1.,6.));
             p.add(egui::Shape::convex_polygon(points,if active{bench::LIME_DEEP}else{bench::KEY},
-                Stroke::new(if chosen{2.6}else if active{1.8}else{1.},if chosen||active{bench::LIME}else{bench::KEY_EDGE})));
+                Stroke::new(if chosen{2.6_f32}else if active{1.8_f32}else{1.0_f32},if chosen||active{bench::LIME}else{bench::KEY_EDGE})));
             let center=map(k.center());
             p.text(center,Align2::CENTER_CENTER,format!("{}:{}",k.row,k.col),bench::mono((scale*0.22).clamp(6.,16.)),if active||chosen{bench::INK}else{bench::DIM});
         }
