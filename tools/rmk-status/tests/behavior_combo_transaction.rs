@@ -23,7 +23,7 @@ fn capture()->Capture{
         evidence:json!({"protocol":{"major":0,"minor":4},"behavior":{"combo_timeout":80},"caps":"fixture"})}
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Fault{None,PreMap,PreIdentity,PreEvidence,DuringTable,DuringIdentity,DuringChallenge,UnlockError,WriteError,ReadbackOther,ReadbackMap,ReadbackEvidence,ReadbackLost,RelockError}
+enum Fault{None,PreMap,PreIdentity,PreEvidence,DuringTable,DuringIdentity,DuringChallenge,UnlockError,WriteError,ReadbackOther,ReadbackMap,ReadbackEvidence,ReadbackLost,ReadbackIdentity,ReadbackUnlocked,RelockError,DroppedUnlock,DroppedWrite}
 struct Fake{
     c:RefCell<Capture>,fault:Fault,reads:Cell<usize>,polls:Cell<usize>,locks:Cell<usize>,writes:Cell<usize>,
     log:RefCell<Vec<&'static str>>,
@@ -44,9 +44,10 @@ impl Link for Fake{
         let mut c=self.c.borrow().clone();
         match (n,self.fault){
             (2,Fault::PreMap)|(4,Fault::ReadbackMap)=>c.map.actions[0]=hid("Z"),
-            (2,Fault::PreIdentity)|(3,Fault::DuringIdentity)=>c.map.binding.serial="rynk:other".into(),
+            (2,Fault::PreIdentity)|(3,Fault::DuringIdentity)|(4,Fault::ReadbackIdentity)=>c.map.binding.serial="rynk:other".into(),
             (2,Fault::PreEvidence)|(4,Fault::ReadbackEvidence)=>c.evidence["behavior"]["combo_timeout"]=json!(100),
             (3,Fault::DuringTable)|(4,Fault::ReadbackOther)=>c.map.combos[2]=Combo::empty(),
+            (4,Fault::ReadbackUnlocked)=>c.map.locked=false,
             _=>{}
         }
         Ok(c)
@@ -54,7 +55,9 @@ impl Link for Fake{
     async fn unlock_poll(&self)->Result<LockStatus,String>{
         self.log.borrow_mut().push("unlock");self.polls.set(self.polls.get()+1);
         if self.fault==Fault::UnlockError{return Err("unlock error".into())}
-        self.c.borrow_mut().map.locked=false;let mut s=self.status();
+        self.c.borrow_mut().map.locked=false;
+        if self.fault==Fault::DroppedUnlock{std::future::pending::<()>().await;}
+        let mut s=self.status();
         if self.fault==Fault::DuringChallenge{s.key_positions=[(0,0)].into_iter().collect()}
         Ok(s)
     }
@@ -67,6 +70,7 @@ impl Link for Fake{
     async fn write_slot_once(&self,slot:u8,new:Combo)->Result<(),String>{
         assert!(!self.c.borrow().map.locked);self.log.borrow_mut().push("set");self.writes.set(self.writes.get()+1);
         self.c.borrow_mut().map.combos[slot as usize]=new;
+        if self.fault==Fault::DroppedWrite{std::future::pending::<()>().await;}
         if self.fault==Fault::WriteError{Err("storage failed after RAM change".into())}else{Ok(())}
     }
 }
@@ -105,12 +109,12 @@ async fn during_challenge_faults_always_relock_no_write(){
 }
 #[tokio::test]
 async fn every_post_write_fault_is_indeterminate_never_retry_same_or_fresh_capture(){
-    for fault in [Fault::WriteError,Fault::ReadbackOther,Fault::ReadbackMap,Fault::ReadbackEvidence,Fault::ReadbackLost,Fault::RelockError]{
+    for fault in [Fault::WriteError,Fault::ReadbackOther,Fault::ReadbackMap,Fault::ReadbackEvidence,Fault::ReadbackLost,Fault::ReadbackIdentity,Fault::ReadbackUnlocked,Fault::RelockError]{
         let f=Fake::new(fault);let mut owner=Coordinator::default();let p=preview(&f,&mut owner).await;
         let o=owner.confirm(&f,&f.binding(),2,1,&p.token,||false).await;
         assert_eq!(o.status,Outcome::Indeterminate,"{fault:?}");assert!(o.write_attempted&&o.reconnect);
         assert_eq!(f.writes.get(),1);assert_eq!(f.locks.get(),1);
-        assert_eq!(o.lock_verified,fault!=Fault::RelockError);
+        assert_eq!(o.lock_verified,!matches!(fault,Fault::RelockError|Fault::ReadbackIdentity|Fault::ReadbackUnlocked));
         f.c.borrow_mut().map.binding.capture_id+=1;
         assert!(owner.preview(&f,&f.binding(),3,1,&json!(f.c.borrow().map.combos[1]),&draft(),||false).await.is_err());
         assert_eq!(f.writes.get(),1);
@@ -144,4 +148,20 @@ async fn identity_generation_and_expired_or_replaced_capture_require_new_preview
     let mut owner=Coordinator::default();let p=preview(&f,&mut owner).await;
     assert!(owner.preview(&f,&f.binding(),2,1,&json!(Combo::empty()),&draft(),||false).await.is_err());
     assert_eq!(owner.confirm(&f,&f.binding(),3,1,&p.token,||false).await.status,Outcome::NotAttempted);
+}
+
+#[tokio::test]
+async fn dropped_future_after_arm_or_write_poisoned_until_new_owner_session(){
+    for fault in [Fault::DroppedUnlock,Fault::DroppedWrite]{
+        let f=Fake::new(fault);let mut owner=Coordinator::default();let p=preview(&f,&mut owner).await;
+        let result=tokio::time::timeout(std::time::Duration::from_millis(20),
+            owner.confirm(&f,&f.binding(),2,1,&p.token,||false)).await;
+        assert!(result.is_err());assert!(f.polls.get()>0);
+        assert_eq!(f.writes.get(),if fault==Fault::DroppedWrite{1}else{0});
+        // Even an apparently locked fresh capture cannot clear uncertain
+        // authority; real owner must close/reconnect and establish anew.
+        f.c.borrow_mut().map.locked=true;f.c.borrow_mut().map.binding.capture_id+=1;
+        assert!(owner.preview(&f,&f.binding(),3,1,&json!(f.c.borrow().map.combos[1]),&draft(),||false).await.is_err());
+        assert_eq!(f.writes.get(),if fault==Fault::DroppedWrite{1}else{0});
+    }
 }

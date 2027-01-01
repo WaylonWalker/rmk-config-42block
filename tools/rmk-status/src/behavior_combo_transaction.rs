@@ -163,6 +163,12 @@ impl Coordinator{
             self.poisoned=!locked;
             return ApplyReceipt::refused("Combo table, map, device or lock changed before confirmation",locked)
         }
+        // Poison before the first await that can arm the challenge. If the
+        // caller drops/aborts the whole future, no later preview is permitted
+        // on this coordinator. The bound owner must keep the apply future
+        // alive through cooperative cancellation/relock and close the session
+        // if its own task is lost.
+        self.poisoned=true;
         // Any armed challenge must relock, even on cancellation/timeouts.
         let mut written=false;
         let attempt=async{
@@ -195,11 +201,12 @@ impl Coordinator{
         // A setter error can have changed RAM before storage failure; report
         // indeterminate even if the new slot happens to read back.
         let post=if locked{bounded(READ,link.snapshot(),"Post-write combo readback timed out").await.ok()}else{None};
+        let lock_verified=locked&&post.as_ref().is_none_or(|c|same_session(&p.binding,&c.map.binding)&&c.map.locked&&!c.map.unlocking);
         let exact=post.as_ref().is_some_and(|c|c.evidence==p.evidence&&p.proof.postcondition_matches(&c.map));
-        let ok=attempt.is_ok()&&locked&&exact;
+        let ok=attempt.is_ok()&&lock_verified&&exact;
         self.poisoned=!ok;
         ApplyReceipt{status:if ok{Outcome::Verified}else{Outcome::Indeterminate},write_attempted:true,
-            lock_verified:locked,reconnect:!ok,reason:if ok{None}else{Some(attempt.err().unwrap_or_else(||"Full readback or relock not verified; do not retry".into()))}}
+            lock_verified,reconnect:!ok,reason:if ok{None}else{Some(attempt.err().unwrap_or_else(||"Full readback or relock not verified; do not retry".into()))}}
     }
 }
 fn same_session(a:&Binding,b:&Binding)->bool{
