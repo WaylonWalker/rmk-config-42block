@@ -113,12 +113,20 @@ impl ControllerSource{
         g.edge(list(),1,Edge::Release(PadButton::DpadDown),false);g.edge(list(),1,Edge::Release(PadButton::South),false);
         assert_eq!(g.edge(list(),1,Edge::Press(PadButton::South),false),Some(Action::Activate));
     }
+    #[test]fn inactive_controller_source_never_constructs_platform_backend(){
+        let ctx=eframe::egui::Context::default();let mut source=ControllerSource::default();
+        assert_eq!(source.poll(&ctx,false,list(),false),None);assert!(source.source.is_none());
+        for protected in [Context::default(),Context{practice:true,..list()},Context{game:true,..list()},Context{diagnostic:true,..list()},Context{capture_active:true,..list()},Context{guarded:true,..list()},Context{text_focused:true,command_search_focused:true,window_focused:true,..Default::default()}]{
+            assert_eq!(source.poll(&ctx,true,protected,false),None);
+            assert!(source.source.is_none());assert!(source.gate.selected.is_none());assert!(source.notice().is_none());
+        }
+    }
     #[test]fn identity_switch_and_all_protected_contexts_require_rearm(){
         let mut gate=Gate::default();warm(&mut gate,4);
         assert_eq!(gate.edge(list(),8,Edge::Press(PadButton::South),false),None);
         for ctx in [Context::default(),Context{window_focused:true,..Default::default()},Context{window_focused:true,text_focused:true,command_search_focused:true,..Default::default()},
             Context{practice:true,..list()},Context{game:true,..list()},Context{diagnostic:true,..list()},Context{guarded:true,..list()},Context{capture_active:true,..list()},Context{other_modal:true,..list()}]{
-            warm(&mut gate,4);
+            if !gate.armed{warm(&mut gate,4);}
             assert_eq!(gate.edge(ctx,4,Edge::Press(PadButton::South),false),None);
             assert!(gate.selected.is_none());assert!(!gate.armed);
         }
