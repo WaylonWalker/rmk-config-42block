@@ -6,6 +6,7 @@ on:
       - 'tools/rmk-status/**'
       - 'tools/rmk-desktop/**'
       - 'tools/rmk-install/**'
+      - 'tools/tmk-tray-sni/**'
       - '.github/workflows/native-release.yml'
       - '.github/workflows/desktop.yml'
       - '.github/workflows/status.yml'
@@ -19,12 +20,14 @@ on:
       - '.github/workflows/public-stable-cli-update.yml'
       - '.github/workflows/stable-hotplug-fixture.yml'
       - '.github/workflows/theme-resolver.yml'
+      - '.github/workflows/tmk-sni.yml'
       - '.github/workflows/workbench-web.yml'
   pull_request:
     paths-ignore:
       - 'tools/rmk-status/**'
       - 'tools/rmk-desktop/**'
       - 'tools/rmk-install/**'
+      - 'tools/tmk-tray-sni/**'
       - '.github/workflows/native-release.yml'
       - '.github/workflows/desktop.yml'
       - '.github/workflows/status.yml'
@@ -38,6 +41,7 @@ on:
       - '.github/workflows/public-stable-cli-update.yml'
       - '.github/workflows/stable-hotplug-fixture.yml'
       - '.github/workflows/theme-resolver.yml'
+      - '.github/workflows/tmk-sni.yml'
       - '.github/workflows/workbench-web.yml'
   workflow_dispatch:
 permissions:

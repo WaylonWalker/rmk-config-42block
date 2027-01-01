@@ -6,7 +6,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 FILE = ROOT / ".github/workflows/build.yml"
-APP_DIRS = {"tools/rmk-status/**", "tools/rmk-desktop/**", "tools/rmk-install/**"}
+APP_DIRS = {"tools/rmk-status/**", "tools/rmk-desktop/**", "tools/rmk-install/**", "tools/tmk-tray-sni/**"}
 APP_WORKFLOWS = {
     ".github/workflows/native-release.yml",
     ".github/workflows/desktop.yml",
@@ -20,6 +20,7 @@ APP_WORKFLOWS = {
     ".github/workflows/public-stable-cli-update.yml",
     ".github/workflows/stable-hotplug-fixture.yml",
     ".github/workflows/theme-resolver.yml",
+    ".github/workflows/tmk-sni.yml",
     ".github/workflows/workbench-web.yml",
 }
 
@@ -66,7 +67,8 @@ class FirmwarePathPolicy(unittest.TestCase):
 
     def test_app_only_skips(self):
         app = ["tools/rmk-desktop/src/main.rs", "tools/rmk-status/src/main.rs",
-               "tools/rmk-install/verify-public-cli-update.sh", *APP_WORKFLOWS]
+               "tools/rmk-install/verify-public-cli-update.sh", "tools/tmk-tray-sni/src/main.rs",
+               "tools/tmk-tray-sni/Cargo.lock", *APP_WORKFLOWS]
         for policy in filters():
             for path in app:
                 self.assertFalse(trigger([path], policy), path)
@@ -78,8 +80,10 @@ class FirmwarePathPolicy(unittest.TestCase):
                     "memory.x", "scripts/build.sh", "scripts/validate.py",
                     ".github/workflows/build.yml", ".github/workflows/firmware-catalog.yml",
                     ".github/workflows/firmware-publish.yml", ".github/workflows/new-unknown.yml",
-                    "unknown/new-build-input"]
-        app = ["tools/rmk-install/package-release.sh", ".github/workflows/stable-hotplug-fixture.yml"]
+                    "unknown/new-build-input", "tools/tmk-tray-sni-other/Cargo.toml"]
+
+        app = ["tools/rmk-install/package-release.sh", ".github/workflows/stable-hotplug-fixture.yml",
+               "tools/tmk-tray-sni/install-tray", ".github/workflows/tmk-sni.yml"]
         for policy in filters():
             for path in firmware:
                 self.assertTrue(trigger([path], policy), path)
