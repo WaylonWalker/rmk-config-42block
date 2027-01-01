@@ -47,6 +47,7 @@ struct Options {
     key_edit: Option<EditCli>,
     follow: Option<follow::Enrollment>,
     bound_edit: Option<shared::bound::BoundSelection>,
+    temporary_bound_edit:bool,
     paired_ble_id:Option<String>,
     selected_usb_serial:Option<String>,
     expected_serial:Option<String>,
@@ -66,6 +67,7 @@ Read-only by default. Auto prefers USB; BLE uses already-connected devices.\n\
 --stop          Stop that local owner process; no keyboard command is sent\n\
 --allow-key-edits   Explicit owner opt-in for guarded ordinary-HID edits\n\
 --bound-edit-serial SERIAL   Manual USB-only identity-bound versioned edit owner; rejects legacy unbound commands\n\
+--temporary-bound-edit   GUI-owned bound USB session; stdin EOF cancels safely and no reconnect\n\
 --edit-preview / --edit-apply   Legacy unbound commands; identity-bound owner refuses them; use the matching guarded viewer\n\
 --paired-ble-id JSON   Selected paired BLE OS identity for one read-only layout or serial-pinned watch\n\
 --selected-usb-serial SERIAL   Exact enumerated USB serial + product, temporary read-only layout/watch; no reconnect or enrollment\n\
@@ -78,7 +80,7 @@ Default is one JSON snapshot. No device is a valid disconnected status.\n";
 
 fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String> {
     let mut args = args.into_iter();
-    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, exact_device: false, socket: None, serve: false, stop: false, allow_key_edits: false, key_edit: None, follow: None, bound_edit:None,paired_ble_id:None,selected_usb_serial:None,expected_serial:None,expected_product:None };
+    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, exact_device: false, socket: None, serve: false, stop: false, allow_key_edits: false, key_edit: None, follow: None, bound_edit:None,temporary_bound_edit:false,paired_ble_id:None,selected_usb_serial:None,expected_serial:None,expected_product:None };
     let mut follow_serial=None;
     let mut ble_id=None;
     let mut bound_serial=None;
@@ -108,6 +110,7 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
                 if follow_serial.is_some(){return Err("Specify one serial".into())}
                 follow_serial=Some(args.next().ok_or("--follow-serial needs SERIAL")?);
             },
+            "--temporary-bound-edit" => { if opt.temporary_bound_edit{return Err("Duplicate temporary edit option".into())} opt.temporary_bound_edit=true; },
             "--bound-edit-serial" => {
                 if bound_serial.is_some(){return Err("Specify one bound edit serial".into())}
                 bound_serial=Some(args.next().ok_or("--bound-edit-serial needs SERIAL")?);
@@ -177,6 +180,7 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
         opt.bound_edit=Some(shared::bound::BoundSelection::new(opt.device.clone().ok_or("Expected exact product")?,
             bound_serial.ok_or("Expected exact physical serial")?,opt.transport)?);
     }
+    if opt.temporary_bound_edit && opt.bound_edit.is_none(){return Err("Temporary edit requires explicit identity-bound USB owner".into())}
     if opt.selected_usb_serial.is_some(){
         if opt.transport!=Transport::Usb||!opt.exact_device||opt.device.as_ref().is_none_or(|p|p.trim().is_empty()||p.len()>128)||opt.socket.is_some()||opt.serve||opt.stop||opt.follow.is_some()||opt.bound_edit.is_some()||opt.allow_key_edits||opt.key_edit.is_some()||opt.list||opt.waybar||opt.paired_ble_id.is_some()||opt.expected_serial.is_some()||opt.expected_product.is_some()||(!opt.layout&&!opt.watch){
             return Err("Selected USB requires exact enumerated product/serial and explicit read-only --layout or --watch; no owner, edit, or enrollment".into())
@@ -917,6 +921,13 @@ mod tests {
         assert!(parse(["--transport","bogus"].map(str::to_string)).is_err());
     }
 
+    #[test]
+    fn temporary_edit_requires_explicit_bound_usb_owner() {
+        let args=|a:&[&str]|parse(a.iter().map(|s|s.to_string()));
+        assert!(args(&["--temporary-bound-edit"]).is_err());
+        assert!(args(&["--temporary-bound-edit","--socket","/tmp/test.sock"]).is_err());
+        assert!(args(&["--temporary-bound-edit","--serve","--socket","/tmp/test.sock","--transport","usb","--device","tmk-sam","--exact-device","--allow-key-edits","--bound-edit-serial","rynk:fixture"]).unwrap().unwrap().temporary_bound_edit);
+    }
     #[test]
     fn bound_edits_require_manual_opt_in_exact_identity_and_transport() {
         let parse_owner=|extra:&[&str]|{
