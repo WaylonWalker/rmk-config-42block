@@ -41,7 +41,8 @@ xvfb-run -a -s "-screen 0 1280x900x24" bash -euc '
   xdotool windowfocus --sync "$win"
   python3 "$TMK_THEME_CLICK" "$win" "$TMK_THEME_PROOF/menu-before.png" "TMK Graphite"
   capture theme-picker
-  tesseract "$TMK_THEME_PROOF/theme-picker.png" stdout --psm 11 2>/dev/null | grep -i "Markata"
+  { convert "$TMK_THEME_PROOF/theme-picker.png" -resize 250% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null; convert "$TMK_THEME_PROOF/theme-picker.png" -resize 250% -colorspace Gray -negate png:- | tesseract stdin stdout --psm 11 2>/dev/null; } > "$TMK_THEME_PROOF/theme-picker-ocr.txt"
+  grep -i "Markata" "$TMK_THEME_PROOF/theme-picker-ocr.txt"
   python3 "$TMK_THEME_CLICK" "$win" "$TMK_THEME_PROOF/menu-choice.png" "Markata Light"
   sleep 1; test "$(cat "$pref")" = markata-light
   capture markata-light-manual; finish

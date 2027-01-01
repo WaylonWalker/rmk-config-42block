@@ -349,7 +349,7 @@ impl ThemeUi {
     pub fn choose(&mut self,ui:&mut egui::Ui){
         let old=self.preference;
         let system_dark=ui.ctx().system_theme().map_or(true,|t|t==egui::Theme::Dark);
-        egui::ComboBox::from_id_salt("workbench-theme").selected_text(old.label()).show_ui(ui,|ui|{
+        egui::ComboBox::from_id_salt("workbench-theme").height(300.).selected_text(old.label()).show_ui(ui,|ui|{
             ui.set_min_width(177.);
             for p in theme::Preference::ALL {
                 let preview=theme::resolve(p,system_dark,self.omarchy);

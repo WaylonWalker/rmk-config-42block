@@ -27,6 +27,7 @@ jobs:
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 update
           sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr
       - working-directory: tools/rmk-desktop
+        id: build
         name: Default and feature-scoped native tests, browser build
         run: |
           cargo +stable test --locked --release --target x86_64-unknown-linux-gnu
@@ -35,17 +36,21 @@ jobs:
           cargo +stable build --locked --release --target x86_64-unknown-linux-gnu
           cargo +stable build --locked --release --target wasm32-unknown-unknown --features web --bin tmk-workbench-web
       - name: Actual native palette, swatch picker and live Omarchy change
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         run: |
           bash tools/rmk-desktop/tests/fixtures/native_theme_ui.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop tools/rmk-desktop/tests/fixtures/search_backend.py next-union-proof/theme
       - name: Actual native four-mode rail switch and exact recovery
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         shell: bash
         run: |
           env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s '-screen 0 1440x1000x24' python3 tools/rmk-desktop/tests/fixtures/beta_usb_switch_ui.py tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop next-union-proof/switch
       - name: Actual focused WASD, duplicate and loss-of-focus diagnostics
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         shell: bash
         run: |
           env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s '-screen 0 1440x1000x24' python3 tools/rmk-desktop/tests/fixtures/diagnostic_os_native.py tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop next-union-proof/diagnostics
       - name: Actual configured layer rarity panel
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         shell: bash
         run: |
           env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s '-screen 0 1440x1000x24' python3 tools/rmk-desktop/tests/fixtures/layer_rarity_native.py tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop next-union-proof/rarity
