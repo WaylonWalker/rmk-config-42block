@@ -152,6 +152,90 @@ struct OwnerState{
 struct SocketRecovery{state:String,reason:String,token:Option<String>,archive:Option<String>}
 #[derive(Clone,Debug,Deserialize)]
 struct SerialLeaseReview{product:String,serial:String,state:String,reason:String,token:Option<String>,archive:Option<String>}
+
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct UsbChoice { product:String, serial:String }
+impl UsbChoice {
+    fn device(d:&Device)->Option<Self>{
+        let serial=d.usb_serial.as_deref().filter(|s|d.eligible_usb()&&valid_owner_serial(s))?;
+        Some(Self{product:d.name.clone(),serial:serial.into()})
+    }
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum UsbAvailability { Offline, Checking, Ready, Busy, Recovery, Unknown }
+impl UsbAvailability {
+    fn label(self)->&'static str{match self{
+        Self::Offline=>"Offline",Self::Checking=>"Checking availability…",Self::Ready=>"Ready to open",
+        Self::Busy=>"Busy",Self::Recovery=>"Previous connection needs attention",Self::Unknown=>"Availability unknown"}}
+    fn message(self)->&'static str{match self{
+        Self::Offline=>"Plug in the keyboard with a USB data cable.",
+        Self::Checking=>"Checking whether this keyboard has a local session. Nothing is being opened.",
+        Self::Ready=>"No local session found. The USB interface will be checked when you open it.",
+        Self::Busy=>"This keyboard has a local session. Close another configurator using it, or select its saved board.",
+        Self::Recovery=>"A previous session may have left a connection behind. Review recovery below.",
+        Self::Unknown=>"The local check was inconclusive. Recheck or try Read only; another app may still own the USB interface."}}
+    fn can_try(self)->bool{matches!(self,Self::Ready|Self::Unknown)}
+}
+fn usb_availability(choice:&UsbChoice,result:Result<SerialLeaseReview,String>)->UsbAvailability{
+    match result{
+        Ok(r) if r.product==choice.product&&r.serial==choice.serial=>match r.state.as_str(){
+            "absent"=>UsbAvailability::Ready,"live"=>UsbAvailability::Busy,"stale"=>UsbAvailability::Recovery,
+            _=>UsbAvailability::Unknown},
+        _=>UsbAvailability::Unknown
+    }
+}
+struct UsbReadinessJob {
+    choice:UsbChoice, revision:u64, generation:u64, rx:Receiver<Result<SerialLeaseReview,String>>,
+}
+#[derive(Default)]
+struct UsbReadiness {
+    revision:u64, job:Option<UsbReadinessJob>,
+    result:Option<(UsbChoice,u64,Instant,UsbAvailability)>,
+}
+impl UsbReadiness {
+    const REFRESH:Duration=Duration::from_secs(12);
+    // Keep at most one in-flight read-only check, including selection changes.
+    fn clear(&mut self){self.revision=self.revision.wrapping_add(1);self.result=None;}
+    fn value(&self,choice:&UsbChoice,generation:u64,now:Instant)->UsbAvailability{
+        if let Some((c,g,at,v))=&self.result{
+            if c==choice&&*g==generation&&now.saturating_duration_since(*at)<Self::REFRESH{return *v}
+        }
+        UsbAvailability::Checking
+    }
+    fn tick(&mut self,choice:Option<UsbChoice>,helper:Option<&PathBuf>,epoch:&Arc<AtomicU64>,generation:u64,now:Instant){
+        if let Some(job)=self.job.as_ref(){
+            match job.rx.try_recv(){
+                Ok(result)=>{
+                    if choice.as_ref()==Some(&job.choice)&&job.revision==self.revision&&job.generation==generation {
+                        self.result=Some((job.choice.clone(),generation,now,usb_availability(&job.choice,result)));
+                    }
+                    self.job=None;
+                }
+                Err(mpsc::TryRecvError::Disconnected)=>{
+                    if choice.as_ref()==Some(&job.choice)&&job.revision==self.revision&&job.generation==generation{
+                        self.result=Some((job.choice.clone(),generation,now,UsbAvailability::Unknown));
+                    }
+                    self.job=None;
+                }
+                Err(mpsc::TryRecvError::Empty)=>return,
+            }
+        }
+        let (Some(choice),Some(helper))=(choice,helper)else{return};
+        if self.value(&choice,generation,now)!=UsbAvailability::Checking{return}
+        let (tx,rx)=mpsc::channel();let command_choice=choice.clone();let path=helper.clone();let epoch=Arc::clone(epoch);
+        let revision=self.revision;
+        self.job=Some(UsbReadinessJob{choice,revision,generation,rx});
+        thread::spawn(move||{
+            // Existing exact helper inspects local serial socket/descriptors
+            // only. No Rynk claim, owner start/stop, archive or registry change.
+            let result=capture(&path,&["inspect-serial-lease","--device",&command_choice.product,"--serial",&command_choice.serial],
+                Duration::from_secs(35),&epoch,generation).and_then(|raw|serde_json::from_str::<SerialLeaseReview>(&raw)
+                    .map_err(|e|format!("Invalid availability response: {e}")));
+            let _=tx.send(result);
+        });
+    }
+}
+
 #[derive(Clone,Default,Debug,Deserialize)]
 struct OwnerRegistry{
     profiles:Vec<OwnerState>,
@@ -776,6 +860,8 @@ struct Desktop {
     enrollment_alias:String,
     enrollment_usb:Option<usize>,
     serial_lease_review:Option<SerialLeaseReview>,
+    usb_readiness:UsbReadiness,
+    pending_usb_edit:Option<UsbChoice>,
     enrollment_ble:Option<usize>,
     enrollment_confirmed:bool,
     ephemeral_ble:bool,
@@ -846,7 +932,7 @@ impl Desktop {
         let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), errors: Vec::new(),
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
-            enrollment_usb:None,serial_lease_review:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
+            enrollment_usb:None,serial_lease_review:None,usb_readiness:UsbReadiness::default(),pending_usb_edit:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
             status: None, layer_usage: analytics::LayerUsage::default(), wpm_history: wpm_history::History::default(), status_received: None, device_rail: false, practice_open: false, practice: practice::Practice::default(), game_open:false, game:key_course::GameView::default(), agent_cli: None, agent_schema: None,
             route_tx,latest_route,route_seq:0,training:TrainingState::default(),
             maintenance: maintenance::PanelState::default(), diagnostics: maintenance_diagnostics::PanelState::default(), wiring_guide: wiring_guide::PanelState::default(), layout: None, layout_error: None, layout_stale: false, busy: false,
@@ -887,7 +973,7 @@ impl Desktop {
         self.wpm_history.reset_observation();
         #[cfg(target_os="linux")] {self.editor.observe(None);self.editor_highlight=None;}
         if self.ephemeral_edit.take().is_some(){self.socket=None;}
-        self.ephemeral_ble=false;self.ephemeral_usb=false;self.ephemeral_serial=None;self.serial_lease_review=None;
+        self.ephemeral_ble=false;self.ephemeral_usb=false;self.ephemeral_serial=None;self.serial_lease_review=None;self.usb_readiness.clear();self.pending_usb_edit=None;
         self.generation += 1;
         self.epoch.store(self.generation, Ordering::Release);
         self.status = None;
@@ -1172,7 +1258,7 @@ impl Desktop {
     fn can_start_guarded_usb(&self)->bool{
         self.ephemeral_usb&&!self.busy&&self.socket.is_none()&&self.helper.is_some()&&self.selected_profile.is_none()&&
         self.selected.as_ref().is_some_and(|d|d.eligible_usb()&&self.ephemeral_serial.as_ref()==d.usb_serial.as_ref()&&d.usb_serial.as_deref().is_some_and(valid_owner_serial)&&
-            self.status.as_ref().is_some_and(|s|s.connected&&s.transport.as_deref()==Some("usb")&&s.device.as_deref()==Some(d.name.as_str())&&s.direct_serial==d.usb_serial)&&
+            self.status.as_ref().is_some_and(|s|s.connected&&s.transport.as_deref()==Some("usb")&&s.device.as_deref()==Some(d.name.as_str())&&s.direct_serial==d.usb_serial)&&!self.layout_stale&&
             self.layout.as_ref().is_some_and(|r|r.connected&&r.transport.as_deref()==Some("usb")&&r.device.as_deref()==Some(d.name.as_str())&&r.direct_serial==d.usb_serial))
     }
     #[cfg(target_os="linux")]
@@ -1188,6 +1274,46 @@ impl Desktop {
         self.reset_session();self.selected=Some(d.clone());self.socket=Some(path.clone());self.ephemeral_edit=Some((d.name.clone(),serial));
         self.busy=true;self.monitoring=true;
         if self.tx.send(Request::Connect(self.generation,Target::GuardedUsb(d,helper,path))).is_err(){self.reset_session();self.errors.push("Editor worker unavailable".into())}
+    }
+
+    fn chosen_usb(&self)->Option<Device>{
+        let d=self.enrollment_usb.and_then(|i|self.devices.get(i))?.clone();
+        let choice=UsbChoice::device(&d)?;
+        (self.devices.iter().filter(|other|other.usb_serial.as_deref()==Some(choice.serial.as_str())).count()==1).then_some(d)
+    }
+    fn selected_usb_availability(&self,now:Instant)->UsbAvailability{
+        let Some(d)=self.chosen_usb()else{return UsbAvailability::Offline};
+        let Some(choice)=UsbChoice::device(&d)else{return UsbAvailability::Unknown};
+        if self.registry.as_ref().is_some_and(|r|r.error.is_none()&&r.profiles.iter().any(|p|
+            p.configured&&ProfileIdentity::from_state(p).is_ok_and(|i|i.product==choice.product&&i.serial==choice.serial))){
+            return UsbAvailability::Busy;
+        }
+        if self.selected_lease_device().is_none(){return UsbAvailability::Unknown}
+        if let Some(review)=self.serial_lease_review.as_ref().filter(|r|r.product==choice.product&&r.serial==choice.serial){
+            if review.state=="stale"{return UsbAvailability::Recovery}
+            if review.state=="live"{return UsbAvailability::Busy}
+        }
+        self.usb_readiness.value(&choice,self.generation,now)
+    }
+    fn tick_usb_readiness(&mut self,now:Instant){
+        let choice=if self.needs_onboarding(){self.selected_lease_device().and_then(|d|UsbChoice::device(&d))}else{None};
+        self.usb_readiness.tick(choice,self.helper.as_ref(),&self.epoch,self.generation,now);
+    }
+    #[cfg(target_os="linux")]
+    fn open_usb_edit(&mut self,d:Device){
+        if !self.can_inspect_usb(&d){return}
+        let Some(choice)=UsbChoice::device(&d)else{return};
+        // Explicit human Edit action: first verify read-only identity/layout,
+        // then open the guarded session. The physical write gate is unchanged.
+        self.inspect_usb(d);
+        self.pending_usb_edit=Some(choice);
+    }
+    #[cfg(target_os="linux")]
+    fn advance_usb_edit(&mut self){
+        let Some(choice)=self.pending_usb_edit.as_ref()else{return};
+        if !self.selected.as_ref().and_then(UsbChoice::device).is_some_and(|d|&d==choice)||
+            !self.ephemeral_usb {self.pending_usb_edit=None;return}
+        if self.can_start_guarded_usb(){self.pending_usb_edit=None;self.start_guarded_usb();}
     }
     fn selected_lease_device(&self)->Option<Device>{
         if self.busy||self.ephemeral_usb||self.ephemeral_ble||self.ephemeral_edit.is_some()||self.socket.is_some()||self.selected_profile.is_some()||self.helper.is_none(){return None}
@@ -1211,7 +1337,7 @@ impl Desktop {
     fn apply_serial_lease(&mut self,result:Result<SerialLeaseReview,String>){
         self.busy=false;
         match result{
-            Ok(r) if self.selected_lease_device().is_some_and(|d|d.name==r.product&&d.usb_serial.as_ref()==Some(&r.serial))=>self.serial_lease_review=Some(r),
+            Ok(r) if self.selected_lease_device().is_some_and(|d|d.name==r.product&&d.usb_serial.as_ref()==Some(&r.serial))=>{self.usb_readiness.clear();self.serial_lease_review=Some(r)},
             Ok(_)=>{self.serial_lease_review=None;self.errors.push("Selected USB identity changed; lease review discarded".into());},
             Err(e)=>{self.serial_lease_review=None;self.errors.push(e);}
         }
@@ -1245,25 +1371,44 @@ impl Desktop {
                     if ui.add_enabled(!self.busy,egui::Button::new("Check owner")).clicked(){self.check_owner();}
                 }else if self.owner_state.as_ref().is_some_and(|s|s.service_available){
                     if ui.add_enabled(!self.busy,egui::Button::new("Scan devices")).clicked(){self.discover();}
-                    ui.add_space(8.);ui.label(RichText::new("Already flashed · USB inspection").size(20.).strong());
-                    ui.label(RichText::new("Plug in a data cable. Choose the exact detected keyboard; read its layout and status without flashing, enrolling or unlocking.").color(MUTED));
+                    ui.add_space(8.);ui.label(RichText::new("USB keyboards").size(20.).strong());
+                    ui.label(RichText::new("Choose a keyboard, then open it.").color(MUTED));
                     for (i,d) in self.devices.iter().enumerate().filter(|(_,d)|d.eligible_usb()){
                         let text=format!("{} · {}",d.name,d.usb_serial.as_deref().unwrap_or(""));
-                        if ui.selectable_label(self.enrollment_usb==Some(i),text).clicked(){self.enrollment_usb=Some(i);self.enrollment_confirmed=false;self.serial_lease_review=None;}
+                        if ui.selectable_label(self.enrollment_usb==Some(i),text).clicked(){self.enrollment_usb=Some(i);self.enrollment_confirmed=false;self.serial_lease_review=None;self.usb_readiness.clear();self.pending_usb_edit=None;}
                     }
-                    if self.devices.iter().filter(|d|d.eligible_usb()).count()==0{ui.label(RichText::new("No eligible USB keyboard found. Check the data cable and scan again.").small().color(MUTED));}
-                    let usb=self.enrollment_usb.and_then(|i|self.devices.get(i)).filter(|d|d.eligible_usb()).cloned();
-                    let can=usb.as_ref().is_some_and(|d|self.can_inspect_usb(d));
-                    if ui.add_enabled(can,egui::Button::new("Inspect USB · Read-only")).clicked(){if let Some(d)=usb{self.inspect_usb(d);}}
-                    if !can&&self.enrollment_usb.is_some(){ui.label(RichText::new("If this serial is already enrolled, select its existing owner. Otherwise check the cable, device selection and refresh boards.").small().color(MUTED));}
-                    if ui.add_enabled(self.selected_lease_device().is_some(),egui::Button::new("Inspect USB reservation")).clicked(){self.inspect_selected_lease();}
-                    if let Some(review)=self.serial_lease_review.clone(){
-                        ui.label(format!("{} · {}: {}",review.product,review.serial,review.reason));
-                        if let Some(path)=review.archive.as_ref(){ui.label(format!("Retained archive: {path}"));}
-                        if review.state=="stale"{
-                            ui.label("Archive only this reviewed stale socket. No owner will be stopped or started.");
-                            if ui.add_enabled(self.selected_lease_device().is_some()&&review.token.is_some(),egui::Button::new("Archive reviewed stale reservation")).clicked(){self.archive_selected_lease();}
-                        }
+                    let usb=self.chosen_usb();
+                    if self.devices.iter().all(|d|!d.eligible_usb()){ui.label(RichText::new("No USB keyboard found. Check the data cable.").small().color(MUTED));}
+                    if let Some(d)=usb{
+                        let availability=self.selected_usb_availability(Instant::now());
+                        ui.label(RichText::new(availability.label()).strong().color(if availability==UsbAvailability::Ready{ACCENT}else{MUTED}));
+                        ui.label(RichText::new(availability.message()).small().color(MUTED));
+                        let can=self.can_inspect_usb(&d)&&availability.can_try();
+                        ui.horizontal_wrapped(|ui|{
+                            if ui.add_enabled(can,egui::Button::new("Read only")).clicked(){self.inspect_usb(d.clone());}
+                            #[cfg(target_os="linux")]
+                            if ui.add_enabled(can,egui::Button::new("Edit")).clicked(){self.open_usb_edit(d.clone());}
+                            if ui.add_enabled(!self.busy,egui::Button::new("Check again")).clicked(){self.usb_readiness.clear();self.serial_lease_review=None;}
+                        });
+                        ui.label(RichText::new("Edit opens a protected session. Changes need your confirmation on the keyboard.").small().color(MUTED));
+                        egui::CollapsingHeader::new("Connection help").default_open(availability==UsbAvailability::Recovery).show(ui,|ui|{
+                            ui.label("Only recover a leftover local connection for this exact keyboard. Workbench never stops another app automatically.");
+                            if ui.add_enabled(self.selected_lease_device().is_some(),egui::Button::new("Check leftover connection")).clicked(){self.inspect_selected_lease();}
+                            if let Some(review)=self.serial_lease_review.clone(){
+                                ui.label(match review.state.as_str(){
+                                    "absent"=>"No leftover local connection found.","live"=>"This connection is still in use.",
+                                    "stale"=>"A leftover connection was found. It can be moved aside after you review it.",
+                                    "archived"=>"Previous connection moved aside. Check availability again.",
+                                    _=>"Could not verify a leftover connection; nothing changed."
+                                });
+                                ui.collapsing("Technical details",|ui|{ui.label(format!("{} · {}: {}",review.product,review.serial,review.reason));if let Some(path)=review.archive.as_ref(){ui.label(format!("Backup: {path}"));}});
+                                if review.state=="stale"{
+                                    if ui.add_enabled(self.selected_lease_device().is_some()&&review.token.is_some(),egui::Button::new("Move leftover connection aside")).clicked(){self.archive_selected_lease();}
+                                }
+                            }
+                        });
+                    }else if self.devices.iter().any(|d|d.eligible_usb()){
+                        ui.label(RichText::new("Select a keyboard to check availability.").small().color(MUTED));
                     }
                     ui.separator();
                     ui.add_space(8.);ui.label(RichText::new("Bluetooth for this session").size(20.).strong());
@@ -2012,7 +2157,7 @@ impl Desktop {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(if l.unlocking { "Keyboard was unlocking at layout read" } else if l.locked { "Keyboard locked at layout read" } else { "Keyboard unlocked at layout read" }).font(FontId::proportional(12.)).color(MUTED));
                         #[cfg(target_os="linux")]
-                        if ui.link("Edit access").clicked() { self.edit_guide_open = true; }
+                        if ui.link("Edit").clicked() { self.edit_guide_open = true; }
                     });
                 }
                 if let Some(path) = &self.socket {
@@ -2050,6 +2195,8 @@ impl eframe::App for Desktop {
             }
         }
         let backlog = self.drain();
+        self.tick_usb_readiness(Instant::now());
+        #[cfg(target_os="linux")] self.advance_usb_edit();
         if self.diagnostics.open {
             let snapshot=self.diagnostic_snapshot(self.diagnostics.tested_layer());
             let layer=self.status.as_ref().filter(|s|s.connected).and_then(|s|s.layer);
@@ -2147,7 +2294,7 @@ impl eframe::App for Desktop {
         let diagnostic_available=!self.wiring_guide.open;
         #[cfg(target_os="linux")] let diagnostic_available=diagnostic_available&&!self.editor.active()&&!self.edit_guide_open;
         #[cfg(all(target_os="linux",feature="first-flash-beta"))] let diagnostic_available=diagnostic_available&&!self.firmware_transfer.open;
-        let mode = if bound_owner { "Guarded edit" } else { "Read-only" };
+        let mode = if bound_owner { "Edit" } else { "Read only" };
         egui::TopBottomPanel::top("masthead")
             .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 8)))
             .show(ctx, |ui| {
@@ -2165,7 +2312,9 @@ impl eframe::App for Desktop {
                     bench::status_badge(ui, bench::StatusIcon::Freshness, &freshness,
                         false, "Time since the last owner status report.");
                     #[cfg(target_os="linux")]
-                    if ui.button(format!("{mode} · Edit access")).clicked() { self.edit_guide_open = true; }
+                    if bound_owner {bench::etch(ui,mode);} else if ui.button("Edit").clicked() { self.edit_guide_open = true; }
+                    #[cfg(target_os="linux")]
+                    if !bound_owner{bench::etch(ui,"Read only");}
                     #[cfg(not(target_os="linux"))]
                     bench::etch(ui, mode);
                     let game_allowed=!self.wiring_guide.open;
@@ -2279,7 +2428,7 @@ impl eframe::App for Desktop {
                 ui.add_space(4.);
                 if let Some(d)=self.selected.as_ref(){ui.label(RichText::new(&d.name).font(bench::display(13.)).color(INK));}
                 if let Some(serial)=self.ephemeral_serial.as_ref(){ui.label(RichText::new(serial).font(bench::mono(10.)).color(MUTED));}
-                ui.label(RichText::new("Read-only, this session.").font(FontId::proportional(11.)).color(MUTED));
+                ui.label(RichText::new("Read only").font(FontId::proportional(11.)).color(MUTED));
                 if bench::ghost(ui,"Disconnect",true){self.disconnect();}
             } else if self.helper.is_some()&&self.registry.as_ref().is_some_and(|r|!r.profiles.is_empty())&&self.owner_state.is_none()&&!self.adding_board{
                 ui.label(RichText::new("Select an enrolled board above. Other owners keep running.").font(FontId::proportional(12.)).color(MUTED));
@@ -2468,7 +2617,7 @@ impl eframe::App for Desktop {
                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                 if edit_ready {
                                                     if bench::primary(ui, "Edit this key", true) { open_edit = edit_position; }
-                                                } else if bench::ghost(ui, "Edit access", !self.editor.active()) {
+                                                } else if bench::ghost(ui, "Edit", !self.editor.active()) {
                                                     self.edit_guide_open = true;
                                                 }
                                             });
@@ -2729,7 +2878,7 @@ mod tests {
         let d=Desktop{tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],errors:vec![],
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
-            enrollment_usb:None,serial_lease_review:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
+            enrollment_usb:None,serial_lease_review:None,usb_readiness:UsbReadiness::default(),pending_usb_edit:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
             status:None,layer_usage:analytics::LayerUsage::default(),wpm_history:wpm_history::History::default(),status_received:None,device_rail:false,practice_open:false,practice:practice::Practice::default(),game_open:false,game:key_course::GameView::default(),agent_cli:None,agent_schema:None,route_tx:_events.clone(),latest_route:Arc::new(AtomicU64::new(0)),route_seq:0,training:TrainingState::default(),maintenance:maintenance::PanelState::default(),diagnostics:maintenance_diagnostics::PanelState::default(),wiring_guide:wiring_guide::PanelState::default(),layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
             preview_layer:None,search:SearchState::default(),selected_key:None,
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
@@ -3539,6 +3688,62 @@ mod tests {
             if helper_name=="usb-owned.sh"{assert!(!backend.path.with_extension("sh.log").exists());}
             else{let log=std::fs::read_to_string(backend.path.with_extension("sh.log")).unwrap();assert_eq!(log.lines().count(),1);assert!(log.ends_with("--layout\n"));assert!(!log.contains("--watch"));}
         }
+    }
+
+    fn readiness_review(choice:&UsbChoice,state:&str)->SerialLeaseReview{
+        SerialLeaseReview{product:choice.product.clone(),serial:choice.serial.clone(),state:state.into(),reason:"fixture".into(),token:None,archive:None}
+    }
+    #[test]
+    fn readiness_labels_are_exact_and_do_not_claim_an_os_interface(){
+        let choice=UsbChoice::device(&temporary_usb_fixture()).unwrap();
+        for (state,expected) in [("absent",UsbAvailability::Ready),("live",UsbAvailability::Busy),("stale",UsbAvailability::Recovery),("blocked",UsbAvailability::Unknown),("archived",UsbAvailability::Unknown)]{
+            assert_eq!(usb_availability(&choice,Ok(readiness_review(&choice,state))),expected);
+        }
+        let mut wrong=readiness_review(&choice,"absent");wrong.serial="rynk:other".into();
+        assert_eq!(usb_availability(&choice,Ok(wrong)),UsbAvailability::Unknown);
+        let mut wrong=readiness_review(&choice,"absent");wrong.product="shortblock".into();
+        assert_eq!(usb_availability(&choice,Ok(wrong)),UsbAvailability::Unknown);
+        assert!(!UsbAvailability::Busy.can_try());assert!(!UsbAvailability::Recovery.can_try());assert!(!UsbAvailability::Checking.can_try());
+        assert!(UsbAvailability::Ready.message().contains("USB interface will be checked"));
+    }
+    #[test]
+    fn readiness_cannot_adopt_stale_generation_or_selection(){
+        let choice=UsbChoice::device(&temporary_usb_fixture()).unwrap();let now=Instant::now();
+        let mut r=UsbReadiness::default();
+        let (sender,rx)=mpsc::channel();r.job=Some(UsbReadinessJob{choice:choice.clone(),revision:r.revision,generation:1,rx});
+        r.clear();sender.send(Ok(readiness_review(&choice,"absent"))).unwrap();
+        let epoch=Arc::new(AtomicU64::new(1));r.tick(Some(choice.clone()),None,&epoch,1,now);
+        assert_eq!(r.value(&choice,1,now),UsbAvailability::Checking);assert!(r.job.is_none());
+        r.result=Some((choice.clone(),1,now,UsbAvailability::Ready));
+        assert_eq!(r.value(&choice,2,now),UsbAvailability::Checking);
+        assert_eq!(r.value(&choice,1,now+Duration::from_secs(13)),UsbAvailability::Checking);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn passive_availability_checks_only_selected_helper_and_no_device_claim(){
+        let fixture=TestBackend::new("usb-readiness.sh");
+        let choice=UsbChoice::device(&temporary_usb_fixture()).unwrap();let mut r=UsbReadiness::default();
+        let epoch=Arc::new(AtomicU64::new(1));let deadline=Instant::now()+Duration::from_secs(3);
+        while Instant::now()<deadline&&r.value(&choice,1,Instant::now())==UsbAvailability::Checking{
+            r.tick(Some(choice.clone()),Some(&fixture.path),&epoch,1,Instant::now());thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(r.value(&choice,1,Instant::now()),UsbAvailability::Ready);
+        let log=std::fs::read_to_string(fixture.path.with_extension("sh.log")).unwrap();
+        assert_eq!(log.trim(),"inspect-serial-lease --device tmk-sam --serial rynk:sam-fixture");
+    }
+    #[cfg(target_os="linux")]
+    #[test]
+    fn edit_button_requests_exact_readonly_first_and_never_implicitly_switches_board(){
+        let (mut d,requests)=test_viewer();d.socket=None;d.monitoring=false;d.helper=Some("/fixture/helper".into());d.adding_board=true;
+        d.registry=Some(OwnerRegistry{service_available:true,profiles:vec![other_enrolled_owner("rynk:other")],..Default::default()});
+        d.owner_state=Some(OwnerState{service_available:true,..Default::default()});
+        let u=temporary_usb_fixture();d.devices=vec![u.clone()];d.enrollment_usb=Some(0);
+        d.open_usb_edit(u.clone());assert_eq!(d.pending_usb_edit,UsbChoice::device(&u));
+        assert!(matches!(requests.try_recv().unwrap(),Request::Connect(_,Target::SelectedUsb(ref b,_)) if b==&u));
+        d.advance_usb_edit();assert!(requests.try_recv().is_err());
+        d.selected=Some(Device{name:"shortblock".into(),transport:"usb".into(),usb_serial:Some("rynk:other".into()),..Default::default()});
+        d.advance_usb_edit();assert!(d.pending_usb_edit.is_none());assert!(requests.try_recv().is_err());
+        d.reset_session();assert!(d.pending_usb_edit.is_none());
     }
 
 }

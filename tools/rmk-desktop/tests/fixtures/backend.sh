@@ -2,6 +2,11 @@
 # Immutable test-only backend. Symlink names select a scenario; per-test
 # sidecar logs are isolated. Never create writable executable fixtures.
 case "${0##*/}" in
+  usb-readiness.sh)
+    printf '%s\n' "$*" >> "$0.log"
+    [ "$*" = "inspect-serial-lease --device tmk-sam --serial rynk:sam-fixture" ] || exit 13
+    printf '%s\n' '{"product":"tmk-sam","serial":"rynk:sam-fixture","state":"absent","reason":"fixture"}';;
+
   direct.sh)
     if [ "$#" = 1 ] && [ "$1" = "--list" ]; then
       printf '%s\n' '{"devices":[{"name":"fixture","transport":"usb"}],"errors":[]}'

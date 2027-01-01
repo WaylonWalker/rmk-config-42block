@@ -144,8 +144,8 @@ impl Dialog{
                                 }
                             });
                         });
-                        if target.position.layer==0&&exact_hid(&target.old).is_some()&&self.candidate.as_deref().is_some_and(ordinary){ui.checkbox(&mut self.combo_preserve,"Advanced: review combo effects, preserve definitions");
-                            if self.combo_preserve{muted(ui,"Only simple base maps and safe, unique live combos are eligible. Review the actual before/after chord effect; no combo will be rewritten.");}}else{self.combo_preserve=false;}
+                        if target.position.layer==0&&exact_hid(&target.old).is_some()&&self.candidate.as_deref().is_some_and(ordinary){ui.checkbox(&mut self.combo_preserve,"Review combo effects (keep combos unchanged)");
+                            if self.combo_preserve{muted(ui,"See what this key change would do to existing combos. No combo will be rewritten. Some complex layouts cannot be edited this way.");}}else{self.combo_preserve=false;}
                         muted(ui,"Checking a change never unlocks the keyboard or writes a key.");
                         ui.horizontal(|ui|{
                             if button(ui,"Close",true,false){self.close();}
@@ -198,6 +198,9 @@ impl Dialog{
                     }
                     Phase::Rejected(message)|Phase::Stale(message)=>{
                         egui::ScrollArea::vertical().max_height(250.).show(ui,|ui|{ui.label(RichText::new(message).color(ERR));});
+                        if message.contains("live combo references this key action") {
+                            ui.label(RichText::new("To keep the combo, re-read, choose the replacement again and enable Review combo effects before checking the change.").color(ACCENT));
+                        }
                         muted(ui,"A fresh locked layout is required before another edit.");
                         if button(ui,"Close and re-read layout",true,false){self.close();action=Some(Action::Refresh);}
                     }

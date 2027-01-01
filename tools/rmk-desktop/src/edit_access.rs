@@ -17,11 +17,11 @@ pub(crate) enum Access {
 impl Access {
     pub(crate) fn message(self) -> &'static str {
         match self {
-            Self::Offline => "Connect the keyboard before editing.",
-            Self::ConnectUsb => "Connect the keyboard over USB to set up editing.",
-            Self::ReadOnly => "USB is connected. This owner can only read the keymap.",
-            Self::Reading => "Reading the layout and security state…",
-            Self::Refresh => "Read a fresh layout from the guarded USB owner.",
+            Self::Offline => "Choose your keyboard first.",
+            Self::ConnectUsb => "Plug in this keyboard with a USB data cable.",
+            Self::ReadOnly => "You are in Read only. Open Edit to change keys.",
+            Self::Reading => "Reading your keyboard…",
+            Self::Refresh => "Read the current layout before changing a key.",
             Self::Relock => {
                 "Wait for the current unlock attempt to end. If the board stays unlocked, reconnect the guarded USB session, then re-read the layout."
             }
@@ -55,7 +55,7 @@ pub(crate) fn guide(
         let width = (ctx.screen_rect().width() - 80.).clamp(260., 580.);
         ui.set_width(width);
         ui.set_max_width(width);
-        ui.label(RichText::new("Edit access").font(bench::display(24.)).color(bench::INK));
+        ui.label(RichText::new("Edit").font(bench::display(24.)).color(bench::INK));
         ui.label(RichText::new(access.message()).color(bench::LIME));
         ui.add_space(6.);
         egui::ScrollArea::vertical()
@@ -63,10 +63,10 @@ pub(crate) fn guide(
             .show(ui, |ui| {
                 if matches!(access, Access::Offline | Access::ConnectUsb | Access::ReadOnly) {
                     if can_start_guarded {
-                        step(ui,"Edit this exact USB keyboard","Start a temporary guarded edit session for the already selected device. No enrollment, no other owner stops, no firmware flash.");
+                        step(ui,"Open Edit","This switches the exact selected USB keyboard from Read only to Edit. It does not change keys yet.");
                     } else {
-                        step(ui,"Connect your keyboard over USB","Inspect the exact USB device first. Close a separate configurator only if it is using this same device.");
-                        if profile.is_some(){ui.label("The existing enrolled owner stays read-only; the temporary editor cannot take over a running or enrolled identity.");}
+                        step(ui,"Choose your keyboard","Open Read only or Edit from Devices. If the USB interface is busy, close the configurator using that keyboard.");
+                        if profile.is_some(){ui.label("This saved keyboard is connected in Read only. The current session cannot take control; no other board will be disconnected.");}
                     }
                     ui.add_space(8.);
                 }
@@ -78,8 +78,8 @@ pub(crate) fn guide(
         ui.horizontal_wrapped(|ui| {
             close = bench::ghost(ui, "Close", true);
             let offer = match access {
-                Access::ReadOnly if can_start_guarded => Some(("Start guarded edit session", Next::StartGuarded)),
-                Access::Offline | Access::ConnectUsb | Access::ReadOnly => Some(("Open Devices", Next::Devices)),
+                Access::ReadOnly if can_start_guarded => Some(("Edit", Next::StartGuarded)),
+                Access::Offline | Access::ConnectUsb | Access::ReadOnly => Some(("Choose keyboard", Next::Devices)),
                 Access::Refresh | Access::Relock => Some(("Re-read layout", Next::Refresh)),
                 Access::DefaultLayout => Some(("Use default layout", Next::DefaultLayout)),
                 _ => None,
