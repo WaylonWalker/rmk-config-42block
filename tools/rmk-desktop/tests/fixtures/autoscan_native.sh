@@ -144,13 +144,13 @@ click_sidebar_word(){
   local word="$1"
   for i in $(seq 1 20); do
     import -window root "$out/sidebar-current.png"
-    convert "$out/sidebar-current.png" -crop 204x850+0+45 +repage -resize 300% -colorspace Gray -negate -contrast-stretch 5%x5% "$out/sidebar-action-ocr.png"
-    tesseract "$out/sidebar-action-ocr.png" stdout --psm 6 tsv 2>/dev/null >"$out/sidebar-action.tsv"
+    convert "$out/sidebar-current.png" -crop 204x850+0+45 +repage -resize 400% -colorspace Gray -negate -contrast-stretch 5%x5% "$out/sidebar-action-ocr.png"
+    OMP_THREAD_LIMIT=1 tesseract "$out/sidebar-action-ocr.png" stdout --psm 11 tsv 2>/dev/null >"$out/sidebar-action.tsv"
     coords=$(python3 - "$word" "$out/sidebar-action.tsv" <<'PY'
 import csv,sys
 for r in csv.DictReader(open(sys.argv[2]),delimiter='\t'):
  if r.get('level')=='5' and r.get('text','').strip().casefold()==sys.argv[1].casefold():
-  print((int(r['left'])+int(r['width'])//2)//3,45+(int(r['top'])+int(r['height'])//2)//3);break
+  print((int(r['left'])+int(r['width'])//2)//4,45+(int(r['top'])+int(r['height'])//2)//4);break
 PY
 )
     if [[ -n "$coords" ]]; then read -r x y <<< "$coords"; last_sidebar_y="$y"; xdotool mousemove "$x" "$y" click 1; return; fi
@@ -163,7 +163,7 @@ type_nickname(){
   local window
   window=$(xdotool search --onlyvisible --name 'TMK.*Device Workbench' | head -1)
   xdotool windowfocus --sync "$window"
-  xdotool mousemove 84 "$last_sidebar_y" click 1
+  # The real rename editor requests keyboard focus when opened.
   sleep .2
   xdotool getwindowfocus getwindowname > "$out/focus.txt"
   xdotool key --clearmodifiers ctrl+a

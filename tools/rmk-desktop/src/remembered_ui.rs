@@ -51,7 +51,7 @@ impl Client{
         ui.push_id(&record.identity,|ui|{
             let active=self.rename_draft.as_ref().is_some_and(|d|d.identity==record.identity);
             if !active{
-                if ui.add_enabled(!self.busy(),egui::Button::new("Rename").small()).on_hover_text("Set a nickname on this computer only.").clicked(){self.begin_rename(record);}
+                if ui.add_enabled(!self.busy(),egui::Button::new(egui::RichText::new("Rename").size(13.)).min_size(egui::Vec2::new(62.,28.))).on_hover_text("Set a nickname on this computer only.").clicked(){self.begin_rename(record);}
                 return
             }
             let busy=self.busy();let mut save=false;let mut cancel=false;
@@ -61,8 +61,8 @@ impl Client{
                 let valid=normalize_label(&draft.label).is_ok();
                 if !valid{ui.small("1–64 printable characters");}
                 ui.horizontal(|ui|{
-                    save=ui.add_enabled(valid&&!busy,egui::Button::new("Save").small()).clicked();
-                    cancel=ui.small_button("Cancel").clicked();
+                    save=ui.add_enabled(valid&&!busy,egui::Button::new(egui::RichText::new("Save").size(13.)).min_size(egui::Vec2::new(54.,28.))).clicked();
+                    cancel=ui.add(egui::Button::new(egui::RichText::new("Cancel").size(13.)).min_size(egui::Vec2::new(60.,28.))).clicked();
                 });
             }
             if cancel{self.rename_draft=None;}else if save{let _=self.save_rename();}
@@ -86,8 +86,8 @@ impl Client{
                 ui.label(egui::RichText::new(if managed{"Only its local nickname/record is removed. Managed owner and Bluetooth pairing stay."}else{"Only the local record is removed. Device, Bluetooth pairing and configuration stay."}).size(11.).color(crate::bench::DIM));
                 let mut confirm=false;
                 ui.horizontal_wrapped(|ui|{
-                    confirm=ui.add_enabled(!self.busy(),egui::Button::new("Forget locally").small()).clicked();
-                    if ui.small_button("Cancel").clicked(){self.forget_draft=None;}
+                    confirm=ui.add_enabled(!self.busy(),egui::Button::new(egui::RichText::new("Forget locally").size(13.)).min_size(egui::Vec2::new(94.,30.))).clicked();
+                    if ui.add(egui::Button::new(egui::RichText::new("Cancel").size(13.)).min_size(egui::Vec2::new(60.,28.))).clicked(){self.forget_draft=None;}
                 });
                 return confirm&&self.confirm_forget(record)
             }
@@ -95,7 +95,7 @@ impl Client{
             if renaming{self.draw_rename(ui,record);return false}
             ui.horizontal_wrapped(|ui|{
                 self.draw_rename(ui,record);
-                if ui.add_enabled(!self.busy(),egui::Button::new("Forget").small()).on_hover_text("Remove only this local saved record.").clicked(){self.begin_forget(record);}
+                if ui.add_enabled(!self.busy(),egui::Button::new(egui::RichText::new("Forget").size(13.)).min_size(egui::Vec2::new(60.,28.))).on_hover_text("Remove only this local saved record.").clicked(){self.begin_forget(record);}
             });false
         }).inner
     }

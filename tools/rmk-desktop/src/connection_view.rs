@@ -135,7 +135,8 @@ pub fn illustration(ui:&mut egui::Ui,kind:Kind,signal:Signal,id:&str,height:f32)
 pub fn connection_card(ui:&mut egui::Ui,kind:Kind,signal:Signal,id:&str,title:&str,description:&str,contents:impl FnOnce(&mut egui::Ui)){
     ui.push_id(id,|ui|{frame().show(ui,|ui|{
         ui.set_min_width(ui.available_width());
-        illustration(ui,kind,signal,id,146.);
+        let height=if ui.ctx().screen_rect().height()<650.{100.}else{146.};
+        illustration(ui,kind,signal,id,height);
         ui.add_space(7.);
         ui.label(RichText::new(title).font(bench::display(22.)).color(bench::INK));
         ui.label(RichText::new(description).size(13.).color(bench::DIM));
