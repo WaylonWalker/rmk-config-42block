@@ -1,0 +1,64 @@
+# TMK factory project (source-only MVP)
+
+This is a portable recipe for rebuilding a keyboard. It is not an enrollment
+record, physical device identity, signed catalog authorization or firmware
+update tool. No hardware IO is implemented.
+
+Python 3.11+ (standard library); no extra Python packages. From repository root:
+
+```sh
+python3 tools/tmk-factory/tmk_factory.py new my-draft.json
+python3 tools/tmk-factory/tmk_factory.py validate my-draft.json
+```
+
+Edit a copy of the `body` object from the sealed JSON, saving that object alone
+as `my-recipe.json`. Unknown sections can remain null in a draft. To seal the
+edited body and stage completed source into a **new** directory:
+
+```sh
+python3 tools/tmk-factory/tmk_factory.py seal my-recipe.json my-project.json
+python3 tools/tmk-factory/tmk_factory.py validate --complete my-project.json
+python3 tools/tmk-factory/tmk_factory.py stage my-project.json --source . --output my-source
+```
+
+The stage command copies exactly seven known Git blobs of a pinned source tree,
+then writes generated TOML, the sealed project and a receipt with exact SHA256
+of all generated and input files. It does not compile, download, flash, claim,
+pair, or update anything. Existing output is refused. The seal detects
+corruption; it is not authenticity.
+
+For an example, see the synthetic project in `test_factory.py`. It is not a
+real board. Scope: simple matrix-connected nRF52840 controller with the
+Adafruit-compatible UF2 link map, a subset of GPIOs already used by the
+repository, explicit diode direction, a user-confirmed wiring check, populated
+row/column positions, two different physical unlock keys, 1–4 simple keymap
+layers and 1–5 BLE profiles. Other controllers, analog controls, custom
+behaviors, split transport, physical proof, and full CAD key geometry are not
+implemented. The generated layout represents electrical row order only.
+The provisional USB VID/PID is inherited from the experimental example and is
+not approved as a production allocation.
+
+Geometry metadata can include the exact catalog manifest and geometry SHA256,
+plus an optional USB mating-plane anchor (integer micrometres, yaw millidegrees
+CCW from +X, board-local +X right/+Y away/+Z up). SVG data and arbitrary URLs
+are not embedded. A model UUID/revision/part number, typed anchor or digest
+in this local project is a claim, not a trusted catalog or verified device
+binding. The firmware does **not** expose a new hardware passport record yet.
+A physical board UUID and controller identity are not derived from this source.
+
+## Build boundary
+
+The generated source uses the same pinned RMK git revision, Cargo.lock, linker
+map and build inputs as the experimental Rynk 0.4 candidate. The existing
+toolchain file selects stable Rust; build bit-for-bit reproducibility across
+compiler versions has not been established. A cold build requires Rust,
+thumbv7em-none-eabihf, llvm-tools, flip-link and Nordic prerequisites
+(gcc-arm-none-eabi, libnewlib-arm-none-eabi and libclang-dev on Ubuntu).
+The hosted synthetic build does not publish a UF2 or firmware image.
+
+**HOLD for flashing any generated source:** the current RMK storage schema
+can erase existing keymaps and bonds before first boot. A legacy rollback
+also cannot safely assume unknown appended storage keys are readable. No
+existing settings migration, controller identity proof, reserved passport
+flash partition, or physical qualification is claimed. Do not flash this
+project onto an existing keyboard.
