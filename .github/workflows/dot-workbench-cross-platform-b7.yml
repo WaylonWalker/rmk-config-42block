@@ -12,9 +12,11 @@ jobs:
         include:
           - os: windows-latest
             platform: windows-x86_64
+            target: x86_64-pc-windows-msvc
             suffix: .exe
           - os: macos-14
             platform: macos-aarch64
+            target: aarch64-apple-darwin
             suffix: ''
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
@@ -33,23 +35,25 @@ jobs:
           test "$(git rev-parse FETCH_HEAD^{tree})" = ec2d1e633c7c7b4ea2db71eb2d5d6c2a3e35340e
           test "$(git diff --name-only FETCH_HEAD HEAD)" = .github/workflows/dot-workbench-cross-platform-b7.yml
           rustup toolchain install stable --profile minimal
+          rustup target add --toolchain stable ${{ matrix.target }}
           rustc +stable --version
       - name: Compile and test matching native status
         working-directory: tools/rmk-status
         shell: bash
         run: |
-          cargo +stable test --locked --release
-          cargo +stable build --locked --release
+          cargo +stable test --locked --release --target ${{ matrix.target }}
+          cargo +stable build --locked --release --target ${{ matrix.target }}
       - name: Compile and test default native viewer
         working-directory: tools/rmk-desktop
         shell: bash
         run: |
-          cargo +stable test --locked --release
-          cargo +stable build --locked --release --bin rmk-desktop
+          cargo +stable test --locked --release --target ${{ matrix.target }}
+          cargo +stable build --locked --release --target ${{ matrix.target }} --bin rmk-desktop
       - name: Exercise actual executable read-only entry points
         env:
           SUFFIX: ${{ matrix.suffix }}
           PLATFORM: ${{ matrix.platform }}
+          TARGET: ${{ matrix.target }}
         shell: bash
         run: |
           python - <<'PY'
@@ -57,8 +61,8 @@ jobs:
           plat=os.environ['PLATFORM']; suffix=os.environ['SUFFIX']
           arch=platform.machine().lower()
           assert (plat=='windows-x86_64' and arch in ('amd64','x86_64')) or (plat=='macos-aarch64' and arch in ('arm64','aarch64')), arch
-          status=(pathlib.Path('tools/rmk-status/target/release')/('rmk-status'+suffix)).resolve()
-          desktop=(pathlib.Path('tools/rmk-desktop/target/release')/('rmk-desktop'+suffix)).resolve()
+          status=(pathlib.Path('tools/rmk-status/target')/os.environ['TARGET']/'release'/('rmk-status'+suffix)).resolve()
+          desktop=(pathlib.Path('tools/rmk-desktop/target')/os.environ['TARGET']/'release'/('rmk-desktop'+suffix)).resolve()
           def run(argv): return subprocess.run(argv,text=True,capture_output=True,timeout=30)
           help=run([str(status),'--help']); assert help.returncode==0 and 'rmk-status' in help.stdout+help.stderr, help.stderr
           devices=run([str(status),'--transport','usb','--list'])
