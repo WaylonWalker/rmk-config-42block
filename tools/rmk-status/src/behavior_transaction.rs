@@ -486,7 +486,7 @@ mod tests{
                     "peer"=>{s.capabilities.max_forks=2;s.forks.push(n);},
                     "chain"=>{s.capabilities.max_forks=2;let mut peer=n;peer.trigger=KeyAction::Single(hid(HidKeyCode::C));peer.positive_output=n.trigger;peer.bindable=true;s.forks.push(peer);},
                     "shared_mods"=>{s.capabilities.max_forks=2;let mut peer=n;peer.layers=2;s.forks.push(peer);},
-                    "nonphysical"=>s.physical.retain(|p|*p!=KeyPos{row:1,col:0}),
+                    "nonphysical"=>{s.keymap[9]=KeyAction::No;s.physical.retain(|p|*p!=KeyPos{row:1,col:0});},
                     _=>unreachable!(),
                 }
             }
