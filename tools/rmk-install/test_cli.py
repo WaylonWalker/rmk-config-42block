@@ -195,13 +195,13 @@ class Unit(unittest.TestCase):
    launch=td/"tmk-rmk";launch.write_text("#!/usr/bin/env python3\nimport sys,json\nprint(json.dumps(sys.argv[1:]))\n");launch.chmod(0o700)
    def run(*a):return subprocess.run([sys.executable,str(td/"tmk"),*a],capture_output=True,text=True)
    r=run();self.assertEqual(r.returncode,0);self.assertIn("tmk --help",r.stdout);self.assertIn("tmk --skill",r.stdout)
-   r=run("--help");self.assertEqual(r.returncode,0);self.assertIn("{gui,devices,setup,schema,skill,inventory,macro,inspect,layout,find,firmware,config,status,tui,events,update,upgrade,uninstall,help}",r.stdout)
-   for command in ("gui","devices","setup","schema","skill","inventory","macro","inspect","layout","find","firmware","config","status","tui","events","update","upgrade","uninstall"):
+   r=run("--help");self.assertEqual(r.returncode,0);self.assertIn("{gui,devices,setup,schema,skill,behaviors,inventory,macro,inspect,layout,find,firmware,config,status,tui,events,update,upgrade,uninstall,help}",r.stdout)
+   for command in ("gui","devices","setup","schema","skill","behaviors","inventory","macro","inspect","layout","find","firmware","config","status","tui","events","update","upgrade","uninstall"):
     r=run(command,"--help");self.assertEqual(r.returncode,0,(command,r.stderr));self.assertIn("Examples:",r.stdout)
    r=run("help","status");self.assertEqual(r.returncode,0);self.assertIn("--profile PROFILE",r.stdout);self.assertIn("owner status snapshot",r.stdout)
    r=run("help","not-a-command");self.assertEqual(r.returncode,2);self.assertIn("Unknown help topic",r.stderr)
    r=run("--skill");self.assertEqual(r.returncode,0,r.stderr);self.assertIn("# TMK agent skill",r.stdout)
-   for command in ("gui","devices","setup","schema","skill","inventory","macro","inspect","layout","find","firmware","config","status","tui","events","update","upgrade","uninstall"):
+   for command in ("gui","devices","setup","schema","skill","behaviors","inventory","macro","inspect","layout","find","firmware","config","status","tui","events","update","upgrade","uninstall"):
     self.assertIn(f"tmk {command} --help",r.stdout)
    self.assertIn("best-effort",r.stdout);self.assertIn("does not push per-key events",r.stdout);self.assertIn("tmk schema --json",r.stdout)
    r=run("help","firmware","verify");self.assertEqual(r.returncode,0);self.assertIn("Verify explicit local UF2",r.stdout)
