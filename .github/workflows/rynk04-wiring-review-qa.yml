@@ -1,0 +1,16 @@
+name: Verify alternate 0.4 wiring and setup reference
+on:
+  push:
+    branches: [dot/rynk04-alternate-wiring-review-qa-20270101]
+permissions:
+  contents: read
+jobs:
+  source-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Verify exact source reference and unchanged existing guide
+        run: |
+          python3 -B tools/rmk-desktop/tests/verify_rynk04_wiring_review.py
+          python3 -B tools/rmk-desktop/tests/verify_wiring_sources.py
