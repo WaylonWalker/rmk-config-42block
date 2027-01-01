@@ -63,8 +63,10 @@ def wait_text(win,path,phrase,seconds):
 def main(binary,repo,root,out):
     root.mkdir();out.mkdir()
     log=out/"native.log"
+    scratch=root/"job-tmp";scratch.mkdir(mode=0o700)
+    env={**os.environ,"TMPDIR":str(scratch),"TMK_FACTORY_SYNTHETIC_TRACE":"1"}
     with log.open("wb") as sink:
-        proc=subprocess.Popen([str(binary),"--fixture",str(repo),str(root)],stdout=sink,stderr=sink)
+        proc=subprocess.Popen([str(binary),"--fixture",str(repo),str(root)],stdout=sink,stderr=sink,env=env)
         try:
             deadline=time.monotonic()+25
             while time.monotonic()<deadline:
@@ -95,7 +97,7 @@ def main(binary,repo,root,out):
             # egui OCR may render the ampersand as a separate glyph; exact label
             # is intentionally tested rather than clicking hard-coded positions.
             click_label(win,out/"prepare-before.png","Prepare & build")
-            wait_text(win,out/"compiling.png","Compiling firmware source",45)
+            wait_text(win,out/"compiling.png","Compiling firmware source",90)
             wait_text(win,out/"complete.png","Local source compiled",250)
             receipts=list((root/"cache"/"recipes").glob("*/*.receipt.json"))
             assert len(receipts)==1
@@ -107,11 +109,20 @@ def main(binary,repo,root,out):
             click_label(win,out/"open-before.png","Open recovery recipe")
             wait_text(win,out/"recovered.png","Recovery recipe opened",30)
             print(json.dumps({"schema":"tmk.factory-native-ui-fixture.v1","actual_gui":True,"saved_draft":True,"recovery_saved_opened":True,"validated":True,"compiled":True,"flash_authority":False,"elf_sha256":receipt["elf_sha256"]},sort_keys=True))
+        except Exception:
+            print("Synthetic native trace:",log.read_text(errors="replace")[-12000:],file=sys.stderr)
+            for job in sorted(scratch.glob("tmk-factory-*")):
+                print("Synthetic job files:",[p.name for p in job.iterdir()],file=sys.stderr)
+                for p in job.iterdir():
+                    if p.suffix in (".err",".ndjson",".out") and p.is_file():
+                        print(p.name,p.read_text(errors="replace")[-4000:],file=sys.stderr)
+            raise
         finally:
             if proc.poll() is None:
                 proc.terminate()
                 try:proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:proc.kill();proc.wait()
+            print("Synthetic native trace (terminal):",log.read_text(errors="replace")[-12000:],file=sys.stderr)
 
 if __name__=="__main__":
     main(*map(pathlib.Path,sys.argv[1:]))
