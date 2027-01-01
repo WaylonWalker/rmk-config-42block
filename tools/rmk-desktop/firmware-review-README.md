@@ -26,4 +26,4 @@ If you need to review the controller identity with a human, add `--receipt "$HOM
 
 Only after physical wiring, controller identity and recovery are independently confirmed should you perform the documented manual UF2 transfer yourself. Reconnect afterward, verify the expected runtime identity and test every physical key. Never automatically retry an uncertain transfer.
 
-Source and exact build-only catalog are included. No public firmware download location is claimed by this helper.
+Source identity, exact build-only catalog and third-party license/notice texts for the linked headless source dependency scope are included. No public firmware download location is claimed by this helper.
