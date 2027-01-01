@@ -57,7 +57,22 @@ def wait_text(win,path,phrase,seconds):
         for mode in ("11","6"):
             words=" ".join(r["text"] for line in ocr(path,mode) for r in line)
             if phrase.lower() in words.lower():return
+        # Some X11/GL paths expose a stale per-window pixmap. Check the
+        # actual composited root view independently, never a fabricated UI.
+        root_path=path.with_name(path.stem+"-root.png")
+        subprocess.run(["import","-window","root",str(root_path)],check=True)
+        for mode in ("11","6"):
+            words=" ".join(r["text"] for line in ocr(root_path,mode) for r in line)
+            if phrase.lower() in words.lower():
+                print("Visible on root screenshot:",phrase);return
         time.sleep(.8)
+    # A pointer-only diagnostic after timeout does not count as success.
+    print("Focus before diagnostic:",run("xdotool","getwindowfocus"),"expected",win,file=sys.stderr)
+    subprocess.run(["xdotool","mousemove","--window",win,"10","10"],check=True)
+    time.sleep(.5)
+    probe=path.with_name(path.stem+"-after-motion.png")
+    subprocess.run(["import","-window","root",str(probe)],check=True)
+    print("After-motion visible text:"," ".join(r["text"] for line in ocr(probe,"11") for r in line),file=sys.stderr)
     raise RuntimeError("Visible state not found: "+phrase)
 
 def main(binary,repo,root,out):
