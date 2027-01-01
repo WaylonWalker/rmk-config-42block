@@ -92,7 +92,8 @@ fn effect_matches(e:&Effect,definition:&Value,physical:&[(u8,u8)])->bool{
     if e.empty!=d.empty()||e.layer!=d.layer||e.output!=d.output||e.triggers.len()!=d.actions.len(){return false}
     if e.empty{return !e.reachable}
     if !e.triggers.iter().zip(d.actions).all(|(t,a)|t.action==a&&t.coordinates.len()<=1&&unique_physical(&t.coordinates,physical)){return false}
-    e.reachable==e.triggers.iter().all(|t|t.coordinates.len()==1)
+    let coordinates=e.triggers.iter().flat_map(|t|t.coordinates.iter().copied()).collect::<Vec<_>>();
+    unique_physical(&coordinates,physical)&&e.reachable==e.triggers.iter().all(|t|t.coordinates.len()==1)
 }
 struct DraftUi{slot:u8,triggers:Vec<String>,output:String,base:bool}
 #[derive(Clone)]
@@ -106,7 +107,7 @@ impl Default for Panel{fn default()->Self{Self{open:false,selection:None,seq:0,p
 impl Panel{
     pub(crate) fn reset(&mut self){self.open=false;self.selection=None;self.phase=Phase::Idle;self.table=None;self.inflight_apply=None;}
     pub(crate) fn pending(&self)->bool{self.inflight_apply.is_some()||matches!(self.phase,Phase::Reading(_)|Phase::Previewing(_)|Phase::Applying(..))}
-    pub(crate) fn applying(&self)->bool{self.inflight_apply.is_some()}
+    pub(crate) fn applying(&self)->bool{self.inflight_apply.is_some()||matches!(self.phase,Phase::Applying(..))}
     fn id(&mut self)->Option<Identity>{
         let s=self.selection.as_ref()?;self.seq=self.seq.checked_add(1)?;
         Some(Identity{session:s.session.clone(),capture_id:s.capture_id,request_id:self.seq})
@@ -159,8 +160,13 @@ impl Panel{
         self.inflight_apply=Some(id);self.phase=Phase::Applying(c,id);Some(request)
     }
     pub(crate) fn receive(&mut self,id:u64,result:Result<BoundReply,String>,live:Option<&Selection>){
-        if self.inflight_apply==Some(id){self.inflight_apply=None;}
-        if !self.open||self.selection.as_ref()!=live{return}
+        let was_apply=self.inflight_apply==Some(id);
+        if was_apply{self.inflight_apply=None;}
+        if !self.open{return}
+        if self.selection.as_ref()!=live{
+            if was_apply{self.phase=Phase::Uncertain("Owner or capture changed during confirmation. Reconnect and inspect; do not retry.".into());self.table=None;}
+            return
+        }
         let Some(s)=self.selection.as_ref()else{return};
         match &self.phase{
             Phase::Reading(n) if *n==id=>{
@@ -309,8 +315,8 @@ impl Panel{
                 Phase::Applying(..)=>{ui.spinner();ui.heading("Hold the physical challenge");ui.label("Waiting for one write, full readback and relock. Do not disconnect.");},
                 Phase::Complete=>{ui.heading(RichText::new("Combo change verified").color(ACCENT));ui.label("Full combo table and unchanged keymap read back. Lock verified. Reboot persistence not tested.");
                     if ui.button("Read fresh combo table").clicked(){refresh=true;}},
-                Phase::Refused(m)|Phase::Stale(m)=>{ui.label(RichText::new(m).color(ERR));if ui.button("Read fresh combo table").clicked(){refresh=true;}},
-                Phase::Uncertain(m)=>{ui.heading(RichText::new("Do not retry").color(ERR));ui.label(m);ui.label("Reconnect the same keyboard and inspect its full combo table and lock.");}
+                Phase::Refused(m)|Phase::Stale(m)=>{ui.label(RichText::new(m.as_str()).color(ERR));if ui.button("Read fresh combo table").clicked(){refresh=true;}},
+                Phase::Uncertain(m)=>{ui.heading(RichText::new("Do not retry").color(ERR));ui.label(m.as_str());ui.label("Reconnect the same keyboard and inspect its full combo table and lock.");}
             }
         });
         if action.is_some(){return action}

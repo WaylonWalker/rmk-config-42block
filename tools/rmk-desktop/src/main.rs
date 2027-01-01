@@ -2846,6 +2846,8 @@ impl eframe::App for Desktop {
         // ---- Instrument rail: identity · viewing/live · link lamp ---------
         let connected = self.status.as_ref().is_some_and(|s| s.connected);
         let live_layer = self.status.as_ref().filter(|s| s.connected).and_then(|s| s.layer);
+        #[cfg(target_os="linux")]
+        let behavior_available=self.behavior_read_allowed();
         let km = self.layout.as_ref().and_then(|r| r.keymap.as_ref());
         let name_of = |i: usize| km.and_then(|k| k.layer_names.get(i)).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("L{i}"));
         let active_layer_label = live_layer.map(|i| {
@@ -2930,7 +2932,7 @@ impl eframe::App for Desktop {
                     }
                     if ui.add_enabled(diagnostic_available&&!self.game_open,egui::Button::new("Diagnostics")).clicked(){show_diagnostics=true;}
                     #[cfg(target_os="linux")]
-                    if ui.add_enabled(diagnostic_available&&!self.game_open&&self.behavior_read_allowed(),egui::Button::new("Behaviors")).clicked(){show_behaviors=true;}
+                    if ui.add_enabled(diagnostic_available&&!self.game_open&&behavior_available,egui::Button::new("Behaviors")).clicked(){show_behaviors=true;}
                     if (has_board || self.expected_profile.is_some()) && ui.button("WPM history").clicked() {
                         self.practice_open = false;
                         self.practice.clear();
