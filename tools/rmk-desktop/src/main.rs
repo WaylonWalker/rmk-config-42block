@@ -2,6 +2,8 @@ mod analytics;
 mod read_recovery;
 mod discovery_refresh;
 mod connection_view;
+#[cfg(all(target_os="linux",feature="factory-source-beta"))]
+mod factory_ui;
 #[cfg(target_os="linux")]mod remembered_boards;
 #[cfg(target_os="linux")]mod remembered_ui;
 mod bench;
@@ -1220,6 +1222,8 @@ struct Desktop {
     route_seq:u64,
     training:TrainingState,
     maintenance: maintenance::PanelState,
+    #[cfg(all(target_os="linux",feature="factory-source-beta"))]
+    factory_project: Option<factory_ui::FactoryPanel>,
     diagnostics: maintenance_diagnostics::PanelState,
     wiring_guide: wiring_guide::PanelState,
     #[cfg(all(target_os="linux",feature="first-flash-beta"))]
@@ -1288,7 +1292,9 @@ impl Desktop {
              enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_reader:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
             status: None, layer_usage: analytics::LayerUsage::default(), wpm_history: wpm_history::History::default(), status_received: None, device_rail: false, practice_open: false, practice: practice::Practice::default(), game_open:false, game:key_course::GameView::default(), agent_cli: None, agent_schema: None,
             route_tx,latest_route,route_seq:0,training:TrainingState::default(),
-            maintenance: maintenance::PanelState::with_wake(wake.clone()), diagnostics: maintenance_diagnostics::PanelState::default(), wiring_guide: wiring_guide::PanelState::default(), layout: None, layout_error: None, layout_stale: false, busy: false,
+            maintenance: maintenance::PanelState::with_wake(wake.clone()),
+            #[cfg(all(target_os="linux",feature="factory-source-beta"))]
+            factory_project: None, diagnostics: maintenance_diagnostics::PanelState::default(), wiring_guide: wiring_guide::PanelState::default(), layout: None, layout_error: None, layout_stale: false, busy: false,
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
             firmware_transfer: first_flash_gui::PanelState::default(),
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
@@ -3390,6 +3396,17 @@ impl eframe::App for Desktop {
                 ctx.request_repaint_after(frame_poll_interval(backlog,ctx.input(|i|i.focused)));return
             }
         }
+        #[cfg(all(target_os="linux",feature="factory-source-beta"))]
+        if let Some(project)=self.factory_project.as_mut(){
+            let mut back=false;
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(20))).show(ctx,|ui|{
+                if bench::ghost(ui,"Back to Workbench",!project.busy()){back=true;}
+                project.show(ctx,ui);
+            });
+            if back{self.factory_project=None;}
+            ctx.request_repaint_after(frame_poll_interval(backlog,ctx.input(|i|i.focused)));
+            return;
+        }
         if self.diagnostics.open {
             let snapshot=self.diagnostic_snapshot(self.diagnostics.tested_layer());
             let layer=self.status.as_ref().filter(|s|s.connected).and_then(|s|s.layer);
@@ -3748,6 +3765,15 @@ impl eframe::App for Desktop {
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
             let guide_available=guide_available&&!self.firmware_transfer.open;
             if bench::ghost(ui,"Assembly / wiring guide",guide_available){self.wiring_guide.open=true;}
+            #[cfg(all(target_os="linux",feature="factory-source-beta"))]
+            if bench::ghost(ui,"Build firmware source",guide_available&&!self.busy&&!self.usb_reconnecting&&self.usb_replug.is_none()){
+                // Display context only; do not infer model, wiring, identity or capability.
+                // The source project does not open a device or call owner methods.
+                let label=self.active_local_nickname().or_else(||self.selected.as_ref().map(|d|d.name.clone()))
+                    .or_else(||self.chosen_usb().map(|d|d.name)).or_else(||self.status.as_ref().filter(|s|s.connected).and_then(|s|s.device.clone()));
+                self.factory_project=Some(match label{Some(label)=>factory_ui::FactoryPanel::for_selected_board(&label),None=>factory_ui::FactoryPanel::default()});
+                ctx.request_repaint();return;
+            }
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
             if bench::ghost(ui,"Experimental local firmware",true){self.firmware_transfer.open=true;}
             if self.usb_replug.is_some()||self.usb_reconnecting{
@@ -4286,7 +4312,9 @@ mod tests {
              #[cfg(target_os="linux")] takeover_recheck:false,
              #[cfg(target_os="linux")] acquired_edit_session:None,
              enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_reader:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
-            status:None,layer_usage:analytics::LayerUsage::default(),wpm_history:wpm_history::History::default(),status_received:None,device_rail:false,practice_open:false,practice:practice::Practice::default(),game_open:false,game:key_course::GameView::default(),agent_cli:None,agent_schema:None,route_tx:_events.clone(),latest_route:Arc::new(AtomicU64::new(0)),route_seq:0,training:TrainingState::default(),maintenance:maintenance::PanelState::default(),diagnostics:maintenance_diagnostics::PanelState::default(),wiring_guide:wiring_guide::PanelState::default(),layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
+            status:None,layer_usage:analytics::LayerUsage::default(),wpm_history:wpm_history::History::default(),status_received:None,device_rail:false,practice_open:false,practice:practice::Practice::default(),game_open:false,game:key_course::GameView::default(),agent_cli:None,agent_schema:None,route_tx:_events.clone(),latest_route:Arc::new(AtomicU64::new(0)),route_seq:0,training:TrainingState::default(),maintenance:maintenance::PanelState::default(),
+            #[cfg(all(target_os="linux",feature="factory-source-beta"))]
+            factory_project: None,diagnostics:maintenance_diagnostics::PanelState::default(),wiring_guide:wiring_guide::PanelState::default(),layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
             preview_layer:None,search:SearchState::default(),selected_key:None,
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
             firmware_transfer:first_flash_gui::PanelState::default(),
