@@ -2747,6 +2747,8 @@ mod tests {
             Event::Layout(g,r)=>format!("Layout({g}, {:?})",r.as_ref().map(|l|l.connected)),
             Event::SharedLayout(g,id,r)=>format!("SharedLayout({g}, {id}, {:?})",r.as_ref().map(|l|l.connected)),
             #[cfg(target_os="linux")]
+            Event::Behaviors(g,id,r)=>format!("Behaviors({g}, {id}, {})",r.is_ok()),
+            #[cfg(target_os="linux")]
             Event::Edit(g,id,r)=>format!("Edit({g}, {id}, {})",r.is_ok()),
             Event::Devices(g,_)=>format!("Devices({g})"),
             Event::Owner(g,_)=>format!("Owner({g})"),Event::Registry(g,_)=>format!("Registry({g})"),
