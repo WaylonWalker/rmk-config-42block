@@ -1,0 +1,26 @@
+name: Exact per-tag optional beta CLI package fixture
+on:
+  push:
+    branches: [dot/tmk-beta-cli-package-qa-20270101]
+permissions:
+  contents: read
+jobs:
+  cli:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact runtime source and QA-only child
+        run: |
+          test "$(git rev-parse HEAD^)" = d6fa0bfbdb23219aa0dea14918b484e4284f774e
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/dot-tmk-beta-cli-package-qa.yml
+      - name: Actual installed per-tag CLI synthetic Unix owner qualification
+        run: python3 -B tools/rmk-install/test_beta_cli_package.py -v
+      - name: Existing behavior CLI and beta terminal regression fixtures
+        run: |
+          python3 -B tools/rmk-install/test_behavior_cli.py -v
+          python3 -B tools/rmk-install/test_beta_cli_ux.py -v
+          python3 -B tools/rmk-install/test_cli.py -v
