@@ -193,6 +193,8 @@ fn result_matches(value:&Value,target:&Selection,candidate:&Value)->bool {
     value.get("position").is_some_and(|p|exact_position(p,target.position)) &&
     value.get("old_action")==Some(&target.old)&&value.get("new_action")==Some(candidate)
 }
+/// A capture freshness refusal is never permission to retry a write.
+pub const FRESH_CAPTURE_REQUIRED:&str="A new globally monotonic layout capture is required";
 impl Editor {
     pub fn phase(&self)->&Phase {&self.phase}
     fn id(&mut self)->Result<u64,&'static str> {
@@ -213,7 +215,7 @@ impl Editor {
         if !target.editable(){return Err("Selected board/key is not eligible for guarded editing")}
         if target.layout_revision<self.min_capture_revision || self.last_target.as_ref().is_some_and(|old|target.layout_revision<=old.layout_revision)||
            self.min_owner_capture.as_ref().is_some_and(|(instance,capture)|instance==&target.session.instance&&target.capture_id<*capture){
-            return Err("A new globally monotonic layout capture is required")
+            return Err(FRESH_CAPTURE_REQUIRED)
         }
         if !candidate_allowed(&target,name){return Err("Select an ordinary key or a supported allocated layer action")}
         let candidate=replacement(name).ok_or("Unsupported candidate")?;
@@ -304,7 +306,7 @@ impl Editor {
         let previous=self.last_target.as_ref().ok_or("No prior transaction")?;
         if fresh.layout_revision<=previous.layout_revision ||
            (fresh.session.instance==previous.session.instance&&fresh.capture_id<=previous.capture_id) {
-            return Err("A new globally monotonic layout capture is required")
+            return Err(FRESH_CAPTURE_REQUIRED)
         }
         if matches!(self.phase,Phase::Uncertain(_)) &&
            (previous.session.product!=fresh.session.product || previous.session.serial!=fresh.session.serial) {

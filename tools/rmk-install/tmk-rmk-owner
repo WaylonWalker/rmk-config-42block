@@ -10,6 +10,7 @@ import html
 import math
 import re
 import secrets
+import select
 import json
 import os
 from pathlib import Path
@@ -536,6 +537,269 @@ def run():
                      "--device", config["device"], "--follow-serial", config["owner_identity"],
                      "--ble-id", config["ble_id"]])
 
+
+# Explicit cooperative handoff. No systemctl stop/kill/detach, no socket
+# removal, no implicit enrollment or key writes.  The existing backend serial
+# lease and guarded session prove actual exclusive acquisition.
+def handoff_socket_stamp():
+    check_socket_path()
+    st = Path(SOCKET).lstat()
+    return (st.st_dev, st.st_ino, st.st_ctime_ns)
+
+def handoff_peer(cmd, pid, stamp, timeout=3):
+    # Revalidate the exact service peer AND socket inode, then send on that
+    # accepted connection. Never send a stop to a different service instance.
+    props = effective_unit()
+    if not owned_service() or props.get("MainPID") != str(pid) or handoff_socket_stamp() != stamp:
+        raise ValueError("Reviewed owner changed; inspect again. No handoff command sent.")
+    with managed_socket() as stream:
+        peer_pid, uid, _ = struct.unpack("3i", stream.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+        if peer_pid != pid or uid != os.getuid() or handoff_socket_stamp() != stamp:
+            raise ValueError("Reviewed owner changed; no handoff command sent")
+        stream.settimeout(timeout)
+        stream.sendall((cmd+"\n").encode("ascii"))
+        with stream.makefile("rb") as reply:
+            line=reply.readline(1024*1024+1)
+            if len(line)>1024*1024 or not line.endswith(b"\n"):
+                raise ValueError("Incomplete managed owner reply")
+            value=json.loads(line)
+            if not isinstance(value,dict):
+                raise ValueError("Malformed managed owner reply")
+            return value
+
+def handoff_config(device,serial,expected_socket):
+    serial_lease_name(device,serial)
+    cfg=safe_config()
+    if not cfg or cfg["device"]!=device or cfg["owner_identity"]!=serial or SOCKET!=expected_socket:
+        raise ValueError("Selected enrollment changed; choose the exact board again")
+    assert_unique(cfg,all_configs())
+    return cfg
+
+def handoff_usb(device,serial):
+    result=command([str(BACKEND),"--list"],timeout=15)
+    if result.returncode or len(result.stdout)>1024*1024:
+        raise ValueError("Cannot verify exact USB board; reconnect and inspect again")
+    data=json.loads(result.stdout)
+    devices=data.get("devices") if isinstance(data,dict) else None
+    if not isinstance(devices,list) or not all(isinstance(x,dict) for x in devices):
+        raise ValueError("Malformed USB discovery")
+    matches=[x for x in devices if x.get("transport")=="usb" and x.get("usb_serial")==serial]
+    if len(matches)!=1 or matches[0].get("name")!=device:
+        raise ValueError("Selected exact USB product/serial absent or ambiguous")
+    return matches[0]
+
+def handoff_review(device,serial,expected_socket,generation):
+    cfg=handoff_config(device,serial,expected_socket)
+    if type(generation) is not int or not 1<=generation<2**64:
+        raise ValueError("Read a fresh selected owner USB session first")
+    if not ensure_service():
+        raise ValueError("Selected managed owner is not running; no owner to yield")
+    props=effective_unit()
+    pid=int(props.get("MainPID","0"))
+    if pid<=0:
+        raise ValueError("No reviewed managed owner process")
+    stamp=handoff_socket_stamp()
+    # Discovery observes descriptors only; no HID claim.
+    handoff_usb(device,serial)
+    snapshot=handoff_peer("status",pid,stamp)
+    if (snapshot.get("connected") is not True or snapshot.get("transport")!="usb"
+        or snapshot.get("device")!=cfg["device"] or snapshot.get("owner_identity")!=cfg["owner_identity"]
+        or type(snapshot.get("session_generation")) is not int or snapshot["session_generation"]!=generation
+        or snapshot.get("guarded_single_hid_enabled") is True or snapshot.get("edit_session") is not None
+        or snapshot.get("error") is not None):
+        raise ValueError("Not the fresh selected read-only USB owner; reload the board")
+    token=":".join(str(n) for n in (pid,*stamp,generation))
+    return cfg,pid,stamp,token
+
+def handoff_result(device,serial,expected_socket,generation,state,reason,token=None):
+    value={"schema":1,"state":state,"profile_id":PROFILE,"product":device,"serial":serial,
+           "socket":expected_socket,"generation":generation,"reason":reason}
+    if token is not None:value["owner_token"]=token
+    return value
+
+def inspect_take_control(device,serial,expected_socket,generation):
+    # Read-only: no directory creation, config mutation or service commands.
+    try:
+        _,_,_,token=handoff_review(device,serial,expected_socket,generation)
+        return handoff_result(device,serial,expected_socket,generation,"ready","This exact managed read-only USB owner can be asked to yield.",token)
+    except (OSError,ValueError,TypeError,subprocess.SubprocessError,json.JSONDecodeError) as e:
+        return handoff_result(device,serial,expected_socket,generation,"blocked",str(e))
+
+def handoff_cancelled(wait=0):
+    # The GUI keeps the parent pipe open for the deliberate session. No
+    # commands are accepted through stdin; any data/EOF cancels.
+    return bool(select.select([0],[],[],wait)[0])
+
+def handoff_paths(edit_socket,device,serial):
+    if not SOCKET:raise ValueError("Private runtime unavailable")
+    parent=Path(SOCKET).parent
+    private_dir(parent)
+    path=Path(edit_socket)
+    if not path.is_absolute() or path.parent!=parent or not re.fullmatch(r"gui-edit-[1-9][0-9]{0,19}-[0-9a-f]{1,32}\.sock",path.name):
+        raise ValueError("Invalid dedicated edit socket")
+    if os.path.lexists(path):raise ValueError("Edit socket already exists; no takeover attempted")
+    lease=parent/serial_lease_name(device,serial)
+    return path,lease
+
+def handoff_unit_quiescent():
+    # is-active alone includes failed/activating states. In particular a
+    # cleanly exiting service may enter an automatic restart delay.
+    if not owned_service():raise ValueError("Managed service changed during handoff")
+    reply=systemctl("show",UNIT,"--property=FragmentPath","--property=DropInPaths",
+                    "--property=MainPID","--property=ActiveState","--property=SubState",
+                    "--property=Result",timeout=3)
+    if reply.returncode:raise ValueError("Cannot inspect selected managed unit")
+    props=dict(line.split("=",1) for line in reply.stdout.splitlines() if "=" in line)
+    if props.get("FragmentPath")!=str(UNIT_PATH) or props.get("DropInPaths")!="":
+        raise ValueError("Managed unit changed during handoff")
+    return (props.get("MainPID")=="0" and props.get("ActiveState")=="inactive"
+            and props.get("SubState")=="dead" and props.get("Result")=="success")
+
+def already_exited_service(config):
+    # systemd calls ExecStop even when its process has already exited.
+    # Successful no-op only for exact managed unit, no PID and absent
+    # exact managed socket/serial listener. Never clean up a stale socket.
+    if not SOCKET or not owned_service():return False
+    props=effective_unit()
+    lease=Path(SOCKET).parent/serial_lease_name(config["device"],config["owner_identity"])
+    return props.get("MainPID")=="0" and not os.path.lexists(SOCKET) and not os.path.lexists(lease)
+
+def wait_handoff_quiescent(lease,timeout=10):
+    deadline=time.monotonic()+timeout
+    while time.monotonic()<deadline:
+        if handoff_unit_quiescent() and not os.path.lexists(SOCKET) and not os.path.lexists(lease):
+            return
+        # Let the exact managed peer finish graceful shutdown even on
+        # cancellation, so restoration can happen without touching a lease.
+        time.sleep(.1)
+    raise ValueError("Managed owner did not yield or another owner holds the board; no edit opened. Close the competing configurator or inspect the exact stale lease.")
+
+def restore_handoff(cfg,lease):
+    # Restore ONLY the initial enrolled managed owner. An external claimant,
+    # stale lease or changed profile is a visible stop, never a force action.
+    try:
+        with registry_lock():
+            if safe_config()!=cfg:
+                raise ValueError("Enrollment changed during edit; use Start owner explicitly")
+            assert_unique(cfg,all_configs())
+            if not owned_service():raise ValueError("Managed service changed during edit")
+            effective_unit()
+            if os.path.lexists(SOCKET) or os.path.lexists(lease):
+                raise ValueError("Owner/lease still present; no read-only service restarted")
+            if not handoff_unit_quiescent():
+                raise ValueError("Selected service not cleanly inactive; no automatic restoration")
+            check(systemctl("start",UNIT,timeout=30),"Restore selected read-only owner")
+            return True
+    except (OSError,ValueError,TypeError,subprocess.SubprocessError,json.JSONDecodeError) as e:
+        print("Read-only owner not restored: "+str(e),file=sys.stderr,flush=True)
+        return False
+
+def handoff_guarded_status(child,path,device,serial):
+    info=path.lstat()
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077:
+        raise ValueError("Unexpected edit socket; no editor opened")
+    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as stream:
+        stream.settimeout(3)
+        stream.connect(str(path))
+        pid,uid,_=struct.unpack("3i",stream.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,struct.calcsize("3i")))
+        now=path.lstat()
+        if pid!=child.pid or uid!=os.getuid() or (now.st_dev,now.st_ino)!=(info.st_dev,info.st_ino):
+            raise ValueError("Fresh edit socket is not our exact child; no editor opened")
+        stream.sendall(b"status\n")
+        with stream.makefile("rb") as reply:
+            line=reply.readline(1024*1024+1)
+            if len(line)>1024*1024 or not line.endswith(b"\n"):
+                raise ValueError("Incomplete guarded owner status")
+            snapshot=json.loads(line)
+    if not isinstance(snapshot,dict):
+        raise ValueError("Malformed guarded owner status")
+    if snapshot.get("connected") is not True:return None
+    session=snapshot.get("edit_session")
+    gen=snapshot.get("session_generation")
+    fields={"socket","product","serial","vendor_id","product_id","instance","generation"}
+    if (snapshot.get("device")!=device or snapshot.get("transport")!="usb"
+        or snapshot.get("owner_identity")!=serial or snapshot.get("guarded_single_hid_enabled") is not True
+        or snapshot.get("error") is not None or not isinstance(session,dict) or set(session)!=fields
+        or session["socket"]!=str(path) or session["product"]!=device or session["serial"]!=serial
+        or session["vendor_id"]!=0x4c4b or session["product_id"]!=0x4643
+        or type(gen) is not int or not 1<=gen<2**64 or type(session["generation"]) is not int or session["generation"]!=gen
+        or not isinstance(session["instance"],str) or not re.fullmatch(r"[0-9a-f]{32}",session["instance"])
+        or session["instance"]=="0"*32):
+        raise ValueError("Fresh guarded USB identity/session mismatch; no editor opened")
+    return session
+
+def wait_handoff_acquired(child,path,device,serial,timeout=25):
+    deadline=time.monotonic()+timeout
+    while time.monotonic()<deadline:
+        if handoff_cancelled():raise ValueError("Take control cancelled before acquiring")
+        if child.poll() is not None:break
+        if os.path.lexists(path):
+            # No retry for mismatched/malformed peer. Poll only own child
+            # while its fresh status remains disconnected.
+            try:
+                session=handoff_guarded_status(child,path,device,serial)
+            except (FileNotFoundError,ConnectionRefusedError):
+                session=None
+            if session is not None:return session
+        time.sleep(.1)
+    raise ValueError("Guarded USB owner did not acquire this board. Close any other configurator; no edit opened.")
+
+def take_control(device,serial,expected_socket,generation,expected_token,edit_socket):
+    if not stat.S_ISFIFO(os.fstat(0).st_mode):
+        raise ValueError("Take control requires an explicit parent cancellation pipe")
+    if handoff_cancelled():raise ValueError("Take control cancelled")
+    path,lease=handoff_paths(edit_socket,device,serial)
+    cfg=None; yielded=False; child=None
+    try:
+        with registry_lock():
+            cfg,pid,stamp,token=handoff_review(device,serial,expected_socket,generation)
+            if not isinstance(expected_token,str) or token!=expected_token:
+                raise ValueError("Reviewed owner changed; inspect again")
+            if handoff_cancelled():raise ValueError("Take control cancelled; owner unchanged")
+            # Existing backend's graceful stop reserves the edit activity
+            # gate before acknowledgment, so an in-flight edit refuses.
+            reply=handoff_peer("stop",pid,stamp)
+            if reply.get("stopped") is not True:
+                raise ValueError("Managed owner refused graceful yield; no edit opened")
+            yielded=True
+            wait_handoff_quiescent(lease)
+            if handoff_cancelled():raise ValueError("Take control cancelled; no edit opened")
+            if handoff_config(device,serial,expected_socket)!=cfg:
+                raise ValueError("Enrollment changed during handoff")
+            handoff_usb(device,serial)
+            handoff_paths(edit_socket,device,serial)
+            # Backend itself handles exact USB descriptor/protocol binding,
+            # serial lease, ordinary edit preview/challenge/once/relock.
+            args=[str(BACKEND),"--serve","--socket",str(path),"--allow-key-edits","--exact-device",
+                  "--transport","usb","--device",device,"--bound-edit-serial",serial,"--temporary-bound-edit"]
+            if handoff_cancelled():raise ValueError("Take control cancelled before claim")
+            child=subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.DEVNULL)
+        session=wait_handoff_acquired(child,path,device,serial)
+        # The caller independently verifies this bound session against a
+        # fresh private socket status and layout before opening the editor.
+        # Success here is acquisition only, not unlock or write admission.
+        print(json.dumps({"schema":1,"state":"acquired","profile_id":PROFILE,"product":device,
+                          "serial":serial,"edit_socket":str(path),"child_pid":child.pid,"session":session}),flush=True)
+        # Keep the backend parent pipe alive while the GUI's session is alive.
+        while child.poll() is None and not handoff_cancelled(.1):
+            pass
+        if child.poll() is not None:
+            raise ValueError("Guarded USB owner exited; another configurator may hold this board. No automatic retry.")
+    finally:
+        if child is not None:
+            if child.stdin is not None:
+                with contextlib.suppress(OSError):child.stdin.close()
+            try:child.wait(timeout=45)
+            except subprocess.TimeoutExpired:
+                # A helper exit is NOT a clean teardown receipt when the
+                # guard still lives. No force, no restoration, no success.
+                raise ValueError("Edit owner still closing; wait for relock. No force or restore.") from None
+            if os.path.lexists(path):
+                raise ValueError("Edit socket still exists after child exit; no restoration or clean disposition")
+        if yielded and not restore_handoff(cfg,lease):
+            # Do not claim a completed handoff if the exact original owner
+            # could not be safely restored or a competing lease appeared.
+            raise ValueError("Original read-only owner could not be safely restored; inspect the exact board before proceeding")
 
 def list_profiles():
     old = PROFILE
@@ -1585,6 +1849,16 @@ def main():
     restart_parser.add_argument("--expected-device", required=True)
     restart_parser.add_argument("--expected-serial", required=True)
     restart_parser.add_argument("--expected-socket", required=True)
+    for name in ("inspect-take-control","take-control"):
+        handoff=sub.add_parser(name,help="Inspect selected read-only owner handoff" if name=="inspect-take-control" else "Explicit cooperative same-board guarded USB handoff; no force")
+        handoff.add_argument("--profile",type=validate_profile,required=True)
+        handoff.add_argument("--expected-device",required=True)
+        handoff.add_argument("--expected-serial",required=True)
+        handoff.add_argument("--expected-socket",required=True)
+        handoff.add_argument("--expected-generation",type=int,required=True)
+        if name=="take-control":
+            handoff.add_argument("--expected-owner-token",required=True)
+            handoff.add_argument("--edit-socket",required=True)
     sub.add_parser("list", help="List explicitly enrolled board profiles")
     sub.add_parser("inspect-stale", help="Inspect the first-setup default socket without changes")
     recovery = sub.add_parser("recover-stale", help="Explicitly archive only the reviewed stale default socket")
@@ -1644,6 +1918,12 @@ def main():
         if os.geteuid() == 0:
             raise ValueError("Run as your desktop user, not root")
         select_profile(getattr(args, "profile", None) or "default")
+        if args.command == "inspect-take-control":
+            print(json.dumps(inspect_take_control(args.expected_device,args.expected_serial,args.expected_socket,args.expected_generation)),flush=True)
+            return 0
+        if args.command == "take-control":
+            take_control(args.expected_device,args.expected_serial,args.expected_socket,args.expected_generation,args.expected_owner_token,args.edit_socket)
+            return 0
         if args.command == "list":
             print(json.dumps(list_profiles()))
             return 0
@@ -1707,6 +1987,8 @@ def main():
                 return 1
             # The process identity, not just keyboard identity, authorizes
             # stopping the managed owner. A PID mismatch never sends stop.
+            if already_exited_service(config):
+                return 0
             result = peer_json("stop")
             return 0 if result.get("stopped") is True else 1
         elif args.command == "enroll":
@@ -1755,6 +2037,9 @@ def main():
             stop(args.command == "disable")
         print(json.dumps(status()))
     except (ValueError, OSError, TypeError, subprocess.SubprocessError, json.JSONDecodeError) as e:
+        if args.command == "take-control":
+            print("Take control refused: "+str(e),file=sys.stderr,flush=True)
+            return 1
         if args.command in ("run", "service-stop"):
             # systemd only; do not log raw identities.
             print("TMK enrolled owner could not start; inspect local enrollment/service", file=sys.stderr)

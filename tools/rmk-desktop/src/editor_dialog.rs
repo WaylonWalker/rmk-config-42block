@@ -1,12 +1,14 @@
 //! Actual GUI controller for an already explicitly started bound owner.
 //! I/O remains in editor_transport + existing worker. No owner start/stop.
 use super::{ACCENT,BG,ERR,INK,MUTED,PANEL,Variant,Keymap,keyboard,hid_label,bench};
-use crate::{editor_state::{Editor,Selection,Phase,BoundReply,exact_candidate,exact_hid,ordinary,replacement,candidate_allowed,ORDINARY},
+use crate::{editor_state::{Editor,Selection,Phase,BoundReply,exact_candidate,exact_hid,ordinary,replacement,candidate_allowed,FRESH_CAPTURE_REQUIRED,ORDINARY},
     editor_transport::Request};
 use eframe::egui::{self,Color32,FontId,Align2,RichText,Stroke,Vec2};
 use std::time::Instant;
 
-pub enum Action{Send(Request),Refresh}
+pub enum Action{Send(Request),Refresh,RefreshEditor(Selection)}
+#[derive(Debug,PartialEq,Eq)]
+pub enum OpenError{RefreshRequired,Other(String)}
 pub struct Dialog{
     editor:Editor,target:Option<Selection>,layer_name:String,candidate:Option<String>,
     query:String,open:bool,clock:Instant,pending:Option<u64>,note:Option<String>,combo_preserve:bool,
@@ -19,14 +21,20 @@ impl Dialog{
     fn now(&self)->u64{self.clock.elapsed().as_millis().try_into().unwrap_or(u64::MAX)}
     pub fn target(&self)->Option<&Selection>{self.target.as_ref()}
     pub fn active(&self)->bool{self.open}
-    pub fn open(&mut self,target:Selection,layer_name:String)->Result<(),String>{
-        if self.open{return Err("An edit dialog is already open".into())}
-        if !target.editable(){return Err("A fresh, locked, explicitly edit-enabled physical capture is required".into())}
+    pub fn open(&mut self,target:Selection,layer_name:String)->Result<(),OpenError>{
+        if self.open{return Err(OpenError::Other("An edit dialog is already open".into()))}
+        if !target.editable(){return Err(OpenError::Other("Read a fresh, locked layout before editing.".into()))}
         if !matches!(self.editor.phase(),Phase::Idle){
-            self.editor.reset_after_refresh(&target).map_err(str::to_owned)?;
+            self.editor.reset_after_refresh(&target).map_err(|e|if e==FRESH_CAPTURE_REQUIRED{OpenError::RefreshRequired}else{OpenError::Other(e.into())})?;
         }
         self.target=Some(target);self.layer_name=layer_name;self.candidate=None;self.query.clear();self.combo_preserve=false;
         self.note=None;self.pending=None;self.open=true;Ok(())
+    }
+    #[cfg(test)]
+    pub(crate) fn discard_fixture_preview(&mut self,live:&Selection){
+        self.candidate=Some("B".into());
+        assert!(matches!(self.request_preview(Some(live)),Some(Action::Send(Request::Preview(_)))));
+        assert!(self.close());
     }
     pub fn observe(&mut self,live:Option<&Selection>){self.editor.observe(live)}
     pub fn receive(&mut self,id:u64,result:Result<BoundReply,String>,live:Option<&Selection>)->bool{
@@ -50,10 +58,12 @@ impl Dialog{
         Some((self.target.clone()?,replacement(self.candidate.as_deref()?)?))
     }
     pub fn note(&mut self,note:String){self.note=Some(note)}
-    pub fn close(&mut self){
-        if !matches!(self.editor.phase(),Phase::Applying(_)){
-            self.editor.abandon();self.open=false;
-        }
+    /// All dismissal paths, including Escape and the backdrop, require the
+    /// same read-only refresh after a preview or terminal refusal.
+    pub fn close(&mut self)->bool{
+        if !self.open||matches!(self.editor.phase(),Phase::Applying(_)){return false}
+        let refresh=matches!(self.editor.phase(),Phase::Waiting(_)|Phase::Ready(_)|Phase::Rejected(_)|Phase::Stale(_)|Phase::Uncertain(_));
+        self.editor.abandon();self.open=false;refresh
     }
     fn request_preview(&mut self,live:Option<&Selection>)->Option<Action>{
         let s=self.target.as_ref()?;
@@ -63,6 +73,9 @@ impl Dialog{
         let request=if self.combo_preserve{self.editor.request_combo_preview(s.clone(),candidate,now)}else{self.editor.request_preview(s.clone(),candidate,now)};
         match request{
             Ok(i)=>{self.pending=Some(i.request_id);i.wire().map(|r|Action::Send(Request::Preview(r)))},
+            Err(e) if e==FRESH_CAPTURE_REQUIRED=>{
+                let previous=s.clone();self.close();Some(Action::RefreshEditor(previous))
+            },
             Err(e)=>{self.note=Some(e.into());None}
         }
     }
@@ -144,8 +157,8 @@ impl Dialog{
                                 }
                             });
                         });
-                        if target.position.layer==0&&exact_hid(&target.old).is_some()&&self.candidate.as_deref().is_some_and(ordinary){ui.checkbox(&mut self.combo_preserve,"Advanced: review combo effects, preserve definitions");
-                            if self.combo_preserve{muted(ui,"Only simple base maps and safe, unique live combos are eligible. Review the actual before/after chord effect; no combo will be rewritten.");}}else{self.combo_preserve=false;}
+                        if target.position.layer==0&&exact_hid(&target.old).is_some()&&self.candidate.as_deref().is_some_and(ordinary){ui.checkbox(&mut self.combo_preserve,"Review combo effects (keep combos unchanged)");
+                            if self.combo_preserve{muted(ui,"See what this key change would do to existing combos. No combo will be rewritten. Some complex layouts cannot be edited this way.");}}else{self.combo_preserve=false;}
                         muted(ui,"Checking a change never unlocks the keyboard or writes a key.");
                         ui.horizontal(|ui|{
                             if button(ui,"Close",true,false){self.close();}
@@ -197,17 +210,17 @@ impl Dialog{
                         if button(ui,"Close and re-read layout",true,false){self.close();action=Some(Action::Refresh);}
                     }
                     Phase::Rejected(message)|Phase::Stale(message)=>{
-                        egui::ScrollArea::vertical().max_height(250.).show(ui,|ui|{ui.label(RichText::new(message).color(ERR));});
+                        egui::ScrollArea::vertical().max_height(250.).show(ui,|ui|{ui.label(RichText::new(&message).color(ERR));});
+                        if message.contains("live combo references this key action") {
+                            ui.label(RichText::new("To keep the combo, re-read, choose the replacement again and enable Review combo effects before checking the change.").color(ACCENT));
+                        }
                         muted(ui,"A fresh locked layout is required before another edit.");
                         if button(ui,"Close and re-read layout",true,false){self.close();action=Some(Action::Refresh);}
                     }
                 }
                 if let Some(note)=&self.note{ui.add_space(8.);ui.label(RichText::new(note).small().color(ERR));}
             });
-        if response.should_close(){
-            let discard=matches!(self.editor.phase(),Phase::Waiting(_)|Phase::Ready(_));
-            self.close();if discard{action=Some(Action::Refresh);}
-        }
+        if response.should_close()&&self.close(){action=Some(Action::Refresh);}
         action
     }
 }
@@ -258,5 +271,32 @@ fn challenge(ui:&mut egui::Ui,positions:&[(u8,u8)],geometry:Option<(&Variant,&Ke
         egui::ScrollArea::vertical().max_height(180.).show(ui,|ui|{
             let _=keyboard(ui,v,Some(k),0,None,&matches);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor_state::{Session,Position,hid};
+    fn selection()->Selection{Selection{session:Session{socket:"/tmp/test-owner.sock".into(),product:"shortblock".into(),serial:"rynk:fixture".into(),vendor_id:0x4c4b,product_id:0x4643,instance:"12".repeat(16),generation:1},layout_revision:4,capture_id:3,position:Position{layer:0,row:0,col:0},old:hid("A").unwrap(),rows:1,cols:2,layers:2,in_default_physical_layout:true,physical_positions:vec![(0,0),(0,1)],locked:true,unlocking:false,guarded_single_hid_enabled:true}}
+    #[test]
+    fn refused_dialog_backdrop_refreshes_and_stale_open_requires_read_only_recovery(){
+        let mut d=Dialog::default();let s=selection();d.open(s.clone(),"Base".into()).unwrap();
+        d.candidate=Some("B".into());assert!(matches!(d.request_preview(Some(&s)),Some(Action::Send(Request::Preview(_)))));
+        let id=d.pending.unwrap();let reply:BoundReply=serde_json::from_value(serde_json::json!({"session":s.session,"capture_id":s.capture_id,"request_id":id,"result":{"ok":false,"write_attempted":false,"error":"Protected combo"}})).unwrap();
+        assert!(!d.receive(id,Ok(reply),Some(&s)));assert!(matches!(d.editor.phase(),Phase::Rejected(_)));
+        assert!(d.close()); // same method used by escape/backdrop
+        assert_eq!(d.open(s.clone(),"Base".into()),Err(OpenError::RefreshRequired));
+        let mut fresh=s.clone();fresh.layout_revision+=1;
+        assert_eq!(d.open(fresh.clone(),"Base".into()),Err(OpenError::RefreshRequired));
+        fresh.capture_id+=1;d.open(fresh.clone(),"Base".into()).unwrap();
+        assert_eq!(d.target(),Some(&fresh));assert!(d.candidate.is_none());assert!(d.pending.is_none());assert!(matches!(d.editor.phase(),Phase::Idle));assert!(!d.close());
+    }
+    #[test]
+    fn discard_waiting_preview_never_sends_apply_and_requires_refresh(){
+        let mut d=Dialog::default();let s=selection();d.open(s.clone(),"Base".into()).unwrap();d.candidate=Some("B".into());
+        assert!(matches!(d.request_preview(Some(&s)),Some(Action::Send(Request::Preview(_)))));
+        assert!(d.close());assert!(matches!(d.editor.phase(),Phase::Stale(_)));
+        assert_eq!(d.open(s,"Base".into()),Err(OpenError::RefreshRequired));
     }
 }

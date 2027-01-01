@@ -2,6 +2,34 @@
 # Immutable test-only backend. Symlink names select a scenario; per-test
 # sidecar logs are isolated. Never create writable executable fixtures.
 case "${0##*/}" in
+  handoff-review.sh)
+    printf '%s\n' "$*" >> "$0.log"
+    [ "$*" = "inspect-take-control --profile board-aaaaaaaaaaaa --expected-device tmk-sam --expected-serial rynk:sam-fixture --expected-socket /tmp/tmk-rmk/board-aaaaaaaaaaaa.sock --expected-generation 7" ] || exit 13
+    printf '%s\n' '{"schema":1,"state":"ready","profile_id":"board-aaaaaaaaaaaa","product":"tmk-sam","serial":"rynk:sam-fixture","socket":"/tmp/tmk-rmk/board-aaaaaaaaaaaa.sock","generation":7,"reason":"fixture","owner_token":"1:2:3:4:7"}';;
+
+  handoff-helper.sh|handoff-helper-mismatch.sh|handoff-helper-leftover.sh)
+    printf '%s\n' "$*" >> "$0.log"
+    [ "$#" = 15 ] && [ "$1" = "take-control" ] && [ "$2" = "--profile" ] && [ "$3" = "board-aaaaaaaaaaaa" ] &&
+      [ "$4" = "--expected-device" ] && [ "$5" = "tmk-sam" ] && [ "$6" = "--expected-serial" ] && [ "$7" = "rynk:sam-fixture" ] &&
+      [ "$8" = "--expected-socket" ] && [ "${10}" = "--expected-generation" ] && [ "${11}" = "4" ] &&
+      [ "${12}" = "--expected-owner-token" ] && [ "${13}" = "1:2:3:4:5" ] && [ "${14}" = "--edit-socket" ] || exit 12
+    path="${15}"; test ! -e "$path" || exit 13
+    : > "$path"; if [ "${0##*/}" = handoff-helper-leftover.sh ]; then trap 'printf "%s\n" closed > "$0.closed"' EXIT; else trap 'rm -f "$path"; printf "%s\n" closed > "$0.closed"' EXIT; fi
+    serial=rynk:sam-fixture; [ "${0##*/}" != handoff-helper-mismatch.sh ] || serial=rynk:wrong
+    printf '%s\n' '{"schema":1,"state":"acquired","profile_id":"board-aaaaaaaaaaaa","product":"tmk-sam","serial":"rynk:sam-fixture","edit_socket":"'"$path"'","child_pid":123,"session":{"socket":"'"$path"'","product":"tmk-sam","serial":"'"$serial"'","vendor_id":19531,"product_id":17987,"instance":"12121212121212121212121212121212","generation":1}}'
+    cat >/dev/null;;
+  handoff-status.sh|handoff-status-mismatch.sh)
+    printf '%s\n' "$*" >> "$0.log"
+    [ "$1" = "--socket" ] && [ -f "$2" ] || exit 12
+    gen=1; [ "${0##*/}" != handoff-status-mismatch.sh ] || gen=2
+    printf '%s\n' '{"connected":true,"device":"tmk-sam","transport":"usb","owner_identity":"rynk:sam-fixture","session_generation":'"$gen"',"guarded_single_hid_enabled":true,"edit_session":{"socket":"'"$2"'","product":"tmk-sam","serial":"rynk:sam-fixture","vendor_id":19531,"product_id":17987,"instance":"12121212121212121212121212121212","generation":'"$gen"'}}'
+    if [ "${3:-}" = "--watch" ]; then exec sleep 30; fi;;
+
+  usb-readiness.sh)
+    printf '%s\n' "$*" >> "$0.log"
+    [ "$*" = "inspect-serial-lease --device tmk-sam --serial rynk:sam-fixture" ] || exit 13
+    printf '%s\n' '{"product":"tmk-sam","serial":"rynk:sam-fixture","state":"absent","reason":"fixture"}';;
+
   direct.sh)
     if [ "$#" = 1 ] && [ "$1" = "--list" ]; then
       printf '%s\n' '{"devices":[{"name":"fixture","transport":"usb"}],"errors":[]}'
