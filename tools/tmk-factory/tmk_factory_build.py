@@ -153,10 +153,15 @@ def can_reuse_root(state,path,recipe_key,source):
     except (OSError,ValueError,KeyError,TypeError):
         return False
 
-def compile_source(root,cache,version,host,flip_link):
+def compile_source(root,cache,version,host,flip_link,progress=None):
+    emit=progress or (lambda stage,**fields: None)
+    emit("validating_source")
     root,receipt=read_pinned_stage(root)
+    emit("source_validated",recipe_sha256=receipt["project_sha256"])
     p=plan(root,version,host,flip_link)
+    emit("checking_toolchain")
     actual=actual_tools(version,host,flip_link)
+    emit("toolchain_verified")
     cache=private_dir(pathlib.Path(cache).absolute())
     actual_recipe_key=factory.digest({"plan":p["cache_key"],"actual_tools":actual})
     compatibility_key=compatible_key(p,actual)
@@ -164,6 +169,7 @@ def compile_source(root,cache,version,host,flip_link):
     target=pool/"target"
     state=pool/"state.json"
     path=target/TARGET/"release"/"rmk-config-42block"
+    emit("checking_cache")
     with cache_lock(pool/"build.lock"):
         # Let Cargo create its target directory and CACHEDIR.TAG. Never add a
         # tag ourselves to make a pre-existing unrelated directory cleanable.
@@ -171,6 +177,7 @@ def compile_source(root,cache,version,host,flip_link):
         if target.exists(): private_dir(target)
         # All reads and writes of shared target/state are serialized.
         reusable=can_reuse_root(state,path,actual_recipe_key,root)
+        emit("cache_locked",root_rebuild_forced=not reusable)
         atomic_write(state,factory.canonical({"status":"building","recipe_key":actual_recipe_key})+b"\n")
         env=os.environ.copy()
         for k in ("RUSTFLAGS","CARGO_ENCODED_RUSTFLAGS","RUSTC_WRAPPER","RUSTC_WORKSPACE_WRAPPER","RUSTC","RUSTDOC"):
@@ -182,10 +189,13 @@ def compile_source(root,cache,version,host,flip_link):
         # A newly-created empty target has no CACHEDIR.TAG yet; Cargo
         # correctly refuses to clean it. It cannot contain stale outputs.
         if not reusable and target.exists() and any(target.iterdir()):
+            emit("invalidating_root")
             subprocess.run(["cargo","+"+version,"clean","-p","rmk-config-42block","--release",
                             "--target",TARGET,"--target-dir",str(target)],cwd=root,env=env,check=True)
+        emit("compiling",indeterminate=True)
         subprocess.run(p["argv"]+["--target-dir",str(target)],cwd=root,env=env,check=True)
         elapsed=time.monotonic_ns()-start
+        emit("verifying_output")
         need(path.is_file() and not path.is_symlink(),"expected ELF absent")
         raw=path.read_bytes()
         need(raw.startswith(b"\x7fELF\x01\x01"),"expected 32-bit little-endian ELF")
@@ -207,6 +217,7 @@ def compile_source(root,cache,version,host,flip_link):
         atomic_write(artifacts/(digest+".receipt.json"),factory.canonical(result)+b"\n")
         atomic_write(state,factory.canonical({"status":"complete","recipe_key":actual_recipe_key,
                      "source_path":str(root),"elf_sha256":digest})+b"\n")
+        emit("ready_source_only",elapsed_ms=result["elapsed_ms"])
         return result
 
 def main():
