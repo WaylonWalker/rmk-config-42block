@@ -21,7 +21,11 @@ jobs:
         run: python3 -m unittest -v test_panel
       - name: Measure synthetic owner event latency (no timing claim for hardware)
         working-directory: tools/rmk-install/desktop-panel
-        run: python3 benchmark_latency.py --samples 100 | tee latency-proof.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 benchmark_latency.py --samples 100 | tee latency-proof.json
+          python3 -c 'import json; d=json.load(open("latency-proof.json")); assert d["samples"]==100 and not d["keyboard_transport_measured"] and not d["desktop_render_measured"]'
       - name: Install QtQuick test runtime (not Quickshell)
         run: |
           sudo apt-get update -qq
