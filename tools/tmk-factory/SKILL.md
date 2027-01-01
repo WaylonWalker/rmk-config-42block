@@ -1,0 +1,116 @@
+---
+name: tmk-factory-source
+description: Create, validate, stage and compile portable TMK factory recipes locally with explicit source and advice on missing prerequisites. Source-only; never flash, enroll, pair or change a real keyboard.
+---
+
+# TMK factory source workflow
+
+Use only the qualified repository source. This standalone Python entry point is available in the source candidate.
+The adjacent canonical `tmk factory` wrapper can expose it only if the exact
+script bundle passes its digest gate. The public installer does not include
+this experimental factory feature. Do not imply otherwise.
+
+From the repository root:
+
+```sh
+python3 tools/tmk-factory/tmk_factory_cli.py --help
+python3 tools/tmk-factory/tmk_factory_cli.py new my-draft.json
+```
+
+Read the sealed draft; a user may supply and edit its body separately.
+Do not infer a model, diode direction, GPIO pinout, populated positions,
+USB connector anchor or physical identity. Use the user's reviewed wiring
+and layout. Unknown sections remain null. Validate, then seal an edited
+body JSON as a new file:
+
+```sh
+python3 tools/tmk-factory/tmk_factory_cli.py seal my-recipe.json my-project.json
+python3 tools/tmk-factory/tmk_factory_cli.py validate --complete my-project.json
+```
+
+The physical geometry reference is optional local metadata, never a public
+registry assertion. Use exact reviewed model/revision/part/geometry digests
+and a separately verified actual connector anchor; use null if unknown.
+A local recipe may contain only a user-measured USB connector anchor, with
+both lookup digests null. A non-null catalog manifest digest requires an
+exact geometry digest; it does not establish registration. Coordinates are
+integer micrometres from the documented board-local mechanical datum
+(+X right, +Y away, +Z up); yaw is millidegrees CCW from +X at the connector
+mating plane. Do not infer this from a product name or editor SVG.
+No arbitrary URL or SVG is carried onboard. No passport is written.
+
+After validation, the native source-only panel can save the exact sealed
+recipe to a new private local file and reopen it on another computer.
+That file contains the local keymap, physical matrix and metadata, not
+Bluetooth bonds, a controller serial or flash authority. Inspect only when
+the user asks to open it locally:
+
+```sh
+python3 -B tools/tmk-factory/tmk_factory_cli.py inspect my-project.json
+```
+
+Inspect verifies the complete checksumed recipe and returns private body JSON.
+The GUI imports it only if it can represent the exact body; it then asks
+the user to re-confirm the physical wiring and measured connector before
+validating and building again. The selected-board label is only display
+context, never a source of model identity or wiring defaults.
+
+Check installed compiler prerequisites first. Defaults match the qualified
+Linux x86_64 fixture: Rust 1.101.0, ARM target, flip-link 0.1.12, GCC ARM
+and libclang/newlib. No automatic toolchain install. The selected cache contains private public-crate/git dependency sources; the compiler ignores user global Cargo/Git config and credentials. First use may require the network; `--offline` on prepare/build refuses downloads. No fallback to global cache.
+
+```sh
+python3 tools/tmk-factory/tmk_factory_cli.py doctor
+```
+
+With the complete recipe, existing repository checkout and explicit new
+local output, one command prepares source and compiles it:
+
+```sh
+python3 tools/tmk-factory/tmk_factory_cli.py --progress-file my-progress.ndjson prepare my-project.json --output my-source --cache my-local-cache
+```
+
+On success stdout is a JSON receipt for a local unqualified ELF, never flash
+authority. A failure after staging leaves a source directory; after the user
+addresses missing prerequisites, retry the explicit source compile:
+
+```sh
+python3 tools/tmk-factory/tmk_factory_cli.py build my-source --cache my-local-cache
+```
+
+Use the same cache for changed recipes: the root is forced to recompile and
+the compatible dependency cache is reused. A concurrent or stale lock gives
+HOLD, never auto-delete the lock. Do not trust standalone local ELF files as
+prebuilt firmware. No UF2 generation or transfer is available. Do not touch
+the user's stable keyboard/software settings or pairings.
+
+## Progress protocol
+
+The optional progress path must be absent. NDJSON is separate from stdout
+receipt and stderr diagnostics. Every record includes:
+
+- `schema: "tmk.factory-progress.v1"`
+- monotonic integer `sequence`, starting at 1
+- typed `stage`, pinned `source_sha`, `recipe_sha256` when known
+- `flash_authority: false`
+
+Actual stages include validation, source preparation, checking installed
+toolchain, checking cache and lock, optional root invalidation, indeterminate
+compilation (`network_may_be_required` is true unless offline), output verification, and terminal `ready_source_only`,
+`ready_project_only`, `held`, or `cancelled`. No invented numeric percent.
+Terminal ready is still not a physical success. Check process exit status and
+the final receipt. A future GUI must cancel the full compiler process group,
+wait for exit, and retain uncertainty if termination is not verified.
+
+Progress carries no raw paths, key values, identity or Bluetooth secrets.
+Show technical stderr only in a bounded diagnostics view. Preserve prior
+verified build artifacts; do not replay a failed build automatically.
+
+## Hardware HOLD
+
+Firmware may erase existing RMK flash settings on schema version changes,
+even with clear_storage=false. Prior research also reproduced old decoder
+failure when unknown appended keys share the storage map. No safe migration
+or independently reserved writable passport partition has been demonstrated.
+The project record is not a controller or assembled-board identity, and no
+physical test or flashing is authorized by this skill.
