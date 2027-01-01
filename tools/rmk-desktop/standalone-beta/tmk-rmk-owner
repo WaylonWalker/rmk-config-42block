@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Beta GUI can inspect real existing owner state, but cannot enroll, restart,
-# recover, pin, or start any service. Exact helper and status are siblings.
+# Beta GUI can inspect real existing owner state and archive an explicitly
+# reviewed stale selected serial reservation, but cannot enroll, restart,
+# recover default owner, pin, or start any service. Exact helper/status siblings.
 dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 if [[ $# == 1 && ( "$1" == list || "$1" == status || "$1" == inspect-stale ) ]]; then
   exec "$dir/owner-inspect-source" "$@"
@@ -9,5 +10,12 @@ fi
 if [[ $# == 3 && "$1" == status && "$2" == --profile && "$3" =~ ^(default|board-[0-9a-f]{12})$ ]]; then
   exec "$dir/owner-inspect-source" "$@"
 fi
-printf '%s\n' '{"error":"This standalone SAM beta only permits read-only owner inspection; no configuration or service change was attempted."}'
+# Explicitly reviewed exact selected serial recovery only: no owner controls.
+if [[ $# == 5 && "$1" == inspect-serial-lease && "$2" == --device && "$4" == --serial ]]; then
+  exec "$dir/owner-inspect-source" "$@"
+fi
+if [[ $# == 7 && "$1" == archive-serial-lease && "$2" == --device && "$4" == --serial && "$6" == --expected-inode && "$7" =~ ^[0-9]+:[0-9]+:[0-9]+$ ]]; then
+  exec "$dir/owner-inspect-source" "$@"
+fi
+printf '%s\n' '{"error":"This standalone SAM beta permits owner inspection and explicitly reviewed selected stale reservation archive only; no configuration or service change was attempted."}'
 exit 2

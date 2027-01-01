@@ -1,7 +1,7 @@
 //! Actual GUI controller for an already explicitly started bound owner.
 //! I/O remains in editor_transport + existing worker. No owner start/stop.
 use super::{ACCENT,BG,ERR,INK,MUTED,PANEL,Variant,Keymap,keyboard,hid_label,bench};
-use crate::{editor_state::{Editor,Selection,Phase,BoundReply,exact_hid,hid,ORDINARY},
+use crate::{editor_state::{Editor,Selection,Phase,BoundReply,exact_candidate,replacement,candidate_allowed,ORDINARY},
     editor_transport::Request};
 use eframe::egui::{self,Color32,FontId,Align2,RichText,Stroke,Vec2};
 use std::time::Instant;
@@ -47,7 +47,7 @@ impl Dialog{
     }
     pub fn complete_target(&self)->Option<(Selection,serde_json::Value)>{
         if !matches!(self.editor.phase(),Phase::Complete){return None}
-        Some((self.target.clone()?,hid(self.candidate.as_deref()?)?))
+        Some((self.target.clone()?,replacement(self.candidate.as_deref()?)?))
     }
     pub fn note(&mut self,note:String){self.note=Some(note)}
     pub fn close(&mut self){
@@ -76,7 +76,7 @@ impl Dialog{
         self.observe(live);
         if !self.open{return None}
         let target=self.target.clone()?;
-        let old=exact_hid(&target.old).unwrap_or("Unavailable");
+        let old=exact_candidate(&target.old).unwrap_or_else(||"Unavailable".into());
         let phase=self.editor.phase().clone();
         let mut action=None;
         let response=egui::Modal::new(egui::Id::new("guarded-key-editor"))
@@ -102,14 +102,14 @@ impl Dialog{
                 ui.add_space(10.);
                 egui::Frame::new().fill(CARD).stroke(Stroke::new(1_f32,BORDER)).inner_margin(egui::Margin::same(12)).corner_radius(8).show(ui,|ui|{
                     ui.horizontal(|ui|{
-                        ui.vertical(|ui|{muted(ui,"CURRENT ACTION");cap(ui,&hid_label(old),false);});
+                        ui.vertical(|ui|{muted(ui,"CURRENT ACTION");cap(ui,&candidate_label(&old),false);});
                         change_arrow(ui);
-                        ui.vertical(|ui|{muted(ui,"PROPOSED ACTION");cap(ui,&self.candidate.as_deref().map(hid_label).unwrap_or("Select".into()),true);});
+                        ui.vertical(|ui|{muted(ui,"PROPOSED ACTION");cap(ui,&self.candidate.as_deref().map(candidate_label).unwrap_or("Select".into()),true);});
                         ui.add_space(12.);
                         ui.vertical(|ui|{
                             ui.set_max_width(260.);
-                            ui.label(RichText::new("Single HID key").strong());
-                            muted(ui,"No macros, layers or modifiers. The device and coordinate are pinned.");
+                            ui.label(RichText::new("One guarded action").strong());
+                            muted(ui,"Ordinary keys, transparent slots and momentary layer holds only. The device and coordinate are pinned.");
                         });
                     });
                 });
@@ -119,13 +119,25 @@ impl Dialog{
                         ui.label(RichText::new("CHOOSE A REPLACEMENT").size(12.).strong().color(MUTED));
                         ui.add(egui::TextEdit::singleline(&mut self.query)
                             .hint_text("Search allowed key names, letters, digits…").desired_width(600.));
+                        if target.layers>1{
+                            ui.horizontal_wrapped(|ui|{
+                                if candidate_allowed(&target,"Transparent")&&ui.selectable_label(self.candidate.as_deref()==Some("Transparent"),"Transparent · fall through").clicked(){self.candidate=Some("Transparent".into());}
+                                if target.position.layer==0{
+                                    for n in 1..target.layers.min(256){
+                                        let name=format!("LayerOn:{n}");
+                                        if candidate_allowed(&target,&name)&&ui.selectable_label(self.candidate.as_ref()==Some(&name),format!("Hold layer {n}")).clicked(){self.candidate=Some(name);}
+                                    }
+                                }
+                            });
+                            muted(ui,"Hold activates an existing layer only while pressed. Its physical button stays transparent on upper layers.");
+                        }
                         let q=self.query.trim().to_ascii_lowercase();
                         let mut names:Vec<String>=(b'A'..=b'Z').map(|v|(v as char).to_string()).collect();
                         names.extend((0..=9).map(|v|format!("Kc{v}")));names.extend(ORDINARY.iter().map(|s|s.to_string()));
                         egui::ScrollArea::vertical().max_height(110.).show(ui,|ui|{
                             ui.horizontal_wrapped(|ui|for n in names.iter().filter(|s|q.is_empty()||
                                 s.to_ascii_lowercase().contains(&q)||hid_label(s).to_ascii_lowercase().contains(&q)){
-                                if ui.add_enabled(hid(n).as_ref()!=Some(&target.old),
+                                if ui.add_enabled(candidate_allowed(&target,n)&&replacement(n).as_ref()!=Some(&target.old),
                                     egui::Button::new(hid_label(n)).selected(self.candidate.as_ref()==Some(n)).min_size(Vec2::new(45.,32.))).clicked(){
                                     self.candidate=Some(n.clone());
                                 }
@@ -179,7 +191,7 @@ impl Dialog{
                         if button(ui,"Close and re-read layout",true,false){self.close();action=Some(Action::Refresh);}
                     }
                     Phase::Rejected(message)|Phase::Stale(message)=>{
-                        ui.label(RichText::new(message).color(ERR));
+                        egui::ScrollArea::vertical().max_height(250.).show(ui,|ui|{ui.label(RichText::new(message).color(ERR));});
                         muted(ui,"A fresh locked layout is required before another edit.");
                         if button(ui,"Close and re-read layout",true,false){self.close();action=Some(Action::Refresh);}
                     }
@@ -199,6 +211,11 @@ fn muted(ui:&mut egui::Ui,text:impl Into<String>){ui.label(RichText::new(text.in
 fn button(ui:&mut egui::Ui,text:&str,enabled:bool,primary:bool)->bool{
     ui.add_enabled(enabled,egui::Button::new(RichText::new(text).strong().color(if primary&&enabled{BG}else{INK}))
         .fill(if primary&&enabled{ACCENT}else{CARD}).min_size(Vec2::new(0.,38.))).clicked()
+}
+fn candidate_label(name:&str)->String{
+    if name=="Transparent"{"Transparent".into()}
+    else if let Some(n)=name.strip_prefix("LayerOn:"){format!("Hold L{n}")}
+    else{hid_label(name)}
 }
 fn cap(ui:&mut egui::Ui,text:&str,selected:bool){
     let (r,_)=ui.allocate_exact_size(Vec2::new(82.,58.),egui::Sense::hover());

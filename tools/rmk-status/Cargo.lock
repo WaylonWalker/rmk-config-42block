@@ -1232,6 +1232,7 @@ name = "rmk-status"
 version = "0.3.2"
 dependencies = [
  "bluest",
+ "libc",
  "nusb",
  "rynk",
  "rynk-ble",

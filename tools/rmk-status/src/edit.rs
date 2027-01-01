@@ -23,10 +23,12 @@ pub(super) struct Position { pub layer:u8,pub row:u8,pub col:u8 }
 #[derive(Clone)]
 pub(super) struct Guard {
     old:KeyAction, lock:LockStatus, storage:bool, physical:bool, num_layers:u8, combos:Vec<Combo>, forks:Vec<Fork>,
+    ble_enabled:bool,num_ble_profiles:u8,
 }
 pub(super) struct Preview {
     token:String, deadline:Instant, position:Position, old:KeyAction,new:KeyAction,
     challenge:Vec<(u8,u8)>,
+    layer_proof:Option<Value>,
 }
 pub(super) struct ApplyResult { pub reply:Value, pub reconnect:bool }
 
@@ -49,6 +51,88 @@ fn ordinary_hid(name:&str)->Option<HidKeyCode> {
 }
 pub(super) fn replacement(name:&str)->Option<KeyAction> {
     Some(KeyAction::Single(Action::Key(KeyCode::Hid(ordinary_hid(name)?))))
+}
+// Only the versioned bound editor accepts these additional candidate tokens.
+pub(super) fn bound_replacement(name:&str)->Option<KeyAction>{
+    if name=="Transparent"{return Some(KeyAction::Transparent)}
+    if let Some(s)=name.strip_prefix("LayerOn:"){
+        let n=s.parse::<u8>().ok()?;
+        if n==0||n.to_string()!=s{return None}
+        return Some(KeyAction::Single(Action::LayerOn(n)))
+    }
+    replacement(name)
+}
+#[derive(Clone)]
+pub(super) struct LayerSnapshot {
+    rows:u8,cols:u8,layers:u8,default_layer:u8,current_layer:u8,actions:Vec<KeyAction>,
+    indirect_empty:bool,
+}
+impl LayerSnapshot{
+    fn at(&self,p:Position)->Option<KeyAction>{
+        if p.layer>=self.layers||p.row>=self.rows||p.col>=self.cols{return None}
+        self.actions.get((usize::from(p.layer)*usize::from(self.rows)+usize::from(p.row))*usize::from(self.cols)+usize::from(p.col)).copied()
+    }
+}
+fn layer_proof(p:Position,new:KeyAction,g:&Guard,s:&LayerSnapshot)->Result<Value,String>{
+    if !s.indirect_empty||s.default_layer!=0||s.current_layer!=0||s.layers!=g.num_layers||
+        s.at(p).is_none_or(|old|!exact(old,g.old))||
+        s.actions.len()!=usize::from(s.rows)*usize::from(s.cols)*usize::from(s.layers){
+        return Err("Layer edits require a complete simple keymap, no macros/Morse and inactive layers".into())
+    }
+    // Only a momentary hold route from base, or transparent/HID in a
+    // nondefault allocated slot. Never remove/replace a layer hold route.
+    let target=match (p.layer,g.old,new){
+        (0,old,KeyAction::Single(Action::LayerOn(n))) if ordinary(old)&&n>0&&n<s.layers=>Some(n),
+        (l,KeyAction::Transparent,new) if l>0&&ordinary(new)=>None,
+        (l,old,KeyAction::Transparent) if l>0&&ordinary(old)=>None,
+        _=>return Err("Only base momentary layer holds and allocated transparent/HID slots are supported".into())
+    };
+    // Require the current board to be a simple HID/transparent/momentary
+    // map. Unknown nested, sticky, tap-hold, toggle or default-layer actions
+    // are not inferred or modified by this first layer-edit policy.
+    for l in 0..s.layers {for r in 0..s.rows {for c in 0..s.cols{
+        let q=Position{layer:l,row:r,col:c};
+        let a=s.at(q).ok_or("Incomplete keymap")?;
+        match a{
+            KeyAction::No|KeyAction::Transparent|KeyAction::Single(Action::Key(KeyCode::Hid(_)))=>{},
+            KeyAction::Single(Action::LayerOn(n)) if l==0&&n>0&&n<s.layers=>{
+                for higher in 1..s.layers{
+                    if s.at(Position{layer:higher,..q})!=Some(KeyAction::Transparent){return Err("Existing momentary hold route is covered; layer edits refused".into())}
+                }
+                if p.row==r&&p.col==c{return Err("Existing momentary hold position is protected on every layer".into())}
+            },
+            _=>return Err("Complex or ambiguous keymap action; layer edits refused".into())
+        }
+    }}}
+    let base=s.at(Position{layer:0,..p}).ok_or("Missing base action")?;
+    if !ordinary(base){return Err("Layer edit requires an ordinary HID base position".into())}
+    if target.is_some(){
+        // Keep all higher layer slots transparent at the hold coordinate; we
+        // never edit that physical route in a subsequent higher layer.
+        if (1..s.layers).any(|l|s.at(Position{layer:l,..p})!=Some(KeyAction::Transparent)){
+            return Err("Momentary hold key must be transparent on every higher layer".into())
+        }
+    }
+    // All possible simple fallthrough actions at this physical coordinate
+    // plus old/new are checked against active combo/fork references.
+    let mut refs=vec![g.old,new];
+    for l in 0..s.layers{if let Some(a)=s.at(Position{layer:l,..p}){
+        if !matches!(a,KeyAction::No|KeyAction::Transparent){refs.push(a)}
+    }}
+    for combo in &g.combos {
+        if combo.actions.is_empty()&&exact(combo.output,KeyAction::No)&&combo.layer.is_none(){continue}
+        if refs.iter().any(|a|combo.actions.contains(a)||combo.output==*a){return Err("Layer action or fallthrough is referenced by a combo".into())}
+    }
+    for fork in &g.forks{
+        if *fork==Fork::empty(){continue}
+        if refs.iter().any(|a|[fork.trigger,fork.positive_output,fork.negative_output].contains(a)){return Err("Layer action or fallthrough is referenced by a fork".into())}
+    }
+    Ok(json!({"rows":s.rows,"cols":s.cols,"layers":s.layers,"default":s.default_layer,"current":s.current_layer,
+        "actions":s.actions,"combos":g.combos,"forks":g.forks}))
+}
+fn needs_layer_proof(old:KeyAction,new:KeyAction)->bool{
+    matches!(old,KeyAction::Transparent|KeyAction::Single(Action::LayerOn(_)))||
+    matches!(new,KeyAction::Transparent|KeyAction::Single(Action::LayerOn(_)))
 }
 fn ordinary(action:KeyAction)->bool {
     if let KeyAction::Single(Action::Key(KeyCode::Hid(h)))=action {
@@ -93,6 +177,7 @@ fn validate(position:Position,new:KeyAction,g:&Guard)->Result<(),String> {
 
 pub(super) trait EditLink {
     async fn guard(&self,p:Position)->Result<Guard,String>;
+    async fn layer_snapshot(&self)->Result<LayerSnapshot,String>{Err("Layer snapshot unavailable".into())}
     async fn read_key(&self,p:Position)->Result<KeyAction,String>;
     async fn unlock_poll(&self)->Result<LockStatus,String>;
     async fn lock(&self)->Result<(),String>;
@@ -116,8 +201,27 @@ impl EditLink for Client {
             if combos.len()!=caps.max_combos as usize {return Err("Incomplete combo snapshot".into())}
             let mut forks=Vec::with_capacity(caps.max_forks as usize);
             for n in 0..caps.max_forks {forks.push(self.get_fork(n).await.map_err(|e|e.to_string())?);}
-            Ok(Guard{old,lock,storage:caps.storage_enabled,physical,num_layers:caps.num_layers,combos,forks})
+            Ok(Guard{old,lock,storage:caps.storage_enabled,physical,num_layers:caps.num_layers,combos,forks,ble_enabled:caps.ble_enabled,num_ble_profiles:caps.num_ble_profiles})
         }).await.map_err(|_|"Edit guard read timed out".to_string())?
+    }
+    async fn layer_snapshot(&self)->Result<LayerSnapshot,String>{
+        tokio::time::timeout(GUARD_TIMEOUT,async{
+            let caps=self.get_capabilities().await.map_err(|e|e.to_string())?;
+            let count=usize::from(caps.num_layers)*usize::from(caps.num_rows)*usize::from(caps.num_cols);
+            if caps.is_split||caps.num_encoders!=0||caps.num_layers<2||caps.num_layers>8||count==0||count>256||
+                caps.max_macros>32||caps.max_morses>32||!caps.bulk_transfer_supported{return Err("Layer snapshot exceeds first safe editor scope".into())}
+            let default_layer=self.get_default_layer().await.map_err(|e|e.to_string())?;
+            let current_layer=self.get_current_layer().await.map_err(|e|e.to_string())?;
+            let actions=self.read_all_keymap().await.map_err(|e|e.to_string())?;
+            if actions.len()!=count{return Err("Incomplete layer map".into())}
+            let morses=self.read_all_morses().await.map_err(|e|e.to_string())?;
+            if morses.len()!=usize::from(caps.max_morses)||morses.iter().any(|m|!m.actions.is_empty()){return Err("Morse configuration exists or is incomplete".into())}
+            for i in 0..caps.max_macros{
+                let m=self.get_macro(i).await.map_err(|e|e.to_string())?;
+                if !m.as_bytes().is_empty(){return Err("Macro configuration exists; layer edits are unavailable".into())}
+            }
+            Ok(LayerSnapshot{rows:caps.num_rows,cols:caps.num_cols,layers:caps.num_layers,default_layer,current_layer,actions,indirect_empty:true})
+        }).await.map_err(|_|"Layer snapshot read timed out".to_string())?
     }
     async fn read_key(&self,p:Position)->Result<KeyAction,String> {required(self.get_key(p.layer,p.row,p.col)).await}
     async fn unlock_poll(&self)->Result<LockStatus,String> {required(Client::unlock_poll(self)).await}
@@ -255,9 +359,65 @@ pub(super) async fn read_only_layer_plan<L:EditLink>(link:&L,p:Position,expected
         "route_verified":false,"indirect_references_verified":false,"warnings":warnings})
 }
 
+// Human-readable exact live typed reference details, never inferred from a
+// configured source profile or from a firmware product name. Read-only
+// agent eligibility still receives stable code; only opted-in bound owner
+// rejection explains the actual live combination.
+fn action_label(a:KeyAction,g:&Guard)->String{
+    match a{
+        KeyAction::Single(Action::Key(KeyCode::Hid(h)))=>serde_json::to_value(h).ok().and_then(|v|v.as_str().map(str::to_owned)).unwrap_or_else(||"HID action".into()),
+        KeyAction::Single(Action::User(n)) if g.ble_enabled&&n<g.num_ble_profiles=>format!("User({n}) · BLE profile {n} (zero-based; hold 5s may re-pair)"),
+        KeyAction::Single(Action::User(n))=>format!("User({n})"),
+        KeyAction::Single(Action::LayerOn(n))=>format!("Hold layer {n}"),
+        KeyAction::No=>"No action".into(),
+        KeyAction::Transparent=>"Transparent".into(),
+        _=>serde_json::to_string(&a).unwrap_or_else(|_|"Unknown typed action".into()).chars().take(150).collect(),
+    }
+}
+fn combo_reference_reason(g:&Guard,new:KeyAction)->String{
+    let mut affected=Vec::new();
+    for (index,combo) in g.combos.iter().enumerate(){
+        if combo.actions.is_empty()&&exact(combo.output,KeyAction::No)&&combo.layer.is_none(){continue}
+        let mut roles=Vec::new();
+        if combo.actions.contains(&g.old){roles.push("current action is a trigger")}
+        if combo.actions.contains(&new){roles.push("proposed action is a trigger")}
+        if combo.output==g.old{roles.push("current action is the output")}
+        if combo.output==new{roles.push("proposed action is the output")}
+        if roles.is_empty(){continue}
+        let triggers=combo.actions.iter().map(|&a|action_label(a,g)).collect::<Vec<_>>().join(" + ");
+        let scope=combo.layer.map_or("all layers".into(),|n|format!("layer {n}"));
+        let output=action_label(combo.output,g);
+        affected.push(format!("Combo slot {index} ({scope}): {triggers} → {output}. {}.",roles.join("; ")));
+    }
+    let mut reason=String::from("Change refused: live combo references this key action. No write attempted.");
+    let count=affected.len();
+    for line in &affected{
+        if reason.len()+line.len()+1>3500{break}
+        reason.push('\n');reason.push_str(line);
+    }
+    reason.push_str(&format!("\n{count} matching combo slot(s). Changing a trigger can enable/disable or change a chord. A combo may fire during normal typing (including gaming). Review combo effects before changing this key; automatic combo changes are not available."));
+    reason
+}
 pub(super) async fn preview<L:EditLink>(link:&L,p:Position,new:KeyAction)->Result<(Preview,Value),String> {
+    preview_policy(link,p,new,false).await
+}
+pub(super) async fn preview_bound<L:EditLink>(link:&L,p:Position,new:KeyAction)->Result<(Preview,Value),String>{
+    preview_policy(link,p,new,true).await
+}
+pub(super) async fn preview_bound_detailed<L:EditLink>(link:&L,p:Position,new:KeyAction)->Result<(Preview,Value),String>{
+    preview_bound(link,p,new).await
+}
+async fn preview_policy<L:EditLink>(link:&L,p:Position,new:KeyAction,bound:bool)->Result<(Preview,Value),String>{
     let g=link.guard(p).await?;
-    validate(p,new,&g)?;
+    let proof=if bound&&needs_layer_proof(g.old,new){
+        validate_prerequisites(p,&g)?;
+        Some(layer_proof(p,new,&g,&link.layer_snapshot().await?)?)
+    }else{
+        if let Err(reason)=validate(p,new,&g){
+            return Err(if bound&&reason=="Old or replacement action is referenced by a combo; edit refused"{combo_reference_reason(&g,new)}else{reason});
+        }
+        None
+    };
     let time=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e|e.to_string())?.as_nanos();
     let token=format!("{time:x}-{:x}",NEXT_TOKEN.fetch_add(1,Ordering::Relaxed));
     let challenge=challenge(&g.lock);
@@ -265,7 +425,7 @@ pub(super) async fn preview<L:EditLink>(link:&L,p:Position,new:KeyAction)->Resul
         "position":p,"old_action":g.old,"new_action":new,"challenge":challenge,
         "write_attempted":false,
         "instruction":"Confirm this token, then hold all reported physical challenge coordinates simultaneously. No change has been made."});
-    Ok((Preview{token,deadline:Instant::now()+PREVIEW_TTL,position:p,old:g.old,new,challenge},value))
+    Ok((Preview{token,deadline:Instant::now()+PREVIEW_TTL,position:p,old:g.old,new,challenge,layer_proof:proof},value))
 }
 pub(super) async fn make_preview(client:&Client,p:Position,new:KeyAction)->Result<(Preview,Value),String> {
     preview(client,p,new).await
@@ -312,7 +472,11 @@ pub(super) async fn apply<L:EditLink>(link:&L,p:Preview,cancelled:impl Fn()->boo
     let g=match link.guard(p.position).await {Ok(g)=>g,Err(e)=>return fail(e,false)};
     if !exact(g.old,p.old) {return fail("Current action changed after preview; read it again".into(),false)}
     if challenge(&g.lock)!=p.challenge {return fail("Physical challenge changed after preview".into(),false)}
-    if let Err(e)=validate(p.position,p.new,&g) {return fail(e,!g.lock.locked||g.lock.unlocking)}
+    if let Some(expected)=p.layer_proof.as_ref(){
+        if let Err(e)=validate_prerequisites(p.position,&g){return fail(e,!g.lock.locked||g.lock.unlocking)}
+        let result=match link.layer_snapshot().await {Ok(s)=>layer_proof(p.position,p.new,&g,&s),Err(e)=>Err(e)};
+        match result{Ok(actual) if &actual==expected=>{},Ok(_)=>return fail("Layer snapshot changed after preview".into(),false),Err(e)=>return fail(e,false)}
+    }else if let Err(e)=validate(p.position,p.new,&g) {return fail(e,!g.lock.locked||g.lock.unlocking)}
     if cancelled() {return fail("Edit cancelled before write".into(),false)}
     // Always relock after arming an attempt, successful or not.
     let mut write_attempted=false;
@@ -321,6 +485,11 @@ pub(super) async fn apply<L:EditLink>(link:&L,p:Preview,cancelled:impl Fn()->boo
         physical_unlock(link,&p,&cancelled).await?;
         if cancelled() {return Err("Edit cancelled before write".into())}
         if !exact(link.read_key(p.position).await?,p.old) {return Err("Current action changed during challenge".into())}
+        if let Some(expected)=p.layer_proof.as_ref(){
+            let fresh=link.guard(p.position).await?;
+            if !fresh.storage||!fresh.physical||fresh.lock.locked||fresh.lock.unlocking||challenge(&fresh.lock)!=p.challenge{return Err("Layer key or physical challenge changed before write".into())}
+            if &layer_proof(p.position,p.new,&fresh,&link.layer_snapshot().await?)?!=expected{return Err("Layer snapshot changed during challenge".into())}
+        }
         if cancelled() {return Err("Edit cancelled before write".into())}
         write_attempted=true;
         // Exactly one set request. Even a timeout or storage fault can change
@@ -349,22 +518,28 @@ pub(super) async fn apply_preview(client:&Client,p:Preview,cancelled:impl Fn()->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
+    use std::cell::{Cell,RefCell};
     fn hid(n:&str)->KeyAction {replacement(n).unwrap()}
     fn lock_status(locked:bool)->LockStatus {
         LockStatus{locked,unlocking:false,remaining_keys:if locked{2}else{0},key_positions:[(0,2),(0,10)].into_iter().collect()}
     }
-    fn fixture()->Guard {Guard{old:hid("A"),lock:lock_status(true),storage:true,physical:true,num_layers:4,combos:vec![],forks:vec![]}}
+    fn fixture()->Guard {Guard{old:hid("A"),lock:lock_status(true),storage:true,physical:true,num_layers:4,combos:vec![],forks:vec![],ble_enabled:true,num_ble_profiles:5}}
     const POS:Position=Position{layer:1,row:2,col:3};
     struct Fake {
         g:Guard,current:Cell<KeyAction>,locked:Cell<bool>,polls:Cell<u32>,
-        writes:Cell<u32>,locks:Cell<u32>,fail_write:bool,allow_unlock:bool,fail_lock:bool,armed_reads:Cell<u32>,status_reads:Cell<u32>,
+        writes:Cell<u32>,locks:Cell<u32>,fail_write:bool,allow_unlock:bool,fail_lock:bool,armed_reads:Cell<u32>,status_reads:Cell<u32>,layer:RefCell<Option<LayerSnapshot>>,layer_reads:Cell<u32>,change_on_layer_read:Cell<u32>,
     }
     impl Fake {fn new()->Self {Self{g:fixture(),current:Cell::new(hid("A")),locked:Cell::new(true),
-        polls:Cell::new(0),writes:Cell::new(0),locks:Cell::new(0),fail_write:false,allow_unlock:true,fail_lock:false,armed_reads:Cell::new(0),status_reads:Cell::new(0)}}}
+        polls:Cell::new(0),writes:Cell::new(0),locks:Cell::new(0),fail_write:false,allow_unlock:true,fail_lock:false,armed_reads:Cell::new(0),status_reads:Cell::new(0),layer:RefCell::new(None),layer_reads:Cell::new(0),change_on_layer_read:Cell::new(0)}}}
     impl EditLink for Fake {
         async fn guard(&self,_:Position)->Result<Guard,String> {
             let mut g=self.g.clone();g.old=self.current.get();g.lock=lock_status(self.locked.get());Ok(g)
+        }
+        async fn layer_snapshot(&self)->Result<LayerSnapshot,String>{
+            let n=self.layer_reads.get()+1;self.layer_reads.set(n);
+            let mut s=self.layer.borrow().clone().ok_or("No mock layer snapshot")?;
+            if self.change_on_layer_read.get()==n{s.actions[0]=hid("Z")}
+            Ok(s)
         }
         async fn read_key(&self,_:Position)->Result<KeyAction,String>{Ok(self.current.get())}
         async fn unlock_poll(&self)->Result<LockStatus,String>{self.polls.set(self.polls.get()+1);if self.allow_unlock {self.locked.set(false)};Ok(lock_status(self.locked.get()))}
@@ -415,6 +590,100 @@ mod tests {
         let mut f=Fake::new();f.g.combos.push(Combo::new([hid("B"),hid("C")],hid("D"),Some(0)));
         assert_eq!(read_only_plan(&f,POS,hid("A"),hid("B")).await["error_code"],"COMBO_REFERENCE");
         assert_eq!(f.polls.get(),0);assert_eq!(f.writes.get(),0);
+    }
+    fn simple_layer_fixture(p:Position,old:KeyAction)->Fake{
+        let f=Fake::new();f.current.set(old);
+        let mut actions=vec![KeyAction::Transparent;64];
+        for a in actions.iter_mut().take(16){*a=hid("A")}
+        let i=(usize::from(p.layer)*4+usize::from(p.row))*4+usize::from(p.col);
+        actions[i]=old;
+        *f.layer.borrow_mut()=Some(LayerSnapshot{rows:4,cols:4,layers:4,default_layer:0,current_layer:0,actions,indirect_empty:true});
+        f
+    }
+    #[tokio::test]
+    async fn bound_layer_edit_applies_one_momentary_hold_or_transparent_slot_and_relocks(){
+        let base=Position{layer:0,..POS};
+        let hold=bound_replacement("LayerOn:2").unwrap();
+        for (p,old,new) in [(base,hid("A"),hold),(POS,KeyAction::Transparent,hid("B")),(POS,hid("B"),KeyAction::Transparent)]{
+            let f=simple_layer_fixture(p,old);
+            let (preview,reply)=preview_bound(&f,p,new).await.unwrap();
+            assert_eq!(reply["write_attempted"],false);assert_eq!(f.writes.get(),0);
+            let result=apply(&f,preview,||false).await;
+            assert_eq!(result.reply["ok"],true,"{:?}",result.reply);
+            assert_eq!(f.writes.get(),1);assert!(f.locked.get());assert!(exact(f.current.get(),new));
+        }
+    }
+    #[tokio::test]
+    async fn bound_layer_rejects_unallocated_toggle_and_protected_routes(){
+        let base=Position{layer:0,..POS};
+        for bad in ["LayerOn:0","LayerOn:01","LayerOn:+1","LayerToggle:1","LayerToggleOnly:1","TG(1)","TO(1)","No"]{assert!(bound_replacement(bad).is_none(),"{bad}")}
+        let hold=bound_replacement("LayerOn:2").unwrap();
+        let f=simple_layer_fixture(base,hid("A"));
+        assert!(preview_bound(&f,base,bound_replacement("LayerOn:4").unwrap()).await.is_err());
+        assert!(preview_bound(&f,base,KeyAction::Transparent).await.is_err());
+        let nonbase=simple_layer_fixture(POS,KeyAction::Transparent);
+        assert!(preview_bound(&nonbase,POS,hold).await.is_err());
+        let covered=simple_layer_fixture(base,hid("A"));
+        covered.layer.borrow_mut().as_mut().unwrap().actions[16+usize::from(base.row)*4+usize::from(base.col)]=hid("B");
+        assert!(preview_bound(&covered,base,hold).await.is_err());
+        let existing=simple_layer_fixture(POS,KeyAction::Transparent);
+        existing.layer.borrow_mut().as_mut().unwrap().actions[usize::from(POS.row)*4+usize::from(POS.col)]=hold;
+        assert!(preview_bound(&existing,POS,hid("B")).await.is_err());
+        let protected=Position{layer:1,row:0,col:2};
+        let f=simple_layer_fixture(protected,KeyAction::Transparent);
+        assert!(preview_bound(&f,protected,hid("B")).await.is_err());
+    }
+    #[tokio::test]
+    async fn bound_layer_snapshot_fail_closed_before_and_during_presence(){
+        let base=Position{layer:0,..POS};let hold=bound_replacement("LayerOn:2").unwrap();
+        let inactive=simple_layer_fixture(base,hid("A"));
+        inactive.layer.borrow_mut().as_mut().unwrap().current_layer=1;
+        assert!(preview_bound(&inactive,base,hold).await.is_err());
+        inactive.layer.borrow_mut().as_mut().unwrap().current_layer=0;
+        inactive.layer.borrow_mut().as_mut().unwrap().indirect_empty=false;
+        assert!(preview_bound(&inactive,base,hold).await.is_err());
+        let mut combo=simple_layer_fixture(POS,KeyAction::Transparent);
+        combo.g.combos.push(Combo::new([hid("A"),hid("C")],hid("D"),Some(0)));
+        assert!(preview_bound(&combo,POS,hid("B")).await.is_err());
+        let mut fork=simple_layer_fixture(base,hid("A"));
+        let mut f=Fork::empty();f.trigger=hid("C");f.positive_output=hold;fork.g.forks.push(f);
+        assert!(preview_bound(&fork,base,hold).await.is_err());
+        let stale=simple_layer_fixture(base,hid("A"));let (p,_)=preview_bound(&stale,base,hold).await.unwrap();
+        stale.change_on_layer_read.set(2);let result=apply(&stale,p,||false).await;assert_eq!(result.reply["write_attempted"],false);assert_eq!(stale.writes.get(),0);
+        let during=simple_layer_fixture(base,hid("A"));let (p,_)=preview_bound(&during,base,hold).await.unwrap();
+        during.change_on_layer_read.set(3);let result=apply(&during,p,||false).await;assert_eq!(result.reply["write_attempted"],false);assert_eq!(during.writes.get(),0);assert!(during.locked.get());
+        let cancelled=simple_layer_fixture(base,hid("A"));let (p,_)=preview_bound(&cancelled,base,hold).await.unwrap();
+        assert_eq!(apply(&cancelled,p,||true).await.reply["write_attempted"],false);assert_eq!(cancelled.writes.get(),0);
+    }
+    #[tokio::test]
+    async fn ordinary_legacy_preview_cannot_admit_new_layer_types(){
+        let f=simple_layer_fixture(Position{layer:0,..POS},hid("A"));
+        assert!(preview(&f,Position{layer:0,..POS},bound_replacement("LayerOn:2").unwrap()).await.is_err());
+    }
+    #[tokio::test]
+    async fn bound_combo_refusal_identifies_actual_slot_layer_trigger_and_live_ble_output(){
+        let mut f=Fake::new();f.current.set(hid("Up"));
+        f.g.combos.extend((0..3).map(|_|Combo::empty()));
+        f.g.combos.push(Combo::new([hid("W"),hid("S"),hid("X")],KeyAction::Single(Action::User(3)),Some(0)));
+        f.g.combos.push(Combo::empty());
+        let result=preview_bound_detailed(&f,POS,hid("W")).await;
+        let message=result.err().expect("must refuse");
+        for s in ["Combo slot 3 (layer 0)","W + S + X","BLE profile 3","proposed action is a trigger","No write attempted","gaming","1 matching combo"]{assert!(message.contains(s),"{message}")}
+        assert_eq!(f.writes.get(),0);assert_eq!(f.polls.get(),0);assert_eq!(f.locks.get(),0);
+        assert_eq!(preview(&f,POS,hid("W")).await.err().unwrap(),"Old or replacement action is referenced by a combo; edit refused");
+        assert_eq!(read_only_plan(&f,POS,hid("Up"),hid("W")).await["error_code"],"COMBO_REFERENCE");
+        f.g.ble_enabled=false;
+        let message=preview_bound_detailed(&f,POS,hid("W")).await.err().unwrap();
+        assert!(message.contains("User(3)"));assert!(!message.contains("BLE profile"));
+    }
+    #[tokio::test]
+    async fn bound_combo_refusal_roles_are_precise_for_old_new_output_and_trigger(){
+        let mut f=Fake::new();
+        f.g.combos.push(Combo::new([hid("A"),hid("Z")],hid("B"),None));
+        f.g.combos.push(Combo::new([hid("B"),hid("Y")],hid("A"),Some(1)));
+        let message=preview_bound_detailed(&f,POS,hid("B")).await.err().unwrap();
+        for s in ["Combo slot 0 (all layers)","current action is a trigger","proposed action is the output","Combo slot 1 (layer 1)","proposed action is a trigger","current action is the output"]{assert!(message.contains(s),"{message}")}
+        assert_eq!(f.writes.get(),0);
     }
     #[tokio::test]
     async fn layer_plan_is_typed_bounded_read_only_and_not_ordinary_apply() {

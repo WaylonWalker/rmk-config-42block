@@ -36,7 +36,7 @@ def main():
         env.update(HOME=str(home),XDG_RUNTIME_DIR=str(runtime),XDG_CONFIG_HOME=str(config),XDG_STATE_HOME=str(state),
                    WLR_BACKENDS="headless",WLR_RENDERER="pixman",WLR_LIBINPUT_NO_DEVICES="1",WLR_HEADLESS_OUTPUTS="1",
                    LIBGL_ALWAYS_SOFTWARE="1",XDG_CURRENT_DESKTOP="sway",XDG_SESSION_TYPE="wayland")
-        cfg=root/"sway.conf";cfg.write_text("output HEADLESS-1 resolution 1120x800\nfocus_follows_mouse no\nworkspace 1\n")
+        cfg=root/"sway.conf";cfg.write_text("xwayland disable\noutput HEADLESS-1 resolution 1120x800\nfocus_follows_mouse no\nworkspace 1\n")
         log=OUT/"sway.log";debug=OUT/"wayland-client.log";backend_log=OUT/"synthetic-backend.log"
         sway=app=None
         try:
@@ -51,7 +51,13 @@ def main():
                 return json.loads(r.stdout)
             def command(cmd):
                 a=msg(cmd);assert all(v.get("success") for v in a),a
-            if not msg("-t","get_outputs"):command("create_output")
+            # Socket creation precedes compositor readiness on newer Sway.
+            # Require actual valid IPC response before the app is launched.
+            def ipc_ready():
+                try:return {"outputs":msg("-t","get_outputs")}
+                except (subprocess.CalledProcessError,subprocess.TimeoutExpired,json.JSONDecodeError):return None
+            ready=wait_for(ipc_ready,seconds=12,why="Sway valid IPC readiness")
+            if not ready["outputs"]:command("create_output")
             command("workspace 1")
             serial="rynk:fixture-shortblock";product="fixture-shortblock"
             socket=runtime/"tmk-rmk"/"status.sock";socket.parent.mkdir()

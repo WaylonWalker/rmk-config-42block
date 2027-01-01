@@ -25,6 +25,32 @@ pub fn exact_hid(action:&Value)->Option<&str> {
     let name=action.get("Single")?.get("Key")?.get("Hid")?.as_str()?;
     (hid(name).as_ref()==Some(action)).then_some(name)
 }
+pub fn replacement(name:&str)->Option<Value>{
+    if name=="Transparent"{return Some(json!("Transparent"))}
+    if let Some(raw)=name.strip_prefix("LayerOn:"){
+        let n=raw.parse::<u8>().ok()?;
+        if n==0||n.to_string()!=raw{return None}
+        return Some(json!({"Single":{"LayerOn":n}}))
+    }
+    hid(name)
+}
+pub fn exact_candidate(action:&Value)->Option<String>{
+    if let Some(n)=exact_hid(action){return Some(n.into())}
+    if action==&json!("Transparent"){return Some("Transparent".into())}
+    let n=action.get("Single")?.get("LayerOn")?.as_u64()?;
+    let name=format!("LayerOn:{n}");
+    (replacement(&name).as_ref()==Some(action)).then_some(name)
+}
+pub fn editable_old(action:&Value,layer:u8)->bool{
+    exact_hid(action).is_some()||(layer>0&&action==&json!("Transparent"))
+}
+pub fn candidate_allowed(target:&Selection,name:&str)->bool{
+    if name=="Transparent"{return target.position.layer>0&&exact_hid(&target.old).is_some()}
+    if let Some(raw)=name.strip_prefix("LayerOn:"){
+        return target.position.layer==0&&exact_hid(&target.old).is_some()&&raw.parse::<u8>().ok().is_some_and(|n|n>0&&u16::from(n)<target.layers&&n.to_string()==raw)
+    }
+    ordinary(name)&&editable_old(&target.old,target.position.layer)
+}
 fn valid_serial(s:&str)->bool {
     s.strip_prefix("rynk:").is_some_and(|r|!r.is_empty()&&r.len()<=27 &&
         !r.eq_ignore_ascii_case("rmk")&&r.bytes().all(|b|(b'!'..=b'~').contains(&b)))
@@ -69,7 +95,7 @@ impl Selection {
         self.guarded_single_hid_enabled && self.in_default_physical_layout &&
         self.physical_positions.contains(&(self.position.row,self.position.col)) &&
         self.physical_positions.iter().all(|&(r,c)|u16::from(r)<self.rows&&u16::from(c)<self.cols) &&
-        self.locked&&!self.unlocking && exact_hid(&self.old).is_some() &&
+        self.locked&&!self.unlocking && editable_old(&self.old,self.position.layer) &&
         u16::from(self.position.row)<self.rows &&
         u16::from(self.position.col)<self.cols &&
         u16::from(self.position.layer)<self.layers
@@ -117,7 +143,7 @@ impl PreviewIntent {
     pub fn wire(&self)->Option<PreviewRequest>{
         Some(PreviewRequest{session:self.target.session.clone(),capture_id:self.target.capture_id,
             request_id:self.request_id,position:self.target.position,expected_old:self.target.old.clone(),
-            candidate_name:exact_hid(&self.candidate)?.into()})
+            candidate_name:exact_candidate(&self.candidate)?})
     }
 }
 impl ApplyIntent {
@@ -180,7 +206,8 @@ impl Editor {
            self.min_owner_capture.as_ref().is_some_and(|(instance,capture)|instance==&target.session.instance&&target.capture_id<*capture){
             return Err("A new globally monotonic layout capture is required")
         }
-        let candidate=hid(name).ok_or("Only an ordinary HID key can be selected")?;
+        if !candidate_allowed(&target,name){return Err("Select an ordinary key or a supported allocated layer action")}
+        let candidate=replacement(name).ok_or("Unsupported candidate")?;
         if candidate==target.old{return Err("No change to preview")}
         let intent=PreviewIntent{request_id:self.id()?,target,candidate,requested_at_ms:now_ms};
         self.min_capture_revision=intent.target.layout_revision;
