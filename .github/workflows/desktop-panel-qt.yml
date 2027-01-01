@@ -32,3 +32,16 @@ jobs:
           runner="$(find /usr -name qmltestrunner -type f -print -quit)"
           test -x "$runner"
           "$runner" -input qml-tests
+          test -s panel-proof.png
+          test -s indicator-proof.png
+          git rev-parse HEAD > SOURCE-COMMIT
+          sha256sum panel-proof.png indicator-proof.png SOURCE-COMMIT > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: actual-native-qt-panel-proof
+          path: |
+            tools/rmk-install/desktop-panel/panel-proof.png
+            tools/rmk-install/desktop-panel/indicator-proof.png
+            tools/rmk-install/desktop-panel/SOURCE-COMMIT
+            tools/rmk-install/desktop-panel/SHA256SUMS
+          if-no-files-found: error
