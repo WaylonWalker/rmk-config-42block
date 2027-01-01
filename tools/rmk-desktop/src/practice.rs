@@ -22,6 +22,8 @@ pub(crate) struct Practice {
     attempts: usize,
     correct_attempts: usize,
     focus: bool,
+    paused_at: Option<f64>,
+    selected: Option<(usize,usize,usize)>,
 }
 
 impl Practice {
@@ -43,6 +45,11 @@ impl Practice {
             focus: true,
             ..Self::default()
         };
+    }
+
+    pub(crate) fn set_capture_paused(&mut self,paused:bool,now:f64){
+        if paused{if self.paused_at.is_none(){self.paused_at=Some(now);self.last=None;}}
+        else if let Some(at)=self.paused_at.take(){if self.end.is_none(){if let Some(start)=self.start.as_mut(){*start+=(now-at).max(0.);}}self.focus=true;}
     }
 
     fn passage(&self) -> &'static str {
@@ -80,7 +87,7 @@ impl Practice {
 
     fn speed(&self, now: f64) -> u32 {
         let Some(start) = self.start else { return 0 };
-        let elapsed = (self.end.unwrap_or(now) - start).max(1.);
+        let elapsed = (self.end.unwrap_or(self.paused_at.unwrap_or(now)) - start).max(1.);
         let correct = self
             .typed
             .chars()
@@ -132,8 +139,12 @@ impl Practice {
         map: &Keymap,
         layer: usize,
         product: Option<&str>,
-    ) {
+        paused: bool,
+        edit_mode: bool,
+    ) -> Option<(usize,usize,usize)> {
         let now = ui.input(|input| input.time);
+        self.set_capture_paused(paused,now);
+        let mut picked=None;
         let width = ui.available_width().min(1540.);
         ui.vertical_centered(|ui| {
             ui.allocate_ui_with_layout(
@@ -158,11 +169,12 @@ impl Practice {
                                             |n| format!("{n}% accuracy"),
                                         ),
                                     );
+                                    if paused {ui.label(RichText::new("Binding edit · practice paused").color(bench::accent()));}
                                     if self.end.is_some() {
                                         ui.label(RichText::new("Finished").color(bench::accent()));
                                     }
                                     if ui
-                                        .add(
+                                        .add_enabled(!paused,
                                             egui::Button::new("Restart")
                                                 .min_size(Vec2::new(0., 36.)),
                                         )
@@ -171,7 +183,7 @@ impl Practice {
                                         self.reset(false);
                                     }
                                     if ui
-                                        .add(
+                                        .add_enabled(!paused,
                                             egui::Button::new("New text")
                                                 .min_size(Vec2::new(0., 36.)),
                                         )
@@ -193,7 +205,7 @@ impl Practice {
                                 let previous = self.typed.clone();
                                 let limit = self.passage().chars().count();
                                 let response = ui.add_enabled(
-                                    self.end.is_none(),
+                                    self.end.is_none()&&!paused,
                                     egui::TextEdit::singleline(&mut self.typed)
                                         .id(input_id)
                                         .hint_text("Type here")
@@ -202,10 +214,10 @@ impl Practice {
                                         .desired_width(ui.available_width())
                                         .char_limit(limit),
                                 );
-                                if std::mem::take(&mut self.focus) {
+                                if !paused&&std::mem::take(&mut self.focus) {
                                     response.request_focus();
                                 }
-                                if response.changed() {
+                                if !paused&&response.changed() {
                                     self.record(&previous, now);
                                 }
                                 ui.label(
@@ -222,8 +234,8 @@ impl Practice {
                             let positions = flash
                                 .map(|(ch, _)| positions(variant, map, layer, ch))
                                 .unwrap_or_default();
-                            let selected = (positions.len() == 1).then(|| positions[0]);
-                            let _ = render_keyboard(
+                            let selected = self.selected.filter(|(l,_,_)|*l==layer).map(|(_,r,c)|(r,c)).or_else(||(positions.len()==1).then(||positions[0]));
+                            if let Some((r,c)) = render_keyboard(
                                 ui,
                                 variant,
                                 Some(map),
@@ -233,7 +245,16 @@ impl Practice {
                                 true,
                                 product,
                                 &[],
-                            );
+                            ) {
+                                self.selected=Some((layer,r,c));
+                                if edit_mode{picked=Some((layer,r,c));}
+                            }
+                            if let Some((l,r,c))=self.selected.filter(|(l,_,_)|*l==layer){
+                                ui.horizontal(|ui|{ui.label(format!("Selected: {}",crate::portable::face_at(map,l,r,c)));
+                                    if ui.add_enabled(!paused,egui::Button::new("Edit this key")).clicked(){picked=Some((l,r,c));}
+                                    if ui.add_enabled(!paused,egui::Button::new("Resume typing")).clicked(){self.selected=None;self.focus=true;}
+                                });
+                            }
                             if flash.is_some() || self.start.is_some() && self.end.is_none() {
                                 ui.ctx()
                                     .request_repaint_after(std::time::Duration::from_millis(100));
@@ -242,6 +263,7 @@ impl Practice {
                 },
             );
         });
+        picked
     }
 }
 
@@ -286,6 +308,12 @@ fn positions(variant: &Variant, map: &Keymap, layer: usize, typed: char) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn capture_pause_does_not_count_time_attempts_or_change_text(){
+        let mut s=Practice::default();s.typed="map".into();s.record("",10.);let speed=s.speed(15.);let attempts=s.attempts;
+        s.set_capture_paused(true,15.);assert_eq!(s.speed(90.),speed);assert_eq!(s.typed,"map");assert_eq!(s.attempts,attempts);
+        s.set_capture_paused(false,90.);assert_eq!(s.speed(90.),speed);assert!(s.focus);assert_eq!(s.accuracy(),Some(100));
+    }
     #[test]
     fn corrections_can_finish_the_prompt_without_erasing_attempts() {
         let mut state = Practice::default();

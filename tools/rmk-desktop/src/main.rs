@@ -2896,6 +2896,12 @@ impl Desktop {
         self.editor_layout_revision=self.editor_layout_revision.checked_add(1).unwrap_or(u64::MAX);
         let live=self.editor.target().map(|t|t.position).and_then(|p|self.editor_selection(p));
         self.editor.observe(live.as_ref());
+        if let Some((previous,keys))=self.editor.take_restore(){
+            let selected=self.combo_selection().filter(|s|s.session==previous.session&&s.capture_id>previous.capture_id&&s.revision>previous.revision);
+            let fresh=selected.and_then(|s|keys.iter().map(|k|self.editor_selection(editor_state::Position{layer:0,row:k.row,col:k.col}).filter(|e|e.session==s.session&&e.capture_id==s.capture_id&&e.old==k.old)).collect::<Option<Vec<_>>>());
+            if let Some(first)=fresh.and_then(|v|v.into_iter().next()){self.editor.restore_batch(first,keys);}
+            else{self.editor.enable_quick();self.editor.note("The keyboard layout changed. Start a fresh draft.".into());}
+        }
         if let Some((previous,new))=self.editor_highlight.take(){
             let fresh=self.editor_selection(previous.position);
             if fresh.as_ref().is_some_and(|s|s.session==previous.session&&s.capture_id>previous.capture_id&&s.old==new){
@@ -2907,6 +2913,10 @@ impl Desktop {
     #[cfg(target_os="linux")]
     fn open_editor(&mut self,pos:editor_state::Position){
         let Some(selection)=self.editor_selection(pos)else{return};
+        if !editor_dialog::Dialog::supports_quick(&selection){
+            if self.editor.has_batch(){self.editor.cancel_quick_target();self.editor.note("Finish or discard your base-layer draft before editing this binding.".into());return}
+            if self.editor.quick_mode(){self.editor.clear_batch();}
+        }
         let layer=self.layout.as_ref().and_then(|r|r.keymap.as_ref()).map(|k|layer_title(k,usize::from(pos.layer))).unwrap_or_default();
         match self.editor.open(selection.clone(),layer){
             Ok(())=>self.preview_layer=Some(usize::from(pos.layer)),
@@ -2950,6 +2960,7 @@ impl Desktop {
     }
     #[cfg(target_os="linux")]
     fn show_editor(&mut self,ctx:&egui::Context){
+        self.editor.set_practice_context(self.practice_open);
         let live=self.editor.target().map(|t|t.position).and_then(|p|self.editor_selection(p));
         let geometry=live.as_ref().and_then(|_|self.layout.as_ref()).and_then(|r|{
             let l=r.layout.as_ref()?;Some((l.variants.get(l.default_variant)?,r.keymap.as_ref()?))
@@ -2970,7 +2981,7 @@ impl Desktop {
             Some(editor_dialog::Action::Refresh)=>{self.clear_layout();self.refresh_shared();}
             Some(editor_dialog::Action::RefreshEditor(previous))=>self.refresh_for_editor(previous),
             Some(editor_dialog::Action::BatchReview(keys))=>{
-                if let Some(s)=self.combo_selection(){if let Some(request)=self.combo_panel.begin_batch(s,keys){self.send_combo_request(request);}}
+                if let Some(s)=self.combo_selection(){if let Some(request)=self.combo_panel.begin_batch(s,keys){if self.practice_open{self.practice.set_capture_paused(true,ctx.input(|i|i.time));}self.send_combo_request(request);}}
             },
             Some(editor_dialog::Action::PairedReview(target,candidate))=>{
                 if let Some(s)=self.combo_selection(){if let Some(request)=self.combo_panel.begin_pair(s,target,candidate){self.send_combo_request(request);}}
@@ -3556,6 +3567,7 @@ impl eframe::App for Desktop {
                 match self.combo_panel.show(ctx,geometry){
                     Some(combo_editor::Action::Send(request))=>self.send_combo_request(request),
                     Some(combo_editor::Action::Refresh)=>{self.clear_layout();self.refresh_shared();},
+                    Some(combo_editor::Action::BackKeyboard(restore))=>{self.combo_panel.reset();self.behavior_panel.reset();self.clear_layout();if let Some((old,keys))=restore{self.editor.queue_restore(old,keys);}self.refresh_shared();},
                     Some(combo_editor::Action::Back)=>{self.combo_panel.reset();self.behavior_panel.reset();self.behavior_panel.open=true;self.clear_layout();self.refresh_shared();},
                     Some(combo_editor::Action::Disconnect)=>self.disconnect(),
                     None=>{}
@@ -3996,7 +4008,24 @@ impl eframe::App for Desktop {
                     && let Some(map) = &reply.keymap
                 {
                     let layer = live_layer.or(self.preview_layer).unwrap_or(0);
-                    self.practice.draw(ui, variant, map, layer, reply.device.as_deref());
+                    #[cfg(target_os="linux")] let paused=self.editor.quick_target_active()||self.editor.active();
+                    #[cfg(not(target_os="linux"))] let paused=false;
+                    #[cfg(target_os="linux")] let quick_mode=self.editor.quick_mode();
+                    #[cfg(not(target_os="linux"))] let quick_mode=false;
+                    let picked=self.practice.draw(ui,variant,map,layer,reply.device.as_deref(),paused,quick_mode);
+                    #[cfg(target_os="linux")]
+                    if let Some((layer,r,c))=picked{
+                        self.selected_key=Some((layer,r,c));
+                        let pos=u8::try_from(layer).ok().zip(u8::try_from(r).ok()).zip(u8::try_from(c).ok()).map(|((layer,row),col)|editor_state::Position{layer,row,col});
+                        match pos.and_then(|p|self.editor_selection(p)){
+                            Some(s) if editor_dialog::Dialog::supports_quick(&s)=>{
+                                self.editor.enable_quick();self.editor.quick_select(s);self.practice.set_capture_paused(true,ctx.input(|i|i.time));
+                            },
+                            Some(s)=>{open_edit=Some(s.position);},
+                            None if self.editor.quick_mode()=>{self.editor.cancel_quick_target();self.editor.note("Quick edit supports ordinary base-layer keys. Use the supported individual or behavior editor for other bindings.".into());},
+                            None=>{self.edit_guide_open=true;},
+                        }
+                    }
                     return;
                 }
             }
@@ -4195,7 +4224,14 @@ impl eframe::App for Desktop {
         let active_name=self.status.as_ref().and_then(|status|status.layer_name.as_deref());
         self.training.overlay=training_overlay(ctx,&self.training,active_layer,active_name);
         #[cfg(target_os="linux")] {
-            if let Some(pos)=quick_select{if let Some(s)=self.editor_selection(pos){self.editor.quick_select(s);}}
+            if let Some(pos)=quick_select{
+                match self.editor_selection(pos){
+                    Some(s) if editor_dialog::Dialog::supports_quick(&s)=>self.editor.quick_select(s),
+                    Some(_) if !self.editor.has_batch()=>{open_edit=Some(pos);},
+                    Some(_)=>{self.editor.cancel_quick_target();self.editor.note("Finish or discard your base-layer draft before editing this binding.".into());},
+                    None=>{self.editor.cancel_quick_target();self.editor.note("Quick edit supports ordinary base-layer keys. Use the supported individual or behavior editor for other bindings.".into());},
+                }
+            }
             if let Some(pos)=open_edit {self.open_editor(pos);}
             if self.edit_guide_open && !self.editor.active() {
                 let position = self.selected_key.and_then(|(layer, row, col)| Some(editor_state::Position {
