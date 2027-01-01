@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Actual foreground-only board preview: inspect rendered keycap pixels."""
-import json,os,pathlib,re,shutil,subprocess,sys,tempfile,time
+import csv,io,json,os,pathlib,re,shutil,subprocess,sys,tempfile,time
+from collections import defaultdict
 BIN=pathlib.Path(sys.argv[1]).resolve();OUT=pathlib.Path(sys.argv[2]).resolve();HERE=pathlib.Path(__file__).resolve().parent
 OUT.mkdir(parents=True,exist_ok=True)
 def cmd(*a,**kw):return subprocess.check_output(a,**kw)
@@ -21,14 +22,28 @@ def lime(win,name):
 def preview_button(win,name,activate=False):
     p=screenshot(win,name)
     if cmd("identify","-format","%wx%h",str(p)).decode()!="1120x900":return False
-    px=cmd("convert",str(p),"-crop","364x34+18+248","+repage","-resize","400%","-colorspace","Gray","-threshold","45%","png:-")
-    text=cmd("tesseract","stdin","stdout","--psm","7",input=px,stderr=subprocess.DEVNULL,env={**os.environ,"OMP_THREAD_LIMIT":"1"}).decode()
-    if "startlivekeypreview" not in re.sub(r"[^a-z0-9]","",text.lower()):return False
-    if activate:subprocess.run(["xdotool","mousemove","--window",win,"104","265","click","1"],check=True)
+    # The persistent rail may shift the main content. Derive actual rendered
+    # text bounding box from the upper work area, never guess identity.
+    px=cmd("convert",str(p),"-crop","700x300+0+90","+repage","-resize","300%","-colorspace","Gray","-threshold","45%","png:-")
+    tsv=cmd("tesseract","stdin","stdout","--psm","11","tsv",input=px,stderr=subprocess.DEVNULL,env={**os.environ,"OMP_THREAD_LIMIT":"1"}).decode()
+    lines=defaultdict(list)
+    for row in csv.DictReader(io.StringIO(tsv),delimiter="\t"):
+        if row["text"].strip():lines[tuple(row[k] for k in ("block_num","par_num","line_num"))].append(row)
+    wanted=["start","live","key","preview"];matches=[]
+    for line in lines.values():
+        for i in range(len(line)-len(wanted)+1):
+            group=line[i:i+len(wanted)]
+            if [r["text"].strip().lower() for r in group]!=wanted:continue
+            x0=min(int(r["left"]) for r in group);x1=max(int(r["left"])+int(r["width"]) for r in group)
+            y0=min(int(r["top"]) for r in group);y1=max(int(r["top"])+int(r["height"]) for r in group)
+            matches.append((round((x0+x1)/6),90+round((y0+y1)/6)))
+    if len(matches)!=1:return False
+    if activate:
+        x,y=matches[0];subprocess.run(["xdotool","mousemove","--window",win,str(x),str(y),"click","1"],check=True)
     return True
 def focus_ready(win,name):
     p=screenshot(win,name)
-    px=cmd("convert",str(p),"-crop","430x115+0+235","+repage","-resize","400%","-colorspace","Gray","-threshold","45%","png:-")
+    px=cmd("convert",str(p),"-crop","700x300+0+90","+repage","-resize","400%","-colorspace","Gray","-threshold","45%","png:-")
     text=cmd("tesseract","stdin","stdout","--psm","6",input=px,stderr=subprocess.DEVNULL,env={**os.environ,"OMP_THREAD_LIMIT":"1"}).decode()
     norm=re.sub(r"[^a-z0-9]","",text.lower())
     return "focusedpressakey" in norm
@@ -60,7 +75,7 @@ with tempfile.TemporaryDirectory(prefix="tmk-live-preview-") as t:
             # The activation frame can still paint Start; a subsequent input
             # frame must expose Stop while preserving the focused area.
             p=screenshot(win,"stop-visible")
-            px=cmd("convert",str(p),"-crop","430x115+0+235","+repage","-resize","400%","-colorspace","Gray","-threshold","45%","png:-")
+            px=cmd("convert",str(p),"-crop","700x300+0+90","+repage","-resize","400%","-colorspace","Gray","-threshold","45%","png:-")
             assert "stoplivepreview" in re.sub(r"[^a-z0-9]","",cmd("tesseract","stdin","stdout","--psm","6",input=px,stderr=subprocess.DEVNULL,env={**os.environ,"OMP_THREAD_LIMIT":"1"}).decode().lower())
             press("keyup","w");wait(lambda:lime(win,"released")<base+900,5)
             press("keydown","q");time.sleep(.3);assert lime(win,"duplicate")<base+900

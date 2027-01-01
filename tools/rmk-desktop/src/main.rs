@@ -3838,6 +3838,26 @@ impl eframe::App for Desktop {
                 }
                 ui.add_space(8.);
             }
+            // The deliberate focus control is outside the scrolling canvas.
+            // Requesting egui focus inside ScrollArea can scroll the board
+            // away from the user; the instrument row stays visible instead.
+            let preview_variant=self.variant;
+            let preview_mapping=(||{
+                let s=self.status.as_ref().filter(|s|s.connected)?;
+                let reply=self.layout.as_ref().filter(|r|r.connected)?;
+                let layer=s.layer?;
+                if self.layout_stale||s.device.is_none()||s.device!=reply.device||s.transport!=reply.transport||
+                    s.owner_identity!=reply.owner_identity||s.session_generation!=reply.session_generation||s.direct_serial!=reply.direct_serial||
+                    self.preview_layer.is_some()||self.search.preview().is_some()||self.practice_open||self.game_open{return None}
+                #[cfg(target_os="linux")]
+                if self.editor.active()||self.edit_guide_open||self.combo_panel.open||self.behavior_panel.open{return None}
+                let variant=reply.layout.as_ref()?.variants.get(preview_variant)?;
+                let keymap=reply.keymap.as_ref()?;
+                live_key_preview::Mapping::from_layout(variant,keymap,self.generation,s.session_generation,layer,preview_variant)
+            })();
+            let preview_pressed=if self.layout.is_some()&&self.status.as_ref().is_some_and(|s|s.connected){
+                centered_work_area(ui,1540.,|ui|self.live_key_preview.show(ui,preview_mapping))
+            }else{self.live_key_preview.stop();Vec::new()};
             let mut stage = egui::ScrollArea::vertical();
             let current_preview = self.search.preview().map(|hit| (hit.layer, hit.row, hit.col));
             if return_to_board || (current_preview.is_some() && current_preview != before_preview) {
@@ -3898,12 +3918,13 @@ impl eframe::App for Desktop {
                             let layer = preview.map(|(layer, _, _)| layer).or(self.preview_layer).or(active).unwrap_or(0);
                             let selected = preview.or(self.selected_key).filter(|(l, _, _)| *l == layer).map(|(_, r, c)| (r, c));
                             let marks = if preview.is_some() { Vec::new() } else { route_marks(&self.training) };
-                            let verified=live.is_some_and(|s|!self.layout_stale&&reply.connected&&s.device.is_some()&&s.device==reply.device&&s.transport==reply.transport&&s.owner_identity==reply.owner_identity&&s.session_generation==reply.session_generation&&s.direct_serial==reply.direct_serial&&s.layer==Some(layer));
-                            let can_preview=verified&&preview.is_none()&&self.preview_layer.is_none()&&!self.practice_open&&!self.game_open;
-                            #[cfg(target_os="linux")] let can_preview=can_preview&&!self.editor.active()&&!self.edit_guide_open&&!self.combo_panel.open&&!self.behavior_panel.open;
-                            let mapping=if can_preview{reply.keymap.as_ref().and_then(|map|live_key_preview::Mapping::from_layout(v,map,self.generation,live.and_then(|s|s.session_generation),layer,self.variant))}else{None};
-                            let pressed=self.live_key_preview.show(ui,mapping);
-                            if let Some((r,c)) = render_keyboard_with_preview(ui, v, reply.keymap.as_ref(), layer, selected, &[], true, reply.device.as_deref(), &marks,&pressed) {
+                            // A clicked layer/variant/search can change
+                            // earlier in this frame. Clear stale highlights
+                            // immediately rather than painting another map.
+                            let pressed=if preview.is_none()&&self.preview_layer.is_none()&&active==Some(layer)&&self.variant==preview_variant{
+                                preview_pressed.as_slice()
+                            }else{self.live_key_preview.stop();&[]};
+                            if let Some((r,c)) = render_keyboard_with_preview(ui, v, reply.keymap.as_ref(), layer, selected, &[], true, reply.device.as_deref(), &marks,pressed) {
                                 if preview.is_some() {
                                     self.preview_layer = Some(layer);
                                 }
