@@ -43,7 +43,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(p.returncode,2);self.assertIn("Did you mean 'tmk update'",p.stderr)
         for shell in ("fish","bash","zsh"):
             p=subprocess.run([sys.executable,str(path),"completions",shell],capture_output=True,text=True)
-            self.assertEqual(p.returncode,0);self.assertIn("update",p.stdout);self.assertIn("doctor",p.stdout);self.assertNotIn("\x1b[",p.stdout)
+            self.assertEqual(p.returncode,0);self.assertIn("update",p.stdout);self.assertIn("verify-artifact",p.stdout);self.assertNotIn("\x1b[",p.stdout)
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux PTY fixture")
     def _check_tui_terminal_cleanup(self,signum):
         # Use the real parser, render and main TUI loop on a real PTY; the
