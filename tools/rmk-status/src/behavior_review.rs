@@ -26,7 +26,7 @@ pub struct Binding {
     pub transport:String,
 }
 impl Binding {
-    fn valid(&self)->bool {
+    pub(crate) fn valid(&self)->bool {
         self.transport=="usb" && self.vendor_id==0x4c4b && self.product_id==0x4643 &&
         !self.product.trim().is_empty() && self.product.len()<=128 && !self.product.chars().any(char::is_control) &&
         self.serial.strip_prefix("rynk:").is_some_and(|s|!s.is_empty()&&s.len()<=27&&!s.eq_ignore_ascii_case("rmk")&&s.bytes().all(|c|c.is_ascii_graphic())) &&
@@ -210,7 +210,7 @@ fn payload_len(encoded:&[u8])->Result<usize,String>{
     }
     n.checked_sub(RYNK_HEADER_SIZE).ok_or_else(||"Invalid pinned header length".into())
 }
-fn bounded_payload<T:Serialize>(cmd:Cmd,value:&T,c:&DeviceCapabilities)->Result<(Vec<u8>,usize),String>{
+pub(crate) fn bounded_payload<T:Serialize>(cmd:Cmd,value:&T,c:&DeviceCapabilities)->Result<(Vec<u8>,usize),String>{
     let raw=frame(cmd,value)?;let len=payload_len(&raw)?;
     if len>usize::from(c.max_payload_size){return Err("Single-slot request exceeds negotiated payload capacity".into())}
     Ok((raw,len))
