@@ -60,7 +60,7 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x900x24" bash -euc '
             capture() { sleep 2; import -window "$win" "$TMK_THEME_PROOF/$1.png"; test "$(identify -format "%k" "$TMK_THEME_PROOF/$1.png")" -gt 100; }
             launch() {
-              "$TMK_THEME_BIN" --backend "$TMK_THEME_BACKEND" --socket /tmp/tmk-theme-ci-fixture.sock >"$TMK_THEME_PROOF/$1.log" 2>&1 &
+              "$TMK_THEME_BIN" --backend "$TMK_THEME_BACKEND" --socket /tmp/tmk-search-ci-fixture.sock >"$TMK_THEME_PROOF/$1.log" 2>&1 &
               app=$!; sleep 4; kill -0 "$app"
               win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}")
               test -n "$win"
