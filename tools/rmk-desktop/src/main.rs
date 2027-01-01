@@ -513,7 +513,6 @@ impl UiEventSender{
         wake_after(&self.wake,delay);
         Ok(())
     }
-    #[cfg(test)]
     fn try_send(&self,event:Event)->Result<(),mpsc::TrySendError<Event>>{
         let delay=Self::delay(&event);
         self.inner.try_send(event)?;
