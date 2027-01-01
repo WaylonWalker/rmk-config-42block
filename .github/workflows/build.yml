@@ -9,6 +9,16 @@ on:
       - '.github/workflows/native-release.yml'
       - '.github/workflows/desktop.yml'
       - '.github/workflows/status.yml'
+      # Reviewed app-only workflows, not inputs to scripts/build.sh.
+      - '.github/workflows/desktop-panel-package.yml'
+      - '.github/workflows/desktop-panel-qt.yml'
+      - '.github/workflows/desktop-panel.yml'
+      - '.github/workflows/editor-integration.yml'
+      - '.github/workflows/mobile-probe.yml'
+      - '.github/workflows/panel-setup-qualification.yml'
+      - '.github/workflows/public-stable-cli-update.yml'
+      - '.github/workflows/stable-hotplug-fixture.yml'
+      - '.github/workflows/workbench-web.yml'
   pull_request:
     paths-ignore:
       - 'tools/rmk-status/**'
@@ -17,6 +27,16 @@ on:
       - '.github/workflows/native-release.yml'
       - '.github/workflows/desktop.yml'
       - '.github/workflows/status.yml'
+      # Reviewed app-only workflows, not inputs to scripts/build.sh.
+      - '.github/workflows/desktop-panel-package.yml'
+      - '.github/workflows/desktop-panel-qt.yml'
+      - '.github/workflows/desktop-panel.yml'
+      - '.github/workflows/editor-integration.yml'
+      - '.github/workflows/mobile-probe.yml'
+      - '.github/workflows/panel-setup-qualification.yml'
+      - '.github/workflows/public-stable-cli-update.yml'
+      - '.github/workflows/stable-hotplug-fixture.yml'
+      - '.github/workflows/workbench-web.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -47,6 +67,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Verify conservative firmware path policy
+        if: matrix.variant == 'experimental'
+        run: python3 scripts/test-firmware-path-filter.py
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: thumbv7em-none-eabihf
