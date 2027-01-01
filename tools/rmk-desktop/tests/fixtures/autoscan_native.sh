@@ -136,16 +136,23 @@ for r in csv.DictReader(open(sys.argv[2]),delimiter='\t'):
   print((int(r['left'])+int(r['width'])//2)//3,45+(int(r['top'])+int(r['height'])//2)//3);break
 PY
 )
-    if [[ -n "$coords" ]]; then read -r x y <<< "$coords"; xdotool mousemove "$x" "$y" click 1; return; fi
+    if [[ -n "$coords" ]]; then read -r x y <<< "$coords"; last_sidebar_y="$y"; xdotool mousemove "$x" "$y" click 1; return; fi
     sleep .5
   done
   return 1
 }
 type_nickname(){
   sleep .4
+  local window
+  window=$(xdotool search --onlyvisible --name 'TMK.*Device Workbench' | head -1)
+  xdotool windowfocus --sync "$window"
+  xdotool mousemove 84 "$last_sidebar_y" click 1
+  sleep .2
+  xdotool getwindowfocus getwindowname > "$out/focus.txt"
   xdotool key --clearmodifiers ctrl+a
   xdotool type --clearmodifiers --delay 20 "$1"
   sleep .4
+  import -window root "$out/typed-nickname.png"
 }
 for i in $(seq 1 20); do if [[ -f "$memory" ]]; then break; fi; sleep .2; done
 verify_memory
@@ -162,7 +169,7 @@ click_sidebar_word Rename
 type_nickname "Workshop Sam"
 verify_memory
 click_sidebar_word Save
-wait_memory "Workshop Sam"
+wait_memory "Workshop Sam" || { cp "$memory" "$out/memory-at-failure.json"; exit 1; }
 import -window root "$out/renamed-online.png"
 printf off > "$tmp/present"
 sleep 3
@@ -172,7 +179,7 @@ click_sidebar_word Rename
 type_nickname "Workshop Sam Offline"
 verify_memory "Workshop Sam"
 click_sidebar_word Save
-wait_memory "Workshop Sam Offline"
+wait_memory "Workshop Sam Offline" || { cp "$memory" "$out/memory-at-failure.json"; exit 1; }
 import -window root "$out/renamed-offline.png"
 printf other > "$tmp/present"
 sleep 3
