@@ -16,8 +16,8 @@ panel = importlib.util.module_from_spec(spec)
 loader.exec_module(panel)
 OTHER = "board-0123456789ab"
 ROWS = {
-    "default": {"id":"default","name":"42<&","device":"same-product","active":True},
-    OTHER: {"id":OTHER,"name":"Sam","device":"same-product","active":True},
+    "default": {"id":"default","name":"42<&","device":"same-product","active":True,"_identity":"rynk:fixture"},
+    OTHER: {"id":OTHER,"name":"Sam","device":"same-product","active":True,"_identity":"rynk:fixture2"},
 }
 
 def raw(pid="default", **kw):
@@ -60,7 +60,10 @@ class PanelTests(unittest.TestCase):
             self.assertIn("42&lt;&amp;",value["tooltip"])
             self.assertIn("Sam — offline",value["tooltip"])
             self.assertEqual(value["class"],["connected",size])
-        self.assertFalse(panel.snapshot(ROWS,"default",prefs,live,None,True)["controls"]["switch_bt"])
+        snapshot=panel.snapshot(ROWS,"default",prefs,live,None,True)
+        self.assertFalse(snapshot["controls"]["switch_bt"])
+        self.assertNotIn("rynk:",json.dumps(snapshot))
+        self.assertNotIn("_identity",json.dumps(snapshot))
 
     def test_preferences_transaction(self):
         with tempfile.TemporaryDirectory() as d:
@@ -104,8 +107,93 @@ class PanelTests(unittest.TestCase):
         self.assertNotIn("private",json.dumps(result))
 
     def test_registry_rejects_duplicate(self):
-        row={"profile_id":"default","device":"same-product","configured":True,"active":True}
+        row={"profile_id":"default","device":"same-product","owner_identity":"rynk:fixture","configured":True,"active":True}
         with self.assertRaises(ValueError): panel.registry({"profiles":[row,row]})
+        with self.assertRaises(ValueError): panel.registry({"profiles":[row,{**row,"profile_id":OTHER}]})
+        first,_=panel.registry({"profiles":[row]})
+        second,_=panel.registry({"profiles":[{**row,"owner_identity":"rynk:other"}]})
+        self.assertNotEqual(first,second)
+        self.assertEqual(panel.public_row(first["default"]),panel.public_row(second["default"]))
+
+    def test_legacy_display_frame_is_opaque_and_safe(self):
+        live=panel.legacy_frame({"class":["connected","layer-2"],"text":"⌨ 42&lt;&amp; · BT0 · 84 WPM"})
+        self.assertEqual(live,{"connected":True,"legacy_text":"⌨ 42<& · BT0 · 84 WPM"})
+        self.assertNotIn("wpm", live)
+        self.assertEqual(panel.legacy_frame({"class":"disconnected","text":"offline"}),{"connected":False})
+        for val in ({"class":["connected","disconnected"],"text":"bad"},
+                    {"class":["layer-2"],"text":"ambiguous"},
+                    {"class":["connected"],"text":"\n"}):
+            with self.assertRaises(ValueError): panel.legacy_frame(val)
+        state=panel.snapshot(ROWS,"default",{**panel.DEFAULT,"follow":True,"density":"medium"},{"default":live},None,True,"legacy-display")
+        self.assertFalse(state["follow"])
+        self.assertFalse(state["controls"]["follow_activity"])
+        self.assertFalse(state["controls"]["structured_fields"])
+        self.assertEqual(panel.waybar(state)["text"],"⌨ 42&lt;&amp; · BT0 · 84 WPM")
+        state["density"]="small"
+        self.assertEqual(panel.waybar(state)["text"],"⌨ 1")
+        self.assertIn("84 WPM",panel.waybar(state)["tooltip"])
+
+    def test_legacy_two_boards_and_capability_detection(self):
+        with tempfile.TemporaryDirectory() as d:
+            d=Path(d); owner=d/"owner"
+            owner.write_text("""#!/usr/bin/env python3
+import sys,json,time,os
+from pathlib import Path
+pid='board-0123456789ab'
+if sys.argv[1]=='--help':
+ print('usage: owner {list,waybar,open-pinned}')
+elif sys.argv[1:] == ['waybar','--help']:
+ sys.exit(0)
+elif sys.argv[1]=='list':
+ print(json.dumps({'profiles':[{'profile_id':p,'alias':a,'device':'same-product','owner_identity':'rynk:'+p,'configured':True,'active':True} for p,a in [('default','42block'),(pid,'Sam')]],'pinned_profile':'default'}))
+elif sys.argv[1]=='waybar' and len(sys.argv)==4 and sys.argv[2]=='--profile':
+ p=sys.argv[3]
+ print(json.dumps({'class':['connected','layer-0'],'text':f'⌨ {p} · BT0 · 42 WPM'}),flush=True)
+ while True:
+  if p==pid and (Path(os.environ['XDG_CONFIG_HOME'])/'lose').exists():sys.exit(1)
+  time.sleep(.1)
+else:sys.exit(2)
+""")
+            owner.chmod(0o755)
+            env={**os.environ,"TMK_PANEL_OWNER":str(owner),"XDG_CONFIG_HOME":str(d)}
+            argv=[str(HERE/"tmk-panel")]
+            self.assertEqual(panel.probe_mode(owner),"legacy-display")
+            doctor=subprocess.run(argv+["doctor"],env=env,check=True,capture_output=True)
+            self.assertEqual(json.loads(doctor.stdout)["mode"],"legacy-display")
+            for args in (["follow","on"],["fields","wpm"]):
+                self.assertNotEqual(subprocess.run(argv+args,env=env,capture_output=True).returncode,0)
+            child=subprocess.Popen(argv+["watch","--format","json"],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+            sel=selectors.DefaultSelector();sel.register(child.stdout,selectors.EVENT_READ);buf=b""
+            def wait(pred):
+                nonlocal buf
+                end=time.monotonic()+8
+                while time.monotonic()<end:
+                    while b"\n" in buf:
+                        line,buf=buf.split(b"\n",1); state=json.loads(line)
+                        if pred(state): return state
+                    if sel.select(.2):
+                        data=os.read(child.stdout.fileno(),65536)
+                        if not data:self.fail("legacy stream ended")
+                        buf+=data
+                self.fail("expected legacy snapshot not observed")
+            try:
+                state=wait(lambda s:len(s["boards"])==2 and all(b["connected"] for b in s["boards"]))
+                self.assertEqual(state["mode"],"legacy-display")
+                self.assertTrue(all("42 WPM" in b["legacy_text"] and "wpm" not in b for b in state["boards"]))
+                subprocess.run(argv+["next"],env=env,check=True)
+                wait(lambda s:s["selected"]==OTHER)
+                (d/"lose").touch()
+                state=wait(lambda s:s["selected"]==OTHER and any(b["id"]==OTHER and not b["connected"] for b in s["boards"]))
+                self.assertFalse(any("legacy_text" in b for b in state["boards"] if b["id"]==OTHER))
+            finally:
+                child.terminate();child.wait(timeout=5);sel.close();child.stdout.close();child.stderr.close()
+
+    def test_structured_command_failure_does_not_downgrade(self):
+        with tempfile.TemporaryDirectory() as d:
+            owner=Path(d)/"owner"
+            owner.write_text("#!/bin/sh\nif [ \"$1\" = --help ]; then echo 'usage: owner {list,telemetry,waybar}'; exit 0; fi\nif [ \"$1\" = waybar ]; then exit 0; fi\nexit 1\n")
+            owner.chmod(0o755)
+            self.assertEqual(panel.probe_mode(owner),"unavailable")
 
     def test_live_two_streams_mouse_follow_and_loss(self):
         with tempfile.TemporaryDirectory() as d:
@@ -114,8 +202,12 @@ class PanelTests(unittest.TestCase):
 import sys,json,time,os
 from pathlib import Path
 pid = 'board-0123456789ab'
-if sys.argv[1]=='list':
- print(json.dumps({'profiles':[{'profile_id':p,'alias':a,'device':'same-product','configured':True,'active':True} for p,a in [('default','42block'),(pid,'Sam')]],'pinned_profile':'default'}))
+if sys.argv[1]=='--help':
+ print('usage: owner {list,telemetry,waybar,open-pinned}')
+elif sys.argv[2:]==['--help']:
+ sys.exit(0)
+elif sys.argv[1]=='list':
+ print(json.dumps({'profiles':[{'profile_id':p,'alias':a,'device':'same-product','owner_identity':'rynk:'+p,'configured':True,'active':True} for p,a in [('default','42block'),(pid,'Sam')]],'pinned_profile':'default'}))
 elif sys.argv[1]=='telemetry':
  p=sys.argv[3]
  def send(w):

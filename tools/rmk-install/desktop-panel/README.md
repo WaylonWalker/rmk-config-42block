@@ -14,20 +14,33 @@ expected even when two owners are running. We have not inspected the user's
 live hardware or local registry: the other board could also be unenrolled,
 stopped, missing a valid distinct serial/BLE identity, or unavailable.
 
-Immediate workaround on v0.3.1: open Workbench, use Add another board, perform
-its physical enrollment steps and start the owner; select either profile and
-Pin in Waybar. That still displays only the pin. Never launch a second direct
-status monitor to work around this.
+Before using the panel, open Workbench, use Add another board, perform its
+physical enrollment steps and start each owner. On the stock v0.3.1 bar,
+Pin in Waybar changes which single board appears. This opt-in multi-device
+panel now also supports the existing v0.3.1 public owner command. Never
+launch a second direct status monitor to work around this.
 
 ## Requirements
 
-Linux user session, Python 3.10+, existing managed TMK owner services, and a
-TMK candidate implementing `tmk-rmk-owner telemetry --profile ID --watch`.
-The public v0.3.1 tag does **not** expose that telemetry command; the inspected
-main source and PR #72's canonical CLI branch do. Do not mix package binaries
-or replace the installed owner manually: use a reviewed package build with the
-matching telemetry helper and native owner. No additional HID access, no root,
-no auto-enrollment/pairing, no owner start/stop/restart, no key logging.
+Linux user session, Python 3.10+, and existing managed TMK owner services.
+
+- **v0.3.1:** the panel detects the public `waybar --profile ID` status
+  command and uses it as an opaque, already identity-checked display stream.
+  It lists all enrolled boards, cycles selection/density, opens the selected
+  Workbench, and shows firmware-provided WPM/BT/layer in the original
+  formatted text. Compact mode shows just the connected count; medium and
+  large display the legacy status text. Fields and WPM following are not
+  supported because the old stream is not structured. No firmware upgrade
+  is required for this compatibility path.
+- **Newer candidate:** uses `telemetry --profile ID --watch` when advertised.
+  Structured fields and optional WPM following are enabled. If that advertised
+  command fails its capability probe, the panel refuses to silently fall
+  back to an older stream.
+
+The helper's mode is probed at panel startup; reload the panel after upgrading
+TMK. Do not mix package binaries or replace the installed owner manually:
+use a reviewed matching package. No additional HID access, no root, no
+auto-enrollment/pairing, no owner start/stop/restart, no key logging.
 
 ```sh
 # In this folder from the reviewed candidate checkout:
@@ -38,7 +51,8 @@ no auto-enrollment/pairing, no owner start/stop/restart, no key logging.
 ~/.local/bin/tmk-panel watch --format json
 ```
 
-Doctor reports enrolled profile IDs and active state; explicit --discover
+Doctor reports the detected mode (structured, legacy-display, or unavailable),
+enrolled profile IDs and active state; explicit --discover
 also performs the existing inert Rynk enumeration (not a connection claim),
 matching USB endpoints by exact enrolled serial before redacting serials.
 BLE advertisements are reported as unverified, never merged by name. An
@@ -70,8 +84,10 @@ Omarchy's configuration. See
 - Middle click cycles small / medium / large without restarting the stream.
 - Scroll up/down cycles enrolled profile IDs (including offline boards).
 - Hover lists all boards, live telemetry and selected board.
-- Small: count + selected fields; medium: name + selected fields; large:
-  name and all available fields. No custom fixed bar height.
+- Structured mode: small = count + selected fields; medium = name +
+  selected fields; large = name and all available fields. Legacy mode:
+  small = count; medium and large = full existing formatted status text.
+  No custom fixed bar height.
 - Field preferences apply in small and medium; large deliberately adds all
   fields. BT numbers are raw **zero-based** firmware indices, not the
   one-based advertisement suffix. Unknown telemetry is shown as unknown.
@@ -82,6 +98,7 @@ Omarchy's configuration. See
 tmk-panel select board-0123456789ab  # substitute actual ID from doctor / tmk devices
 tmk-panel next
 tmk-panel density medium
+# These next preference commands require structured telemetry:
 tmk-panel fields wpm bt layer
 tmk-panel fields                   # icon/count only in small
 tmk-panel follow on
@@ -139,11 +156,19 @@ Quickshell API references:
 
 ## Security and capability boundary
 
-The adapter uses the owner helper's public list and telemetry commands. The
-helper itself validates the private socket, exact managed service MainPID
-and SO_PEERCRED, and the enrolled product + protocol serial. The adapter
-also validates profile IDs, device names, schema, generation and numeric
-ranges. No direct transport or firmware request can be made by this
+The adapter uses the owner helper's public list and telemetry commands
+(or its public Waybar stream in legacy-display mode). The helper itself
+validates the private socket, exact managed service MainPID and SO_PEERCRED,
+and the enrolled product + protocol serial. The adapter validates profile
+IDs, device names, schema, generation and numeric ranges in structured mode.
+For legacy mode the class and safely escaped opaque status text are checked;
+individual fields never get reconstructed from a display string. Legacy
+tooltip/error details are not forwarded. Enrollment identities stay
+internal and are compared at registry refresh: changing the serial of a
+profile invalidates its prior subscriber, even with a matching product/name.
+Legacy helper streams validate the enrollment at attach; re-enrollment
+detection is bounded by registry refresh (15 s), or earlier subscriber loss.
+ No direct transport or firmware request can be made by this
 adapter. It consumes owner-published change streams; registry refresh runs
 every 15 s, preference checks every 250 ms, and disconnected watchers retry
 every 3 seconds. No polling of the keyboard by the adapter. On subscriber
@@ -179,11 +204,15 @@ python3 -m unittest -v test_panel
 python3 benchmark_idle.py
 ```
 
-Nine local Python tests passed including two same-product live mock profile
-streams, stable exact selection, WPM follow and disconnect, frame rejection,
-zero vs unavailable WPM, escaping, diagnostic redaction, preference safety and
-installer dry-run/conflict handling. A dedicated CI workflow runs the suite.
-Measured in the isolated Linux sandbox over 20 seconds with two inert mock
+Twelve local Python tests passed including two same-product live mock
+profile streams in both structured and legacy modes, stable exact selection,
+WPM follow and disconnect, legacy capability probing and no downgrade
+on a failing advertised structured command, opaque text escaping, registry
+identity change detection/redaction, preference safety and installer dry-run/
+conflict handling. The exact v0.3.1 owner source was also exercised with its
+public help commands and reported legacy-display. A dedicated CI workflow
+runs the suite.
+The initial #73 benchmark measured in the isolated Linux sandbox over 20 seconds with two inert mock
 owner producers: panel RSS 17.75 MiB, three-process summed RSS 31.50 MiB,
 CPU 0.60% of one core including reaped registry command time. RSS is not PSS;
 shared pages may be double counted. This is not a measurement of the native
