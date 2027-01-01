@@ -1,0 +1,28 @@
+name: Nonmutating typed macro draft and pinned codec qualification
+on:
+  push:
+    branches: [dot/tmk-macro-typed-review-qa-20270101]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+      - name: Exact source candidate
+        run: |
+          test "$(git rev-parse HEAD^)" = "a7f407eb522ea88b65a28b7d4f05e246f130b91a"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/behavior-key-combo-qa.yml"
+      - name: Native dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config
+      - name: Full locked status with nonmutating typed macro codec and validation tests
+        working-directory: tools/rmk-status
+        run: |
+          cargo +stable test --locked --release --target x86_64-unknown-linux-gnu
