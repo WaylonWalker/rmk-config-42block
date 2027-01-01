@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "releases": {
+    "v0.3.2": {
+      "release_id": 506797040,
+      "source_revision": "68fb97be3c9a60be42b0aad675052b1a5aaa3f57",
+      "publish_run": 53184345473,
+      "assets": {
+        "install.sh": {
+          "id": 985359415,
+          "bytes": 27613,
+          "sha256": "b05abd6269cef45dc6f3b60b82b61544d19976f13eefa70f203b23aab557ecca"
+        },
+        "manifest-v0.3.2-linux-x86_64.json": {
+          "id": 985359412,
+          "bytes": 329,
+          "sha256": "5efe97c6a627e3fbaa26c37e4a31f9443ee516a9c4985e16306e006b96eb0072"
+        },
+        "rmk-tools-v0.3.2-linux-x86_64.tar.gz": {
+          "id": 985359413,
+          "bytes": 6171352,
+          "sha256": "0315c600d7fd333e9dc4dcb9e739691573aa8eed6e2e7aa0fd6c21b0084fcf50"
+        },
+        "rmk-tools-v0.3.2-linux-x86_64.tar.gz.sha256": {
+          "id": 985359414,
+          "bytes": 103,
+          "sha256": "cbc3cd8d38f7aa78521907a8df5beac433129f8c06398850b508459699217468"
+        }
+      }
+    },
+    "v0.3.3": {
+      "release_id": 506851882,
+      "source_revision": "7666dedf8d0ca2b75bf250923edb7c28370fb383",
+      "publish_run": 53191955925,
+      "assets": {
+        "install.sh": {
+          "id": 985623684,
+          "bytes": 27613,
+          "sha256": "787ad021f80f2fd808ee706cec99a0d61bd12bc720200c31e5b2630d2117bc71"
+        },
+        "manifest-v0.3.3-linux-x86_64.json": {
+          "id": 985623683,
+          "bytes": 329,
+          "sha256": "fb55203e1e3b7ef0fcd3bc9b37d4b0b5ff661ba7cc4d1f7ae7ad86c907ab588f"
+        },
+        "rmk-tools-v0.3.3-linux-x86_64.tar.gz": {
+          "id": 985623690,
+          "bytes": 6226274,
+          "sha256": "c92549ee3700c7c93c937f7b7df1682a6fc6b75e90de18124eb18e877d932a05"
+        },
+        "rmk-tools-v0.3.3-linux-x86_64.tar.gz.sha256": {
+          "id": 985623682,
+          "bytes": 103,
+          "sha256": "7a9d0daa30eab0844e29d7b3db99d333ebd9900eeb590d3811cb7085094f45d9"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,52 @@
+name: Verify actual public stable CLI update
+on:
+  workflow_dispatch:
+    inputs:
+      prior_version:
+        description: Previous immutable stable tools version (must have a reviewed receipt)
+        required: true
+        type: string
+        default: v0.3.2
+      target_version:
+        description: Current public stable tools version (must have a reviewed receipt)
+        required: true
+        type: string
+        default: v0.3.3
+  push:
+    branches: [dot/tmk-stable-reusable-release-gates-20270101]
+permissions:
+  contents: read
+jobs:
+  actual-public-update:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    env:
+      PRIOR_VERSION: ${{ inputs.prior_version || 'v0.3.2' }}
+      TARGET_VERSION: ${{ inputs.target_version || 'v0.3.3' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Reject unknown or non-newer versions before network access
+        shell: bash
+        run: |
+          python3 -B tools/rmk-install/test-public-release-locks.py
+          python3 -B tools/rmk-install/public-release-locks.py pair "$PRIOR_VERSION" "$TARGET_VERSION"
+          bash -n tools/rmk-install/verify-public-cli-update.sh
+          bash -n tools/rmk-install/verify-v02-upgrade.sh
+      - name: Native runtime dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-3 libxkbcommon0 libxkbcommon-x11-0 libgl1-mesa-dri libgl1 libwayland-client0 libx11-6 libxi6 libxcursor1 libxrandr2 libxinerama1 xvfb xauth x11-utils imagemagick desktop-file-utils
+      - name: Actual prior installed CLI update and rollback
+        shell: bash
+        run: |
+          set -euo pipefail
+          started=$(date +%s)
+          bash tools/rmk-install/verify-public-cli-update.sh "$PRIOR_VERSION" "$TARGET_VERSION"
+          echo "Actual public download/CLI fixture seconds: $(( $(date +%s) - started ))"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: actual-public-stable-cli-update-proof
+          path: release-proof/
+          if-no-files-found: error

@@ -1,0 +1,19 @@
+# Stable release qualification
+
+The normal native-release job still tests locked crates, builds the default binaries, packages exact source, and installs/upgrades/rolls back from actual previous stable artifacts. **Do not replace it with the hotplug or postrelease job.** Rynk 0.4 is a separately qualified beta, not a stable firmware target.
+
+## Deterministic, actual native UI regression
+
+`stable-hotplug-fixture.yml` is path-filtered to native status/desktop and package changes. It builds the normal release package and checks the actual tar member has no fixture instrumentation. A second, explicitly feature-enabled build exposes only drawn native widget rectangles in a disposable fixture directory. The package tool must reject that executable before creating any output. Production builds do not enable this feature, and it does not invoke app actions. The test sends genuine X11 click events to visible, nonuniform screenshot pixels and checks exact selected product/USB serial, plug/unplug list updates, layout clearing, former viewer PID teardown and protocol refusal, with no owner service or configuration calls.
+
+Measured original v0.3.3 proof run53190481454: plug visible 2.040 s, unplug removed 2.047 s including actual screenshot, fallback scan only. The timing assertions allow under 7 s per event in shared runners. These are synthetic host measurements, **not physical USB/Bluetooth qualification**. Avoid OCR polling and rebuilding unrelated firmware for this focused gate. Job logs report default-package build time, fixture build time and actual UI-test time; cold dependencies and rust-cache misses are separate from execution latency.
+
+## Postrelease gate (before advancing website/official installer pointer)
+
+1. Review the exact source, all prepublish jobs, original package/proof artifact IDs and bytes. Tag the reviewed source and publish that exact package, never an unreviewed rebuild. Preserve existing stable release asset IDs and prior rollback versions.
+2. After the public release is verified, add a reviewed, immutable receipt in `public-stable-release-locks.json`: source commit, release and publish run IDs, four fixed public asset names, numeric asset IDs, bytes and SHA256. Keep old receipts unchanged. Do not add a beta or prerelease.
+3. Run `Verify actual public stable CLI update` with explicit `prior_version` and `target_version`. This workflow runs after publication, while the new stable is latest. No arbitrary URL, command or ref input: package names and URLs are generated from the fixed repository and canonical reviewed versions only. Public API release metadata, numeric IDs, exact tag and all four downloaded bytes are checked. Unknown/unpinned/non-newer pairs stop before any network access. The exact prior installer bootstraps a disposable HOME. Its real installed CLI checks updates, fetches and installs the real public release, verifies exact new source and archive plus up-to-date result, opens the GUI without service changes, and rolls back to the prior immutable release. Three enrollments, pinned profile, login/owner state, manual path, WPM and Waybar preferences are compared byte for byte in a synthetic manager.
+4. Require a green proof artifact before advancing website pointer; report any failed gate rather than claiming a fixed live installer. Actual physical controller, firmware flash and real systemd owner testing remain independent.
+5. Verify the actual website installer SHA equals the released asset, dry-run the live URL, and retain the previous stable receipt and rollback path.
+
+Original postrelease v0.3.2→v0.3.3 run53192384705: actual update command ~4.2 s and actual rollback ~4.2 s, plus public index checks, viewer and disposable fixture setup; not a firmware build or device flash. The generic job prints actual whole fixture seconds on each run. Green CI is a reproducible qualification, not a runtime guarantee on every network or physical keyboard.
