@@ -5,6 +5,8 @@ import sys
 import tempfile
 import unittest
 import tmk_factory as f
+import tmk_factory_build as compiler
+import time
 from benchmark_compatible_cli import application
 from test_factory import example,ROOT
 
@@ -71,6 +73,7 @@ def smoke(root):
     expected={"changed_key":"d95f426467538b0bcbc9c55afb41c4eff5344de7c7b6a7fc168cd08e5535b675",
               "changed_pin":"a6b0f0dc7bd874a721e4d4446d2e7b5ce37f677a7cf4c69b6eb45ae5cf418394"}
     changed={}
+    base_raw=application(r1,root,"base")
     for name in expected:
         body=example()
         if name=="changed_key":body["keymap"][0][0]="D"
@@ -83,8 +86,25 @@ def smoke(root):
         assert receipt["root_rebuild_forced"] and receipt["compatible_dependency_key"]==r1["compatible_dependency_key"]
         assert receipt["actual_cache_key"]!=r1["actual_cache_key"]
         raw=application(receipt,root,name)
-        assert raw==expected[name],"raw app mismatch against independently qualified recipe"
-        changed[name]={"elapsed_ms":receipt["elapsed_ms"],"raw_app_sha256":raw}
+        # Compare to an independent target built from the same exact staged
+        # source and private dependency environment. A different Cargo home
+        # from the prior global-home experiment is not assumed bit-reproducible.
+        target=root/(name+"-independent-target")
+        assert not target.exists()
+        source=root/name
+        env=compiler.private_environment(root/"cache","1.101.0",source)
+        p=compiler.plan(source,"1.101.0","x86_64-unknown-linux-gnu","0.1.12")
+        start=time.monotonic_ns()
+        with tempfile.TemporaryDirectory(prefix="tmk-private-reference-") as tmp:
+            cwd=pathlib.Path(tmp).resolve()
+            subprocess.run(p["argv"]+compiler.neutral_cargo_args(cwd,source)+["--target-dir",str(target),"--offline"],
+                           cwd=cwd,env=env,check=True)
+        reference_ms=(time.monotonic_ns()-start)//1_000_000
+        reference=application({"elf_path":str(target/compiler.TARGET/"release"/"rmk-config-42block")},root,name+"-reference")
+        assert raw==reference and raw!=base_raw,"private reused app differs from independent private cold or unchanged base"
+        changed[name]={"elapsed_ms":receipt["elapsed_ms"],"independent_ms":reference_ms,"raw_app_sha256":raw,
+                       "previous_global_home_sha_match":raw==expected[name]}
+    assert changed["changed_key"]["raw_app_sha256"]!=changed["changed_pin"]["raw_app_sha256"]
     assert (root/"cache"/"cargo-home"/"registry").is_dir() and (root/"cache"/"cargo-home"/"git").is_dir()
     print(json.dumps({"prepare_elapsed_ms":r1["elapsed_ms"],"warm_elapsed_ms":r2["elapsed_ms"],"changed_offline":changed,
                       "private_dependency_home":True,"source_only":True,"progress_stages":[e["stage"] for e in ev1]},sort_keys=True))
