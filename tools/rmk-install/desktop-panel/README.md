@@ -64,6 +64,39 @@ and copies sample files to ${XDG_DATA_HOME:-~/.local/share}/ticklemykeys/desktop
 It refuses differing existing files or destination symlinks, provides a dry
 run, and rolls back newly created files on failure. Existing user Waybar,
 Quickshell, Omarchy, systemd, theme and TMK enrollment files are untouched.
+To upgrade from the exact published optional panel archive 72c842c2f0c1,
+extract this new reviewed archive, verify SHA256SUMS and preview:
+
+```sh
+./install-panel --upgrade-reviewed --dry-run
+./install-panel --upgrade-reviewed
+```
+
+This accepts only the complete byte-matched previous managed payload, or
+reports already installed. It refuses modified files, destination links,
+unexpected permissions, and partial installations. It retains a versioned
+backup of all seven prior assets outside the active directory and verifies
+every exchanged file. It does not edit any bar configuration, preference or
+service. Before a real upgrade, stop the exact standalone TMK Quickshell
+instance if running (not any existing desktop or other Quickshell shell):
+
+```sh
+panel_dir="${XDG_DATA_HOME:-$HOME/.local/share}/ticklemykeys/desktop-panel/quickshell"
+qs -p "$panel_dir/shell.qml" list
+# Only if that exact standalone instance exists:
+qs -p "$panel_dir/shell.qml" kill
+```
+
+No automatic process stopping or reloading. Reopen with the reviewed new
+helper afterwards. To restore only the exact previous optional payload,
+using the same new archive:
+
+```sh
+./install-panel --rollback-reviewed --dry-run
+./install-panel --rollback-reviewed
+```
+
+A later edit is never silently reverted. Keep the backup and this archive.
 Remove only those reviewed installed files if desired; preferences are
 private at ${XDG_CONFIG_HOME:-~/.config}/ticklemykeys/desktop-panel/settings.json.
 Leave other TMK configuration alone. This is a standalone opt-in candidate,
