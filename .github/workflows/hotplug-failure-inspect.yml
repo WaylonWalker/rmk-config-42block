@@ -1,0 +1,34 @@
+name: Inspect exact failed synthetic hotplug fixture artifact (read only)
+on:
+  push:
+    branches: [dot/tmk-hotplug-failure-inspect-20270101]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Inspect original bounded synthetic JSON evidence, no rerun
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,io,json,subprocess,zipfile
+          repo="WaylonWalker/rmk-config-42block"
+          aid=18423721876
+          def get(path):return subprocess.check_output(["gh","api",f"repos/{repo}/{path}"])
+          artifact=json.loads(get(f"actions/artifacts/{aid}"))
+          assert artifact["id"]==aid and artifact["workflow_run"]["id"]==53195014313 and artifact["workflow_run"]["head_sha"]=="713a85e1bba5336705650fd8da6c8747a23f859a"
+          data=get(f"actions/artifacts/{aid}/zip")
+          assert len(data)==105478 and hashlib.sha256(data).hexdigest()=="9ea23a9f1e51b8de60ce06676cb4d7d905d24ed14f8f359369e15699a31f8c90"
+          with zipfile.ZipFile(io.BytesIO(data)) as z:
+              print("Original fixture entries:",z.namelist())
+              for name in ("setup-calls.jsonl","setup-last-widget-proof.json","setup.log"):
+                  matches=[m for m in z.infolist() if m.filename.rsplit("/",1)[-1]==name]
+                  assert len(matches)==1 and matches[0].file_size<=65536,name
+                  raw=z.read(matches[0]).decode("utf-8",errors="replace")
+                  print(name,raw[:30000])
+          PY
