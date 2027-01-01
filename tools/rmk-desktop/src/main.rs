@@ -90,6 +90,17 @@ impl Device {
                 .is_some_and(|x| x.parse::<u8>().is_ok()))
     }
 }
+fn known_ble_identity(raw:&str)->Option<serde_json::Value>{
+    if raw.is_empty()||raw.len()>2048{return None}
+    let value:serde_json::Value=serde_json::from_str(raw).ok()?;
+    let valid=match &value{
+        serde_json::Value::String(s)=>!s.trim().is_empty()&&!s.chars().any(char::is_control),
+        serde_json::Value::Array(v)=>!v.is_empty(),
+        serde_json::Value::Object(v)=>!v.is_empty(),
+        _=>false,
+    };
+    valid.then_some(value)
+}
 #[derive(Default, Deserialize)]
 struct Discovery {
     devices: Vec<Device>,
@@ -156,6 +167,8 @@ struct OwnerState{
     alias:Option<String>,
     device:Option<String>,
     owner_identity:Option<String>,
+    // Optional local enrollment metadata; older helpers omit it. Not authority.
+    enrolled_ble_id:Option<String>,
     service_available:bool,
     active:bool,
     enabled:bool,
@@ -1507,6 +1520,9 @@ impl Desktop {
         // silently opening a newly replaced pinned/default physical board.
         if clear_registry{self.registry=Some(OwnerRegistry::default());}
     }
+    fn select_board_from_rail(&mut self,id:&str){
+        if self.board_switch_quiescent(){self.select_board(id);}
+    }
     fn select_board(&mut self,id:&str){
         let Some(expected)=self.registry.as_ref().and_then(|r|r.profiles.iter().find(|p|p.profile_id.as_deref()==Some(id)))
             .and_then(|p|ProfileIdentity::from_state(p).ok())else{return};
@@ -1519,6 +1535,7 @@ impl Desktop {
         self.owner_action(OwnerAction::ProfileStatus(id.into()));
     }
     fn add_board(&mut self){
+        if !self.board_switch_quiescent(){return}
         if self.helper.is_none()||!self.registry.as_ref().is_some_and(|r|r.service_available&&!r.profiles.is_empty()){return}
         self.reset_session();let _=self.tx.send(Request::Stop);
         self.socket=None;self.selected=None;self.selected_profile=None;self.expected_profile=None;self.pending_enrollment=None;
@@ -1684,6 +1701,14 @@ impl Desktop {
         self.remembered.forget(id);
     }
     #[cfg(target_os="linux")]
+    fn managed_memory_match(p:&OwnerState,id:&remembered_boards::Identity)->bool{
+        let Ok(profile)=ProfileIdentity::from_state(p)else{return false};
+        if !p.configured||profile.product!=id.product{return false}
+        let usb=remembered_boards::Identity::usb(&profile.product,&profile.serial).ok();
+        let ble=p.enrolled_ble_id.as_deref().and_then(|os|remembered_boards::Identity::ble(&profile.product,&profile.serial,os).ok());
+        usb.as_ref()==Some(id)||ble.as_ref()==Some(id)
+    }
+    #[cfg(target_os="linux")]
     fn active_local_nickname(&self)->Option<String>{
         let status=self.status.as_ref().filter(|s|s.connected)?;
         let id=if self.ephemeral_usb||self.ephemeral_ble{
@@ -1693,7 +1718,10 @@ impl Desktop {
             remembered_boards::Identity::usb(product,serial).ok()?
         }else if let Some(profile)=self.expected_profile.as_ref(){
             if status.device.as_deref()!=Some(profile.product.as_str())||status.owner_identity.as_deref()!=Some(profile.serial.as_str()){return None}
-            remembered_boards::Identity::usb(&profile.product,&profile.serial).ok()?
+            let usb=remembered_boards::Identity::usb(&profile.product,&profile.serial).ok()?;
+            if let Some(label)=self.remembered.records().iter().find(|r|r.identity==usb).and_then(|r|r.label.clone()){return Some(label)}
+            let owner=self.registry.as_ref()?.profiles.iter().find(|p|ProfileIdentity::from_state(p).ok().as_ref()==Some(profile))?;
+            return self.remembered.records().iter().find(|r|Self::managed_memory_match(owner,&r.identity)&&r.label.is_some()).and_then(|r|r.label.clone())
         }else{return None};
         self.remembered.records().iter().find(|r|r.identity==id).and_then(|r|r.label.clone())
     }
@@ -1701,12 +1729,12 @@ impl Desktop {
     fn draw_offline_remembered(&mut self,ui:&mut egui::Ui){
         use remembered_boards::Link;
         let records=self.remembered.records().to_vec();
-        let saved:Vec<_>=self.registry.as_ref().map(|r|r.profiles.iter().filter_map(|p|ProfileIdentity::from_state(p).ok()).collect()).unwrap_or_default();
+        let saved=self.registry.as_ref().filter(|r|r.error.is_none()).map(|r|r.profiles.clone()).unwrap_or_default();
         let detected=self.detected_board_rows();
         for record in records.iter(){
             let id=&record.identity;
             let represented=detected.iter().any(|(_,d,_)|remembered_ui::unique_memory(&records,d).is_some_and(|r|r.identity==*id));
-            let managed=matches!(&id.link,Link::Usb{serial} if saved.iter().any(|p|p.product==id.product&&p.serial==*serial));
+            let managed=saved.iter().any(|p|Self::managed_memory_match(p,id));
             if represented||managed{continue}
             let(serial,transport,kind)=match &id.link{Link::Usb{serial}=>(serial,"USB",discovery_refresh::Transport::Usb),Link::Ble{serial,..}=>(serial,"Bluetooth",discovery_refresh::Transport::Ble)};
             let detail=if self.auto_discovery.transport_known(kind){"remembered offline"}else{"remembered · not verified"};
@@ -1830,20 +1858,35 @@ impl Desktop {
             self.auto_discovery.schedule(self.generation,&self.epoch,ctx,ctx.input(|i|i.focused),Instant::now());
         }
     }
-    /// Saved USB identities are deduplicated only by exact product+serial.
-    /// A Bluetooth OS identity cannot be inferred from its advertisement
-    /// name or a saved USB serial. Retain distinct names/identities.
+    /// Only enrolled exact local OS identity or exact USB product+serial
+    /// can collapse a discovered card into its managed board. Names and
+    /// advertisement suffixes alone are never identity evidence.
+    fn enrolled_ble_match(&self,d:&Device)->bool{
+        if d.transport!="ble" {return false}
+        let Some(id)=d.ble_id.as_deref().and_then(known_ble_identity)else{return false};
+        let Some(registry)=self.registry.as_ref().filter(|r|r.error.is_none()&&r.service_available)else{return false};
+        let matches:Vec<_>=registry.profiles.iter().filter(|p|p.configured&&p.enrolled_ble_id.as_deref().and_then(known_ble_identity).as_ref()==Some(&id)).collect();
+        let [p]=matches.as_slice()else{return false};
+        let Ok(profile)=ProfileIdentity::from_state(p)else{return false};
+        // A different reported product for this OS identity is ambiguous:
+        // keep the visible rows rather than mislabel or hide the device.
+        d.matches_product(Some(&profile.product),Some("ble"))&&
+            !self.devices.iter().any(|other|other.transport=="ble"&&other.ble_id.as_deref().and_then(known_ble_identity).as_ref()==Some(&id)&&!other.matches_product(Some(&profile.product),Some("ble")))
+    }
     fn detected_board_rows(&self)->Vec<(Option<usize>,Device,bool)>{
-        let saved:Vec<_>=self.registry.as_ref().map(|r|r.profiles.iter().filter_map(|p|ProfileIdentity::from_state(p).ok()).collect()).unwrap_or_default();
-        let is_saved=|d:&Device|d.transport=="usb"&&d.usb_serial.as_ref().is_some_and(|serial|saved.iter().any(|p|p.product==d.name&&p.serial==*serial));
-        let is_session=|d:&Device|self.selected.as_ref()==Some(d)&&self.status.as_ref().is_some_and(|s|s.connected);
+        let saved:Vec<_>=self.registry.as_ref().filter(|r|r.error.is_none()).map(|r|r.profiles.iter().filter_map(|p|ProfileIdentity::from_state(p).ok()).collect()).unwrap_or_default();
+        let is_saved=|d:&Device|self.enrolled_ble_match(d)||d.transport=="usb"&&d.usb_serial.as_ref().is_some_and(|serial|saved.iter().any(|p|p.product==d.name&&p.serial==*serial)&&!self.devices.iter().any(|other|other.transport=="usb"&&other.usb_serial.as_ref()==Some(serial)&&other.name!=d.name));
+        // A managed shared status synthesizes a product/transport-only
+        // Device for the layout. It is not a discovery descriptor and must
+        // never be rendered as a second detected Bluetooth/USB card.
+        let managed_view=self.selected_profile.as_ref().zip(self.expected_profile.as_ref()).is_some_and(|(id,p)|id==&p.id);
+        let is_session=|d:&Device|!managed_view&&self.selected.as_ref()==Some(d)&&self.status.as_ref().is_some_and(|s|s.connected);
         let mut rows=self.devices.iter().enumerate().filter(|(_,d)|!is_saved(d)).map(|(i,d)|(Some(i),d.clone(),is_session(d))).collect::<Vec<_>>();
         if let Some(d)=self.selected.as_ref().filter(|d|is_session(d)&&!is_saved(d)&&!rows.iter().any(|(_,other,_)|other==*d)){
             rows.push((None,d.clone(),true));
         }
-        // Presentation order must not follow completion order of the USB/BLE
-        // pollers. Keep original discovery indices for exact selection, but
-        // make the visible controls stationary across equivalent scan results.
+        // Keep original discovery indices for exact selection, but stabilize
+        // visible controls across equivalent transport scan completion order.
         rows.sort_by(|a,b|(
             a.1.transport.as_str(),a.1.name.as_str(),a.1.usb_serial.as_deref(),a.1.ble_id.as_deref(),a.1.paired
         ).cmp(&(
@@ -1910,12 +1953,49 @@ impl Desktop {
     }
     fn inspect_usb(&mut self,d:Device){
         if !self.can_inspect_usb(&d){return}
-        let serial=d.usb_serial.clone();
-        self.reset_session();self.selected=Some(d.clone());self.ephemeral_usb=true;self.ephemeral_serial=serial;
+        self.begin_exact_usb_read(d);
+    }
+    /// A different exact USB board may be opened from the existing read-only
+    /// viewer. Do not clear an ownership or mutation fence to switch views.
+    fn board_switch_quiescent(&self)->bool{
+        if !self.discovery_quiescent()||self.owner_other_pending!=0||self.owner_read_pending.is_some()||
+            self.pending_usb_edit.is_some()||self.ephemeral_edit.is_some()||self.ephemeral_reader.is_some()||
+            self.training.pending||self.wiring_guide.open||self.practice_open||self.usb_reconnecting{return false}
+        #[cfg(target_os="linux")]
+        if self.reader_opening||self.direct_owner_readonly||self.direct_edit_uncertain||self.takeover_uncertain||
+            self.acquired_edit_session.is_some()||self.editor_reopen.is_some()||self.direct_edit_readiness.job.is_some()||
+            self.status.as_ref().is_some_and(|s|s.guarded_single_hid_enabled==Some(true)||s.edit_session.is_some()){return false}
+        #[cfg(all(target_os="linux",feature="factory-source-beta"))]
+        if self.factory_project.is_some(){return false}
+        true
+    }
+    fn can_switch_usb_read_only(&self,d:&Device)->bool{
+        let Some(serial)=d.usb_serial.as_deref().filter(|s|valid_owner_serial(s))else{return false};
+        self.board_switch_quiescent()&&self.recovery_allows_setup()&&self.launch_profile.is_none()&&self.helper.is_some()&&
+            d.eligible_usb()&&self.auto_discovery.transport_known(discovery_refresh::Transport::Usb)&&
+            discovery_refresh::unique_index(&self.devices,d).is_some()&&
+            !self.ephemeral_serial.as_ref().is_some_and(|current|current==serial)&&
+            self.registry.as_ref().is_some_and(|r|r.service_available&&r.error.is_none()&&r.profiles.iter().all(|p|p.configured&&ProfileIdentity::from_state(p).is_ok_and(|i|i.serial!=serial)))&&
+            // Shared managed viewers must have exact local profile metadata.
+            (self.socket.is_none()||self.expected_profile.as_ref().is_some_and(|p|self.selected_profile.as_ref()==Some(&p.id)&&self.socket.as_ref()==Some(&p.socket)&&self.owner_state.as_ref().and_then(|o|ProfileIdentity::from_state(o).ok()).as_ref()==Some(p)))
+    }
+    fn switch_usb_read_only(&mut self,d:Device){
+        if !self.can_switch_usb_read_only(&d){return}
+        self.begin_exact_usb_read(d);
+    }
+    fn begin_exact_usb_read(&mut self,d:Device){
+        let serial=d.usb_serial.clone();let helper=self.helper.as_ref().unwrap().clone();
+        // Reset only this viewer and its stale geometry/selection. Connect
+        // reaps its prior worker before fresh exact registry and physical
+        // serial checks. No owner start/stop, enrollment or edit action.
+        self.reset_session();self.socket=None;self.selected_profile=None;self.expected_profile=None;
+        self.owner_state=Some(OwnerState{service_available:true,..OwnerState::default()});
+        self.pending_enrollment=None;self.adding_board=false;self.enrollment_usb=None;self.enrollment_ble=None;self.enrollment_confirmed=false;
+        self.selected=Some(d.clone());self.ephemeral_usb=true;self.ephemeral_serial=serial;
         self.busy=true;self.monitoring=true;
-        let sent=self.tx.send(Request::Connect(self.generation,Target::SelectedUsb(d,self.helper.as_ref().unwrap().clone()))).is_ok();
+        let sent=self.tx.send(Request::Connect(self.generation,Target::SelectedUsb(d,helper))).is_ok();
         #[cfg(target_os="linux")]if sent{self.remember_intent=Some(self.generation);}
-        let _=sent;
+        if !sent{self.reset_session();self.selected=None;self.errors.push("Connection worker unavailable. Refresh boards and choose the keyboard again.".into());}
     }
     #[cfg(target_os="linux")]
     fn can_start_guarded_usb(&self)->bool{
@@ -3607,8 +3687,9 @@ impl eframe::App for Desktop {
                         let selected=self.selected_profile.as_ref()==Some(id);
                         let pinned=registry.pinned_profile.as_ref()==Some(id);
                         let name=p.alias.as_deref().or(p.device.as_deref()).unwrap_or("Board");
-                        #[cfg(target_os="linux")]let local=ProfileIdentity::from_state(&p).ok().and_then(|profile|remembered_boards::Identity::usb(&profile.product,&profile.serial).ok()).and_then(|identity|memory.iter().find(|r|r.identity==identity));
-                        #[cfg(target_os="linux")]let name=local.and_then(|r|r.label.as_deref()).unwrap_or(name);
+                        #[cfg(target_os="linux")]let mut local:Vec<_>=memory.iter().filter(|r|Self::managed_memory_match(&p,&r.identity)).collect();
+                        #[cfg(target_os="linux")]local.sort_by_key(|r|!matches!(&r.identity.link,remembered_boards::Link::Usb{..}));
+                        #[cfg(target_os="linux")]let name=local.iter().find_map(|r|r.label.as_deref()).unwrap_or(name);
                         let live=if selected{self.status.as_ref().filter(|s|s.connected).and_then(|s|s.transport.as_deref()).map(str::to_uppercase)}else{None};
                         let service_active=if selected{self.owner_state.as_ref().map(|s|s.active).unwrap_or(p.active)}else{p.active};
                         let detail = live.as_deref().unwrap_or(if selected && reported_offline {
@@ -3620,27 +3701,28 @@ impl eframe::App for Desktop {
                         });
                         connection_view::board_panel(ui,selected,("managed-board",id),|ui|{
                             let label=format!("{}{}",if pinned{"• "}else{""},name);
-                            if ui.add_enabled(!self.busy,egui::Button::new(RichText::new(label).font(bench::display(14.)).color(if selected{ACCENT}else{INK})).selected(selected).min_size(Vec2::new(ui.available_width(),32.))).clicked(){self.select_board(id);}
+                            if ui.add_enabled(self.board_switch_quiescent(),egui::Button::new(RichText::new(label).font(bench::display(14.)).color(if selected{ACCENT}else{INK})).selected(selected).min_size(Vec2::new(ui.available_width(),32.))).clicked(){self.select_board_from_rail(id);}
                             ui.label(RichText::new(if selected&&reported_offline{"Keyboard offline"}else if live.is_some(){"Verified live connection"}else if service_active{"Owner running · board not verified"}else{"Owner stopped"}).size(11.).color(MUTED));
                             ui.label(RichText::new("Managed owner").size(11.).color(INK));
                             if let Some(link)=live.as_ref(){ui.label(RichText::new(link).font(bench::mono(10.)).color(ACCENT));}
                             if selected&&!pinned&&bench::ghost(ui,"Pin in Waybar",!self.busy){self.owner_action(OwnerAction::Pin(id.clone()));}
                             #[cfg(target_os="linux")]
-                            if let Some(record)=local.filter(|r|rendered_nicknames.insert(r.identity.clone())){
-                                ui.label(RichText::new("Saved on this computer").size(10.).color(INK));
+                            for record in local.iter().filter(|r|rendered_nicknames.insert(r.identity.clone())){
+                                let label=if local.len()>1{match &record.identity.link{remembered_boards::Link::Usb{..}=>"Saved USB nickname",remembered_boards::Link::Ble{..}=>"Saved Bluetooth nickname"}}else{"Saved on this computer"};
+                                ui.label(RichText::new(label).size(10.).color(INK));
                                 if self.remembered.draw_actions(ui,record,true){self.forget_local_board(record.identity.clone());}
                             }
                             let _=detail;
                         });
                     }
                     if !registry.service_available{ui.label(RichText::new("User service unavailable").font(FontId::proportional(11.)).color(MUTED));}
-                    if bench::ghost(ui,"Add another board",!self.busy&&registry.service_available&&has_profiles){self.add_board();}
+                    if bench::ghost(ui,"Add another board",self.board_switch_quiescent()&&registry.service_available&&has_profiles){self.add_board();}
                 }
                 for (index,d,live) in self.detected_board_rows(){
                     let selected=live||index.is_some_and(|i|self.enrollment_usb==Some(i)||self.enrollment_ble==Some(i));
                     let detail=if live{
                         if self.ephemeral_edit.is_some(){"USB · editing"}else if d.transport=="usb"{"USB · read-only"}else{"Bluetooth · read-only"}
-                    }else if d.transport=="usb"{"USB · detected"}else if d.eligible_ble(){"Bluetooth · paired + connected"}else{"Bluetooth · detected only"};
+                    }else if d.transport=="usb"{"USB · detected"}else if d.eligible_ble(){"Bluetooth · paired · separate identity"}else{"Bluetooth · detected only"};
                     // Distinct identities remain visible even when labels match.
                     let identity=d.usb_serial.as_deref().or(d.ble_id.as_deref()).unwrap_or("Identity unavailable");
                     #[cfg(target_os="linux")]let remembered=remembered_ui::unique_memory(&memory,&d);
@@ -3648,13 +3730,20 @@ impl eframe::App for Desktop {
                     #[cfg(not(target_os="linux"))]let display=&d.name;
                     let can_select=self.needs_onboarding()&&!self.busy&&!live&&index.is_some()&&
                         discovery_refresh::unique_index(&self.devices,&d).is_some()&&(d.eligible_usb()||d.eligible_ble());
+                    let switch_usb_row=!self.needs_onboarding()&&!live&&index.is_some()&&d.eligible_usb();
+                    let can_switch=switch_usb_row&&self.can_switch_usb_read_only(&d);
                     #[cfg(target_os="linux")]let saved=remembered.is_some();
                     #[cfg(not(target_os="linux"))]let saved=false;
                     // The guided main panel owns unsaved discovery choices;
                     // keep the rail focused on saved/managed/live boards.
                     if self.needs_onboarding()&&!saved&&!live{continue}
                     connection_view::board_panel(ui,selected,("detected-board",d.transport.as_str(),identity,d.name.as_str(),index),|ui|{
-                        if can_select{
+                        if switch_usb_row{
+                            if ui.add_enabled(can_switch,egui::Button::new(RichText::new(display).font(bench::display(14.)).color(INK)).min_size(Vec2::new(ui.available_width(),32.))).on_hover_text(if can_switch{"Open this exact USB keyboard read only; other owners keep running."}else{"Finish the current action or wait for the exact USB check before choosing this keyboard."}).clicked(){self.switch_usb_read_only(d.clone());}
+                            ui.label(RichText::new(if can_switch{"USB · open read only"}else{"USB · waiting for a safe connection"}).size(11.).color(MUTED));
+                            if saved{ui.label(RichText::new("Saved on this computer").size(10.).color(MUTED));}
+                            ui.collapsing("Identity",|ui|{ui.label(RichText::new(identity).font(bench::mono(10.)).color(MUTED));});
+                        }else if can_select{
                             if ui.add(egui::Button::new(RichText::new(display).font(bench::display(14.)).color(if selected{ACCENT}else{INK})).selected(selected).min_size(Vec2::new(ui.available_width(),32.))).clicked(){
                                 self.cancel_usb_replug();
                                 if d.transport=="usb"{self.enrollment_usb=index;}else{self.enrollment_ble=index;}
@@ -5502,6 +5591,73 @@ esac
     }
     fn other_enrolled_owner(serial:&str)->OwnerState{
         OwnerState{configured:true,profile_id:Some("board-aaaaaaaaaaaa".into()),device:Some("shortblock".into()),owner_identity:Some(serial.into()),service_available:true,active:true,enabled:true,socket:Some("/tmp/tmk-rmk/board-aaaaaaaaaaaa.sock".into()),..Default::default()}
+    }
+    fn live_managed_usb_switch_fixture()->(Desktop,Receiver<Request>,Device){
+        let (mut d,requests)=test_viewer();
+        let old=other_enrolled_owner("rynk:old");
+        let p=ProfileIdentity::from_state(&old).unwrap();
+        d.socket=Some(p.socket.clone());d.helper=Some("/fixture/helper".into());d.monitoring=true;
+        d.selected_profile=Some(p.id.clone());d.expected_profile=Some(p);d.owner_state=Some(old.clone());
+        d.registry=Some(OwnerRegistry{profiles:vec![old],service_available:true,..Default::default()});
+        d.selected=Some(Device{name:"shortblock".into(),transport:"ble".into(),..Default::default()});
+        d.status=Some(Status{connected:true,device:Some("shortblock".into()),transport:Some("ble".into()),owner_identity:Some("rynk:old".into()),session_generation:Some(1),..Default::default()});
+        d.layout=Some(LayoutReply::default());d.selected_key=Some((0,0,0));
+        let usb=temporary_usb_fixture();d.devices=vec![usb.clone()];
+        d.auto_discovery.set_error(discovery_refresh::Transport::Usb,false);
+        (d,requests,usb)
+    }
+    #[test]
+    fn active_managed_ble_view_switches_exact_usb_read_only_without_owner_action(){
+        let (mut d,requests,usb)=live_managed_usb_switch_fixture();
+        assert!(d.can_switch_usb_read_only(&usb));
+        let generation=d.generation;
+        d.switch_usb_read_only(usb.clone());
+        assert_eq!(d.generation,generation+1);
+        assert!(d.socket.is_none()&&d.selected_profile.is_none()&&d.expected_profile.is_none()&&d.layout.is_none()&&d.status.is_none()&&d.selected_key.is_none());
+        assert!(d.ephemeral_usb&&!d.ephemeral_ble&&d.ephemeral_edit.is_none()&&d.pending_enrollment.is_none());
+        assert_eq!(d.ephemeral_serial,usb.usb_serial);
+        assert_eq!(d.selected.as_ref(),Some(&usb));
+        assert!(d.registry.as_ref().unwrap().profiles[0].active);
+        assert!(matches!(requests.try_recv(),Ok(Request::Connect(_,Target::SelectedUsb(ref selected,_))) if selected==&usb));
+        assert!(requests.try_recv().is_err());
+    }
+    #[test]
+    fn switch_refuses_ambiguous_unknown_or_enrolled_serial_and_inflight_read(){
+        let (mut d,requests,usb)=live_managed_usb_switch_fixture();
+        d.auto_discovery.set_error(discovery_refresh::Transport::Usb,true);
+        assert!(!d.can_switch_usb_read_only(&usb));
+        d.auto_discovery.set_error(discovery_refresh::Transport::Usb,false);
+        d.devices.push(usb.clone());assert!(!d.can_switch_usb_read_only(&usb));d.devices.pop();
+        d.owner_other_pending=1;assert!(!d.can_switch_usb_read_only(&usb));d.owner_other_pending=0;
+        d.registry.as_mut().unwrap().profiles[0].owner_identity=usb.usb_serial.clone();
+        assert!(!d.can_switch_usb_read_only(&usb));
+        d.switch_usb_read_only(usb);
+        assert!(d.status.as_ref().is_some_and(|s|s.connected)&&d.socket.is_some());
+        assert!(requests.try_recv().is_err());
+    }
+    #[cfg(target_os="linux")]
+    #[test]
+    fn switch_does_not_clear_uncertain_edit_or_temporary_reader_fence(){
+        let (mut d,requests,usb)=live_managed_usb_switch_fixture();
+        d.direct_edit_uncertain=true;assert!(!d.can_switch_usb_read_only(&usb));d.switch_usb_read_only(usb.clone());
+        d.direct_edit_uncertain=false;d.ephemeral_reader=Some(("shortblock".into(),"rynk:old".into()));
+        assert!(!d.can_switch_usb_read_only(&usb));d.switch_usb_read_only(usb);
+        assert!(requests.try_recv().is_err()&&d.ephemeral_reader.is_some());
+    }
+    #[test]
+    fn detected_rows_collapse_only_managed_synthetic_and_exact_enrolled_ble_alias(){
+        let (mut d,_requests,usb)=live_managed_usb_switch_fixture();
+        d.registry.as_mut().unwrap().profiles[0].enrolled_ble_id=Some(r#""exact-peer""#.into());
+        let ble=Device{name:"shortblock_2".into(),transport:"ble".into(),ble_id:Some(r#""exact-peer""#.into()),paired:Some(true),..Default::default()};
+        let other=Device{ble_id:Some(r#""different-peer""#.into()),..ble.clone()};
+        d.devices=vec![usb.clone(),ble.clone(),other.clone()];
+        let rows=d.detected_board_rows();
+        assert_eq!(rows.len(),2);assert!(rows.iter().any(|(_,x,_)|x==&usb)&&rows.iter().any(|(_,x,_)|x==&other));
+        assert!(!rows.iter().any(|(_,x,_)|x==&ble||x.name=="shortblock"));
+        d.devices.push(Device{name:"unrelated".into(),..ble.clone()});
+        assert!(d.detected_board_rows().iter().any(|(_,x,_)|x==&ble));
+        d.devices.pop();d.registry.as_mut().unwrap().profiles[0].enrolled_ble_id=None;
+        assert!(d.detected_board_rows().iter().any(|(_,x,_)|x==&ble));
     }
     #[test]
     fn onboard_usb_inspection_is_explicit_non_enrolling_and_pinned_with_other_owners(){

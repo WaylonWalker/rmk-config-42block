@@ -278,20 +278,25 @@ def service_state():
         return False, False, False
 
 
-def status(error=None):
+def status(error=None, *, include_enrolled_ble=False):
     try:
         config = safe_config()
     except (OSError, ValueError, TypeError, json.JSONDecodeError) as e:
         config = None
         error = error or f"Enrollment unavailable: {e}"
     available, active, enabled = service_state()
-    return {"configured": config is not None,
+    state = {"configured": config is not None,
             "profile_id": PROFILE,
             "alias": config.get("alias", config["device"]) if config else None,
             "device": config["device"] if config else None,
             "owner_identity": config["owner_identity"] if config else None,
             "service_available": available, "active": active, "enabled": enabled,
             "socket": SOCKET, "error": error}
+    # Local registry presentation only. Keep the enrolled OS identity from the
+    # same validated configuration read; never derive it from product names.
+    if include_enrolled_ble and config is not None and error is None:
+        state["enrolled_ble_id"] = config["ble_id"]
+    return state
 
 
 def write_private_json(path, config):
@@ -808,7 +813,7 @@ def list_profiles():
         configs = all_configs()
         for pid in configs:
             select_profile(pid)
-            rows.append(status())
+            rows.append(status(include_enrolled_ble=True))
         select_profile("default")
         default_state = status()
         # No auto-selected alternate board: default if it exists, otherwise

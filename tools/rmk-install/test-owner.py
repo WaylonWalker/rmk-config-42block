@@ -384,6 +384,8 @@ class Fixture(unittest.TestCase):
         self.assertEqual(owner.CONFIG.stat().st_mode & 0o777,0o600)
         listed=self.cli("list")
         self.assertEqual(len(listed["profiles"]),2)
+        self.assertEqual({r["owner_identity"]:r["enrolled_ble_id"] for r in listed["profiles"]},{SERIAL:BLE,serial2:ble2})
+        self.assertEqual(owner.CONFIG_DIR.joinpath("owner.json").read_bytes(),legacy)
         self.assertEqual(listed["pinned_profile"],"default")
         self.assertEqual(self.cli("pin","--profile",pid)["pinned_profile"],pid)
         duplicate=self.cli("enroll","--new","--device",DEVICE,"--follow-serial",serial2,"--ble-id",BLE)

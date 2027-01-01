@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Actual native device rail: select exact newly detected USB, not an owner-service action."""
+import json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
+BIN=pathlib.Path(sys.argv[1]).resolve(); OUT=pathlib.Path(sys.argv[2]).resolve(); HERE=pathlib.Path(__file__).resolve().parent
+OUT.mkdir(parents=True,exist_ok=True)
+def cmd(*a,**kw):return subprocess.check_output(a,**kw)
+def wait_for(fn,limit=20):
+    end=time.monotonic()+limit
+    while time.monotonic()<end:
+        value=fn()
+        if value:return value
+        time.sleep(.2)
+    raise AssertionError("Timed out awaiting actual native switch evidence")
+def calls(root):
+    try:return [json.loads(w) for w in (root/"calls.jsonl").read_text().splitlines() if w]
+    except (OSError,ValueError):return []
+def alive(pid):
+    try:os.kill(pid,0);return True
+    except ProcessLookupError:return False
+def screen(win,p):subprocess.run(["import","-window",win,str(p)],check=True)
+def visible(win,p,phrase,rail=False):
+    screen(win,p); norm=lambda v:re.sub(r"[^a-z0-9]","",v.lower())
+    crop=["-crop","204x850+0+45","+repage"] if rail else []
+    seen=[]
+    for scale,mode,invert in [(3,11,False),(3,11,True),(2,6,False)]:
+        px=cmd("convert",str(p),*crop,"-resize",f"{scale*100}%","-colorspace","Gray",*(["-negate"] if invert else []),"png:-")
+        text=cmd("tesseract","stdin","stdout","--psm",str(mode),input=px,stderr=subprocess.DEVNULL,env={**os.environ,"OMP_THREAD_LIMIT":"1"}).decode()
+        seen.append(text)
+        if norm(phrase) in norm(text):
+            p.with_suffix(".ocr.txt").write_text("\n---\n".join(seen));return True
+    p.with_suffix(".ocr.txt").write_text("\n---\n".join(seen));return False
+def click(win,p,phrase):
+    subprocess.run([sys.executable,str(HERE/"click_fixture_text.py"),win,str(p),phrase],check=True,timeout=30)
+def run(mode):
+    with tempfile.TemporaryDirectory(prefix="tmk-beta-switch-fixture-") as t:
+        root=pathlib.Path(t);(root/"runtime/tmk-rmk").mkdir(parents=True);(root/"runtime").chmod(0o700);(root/"home").mkdir()
+        (root/"state.json").write_text(json.dumps({"present":False}))
+        for name in ("rmk-status","tmk-rmk-owner"):
+            shutil.copyfile(HERE/"beta_usb_switch_backend.py",root/name);(root/name).chmod(0o755)
+        env={**os.environ,"HOME":str(root/"home"),"XDG_RUNTIME_DIR":str(root/"runtime"),"XDG_CONFIG_HOME":str(root/"config"),"XDG_DATA_HOME":str(root/"data"),"TMK_BETA_USB_SWITCH":str(root),"TMK_BETA_USB_MODE":mode,"TMK_REDUCE_MOTION":"1","TMK_NO_UPDATE_CHECK":"1"}
+        with (OUT/(mode+".log")).open("wb") as log:
+            proc=subprocess.Popen([str(BIN),"--backend",str(root/"rmk-status")],env=env,stdout=log,stderr=log)
+            image=OUT/(mode+"-current.png")
+            try:
+                def locate():
+                    lines=[x for x in cmd("xwininfo","-root","-tree").decode().splitlines() if "TMK · Device Workbench" in x]
+                    if not lines:return None
+                    win=lines[0].split()[0]
+                    try:subprocess.run(["xdotool","windowfocus","--sync",win],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                    except subprocess.CalledProcessError:return None
+                    return win
+                win=wait_for(locate)
+                wait_for(lambda:(root/"old-viewer.pid").exists())
+                oldpid=int((root/"old-viewer.pid").read_text())
+                wait_for(lambda:visible(win,image,"Shortblock"))
+                click(win,image,"Devices")
+                wait_for(lambda:visible(win,image,"Shortblock managed",True))
+                wait_for(lambda:visible(win,image,"shortblock_9",True))
+                # Exact enrolled BLE alias omitted; unproven alternate peer remains.
+                assert not visible(win,image,"shortblock_2",True)
+                assert not visible(win,image,"Bluetooth read-only",True)
+                screen(win,OUT/(mode+"-managed.png"))
+                # Hotplug from an active managed viewer, no manual refresh.
+                tmp=root/"state.tmp";tmp.write_text(json.dumps({"present":True}));tmp.replace(root/"state.json")
+                wait_for(lambda:any(x["args"]==["--list","--transport","usb"] and x["present"] for x in calls(root)),12)
+                wait_for(lambda:visible(win,image,"tmk-sam",True) and visible(win,image,"open read only",True),20)
+                assert alive(oldpid)
+                screen(win,OUT/(mode+"-plugged.png"))
+                click(win,image,"tmk-sam")
+                exact=["--transport","usb","--device","tmk-sam","--exact-device","--selected-usb-serial","rynk:sam-fixture"]
+                wait_for(lambda:any(x["args"]==exact+["--layout"] for x in calls(root)))
+                wait_for(lambda:not alive(oldpid))
+                if mode=="mismatch":
+                    time.sleep(1)
+                    assert not any(x["args"]==exact+["--watch"] for x in calls(root))
+                    assert not (root/"new-viewer.pid").exists()
+                else:
+                    wait_for(lambda:(root/"new-viewer.pid").exists())
+                    wait_for(lambda:visible(win,image,"tmk-sam") and visible(win,image,"USB read-only",True),18)
+                    assert any(x["args"]==exact+["--watch"] for x in calls(root))
+                screen(win,OUT/(mode+"-result.png"))
+                for row in calls(root):
+                    assert not any(s in row["args"] for s in ("--serve","--stop","--allow-key-edits","enroll","start","restart","stop","pin")),row
+                assert proc.poll() is None
+            finally:
+                if (root/"calls.jsonl").exists():shutil.copyfile(root/"calls.jsonl",OUT/(mode+"-calls.jsonl"))
+                if image.with_suffix(".ocr.txt").exists():print("Last OCR",mode,image.with_suffix(".ocr.txt").read_text())
+                proc.terminate()
+                try:proc.wait(7)
+                except subprocess.TimeoutExpired:proc.kill();proc.wait()
+run("switch")
+run("mismatch")
+print("Actual native exact USB switch and wrong-serial refusal, prior viewer reaped, known BLE alias collapsed, distinct peer visible, no owner-service or write action.")
