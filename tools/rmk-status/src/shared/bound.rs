@@ -81,17 +81,17 @@ fn capture_keys(value:&Value,expected:&gate::Identity)->Result<(BTreeMap<gate::P
         lock.get("unlocking").and_then(Value::as_bool).ok_or("Missing unlocking")?))
 }
 
-pub(crate) struct BoundState {gate:gate::OwnerGate,pending:Option<edit::Preview>,session:Option<gate::Session>,undo:Option<edit::UndoReceipt>}
+pub(crate) struct BoundState {gate:gate::OwnerGate,pending:Option<edit::Preview>,session:Option<gate::Session>,undo:Option<edit::UndoReceipt>,combo:behavior_combo_transaction::Coordinator}
 impl BoundState {
     pub(crate) fn new(socket:gate::SocketBinding,nonce:[u8;16])->Result<Self,String>{
-        Ok(Self{gate:gate::OwnerGate::new(socket,nonce,true,false)?,pending:None,session:None,undo:None})
+        Ok(Self{gate:gate::OwnerGate::new(socket,nonce,true,false)?,pending:None,session:None,undo:None,combo:behavior_combo_transaction::Coordinator::default()})
     }
     pub(crate) fn start(&mut self,independent:&gate::Identity,reported:&gate::Identity)->Result<gate::Session,String>{
         self.clear();
         let s=self.gate.start_session(independent,reported)?;self.session=Some(s.clone());Ok(s)
     }
-    fn clear(&mut self){self.pending=None;self.session=None;self.undo=None;self.gate.revoke();}
-    fn invalidate(&mut self){self.pending=None;self.gate.invalidate_capture();}
+    fn clear(&mut self){self.pending=None;self.session=None;self.undo=None;self.combo=behavior_combo_transaction::Coordinator::default();self.gate.revoke();}
+    fn invalidate(&mut self){self.pending=None;self.combo.invalidate();self.gate.invalidate_capture();}
     pub(crate) fn capture(&mut self,value:&Value,expected:&gate::Identity)->Result<u64,String>{
         self.invalidate();
         let (keys,locked,unlocking)=capture_keys(value,expected)?;
@@ -159,6 +159,59 @@ impl BoundState {
             }
         }
     }
+    pub(crate) async fn process_behavior<L:behavior_combo_transaction::Link>(&mut self,link:&L,req:behavior_wire::Request,uid:u32,socket:&gate::SocketBinding,
+        editing:&AtomicBool,clock:&Instant,cancelled:impl Fn()->bool)->(Value,bool){
+        use behavior_wire::Request;
+        let now=||u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if cancelled(){self.invalidate();return (edit::rejected("Behavior client disconnected"),false)}
+        let id=req.identity().clone();
+        let binding=combo_binding(&id.session,id.capture_id);
+        let envelope=|result:Value|json!({"session":id.session,"capture_id":id.capture_id,"request_id":id.request_id,"result":result});
+        match req{
+            Request::InspectCombos(_)=>{
+                if let Err(e)=self.gate.behavior_inspect(uid,socket,&id.session,id.capture_id,id.request_id){self.invalidate();return (edit::rejected(e),false)}
+                let result=match behavior_combo_transaction::inspect(link,&binding).await{
+                    Ok(c) if !cancelled()=>{let eligibility=behavior_combo_policy::validate_snapshot(&c.map);json!({"ok":true,"stage":"combo_inspect","slots":c.map.combos,"max_combo_keys":c.map.limits.max_combo_keys,"editable":eligibility.is_ok(),"reason":eligibility.err(),"write_attempted":false})},
+                    Ok(_)=>edit::rejected("Combo inspection cancelled"),Err(e)=>edit::rejected(e),
+                };
+                (envelope(result),false)
+            },
+            Request::PreviewCombo(req)=>{
+                let draft=match req.draft.typed(){Ok(d)=>d,Err(e)=>{self.invalidate();return (edit::rejected(e),false)}};
+                let ticket=match self.gate.begin_behavior_preview(uid,socket,&id.session,id.capture_id,id.request_id,gate::BehaviorKind::Combo,req.slot,req.expected_old.clone(),now()){
+                    Ok(t)=>t,Err(e)=>{self.invalidate();return (edit::rejected(e),false)}
+                };
+                self.pending=None;self.undo=None;
+                let preview=self.combo.preview(link,&binding,id.request_id,req.slot,&req.expected_old,&draft,&cancelled).await;
+                match preview{
+                    Ok(p) if !cancelled()=>{
+                        if let Err(e)=self.gate.finish_behavior_preview(&ticket,p.new_definition.clone(),&p.token,&p.challenge,p.expires_in_seconds,now()){
+                            self.invalidate();return (envelope(edit::rejected(e)),false)
+                        }
+                        (envelope(json!({"ok":true,"stage":"combo_preview","receipt":p})),false)
+                    },
+                    Ok(_)=>{self.invalidate();(envelope(edit::rejected("Combo preview cancelled")),false)},
+                    Err(e)=>{self.invalidate();(envelope(edit::rejected(e)),false)}
+                }
+            },
+            Request::ApplyCombo(req)=>{
+                let Some(_active)=ActiveEdit::acquire(editing)else{self.invalidate();return (edit::rejected("Owner stopping or edit active"),false)};
+                let ticket=match self.gate.begin_behavior_apply(uid,socket,&id.session,id.capture_id,id.request_id,req.preview_request_id,gate::BehaviorKind::Combo,req.slot,&req.expected_old,&req.expected_new,&req.token,now()){
+                    Ok(t)=>t,Err(e)=>{self.invalidate();return (edit::rejected(e),false)}
+                };
+                let receipt=self.combo.confirm(link,&binding,id.request_id,req.preview_request_id,&req.token,cancelled).await;
+                let reconnect=receipt.reconnect;
+                if self.gate.finish_behavior_apply(&ticket).is_err(){self.invalidate();return (interrupted_edit(),true)}
+                self.invalidate();self.undo=None;
+                (envelope(json!({"ok":receipt.status==behavior_combo_transaction::Outcome::Verified,"stage":"combo_apply","slot":req.slot,
+                    "old_definition":req.expected_old,"new_definition":req.expected_new,"receipt":receipt})),reconnect)
+            },
+        }
+    }
+}
+fn combo_binding(session:&gate::Session,capture_id:u64)->behavior_combo_policy::Binding{
+    behavior_combo_policy::Binding{product:session.product.clone(),serial:session.serial.clone(),vendor_id:session.vendor_id,product_id:session.product_id,
+        instance:session.instance.clone(),generation:session.generation,capture_id,exact_usb:true}
 }
 async fn read_bound_frame(stream:&mut UnixStream)->Result<String,String>{
     tokio::time::timeout(IO_TIMEOUT,async {
@@ -182,19 +235,23 @@ async fn bound_peer(mut stream:UnixStream,uid:u32,state:watch::Receiver<Status>,
     if !command.starts_with('{'){
         return serve_peer_command(stream,state,layouts,stop,false,editing,command).await
     }
-    let req=match gate::decode_wire_request(command.as_bytes()) {
-        Ok(r)=>r,Err(e)=>return write_json(&mut stream,edit::rejected(e)).await
-    };
     let connected=state.borrow().connected;
     if !connected{return write_json(&mut stream,edit::rejected("Bound keyboard disconnected")).await}
-    let apply=matches!(&req.request,gate::Request::Apply(_));
+    let behavior=serde_json::from_str::<Value>(&command).ok().and_then(|v|v.get("version").and_then(Value::as_u64))==Some(2);
     let (tx,rx)=oneshot::channel();
-    if layouts.try_send(OwnerRequest::Bound(req,uid,tx)).is_err(){
+    let (request,apply,timeout)=if behavior{
+        let req=match behavior_wire::decode(command.as_bytes()){Ok(r)=>r,Err(e)=>return write_json(&mut stream,edit::rejected(e)).await};
+        let apply=req.request.is_apply();(OwnerRequest::BehaviorBound(req,uid,tx),apply,Duration::from_secs(140))
+    }else{
+        let req=match gate::decode_wire_request(command.as_bytes()){Ok(r)=>r,Err(e)=>return write_json(&mut stream,edit::rejected(e)).await};
+        let apply=matches!(&req.request,gate::Request::Apply(_));(OwnerRequest::Bound(req,uid,tx),apply,EDIT_REPLY_TIMEOUT)
+    };
+    if layouts.try_send(request).is_err(){
         return write_json(&mut stream,edit::rejected("Bound owner request queue busy")).await
     }
     let mut byte=[0u8;1];
     let answer=tokio::select! {
-        r=tokio::time::timeout(EDIT_REPLY_TIMEOUT,rx)=>match r {Ok(Ok(v))=>v,_ if apply=>interrupted_edit(),_=>edit::rejected("Preview interrupted")},
+        r=tokio::time::timeout(timeout,rx)=>match r {Ok(Ok(v))=>v,_ if apply=>interrupted_edit(),_=>edit::rejected("Preview interrupted")},
         _=stream.read(&mut byte)=>return Ok(())
     };
     write_json(&mut stream,answer).await
@@ -286,6 +343,21 @@ async fn bound_session<D:RynkDevice>(device:D,transport:&'static str,independent
                         bound.process(&client,req.request,peer_uid,&socket,editing,clock,||reply.is_closed()||shutdown.load(Ordering::Acquire))).await;
                     if reply.send(answer).is_err(){bound.invalidate();}
                     if reconnect{return Err("Bound apply uncertain or lock unverified; reconnecting read-only state".into())}
+                },
+                Some(OwnerRequest::BehaviorBound(req,peer_uid,reply))=>{
+                    let socket=match live_socket(path,uid){Ok(s)=>s,Err(e)=>{
+                        bound.invalidate();let _=reply.send(edit::rejected(e));return Err("Bound socket changed".into())
+                    }};
+                    let live=during_topics(&client,labels,state,&mut status,required(client.get_device_info())).await
+                        .and_then(|info|serde_json::to_value(info).map_err(|e|e.to_string())).and_then(|info|info_identity(&info));
+                    if live.as_ref().ok()!=Some(&reported){bound.invalidate();let _=reply.send(edit::rejected("Fresh bound protocol identity unavailable or changed"));return Err("Bound behavior identity mismatch".into())}
+                    // Session is the independently verified bound owner session, not
+                    // the wire identity. The gate checks capture before any link I/O.
+                    let link=behavior_combo_transaction::RynkComboLink::new(&client,combo_binding(&session,req.request.identity().capture_id));
+                    let (answer,reconnect)=during_topics(&client,labels,state,&mut status,
+                        bound.process_behavior(&link,req.request,peer_uid,&socket,editing,clock,||reply.is_closed()||shutdown.load(Ordering::Acquire))).await;
+                    if reply.send(answer).is_err(){bound.invalidate();}
+                    if reconnect{return Err("Bound combo apply uncertain; reconnecting read-only state".into())}
                 },
                 Some(OwnerRequest::Plan(_,_,_,_,reply))=>{let _=reply.send(edit::plan_rejected("ENROLLED_USB_OWNER_REQUIRED"));},
                 Some(OwnerRequest::Preview(_,_,reply)|OwnerRequest::Apply(_,reply))=>{
@@ -464,4 +536,28 @@ mod tests {
         assert_eq!(again["owner_identity"],observed["owner_identity"]);
         assert_ne!(again["session_generation"],observed["session_generation"]);
     }
+    #[tokio::test]
+    async fn behavior_v2_routes_exact_peer_and_rejects_wrong_version(){
+        let (_state,rx)=watch::channel(Status{connected:true,..Status::default()});
+        let (tx,mut requests)=mpsc::channel(4);let (stop,_)=mpsc::channel(1);
+        let (mut a,b)=UnixStream::pair().unwrap();let uid=b.peer_cred().unwrap().uid();
+        let peer=tokio::spawn(bound_peer(b,uid,rx.clone(),tx.clone(),stop.clone(),Arc::new(AtomicBool::new(false))));
+        let s=json!({"socket":"/tmp/fake","product":"shortblock","serial":"rynk:fixture","vendor_id":0x4c4b,"product_id":0x4643,"instance":"07".repeat(16),"generation":1});
+        let msg=json!({"version":2,"request":{"op":"inspect_combos","data":{"session":s,"capture_id":1,"request_id":1}}});
+        a.write_all(format!("{msg}\n").as_bytes()).await.unwrap();
+        let OwnerRequest::BehaviorBound(req,actual,reply)=requests.recv().await.unwrap() else{panic!("expected version2 bound request")};
+        assert_eq!(actual,uid);assert!(matches!(req.request,behavior_wire::Request::InspectCombos(_)));
+        reply.send(edit::rejected("fixture only")).unwrap();
+        let mut line=String::new();BufReader::new(a).read_line(&mut line).await.unwrap();peer.await.unwrap().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["write_attempted"],false);
+        for version in [1,3]{
+            let (mut a,b)=UnixStream::pair().unwrap();
+            let peer=tokio::spawn(bound_peer(b,uid,rx.clone(),tx.clone(),stop.clone(),Arc::new(AtomicBool::new(false))));
+            let mut bad=msg.clone();bad["version"]=json!(version);
+            a.write_all(format!("{bad}\n").as_bytes()).await.unwrap();
+            let mut line=String::new();BufReader::new(a).read_line(&mut line).await.unwrap();peer.await.unwrap().unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["write_attempted"],false);assert!(requests.try_recv().is_err());
+        }
+    }
+
 }

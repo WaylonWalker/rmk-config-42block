@@ -1,0 +1,164 @@
+//! Pure planning only: emulate physical-position combos on current action
+//! based Rynk 0.4 by reviewing an explicit multi-object diff. Not linked to
+//! owner/transport; no setter or rollback. Future execution must consume a
+//! single confirmation, physical challenge, bounded ordered steps, readback
+//! after every attempt, relock and classify exact partial state.
+use crate::behavior_combo_policy::{self as p,Binding,Snapshot,Effect,Draft};
+use rynk::rmk_types::{action::KeyAction,combo::Combo};
+use serde::Serialize;
+use serde_json::{Value,json};
+use std::collections::BTreeSet;
+
+const MAX_COMBO_REWRITES:usize=4;
+#[derive(Clone,Debug)]
+pub struct Request {
+    pub row:u8,pub col:u8,pub expected_old:Value,pub replacement:KeyAction,
+    /// Explicitly selected exact live slot set, never guessed or silently expanded.
+    pub selected_slots:Vec<u8>,
+}
+#[derive(Clone,Debug,Serialize)]
+pub struct ChordChange {
+    pub slot:u8,pub before:Effect,pub after:Effect,
+    pub before_definition:Value,pub after_definition:Value,
+    pub matching_original_values_after:Effect,
+}
+#[derive(Clone,Debug,Serialize)]
+pub struct Review {
+    pub row:u8,pub col:u8,pub old_key:Value,pub new_key:Value,
+    pub selected:Vec<ChordChange>,pub key_value_alternative_changes:Vec<u8>,
+    pub step_count:usize,pub instruction:&'static str,
+}
+#[derive(Clone,Debug)]
+pub(crate) enum Step{
+    Combo{slot:u8,old:Combo,new:Combo},
+    Key{row:u8,col:u8,old:KeyAction,new:KeyAction}
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub enum Readback{ExactPrefix(usize),Unknown}
+#[derive(Clone,Debug)]
+pub struct Plan {
+    pub review:Review,steps:Vec<Step>,binding:Binding,prefix:Vec<Value>,
+}
+fn snapshot_value(s:&Snapshot)->Value{json!({"context":p::context(s),"combos":s.combos})}
+fn physical_keys(e:&Effect)->Option<Vec<(u8,u8)>>{
+    if e.empty||!e.reachable{return None}
+    e.triggers.iter().map(|t|if t.coordinates.len()==1{Some(t.coordinates[0])}else{None}).collect()
+}
+fn sorted_keys(e:&Effect)->Option<BTreeSet<(u8,u8)>>{physical_keys(e).map(|v|v.into_iter().collect())}
+fn all_effects(s:&Snapshot)->Result<Vec<Effect>,String>{s.combos.iter().map(|c|p::effect(s,c)).collect()}
+fn same_scope(a:&Combo,b:&Combo)->bool{
+    a.layer.is_none()||b.layer.is_none()||a.layer==b.layer
+}
+fn no_equal_chords(s:&Snapshot)->Result<(),String>{
+    for (i,a) in s.combos.iter().enumerate(){
+        if p::empty(a){continue}
+        for b in s.combos.iter().skip(i+1){
+            if p::empty(b)||!same_scope(a,b){continue}
+            if a.actions.len()==b.actions.len()&&a.actions.iter().all(|x|b.actions.iter().any(|y|p::exact(x,y))){
+                return Err("Duplicate chord definitions are ambiguous".into())
+            }
+        }
+    }
+    Ok(())
+}
+fn overlaps(effects:&[Effect])->Vec<(usize,usize,Vec<(u8,u8)>)>{
+    let mut result=vec![];
+    for (i,a) in effects.iter().enumerate(){
+        let Some(a)=sorted_keys(a) else{continue};
+        for (j,b) in effects.iter().enumerate().skip(i+1){
+            let Some(b)=sorted_keys(b) else{continue};
+            let shared=a.intersection(&b).copied().collect::<Vec<_>>();
+            if !shared.is_empty(){result.push((i,j,shared))}
+        }
+    }
+    result
+}
+pub fn review_keep_position(s:&Snapshot,req:&Request)->Result<Plan,String>{
+    p::validate_snapshot(s)?;
+    no_equal_chords(s)?;
+    if !s.physical.contains(&(req.row,req.col))||s.challenge.contains(&(req.row,req.col)){
+        return Err("Selected coordinate is not an editable physical key".into())
+    }
+    let index=usize::from(req.row)*usize::from(s.limits.cols)+usize::from(req.col);
+    let old=s.actions[index];let new=req.replacement;
+    if json!(old)!=req.expected_old||!p::ordinary(&old)||!p::ordinary(&new)||p::exact(&old,&new){
+        return Err("Fresh ordinary base key and distinct ordinary replacement required".into())
+    }
+    // The action protocol cannot distinguish two physical keys with the same
+    // action. For position preservation the new trigger must be unused before
+    // the change; otherwise the rewritten chord could activate on another key.
+    if s.physical.iter().any(|&(r,c)|p::exact(&s.actions[usize::from(r)*usize::from(s.limits.cols)+usize::from(c)],&new)){
+        return Err("Replacement action already has another physical coordinate".into())
+    }
+    let affected=s.combos.iter().enumerate().filter_map(|(i,c)|
+        (!p::empty(c)&&c.actions.iter().any(|a|p::exact(a,&old))).then_some(i as u8)).collect::<Vec<_>>();
+    if affected.is_empty()||affected.len()>MAX_COMBO_REWRITES{
+        return Err("No affected trigger or too many slots for one bounded review".into())
+    }
+    let requested:BTreeSet<_>=req.selected_slots.iter().copied().collect();
+    if requested.len()!=req.selected_slots.len()||requested!=affected.iter().copied().collect::<BTreeSet<_>>(){
+        return Err("Select every affected combo explicitly, or choose keep matching original values".into())
+    }
+    let before=all_effects(s)?;
+    let mut after=s.clone();after.actions[index]=new;
+    for &slot in &affected{
+        let c=&s.combos[usize::from(slot)];
+        let draft=Draft{triggers:c.actions.iter().map(|a|if p::exact(a,&old){new}else{*a}).collect(),output:c.output,layer:c.layer};
+        after.combos[usize::from(slot)]=p::checked_draft(s,&draft)?;
+    }
+    no_equal_chords(&after)?;
+    let final_effects=all_effects(&after)?;
+    let mut alternate=s.clone();alternate.actions[index]=new;
+    let alt=all_effects(&alternate)?;
+    let mut changes=vec![];
+    for (slot,(a,b)) in before.iter().zip(&final_effects).enumerate(){
+        if requested.contains(&(slot as u8)){
+            let Some(before_keys)=physical_keys(a) else{return Err("Affected chord cannot be mapped uniquely to hardware".into())};
+            if physical_keys(b)!=Some(before_keys)||a.layer!=b.layer||a.output!=b.output{
+                return Err("Rewritten chord would not preserve exact physical triggers, layer and output".into())
+            }
+            changes.push(ChordChange{slot:slot as u8,before:a.clone(),after:b.clone(),
+                before_definition:json!(s.combos[slot]),after_definition:json!(after.combos[slot]),matching_original_values_after:alt[slot].clone()});
+        }else if a!=b{return Err("Key change would alter an unselected combo; larger review required".into())}
+    }
+    if overlaps(&before)!=overlaps(&final_effects){return Err("Chord overlap or shadowing would change".into())}
+
+    // Ordered non-atomic plan. Each rewritten chord is inactive until final
+    // key write, because its new trigger is absent from the old physical map.
+    // Every unchanged chord stays unchanged; overlap can only disappear in
+    // intermediate prefixes, never add a reachable shared chord.
+    let mut intermediate=s.clone();let mut prefix=vec![snapshot_value(s)];let mut steps=vec![];
+    for &slot in &affected{
+        let i=slot as usize;let original=intermediate.combos[i].clone();let replacement=after.combos[i].clone();
+        intermediate.combos[i]=replacement.clone();
+        let effects=all_effects(&intermediate)?;
+        if effects[i].reachable||effects.iter().enumerate().any(|(j,e)|!requested.contains(&(j as u8))&&e!=&before[j]){
+            return Err("Intermediate prefix would activate or change an unrelated chord".into())
+        }
+        if overlaps(&effects).iter().any(|x|!overlaps(&before).contains(x)){return Err("Intermediate overlap would be new".into())}
+        steps.push(Step::Combo{slot,old:original,new:replacement});
+        prefix.push(snapshot_value(&intermediate));
+    }
+    intermediate.actions[index]=new;
+    if snapshot_value(&intermediate)!=snapshot_value(&after){return Err("Final diff does not match exact reviewed plan".into())}
+    steps.push(Step::Key{row:req.row,col:req.col,old,new});
+    prefix.push(snapshot_value(&intermediate));
+    let alternatives=before.iter().zip(&alt).enumerate().filter_map(|(i,(a,b))|(a!=b).then_some(i as u8)).collect();
+    Ok(Plan{review:Review{row:req.row,col:req.col,old_key:json!(old),new_key:json!(new),selected:changes,
+        key_value_alternative_changes:alternatives,step_count:steps.len(),
+        instruction:"Keep shortcut on the same physical keys. Definitions change first, then the key. Firmware does not support atomic multi-object writes; partial changes may remain if a step fails. No automatic rollback."},
+        steps,binding:s.binding.clone(),prefix})
+}
+impl Plan{
+    pub(crate) fn steps(&self)->&[Step]{&self.steps}
+    pub fn precondition_matches(&self,s:&Snapshot)->bool{
+        p::validate_snapshot(s).is_ok()&&s.binding==self.binding&&snapshot_value(s)==self.prefix[0]
+    }
+    /// Exact locked same-session readback, not proof that a setter was or was
+    /// not attempted, and not proof of persistence across reboot. A failed
+    /// command that produced its intended prefix is still indeterminate.
+    pub fn classify_locked_readback(&self,s:&Snapshot)->Readback{
+        if p::validate_snapshot(s).is_err()||!self.binding.same_session(&s.binding)||s.binding.capture_id<self.binding.capture_id{return Readback::Unknown}
+        self.prefix.iter().position(|v|v==&snapshot_value(s)).map(Readback::ExactPrefix).unwrap_or(Readback::Unknown)
+    }
+}

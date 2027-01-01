@@ -1,0 +1,50 @@
+//! Version 2 behavior owner envelope. Separate from legacy key-edit v1.
+use crate::edit_identity::Session;
+use crate::behavior_combo_policy::Draft;
+use rynk::rmk_types::action::KeyAction;
+use serde::Deserialize;
+use serde_json::{Value,json};
+#[derive(Clone,Debug,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Identity {pub session:Session,pub capture_id:u64,pub request_id:u64}
+#[derive(Debug,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DraftWire {pub triggers:Vec<Value>,pub output:Value,pub layer:Option<u8>}
+fn exact_action(v:Value)->Result<KeyAction,String>{
+    let a:KeyAction=serde_json::from_value(v.clone()).map_err(|_|"Invalid typed combo action")?;
+    if json!(a)!=v{return Err("Noncanonical combo action".into())}
+    Ok(a)
+}
+impl DraftWire{
+    pub(crate) fn typed(self)->Result<Draft,String>{
+        if self.triggers.len()>32{return Err("Combo draft exceeds read bound".into())}
+        Ok(Draft{triggers:self.triggers.into_iter().map(exact_action).collect::<Result<_,_>>()?,
+            output:exact_action(self.output)?,layer:self.layer})
+    }
+}
+#[derive(Debug,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PreviewCombo {pub identity:Identity,pub slot:u8,pub expected_old:Value,pub draft:DraftWire}
+#[derive(Debug,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ApplyCombo {pub identity:Identity,pub slot:u8,pub expected_old:Value,pub expected_new:Value,
+    pub preview_request_id:u64,pub token:String}
+#[derive(Debug,Deserialize)]
+#[serde(tag="op",content="data",rename_all="snake_case",deny_unknown_fields)]
+pub(crate) enum Request {InspectCombos(Identity),PreviewCombo(PreviewCombo),ApplyCombo(ApplyCombo)}
+#[derive(Debug,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WireRequest {pub version:u8,pub request:Request}
+impl Request{
+    pub(crate) fn identity(&self)->&Identity{match self{Self::InspectCombos(i)=>i,Self::PreviewCombo(p)=>&p.identity,Self::ApplyCombo(a)=>&a.identity}}
+    pub(crate) fn is_apply(&self)->bool{matches!(self,Self::ApplyCombo(_))}
+}
+pub(crate) fn decode(frame:&[u8])->Result<WireRequest,String>{
+    if frame.is_empty()||frame.len()>crate::edit_identity::MAX_REQUEST_BYTES||frame.contains(&b'\n')||frame.contains(&b'\r'){
+        return Err("Invalid bounded behavior frame".into())
+    }
+    let req:WireRequest=serde_json::from_slice(frame).map_err(|_|"Invalid versioned behavior request")?;
+    if req.version!=2{return Err("Unsupported behavior request version".into())}
+    if req.request.identity().request_id==0{return Err("Invalid behavior request identity".into())}
+    Ok(req)
+}

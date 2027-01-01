@@ -28,6 +28,7 @@ enum OwnerRequest {
     Preview(edit::Position,rynk::rmk_types::action::KeyAction,oneshot::Sender<Value>),
     Apply(String,oneshot::Sender<Value>),
     Bound(edit_identity::WireRequest,u32,oneshot::Sender<Value>),
+    BehaviorBound(behavior_wire::WireRequest,u32,oneshot::Sender<Value>),
 }
 impl OwnerRequest {
     fn disconnected(self,device:Option<String>,reason:String) {
@@ -37,6 +38,7 @@ impl OwnerRequest {
             Self::Plan(_,_,_,_,reply)=>{let _=reply.send(edit::plan_rejected("OWNER_UNAVAILABLE"));},
             Self::Preview(_,_,reply)|Self::Apply(_,reply)=>{let _=reply.send(edit::rejected(reason));}
             Self::Bound(req,_,reply)=>{let _=reply.send(match req.request{edit_identity::Request::Apply(_)=>interrupted_edit(),_=>edit::rejected(reason)});}
+            Self::BehaviorBound(req,_,reply)=>{let _=reply.send(if req.request.is_apply(){interrupted_edit()}else{edit::rejected(reason)});}
         }
     }
 }
@@ -447,7 +449,7 @@ async fn broker_session<D:RynkDevice>(device:D,transport:&'static str,labels:&[S
                             let _=reply.send(value);
                             if reconnect{return Err("Edit relock not verified; restarting session".into())}
                         },
-                        Some(OwnerRequest::Bound(_,_,reply))=>{let _=reply.send(edit::rejected("Bound edits require a manual bound owner"));},
+                        Some(OwnerRequest::Bound(_,_,reply)|OwnerRequest::BehaviorBound(_,_,reply))=>{let _=reply.send(edit::rejected("Bound edits require a manual bound owner"));},
                         None=>return Ok(())
                     }
                 }
