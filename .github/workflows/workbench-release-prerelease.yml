@@ -1,0 +1,260 @@
+name: Publish explicitly approved immutable Workbench prerelease
+on:
+  push:
+    branches: [dot/tmk-workbench-guided-paired-cli-publish-20270101]
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: tmk-workbench-beta-bb61a3260f60
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/dot/tmk-workbench-guided-paired-cli-publish-20270101'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_COMMIT: bb61a3260f60fa6f8818439c6ac7f8ad6a6d8f8c
+      SOURCE_TREE: 8ab45d4f018ef31fb695de0c038d087641b3ba6f
+      TAG: tmk-workbench-beta-bb61a3260f60
+      APPROVED_GATE_RUN: "53187435772"
+      APPROVED_NATIVE_JOB: "164704802773"
+      APPROVED_CLI_JOB: "164704803095"
+      APPROVED_GATE_HEAD: d04965fa767192d940cb71782ca1d302d4e03e91
+      APPROVED_GATE_TREE: 815fbecc2786d543a315c6e95d20ab7371bfc223
+      APPROVED_ARCHIVE_RUN: "53188843259"
+      APPROVED_ARCHIVE_JOB: "164709243264"
+      APPROVED_ARCHIVE_HEAD: 97d1e1f1fd69547757e0677ae4ea318f82d4aa0f
+      APPROVED_ARCHIVE_TREE: 769de58db41c68f7937b33619ab3f84fdbd69357
+      APPROVED_ARCHIVE_ID: "18421685685"
+      EXPECTED_OUTER_BYTES: "8160200"
+      EXPECTED_OUTER_ZIP_SHA256: ebfacf7da15a21723801790da365f9a6819a13140d9c6e56ac8b78a56034d474
+      EXPECTED_BYTES: "8169949"
+      EXPECTED_SHA256: 97be577c78de59efb5612b2b70a8d9e19e34a8ba9103d5dcce6e8f0cf32d26b8
+      EXPECTED_SIDECAR_SHA256: f04b91311b18e8c7e1f747dc44f79300227070cbd9be013671094589a98b7c23
+      EXPECTED_INNER_MANIFEST_SHA256: 4b8d71e7e0dc790d9bbb0bbaabfa354fb627ab6ed2683e951486024cfa37af8b
+      EXPECTED_BETA_CLI_MANIFEST_SHA256: 75e65e3aae80a2fded47ca9b863c3591140c7c57fd69539d0dfbd36353513579
+      EXPECTED_LATEST: tmk-tools-v0.3.2
+      EXPECTED_LATEST_ID: "506797040"
+    steps:
+      - name: Verify pinned build-only artifact and exact source
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          test "$GITHUB_REPOSITORY" = "WaylonWalker/rmk-config-42block"
+          gh api "repos/$GITHUB_REPOSITORY/commits/$SOURCE_COMMIT" > source.json
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" > publish-commit.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$APPROVED_ARCHIVE_RUN" > run.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$APPROVED_GATE_RUN" > gate-run.json
+          gh api "repos/$GITHUB_REPOSITORY/commits/$APPROVED_GATE_HEAD" > gate-commit.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$APPROVED_NATIVE_JOB" > native-job.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$APPROVED_CLI_JOB" > cli-job.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$APPROVED_ARCHIVE_JOB" > archive-job.json
+          gh api "repos/$GITHUB_REPOSITORY/commits/$APPROVED_ARCHIVE_HEAD" > archive-commit.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$APPROVED_ARCHIVE_ID" > artifact.json
+          python3 - <<'PY'
+          import os,json
+          e=os.environ
+          def get(name): return json.load(open(name+'.json'))
+          s,r,a,p=get('source'),get('run'),get('artifact'),get('publish-commit')
+          assert s['sha']==e['SOURCE_COMMIT'] and s['commit']['tree']['sha']==e['SOURCE_TREE']
+          assert p['sha']==e['GITHUB_SHA'] and [x['sha'] for x in p['parents']]==[e['SOURCE_COMMIT']]
+          assert [x['filename'] for x in p['files']]==['.github/workflows/workbench-release-prerelease.yml']
+          def run_exact(run,id_var,head_var,branch,path):
+              assert str(run['id'])==e[id_var] and run['head_sha']==e[head_var] and run['conclusion']=='success' and run['status']=='completed' and run['event']=='push'
+              assert run['head_branch']==branch and run['path']==path
+          def commit_exact(q,head_var,tree_var,files):
+              assert q['sha']==e[head_var] and q['commit']['tree']['sha']==e[tree_var] and [x['sha'] for x in q['parents']]==[e['SOURCE_COMMIT']]
+              assert {x['filename'] for x in q['files']}==set(files)
+          def job_exact(job,run,id_var,name,required):
+              assert str(job['id'])==e[id_var] and str(job['run_id'])==str(run['id']) and job.get('head_sha',run['head_sha'])==run['head_sha'] and job['name']==name and job['status']=='completed' and job['conclusion']=='success'
+              steps={step['name']:step for step in job['steps']}
+              assert all(steps[n]['status']=='completed' and steps[n]['conclusion']=='success' for n in required)
+          archive_path='.github/workflows/workbench-standalone-archive.yml'
+          run_exact(r,'APPROVED_ARCHIVE_RUN','APPROVED_ARCHIVE_HEAD','dot/tmk-workbench-guided-paired-cli-archive-20270101',archive_path)
+          commit_exact(get('archive-commit'),'APPROVED_ARCHIVE_HEAD','APPROVED_ARCHIVE_TREE',[archive_path])
+          job_exact(get('archive-job'),r,'APPROVED_ARCHIVE_JOB','archive',['Fetch only reviewed public source commit','Build exact default native only, no experimental first-flash feature','Test exact portable wrapper boundary and managed handoff fixtures','Verify ELF portable glibc floor, no firmware outputs','Assemble standalone archive without installer or service mutation','Verify extracted package helper refusal and exact source parity'])
+          q=get('gate-run'); qp='.github/workflows/dot-integrated-guided-recovery-qa.yml'
+          run_exact(q,'APPROVED_GATE_RUN','APPROVED_GATE_HEAD','dot/tmk-guided-paired-cli-consent-qa-20270101',qp)
+          commit_exact(get('gate-commit'),'APPROVED_GATE_HEAD','APPROVED_GATE_TREE',[qp,*['tools/rmk-desktop/tests/fixtures/'+x for x in ['autoscan_native.sh','guided_setup_qa.sh','rail_exact_click.py','behavior_fake_combo_owner.py','click_fixture_text.py']]])
+          job_exact(get('native-job'),q,'APPROVED_NATIVE_JOB','native',['Verify immutable source parent','Exact native default, feature and status tests','Actual native managed owner read-only recovery matrix','Actual native guided connection','Actual native direct-read transition and failed prior release (synthetic only)','Actual native guided rename, cancel and local forget persistence','Actual native first-class combo add edit delete with synthetic owner only','Actual native paired key and combo choice with synthetic owner only','Actual native paired original-value choice with synthetic owner only'])
+          job_exact(get('cli-job'),q,'APPROVED_CLI_JOB','cli',['Verify exact runtime source and QA-only child','Actual installed per-tag CLI synthetic Unix owner qualification','Existing behavior CLI and beta terminal regression fixtures'])
+          assert str(a['size_in_bytes'])==e['EXPECTED_OUTER_BYTES']
+          assert str(a['id'])==e['APPROVED_ARCHIVE_ID'] and not a['expired'] and a['name']=='exact-reviewed-standalone-workbench-build-only' and a['digest']=='sha256:'+e['EXPECTED_OUTER_ZIP_SHA256']
+          assert str(a['workflow_run']['id'])==e['APPROVED_ARCHIVE_RUN'] and a['workflow_run']['head_sha']==e['APPROVED_ARCHIVE_HEAD']
+          PY
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$APPROVED_ARCHIVE_ID/zip" > approved.zip
+          python3 - <<'PY'
+          import os,zipfile,tarfile,hashlib,pathlib,stat,re,subprocess,json
+          e=os.environ;tag=e['TAG']; archive=tag+'.tar.gz';sidecar=archive+'.sha256'
+          assert pathlib.Path('approved.zip').stat().st_size==int(e['EXPECTED_OUTER_BYTES'])
+          assert hashlib.file_digest(open('approved.zip','rb'),'sha256').hexdigest()==e['EXPECTED_OUTER_ZIP_SHA256']
+          with zipfile.ZipFile('approved.zip') as z:
+              assert sorted(z.namelist())==sorted([archive,sidecar])
+              assert all(not i.is_dir() and (i.create_system!=3 or stat.S_IFMT(i.external_attr>>16) in (0,stat.S_IFREG)) for i in z.infolist())
+              assert z.getinfo(archive).file_size==int(e['EXPECTED_BYTES']) and z.getinfo(sidecar).file_size<512
+              with z.open(archive) as f,open(archive,'wb') as out:
+                  for chunk in iter(lambda:f.read(1024*1024),b''):out.write(chunk)
+              pathlib.Path(sidecar).write_bytes(z.read(sidecar))
+          h=hashlib.file_digest(open(archive,'rb'),'sha256').hexdigest()
+          assert h==e['EXPECTED_SHA256']
+          assert pathlib.Path(sidecar).read_text()==f'{h}  {archive}\n'
+          assert hashlib.file_digest(open(sidecar,'rb'),'sha256').hexdigest()==e['EXPECTED_SIDECAR_SHA256']
+          expected={'README.md','SOURCE-COMMIT','VERSION','rmk-desktop','rmk-status','start-workbench.sh','tmk-rmk-owner','owner-inspect-source','tmk-rmk-owner.service','tmk-rmk-owner@.service','KEY-COURSE.md','MATRIX-CHECK-SAM.md','SAM-GUARDED-USB-EDIT-BETA.md','SAM-GUARDED-EXISTING-LAYERS.md','GUARDED-COMBO-REFERENCE-DETAILS.md','SELECTED-USB-STALE-LEASE-RECOVERY.md','WAYLAND-RESPONSIVENESS.md','ASSEMBLY-GUIDE.md','SAM-ADVANCED-PRESERVE-COMBO.md','SAM-MOMENTARY-UNDO.md','TAKE-CONTROL.md','DIRECT-EDIT-TEARDOWN.md','AUTO-DISCOVERY.md','SHA256SUMS','tmk','tmk-beta-owner-read','tmk-agent-source','keymap_inventory.py','KEYMAP-INVENTORY.md','BETA-CLI-MANIFEST.json','BETA-CLI.md','BEHAVIOR-CLI.md'}
+          with tarfile.open(archive,'r:gz') as t:
+              members=t.getmembers(); assert len(members)==len(expected)+1
+              assert sum(m.isdir() and m.name.rstrip('/')==tag for m in members)==1
+              files={m.name:m for m in members if m.isfile()}
+              assert set(files)=={tag+'/'+n for n in expected}
+              assert all(m.isfile() or m.isdir() for m in members)
+              assert t.extractfile(tag+'/SOURCE-COMMIT').read().decode()==e['SOURCE_COMMIT']+'\n'
+              assert t.extractfile(tag+'/VERSION').read().decode()=='0.3.2\n'
+              manifest=t.extractfile(tag+'/SHA256SUMS').read()
+              assert hashlib.sha256(manifest).hexdigest()==e['EXPECTED_INNER_MANIFEST_SHA256']
+              rows=manifest.decode().splitlines()
+              hashes={line.split('  ',1)[1]:line.split('  ',1)[0] for line in rows}
+              assert len(rows)==len(hashes) and set(hashes)==expected-{'SHA256SUMS'}
+              for n,d in hashes.items():
+                  with t.extractfile(tag+'/'+n) as f: assert hashlib.file_digest(f,'sha256').hexdigest()==d
+              executable={'rmk-desktop','rmk-status','start-workbench.sh','tmk-rmk-owner','owner-inspect-source','tmk','tmk-beta-owner-read'}
+              assert all(m.mode==(0o755 if n in executable else 0o644) for n,m in ((n,files[tag+'/'+n]) for n in expected))
+              assert all(re.fullmatch(r'[0-9a-f]{64}  [A-Za-z0-9._@-]+',row) for row in rows)
+              def blob(b):return hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()
+              approved_blobs={'tmk-rmk-owner':'5c6ae54c3536499d7743f1d3fb6cade29d4c3c62','owner-inspect-source':'c63d4aa12f0d284280cf8e7a7be472b450060451','start-workbench.sh':'0c257b18cb5fc970c02820f431e34c69d204b84c','tmk':'e07fae6889568cd4c4cf2d1323883a4aa6ff0d08','tmk-beta-owner-read':'e07fae6889568cd4c4cf2d1323883a4aa6ff0d08','tmk-agent-source':'9690105851d2c62bbd82dada10743844c14f8a6e','keymap_inventory.py':'a465a0d2d79aa953fe555e460eddb9768ccc0156','KEYMAP-INVENTORY.md':'3747dd0d38d4e505ed3e99d5caa601e50314c418','BEHAVIOR-CLI.md':'cf33871f79825b3e818b5c95b0a6992afcec1b52','BETA-CLI.md':'335690808065778112f4693ba0dcc4db016570ab','tmk-rmk-owner.service':'391e075d535fdc268f0b065f2ec26dfe6f540b43','tmk-rmk-owner@.service':'b4f48b91c3cca969ad6fc467e7ba3ba7af4122ad'}
+              for n,sha in approved_blobs.items(): assert blob(t.extractfile(tag+'/'+n).read())==sha
+              cli_bytes=t.extractfile(tag+'/BETA-CLI-MANIFEST.json').read()
+              assert hashlib.sha256(cli_bytes).hexdigest()==e['EXPECTED_BETA_CLI_MANIFEST_SHA256']==hashes['BETA-CLI-MANIFEST.json']
+              def unique(pairs):
+                  result={}
+                  for k,v in pairs:
+                      assert k not in result; result[k]=v
+                  return result
+              cli=json.loads(cli_bytes,object_pairs_hook=unique)
+              assert set(cli)=={'schema','source_commit','tag','version','wire_protocol','files'}
+              assert cli['schema']=='tmk.beta-cli.package.v1' and cli['source_commit']==e['SOURCE_COMMIT'] and cli['tag']==tag and cli['version']=='0.3.2' and cli['wire_protocol']=='0.4'
+              expected_cli={'tmk','tmk-beta-owner-read','tmk-agent-source','owner-inspect-source','rmk-status','SOURCE-COMMIT','VERSION','tmk-rmk-owner.service','tmk-rmk-owner@.service','keymap_inventory.py','KEYMAP-INVENTORY.md'}
+              assert cli['files']=={n:hashes[n] for n in expected_cli}
+              for n,floor in [('rmk-desktop','2.35'),('rmk-status','2.34')]:
+                  data=t.extractfile(tag+'/'+n).read(); assert data[:6]==b'\x7fELF\x02\x01'
+                  path=pathlib.Path('elf-'+n); path.write_bytes(data)
+                  versions=re.findall(r'GLIBC_(\d+(?:\.\d+)+)',subprocess.check_output(['readelf','--version-info',str(path)],text=True))
+                  assert max(versions,key=lambda x:tuple(map(int,x.split('.'))))==floor
+                  path.unlink()
+          print('Exact approved archive and source, all checksums verified')
+          PY
+      - name: Create only the approved absent tag and draft prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          absent() {
+            local output
+            if output=$(gh api "$1" 2>&1); then
+              printf 'Refusing existing target: %s\n' "$1"; exit 1
+            fi
+            [[ "$output" == *"(HTTP 404)"* ]] || { printf '%s\n' "$output"; exit 1; }
+          }
+          absent "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG"
+          # Authenticated list includes draft releases; tag lookup alone does not.
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > before-release-pages.json
+          python3 - <<'PY'
+          import json,os
+          pages=json.load(open("before-release-pages.json")); assert isinstance(pages,list) and all(isinstance(page,list) for page in pages)
+          assert not [r for page in pages for r in page if r.get("tag_name")==os.environ["TAG"]], "Refusing existing exact tag release or draft"
+          PY
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > old-latest.json
+          python3 - <<'PY'
+          import os,json
+          r=json.load(open('old-latest.json')); assert r['tag_name']==os.environ['EXPECTED_LATEST'] and str(r['id'])==os.environ['EXPECTED_LATEST_ID'] and not r['prerelease'] and not r['draft']
+          PY
+          cat > notes.md <<'EOF'
+          Optional standalone Linux x86_64 Workbench beta for Rynk 0.4. Built on Ubuntu22.04; verified glibc requirements desktop2.35 and status2.34. Requires glibc2.35+, libdbus and a graphical runtime. Other platforms are not qualified here. Binary Cargo package version remains 0.3.2. Stable installer and services are untouched. No firmware or experimental first-flash feature.
+
+          This beta adds guided connection and exact read-only USB replug, remembered board names and Forget, recoverable selected-board errors, separately reviewed guarded combo add/edit/delete, and paired key+combo editing with explicit physical-key or original-value choice. Both consent choices remain visible while reviewing details and resizing. Every admitted write remains guarded by exact identity, fresh review, physical confirmation, readback and relock; uncertain closure blocks later operations. Never forces or silently replaces another configurator.
+
+          The optional read-only CLI lives inside this exact beta folder, not the stable PATH. See included README, BETA-CLI and BEHAVIOR-CLI. Run its explicit tmk path for schema, skill show, read-only discovery/status/events/layout/behavior queries. Management, enrollment, service mutation, configuration writes, flashing and skill installation are refused. No stable current link is read or changed.
+
+          SAM physical matrix/thumb mapping and actual Hyprland/NVIDIA hardware behavior remain HOLD. Existing allocated layer slots only; arbitrary behavior editing and new-layer allocation are not added by this beta. This is opt-in and not a firmware release.
+          EOF
+          printf '\nSource: %s\nArchive SHA256: %s\n' "$SOURCE_COMMIT" "$EXPECTED_SHA256" >> notes.md
+          # Atomically claim the absent tag at the reviewed commit; never adopt a racing tag.
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$SOURCE_COMMIT" > tag-created.json
+          python3 - <<'PY'
+          import os,json
+          e=os.environ; t=json.load(open("tag-created.json"))
+          assert t["ref"]=="refs/tags/"+e["TAG"] and t["object"]["type"]=="commit" and t["object"]["sha"]==e["SOURCE_COMMIT"]
+          PY
+          gh release create "$TAG" "$TAG.tar.gz" "$TAG.tar.gz.sha256" --repo "$GITHUB_REPOSITORY" --verify-tag --title "TMK Workbench beta (Rynk 0.4) · guided setup, combo review and optional CLI" --notes-file notes.md --draft --prerelease --latest=false
+          # Do not use /releases/tags on a draft. Resolve a unique numeric ID
+          # in the authenticated release listing, then verify that exact draft.
+          id=
+          # Bounded read-only retry for a newly created draft becoming visible.
+          for attempt in 1 2 3 4 5; do
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > after-release-pages.json
+            if id=$(python3 - <<'PY'
+          import json,os,sys
+          pages=json.load(open("after-release-pages.json")); assert isinstance(pages,list) and all(isinstance(page,list) for page in pages)
+          matches=[r for page in pages for r in page if r.get("tag_name")==os.environ["TAG"]]
+          if not matches: sys.exit(4)
+          assert len(matches)==1 and matches[0]["draft"] is True and matches[0]["prerelease"] is True
+          id=matches[0]["id"]; assert type(id) is int and id>0; print(id)
+          PY
+            ); then break; else rc=$?; [[ "$rc" = 4 ]] || exit "$rc"; fi
+            sleep 1
+          done
+          [[ "$id" =~ ^[1-9][0-9]*$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/$id" > draft.json
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" > tag.json
+          python3 - <<'PY'
+          import os,json
+          e=os.environ;r=json.load(open('draft.json'));t=json.load(open('tag.json'))
+          assert r['tag_name']==e['TAG'] and r['prerelease'] and r['draft'] and type(r['id']) is int and r['id']>0
+          assert t['object']['type']=='commit' and t['object']['sha']==e['SOURCE_COMMIT']
+          assets={a['name']:a for a in r['assets']}; assert len(r['assets'])==2 and set(assets)=={e['TAG']+'.tar.gz',e['TAG']+'.tar.gz.sha256'}
+          for n,d,size in [(e['TAG']+'.tar.gz',e['EXPECTED_SHA256'],int(e['EXPECTED_BYTES'])),(e['TAG']+'.tar.gz.sha256',e['EXPECTED_SIDECAR_SHA256'],len(f"{e['EXPECTED_SHA256']}  {e['TAG']}.tar.gz\n".encode()))]:
+              a=assets[n];assert a['size']==size and a['digest']=='sha256:'+d and a['state']=='uploaded'
+          print(r['id'])
+          PY
+          # Read the uploaded draft bytes through the authenticated asset API.
+          for suffix in tar.gz tar.gz.sha256; do
+            name="$TAG.$suffix"
+            id=$(python3 -c 'import json,sys; print(next(a["id"] for a in json.load(open("draft.json"))["assets"] if a["name"]==sys.argv[1]))' "$name")
+            gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "uploaded-$name"
+            cmp "$name" "uploaded-$name"
+          done
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > draft-latest.json
+          python3 - <<'PY'
+          import json,os
+          a=json.load(open('old-latest.json'));b=json.load(open('draft-latest.json'))
+          assert (a['id'],a['tag_name'])==(b['id'],b['tag_name']) and str(b['id'])==os.environ['EXPECTED_LATEST_ID'] and b['tag_name']==os.environ['EXPECTED_LATEST']
+          PY
+      - name: Publish only the independently verified draft; keep stable latest
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          id=$(python3 -c 'import json; print(json.load(open("draft.json"))["id"])')
+          gh api "repos/$GITHUB_REPOSITORY/releases/$id" > pre-publish.json
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" > pre-publish-tag.json
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > pre-publish-latest.json
+          python3 - <<'PY'
+          import json,os
+          d=json.load(open('draft.json'));r=json.load(open('pre-publish.json'));t=json.load(open('pre-publish-tag.json'))
+          assert d['id']==r['id'] and r['tag_name']==os.environ['TAG'] and r['prerelease'] and r['draft']
+          assert t['object']['type']=='commit' and t['object']['sha']==os.environ['SOURCE_COMMIT']
+          snapshot=lambda x:{(v['id'],v['name'],v['size'],v['digest'],v['state']) for v in x['assets']}
+          assert snapshot(d)==snapshot(r) and len(r['assets'])==2
+          latest=json.load(open('pre-publish-latest.json')); assert latest['tag_name']==os.environ['EXPECTED_LATEST'] and str(latest['id'])==os.environ['EXPECTED_LATEST_ID'] and not latest['draft'] and not latest['prerelease']
+          PY
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -F prerelease=true -f make_latest=false > published.json
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > final-latest.json
+          python3 - <<'PY'
+          import os,json
+          e=os.environ; d=json.load(open('draft.json'));r=json.load(open('published.json'));a=json.load(open('old-latest.json'));b=json.load(open('final-latest.json'))
+          assert r['id']==d['id'] and r['tag_name']==e['TAG'] and r['prerelease'] and not r['draft']
+          assert {(v['id'],v['name'],v['size'],v['digest']) for v in r['assets']}=={(v['id'],v['name'],v['size'],v['digest']) for v in d['assets']}
+          assert (a['id'],a['tag_name'])==(b['id'],b['tag_name']) and b['tag_name']==e['EXPECTED_LATEST'] and str(b['id'])==e['EXPECTED_LATEST_ID'] and not b['prerelease'] and not b['draft']
+          print(r['html_url'])
+          PY
