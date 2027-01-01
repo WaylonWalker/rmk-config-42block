@@ -100,9 +100,9 @@ fn framed(parts: &[&str]) -> Vec<u8> {
     }
     payload
 }
-struct Lease { _handle: Owned }
+pub(crate) struct Lease { _handle: Owned }
 impl Lease {
-    fn acquire(key: &[&str]) -> Result<Self> {
+    pub(crate) fn acquire(key: &[&str]) -> Result<Self> {
         let sid = current_sid()?;
         let mut parts = vec![sid.as_str()];
         parts.extend_from_slice(key);
