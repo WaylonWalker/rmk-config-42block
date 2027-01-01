@@ -35,7 +35,10 @@ with tempfile.TemporaryDirectory(prefix="tmk-diag-os-") as temp:
         try:
             def locate(title):
                 lines=[x for x in cmd("xwininfo","-root","-tree").decode().splitlines() if title in x]
-                return lines[0].split()[0] if lines else None
+                if not lines:return None
+                win=lines[0].split()[0]
+                if not subprocess.run(["xdotool","windowfocus","--sync",win],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:return None
+                return win
             win=wait(lambda:locate("TMK · Device Workbench"))
             subprocess.run(["xdotool","windowfocus","--sync",win],check=True)
             wait(lambda:seen(win,"Diagnostics"))
