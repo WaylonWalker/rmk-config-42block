@@ -8,6 +8,10 @@ publish = false
 # Independent native host application. Do not inherit embedded firmware dependencies.
 [workspace]
 
+[features]
+# Explicit source-only enrolled owner profile control experiment.
+profile-switch-lab = []
+
 [dependencies]
 rynk = { git = "https://github.com/rmk-rs/rmk", rev = "c803cdf737f6f0b3395a7a0021434176a7009082" }
 rynk-usb = { git = "https://github.com/rmk-rs/rmk", rev = "c803cdf737f6f0b3395a7a0021434176a7009082" }

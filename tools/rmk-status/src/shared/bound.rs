@@ -511,6 +511,8 @@ async fn bound_session<D:RynkDevice>(device:D,transport:&'static str,independent
                     if reconnect{return Err("Bound behavior apply uncertain; reconnecting read-only state".into())}
                 },
                 Some(OwnerRequest::Plan(_,_,_,_,reply))=>{let _=reply.send(edit::plan_rejected("ENROLLED_USB_OWNER_REQUIRED"));},
+                #[cfg(feature="profile-switch-lab")]
+                Some(OwnerRequest::ProfileControl(_,reply))=>{let _=reply.send(profile_control::refused("Bound edit owner cannot perform profile control"));},
                 Some(OwnerRequest::Preview(_,_,reply)|OwnerRequest::Apply(_,reply))=>{
                     bound.invalidate();let _=reply.send(edit::rejected("Legacy unbound edit refused"));
                 },

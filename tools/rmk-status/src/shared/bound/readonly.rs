@@ -70,6 +70,8 @@ async fn read_session<D:RynkDevice>(device:D,expected:&gate::Identity,state:&wat
                     // Defense in depth: peer admission cannot enqueue these,
                     // and there is no EditLink or mutation call in this loop.
                     Some(OwnerRequest::Plan(_,_,_,_,reply))=>{let _=reply.send(refusal());},
+                    #[cfg(feature="profile-switch-lab")]
+                    Some(OwnerRequest::ProfileControl(_,reply))=>{let _=reply.send(profile_control::refused("Temporary read-only owner cannot perform profile control"));},
                     Some(OwnerRequest::Preview(_,_,reply)|OwnerRequest::Apply(_,reply)|OwnerRequest::Bound(_,_,reply)|OwnerRequest::BehaviorBound(_,_,reply))=>{let _=reply.send(refusal());},
                     None=>return Ok(())
                 }

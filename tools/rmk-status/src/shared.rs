@@ -29,6 +29,8 @@ enum OwnerRequest {
     Apply(String,oneshot::Sender<Value>),
     Bound(edit_identity::WireRequest,u32,oneshot::Sender<Value>),
     BehaviorBound(behavior_wire::WireRequest,u32,oneshot::Sender<Value>),
+    #[cfg(feature="profile-switch-lab")]
+    ProfileControl(profile_control::Command,oneshot::Sender<Value>),
 }
 impl OwnerRequest {
     fn disconnected(self,device:Option<String>,reason:String) {
@@ -39,6 +41,8 @@ impl OwnerRequest {
             Self::Preview(_,_,reply)|Self::Apply(_,reply)=>{let _=reply.send(edit::rejected(reason));}
             Self::Bound(req,_,reply)=>{let _=reply.send(match req.request{edit_identity::Request::Apply(_)=>interrupted_edit(),_=>edit::rejected(reason)});}
             Self::BehaviorBound(req,_,reply)=>{let _=reply.send(if req.request.is_apply(){interrupted_edit()}else{edit::rejected(reason)});}
+            #[cfg(feature="profile-switch-lab")]
+            Self::ProfileControl(cmd,reply)=>{let _=reply.send(if cmd.committing(){profile_control::interrupted()}else{profile_control::refused("Exact owner session unavailable")});}
         }
     }
 }
@@ -177,12 +181,14 @@ async fn read_request(stream:&mut UnixStream)->Result<String,String> {
     // Read exactly one bounded ASCII command, terminated by newline.
     tokio::time::timeout(IO_TIMEOUT,async {
         let mut line=Vec::with_capacity(32);
-        for _ in 0..160 {
+        let limit=if cfg!(feature="profile-switch-lab"){512}else{160};
+        for _ in 0..limit {
             let byte=stream.read_u8().await.map_err(|e|e.to_string())?;
             if byte==b'\n' {
                 return String::from_utf8(line).map_err(|_|"Invalid request".to_string())
             }
             line.push(byte);
+            if line.len()>=160&&(!cfg!(feature="profile-switch-lab")||!line.starts_with(b"profile-control ")){return Err("Request exceeds size limit".into())}
         }
         Err("Request exceeds size limit".into())
     }).await.map_err(|_|"Socket request timed out".to_string())?
@@ -192,13 +198,22 @@ async fn read_request(stream:&mut UnixStream)->Result<String,String> {
 async fn serve_peer(stream:UnixStream,state:watch::Receiver<Status>,layouts:mpsc::Sender<OwnerRequest>,stop:mpsc::Sender<()>,allow_edits:bool,editing:Arc<AtomicBool>)->Result<(),String>{
     serve_peer_with_behavior_gate(stream,state,layouts,stop,allow_edits,editing,Arc::new(Semaphore::new(1))).await
 }
-async fn serve_peer_with_behavior_gate(mut stream:UnixStream, state:watch::Receiver<Status>,
-    layouts:mpsc::Sender<OwnerRequest>, stop:mpsc::Sender<()>, allow_edits:bool, editing:Arc<AtomicBool>,behavior_reads:Arc<Semaphore>) -> Result<(),String> {
-    let command=read_request(&mut stream).await?;
-    serve_peer_command(stream,state,layouts,stop,allow_edits,editing,behavior_reads,command).await
+async fn serve_peer_with_behavior_gate(stream:UnixStream,state:watch::Receiver<Status>,
+    layouts:mpsc::Sender<OwnerRequest>,stop:mpsc::Sender<()>,allow_edits:bool,editing:Arc<AtomicBool>,behavior_reads:Arc<Semaphore>)->Result<(),String>{
+    serve_peer_with_controls(stream,state,layouts,stop,allow_edits,false,editing,behavior_reads).await
 }
-async fn serve_peer_command(mut stream:UnixStream,mut state:watch::Receiver<Status>,
-    layouts:mpsc::Sender<OwnerRequest>, stop:mpsc::Sender<()>, allow_edits:bool,editing:Arc<AtomicBool>,behavior_reads:Arc<Semaphore>,command:String)->Result<(),String>{
+async fn serve_peer_with_controls(mut stream:UnixStream, state:watch::Receiver<Status>,
+    layouts:mpsc::Sender<OwnerRequest>, stop:mpsc::Sender<()>, allow_edits:bool,allow_profile:bool,editing:Arc<AtomicBool>,behavior_reads:Arc<Semaphore>) -> Result<(),String> {
+    let command=read_request(&mut stream).await?;
+    serve_peer_command_with_profile(stream,state,layouts,stop,allow_edits,allow_profile,editing,behavior_reads,command).await
+}
+async fn serve_peer_command(stream:UnixStream,state:watch::Receiver<Status>,
+    layouts:mpsc::Sender<OwnerRequest>,stop:mpsc::Sender<()>,allow_edits:bool,editing:Arc<AtomicBool>,behavior_reads:Arc<Semaphore>,command:String)->Result<(),String>{
+    serve_peer_command_with_profile(stream,state,layouts,stop,allow_edits,false,editing,behavior_reads,command).await
+}
+async fn serve_peer_command_with_profile(mut stream:UnixStream,mut state:watch::Receiver<Status>,
+    layouts:mpsc::Sender<OwnerRequest>, stop:mpsc::Sender<()>, allow_edits:bool,allow_profile:bool,editing:Arc<AtomicBool>,behavior_reads:Arc<Semaphore>,command:String)->Result<(),String>{
+    #[cfg(not(feature="profile-switch-lab"))]let _=allow_profile;
     match command.as_str() {
         "status"|"waybar" => {
             let value=encoded(&state.borrow(),command=="waybar");
@@ -257,6 +272,31 @@ async fn serve_peer_command(mut stream:UnixStream,mut state:watch::Receiver<Stat
             write_json(&mut stream,answer).await
         }
 
+        #[cfg(feature="profile-switch-lab")]
+        command if command.starts_with("profile-control ")=>{
+            if !allow_profile||allow_edits{
+                return write_json(&mut stream,profile_control::refused("Existing owner has not explicitly enabled bonded profile control")).await
+            }
+            let Ok(req)=profile_control::parse(&command["profile-control ".len()..]) else{return write_json(&mut stream,profile_control::refused("Invalid profile control request")).await};
+            let exact={let snapshot=state.borrow();req.matches_status(&snapshot)};
+            if !exact||editing.load(Ordering::Acquire){
+                return write_json(&mut stream,profile_control::refused("Exact selected owner session not verified or busy")).await
+            }
+            let committing=req.committing();let(tx,rx)=oneshot::channel();
+            if layouts.try_send(OwnerRequest::ProfileControl(req,tx)).is_err(){
+                return write_json(&mut stream,profile_control::refused("Owner request queue busy")).await
+            }
+            let mut byte=[0u8;1];
+            let answer=tokio::select!{
+                result=tokio::time::timeout(LAYOUT_REPLY_TIMEOUT,rx)=>match result{
+                    Ok(Ok(v))=>v,
+                    _ if committing=>profile_control::interrupted(),
+                    _=>profile_control::refused("Profile preview interrupted")
+                },
+                _=stream.read(&mut byte)=>return Ok(())
+            };
+            write_json(&mut stream,answer).await
+        },
         command if command.starts_with("plan-key ")||command.starts_with("plan-layer-key ")=>{
             let snapshot=state.borrow().clone();
             // Agent eligibility checking is restricted to the already
@@ -320,7 +360,7 @@ async fn serve_peer_command(mut stream:UnixStream,mut state:watch::Receiver<Stat
 }
 
 async fn accept_loop(listener:UnixListener, uid:u32, state:watch::Receiver<Status>,
-    layouts:mpsc::Sender<OwnerRequest>, stop:mpsc::Sender<()>, allow_edits:bool,editing:Arc<AtomicBool>) -> Result<(),String> {
+    layouts:mpsc::Sender<OwnerRequest>, stop:mpsc::Sender<()>, allow_edits:bool,allow_profile:bool,editing:Arc<AtomicBool>) -> Result<(),String> {
     let permits=Arc::new(Semaphore::new(MAX_PEERS));
     let behavior_reads=Arc::new(Semaphore::new(1));
     loop {
@@ -331,7 +371,7 @@ async fn accept_loop(listener:UnixListener, uid:u32, state:watch::Receiver<Statu
         let behavior_reads=behavior_reads.clone();
         tokio::spawn(async move {
             let _permit=permit;
-            let _=serve_peer_with_behavior_gate(stream,state,layouts,stop,allow_edits,editing,behavior_reads).await;
+            let _=serve_peer_with_controls(stream,state,layouts,stop,allow_edits,allow_profile,editing,behavior_reads).await;
         });
     }
 }
@@ -349,7 +389,7 @@ async fn during_topics<F:Future>(client:&Client,labels:&[String],state:&watch::S
     }
 }
 async fn broker_session<D:RynkDevice>(device:D,transport:&'static str,labels:&[String],
-    state:&watch::Sender<Status>, layouts:&mut mpsc::Receiver<OwnerRequest>,allow_edits:bool,editing:&AtomicBool,
+    state:&watch::Sender<Status>, layouts:&mut mpsc::Receiver<OwnerRequest>,allow_edits:bool,allow_profile:bool,editing:&AtomicBool,
     enrollment:Option<&follow::Enrollment>,generation:u64,usb_retry_at:tokio::time::Instant)->Result<(),String> {
     let label=device.label();
     let (client,mut driver)=tokio::time::timeout(HANDSHAKE_TIMEOUT,device.connect()).await
@@ -367,6 +407,8 @@ async fn broker_session<D:RynkDevice>(device:D,transport:&'static str,labels:&[S
         let mut tick=tokio::time::interval(RESYNC);
         tick.tick().await;
         let mut pending=None;
+        #[cfg(feature="profile-switch-lab")]let mut profile=profile_control::Control::default();
+        #[cfg(not(feature="profile-switch-lab"))]let _=allow_profile;
         let mut prefer=tokio::time::interval(RETRY);
         prefer.tick().await;
         loop {
@@ -461,6 +503,28 @@ async fn broker_session<D:RynkDevice>(device:D,transport:&'static str,labels:&[S
                             let _=reply.send(value);
                             if reconnect{return Err("Edit relock not verified; restarting session".into())}
                         },
+                        #[cfg(feature="profile-switch-lab")]
+                        Some(OwnerRequest::ProfileControl(req,reply))=>{
+                            let Some(e)=enrollment.filter(|_|allow_profile&&!allow_edits)else{
+                                let _=reply.send(profile_control::refused("Explicit enrolled profile authority unavailable"));continue
+                            };
+                            if !req.matches_status(&status)||reply.is_closed(){profile.clear();let _=reply.send(profile_control::refused("Exact owner session changed or request cancelled"));continue}
+                            let _active=if req.committing(){
+                                match ActiveEdit::acquire(editing){Some(g)=>Some(g),None=>{profile.clear();let _=reply.send(profile_control::refused("Owner is stopping or another action is active"));continue}}
+                            }else{None};
+                            let link=profile_control::ClientLink{client:&client,enrollment:e,generation,transport:if transport=="usb"{profile_control::TransportLink::Usb}else{profile_control::TransportLink::Ble}};
+                            let answer=during_topics(&client,labels,state,&mut status,profile.process(&link,req,||reply.is_closed())).await;
+                            let refresh_after_receipt=answer["status"]=="verified"&&transport=="usb";
+                            // If the preview/receipt client disconnected before receiving it,
+                            // do not retain any unseen authority in this owner session.
+                            if reply.send(answer).is_err(){profile.clear();}
+                            drop(_active);
+                            if refresh_after_receipt{
+                                // Existing read-only refresh preserves newer topics that arrive
+                                // during the read; never publish an optimistic selected slot.
+                                let _=refresh_live(&client,&mut status,labels,|s|publish(state,s.clone())).await;
+                            }
+                        },
                         Some(OwnerRequest::Bound(_,_,reply)|OwnerRequest::BehaviorBound(_,_,reply))=>{let _=reply.send(edit::rejected("Bound edits require a manual bound owner"));},
                         None=>return Ok(())
                     }
@@ -485,14 +549,14 @@ async fn owner_loop(opt:&Options,state:watch::Sender<Status>,mut layouts:mpsc::R
         generation=generation.wrapping_add(1);
         let result=match chosen {
             Ok(Some(Device::Usb(d)))=>{
-                let result=broker_session(d,"usb",&labels,&state,&mut layouts,opt.allow_key_edits,&editing,opt.follow.as_ref(),generation,usb_retry_at).await;
+                let result=broker_session(d,"usb",&labels,&state,&mut layouts,opt.allow_key_edits,opt.profile_switch_enabled(),&editing,opt.follow.as_ref(),generation,usb_retry_at).await;
                 // A blocked or unplugged USB link must not cause repeated
                 // BLE→USB interruptions. Give the verified BLE link a short
                 // preference cooldown before trying USB again.
                 if opt.follow.is_some() && result.is_err() {usb_retry_at=tokio::time::Instant::now()+Duration::from_secs(10);}
                 result
             },
-            Ok(Some(Device::Ble(d)))=>broker_session(d,"ble",&labels,&state,&mut layouts,opt.allow_key_edits,&editing,opt.follow.as_ref(),generation,usb_retry_at).await,
+            Ok(Some(Device::Ble(d)))=>broker_session(d,"ble",&labels,&state,&mut layouts,opt.allow_key_edits,opt.profile_switch_enabled(),&editing,opt.follow.as_ref(),generation,usb_retry_at).await,
             Ok(None)=>Ok(()),
             Err(e)=>Err(e)
         };
@@ -537,7 +601,7 @@ pub(super) async fn serve(opt:&Options)->Result<(),String> {
     let editing=Arc::new(AtomicBool::new(false));
     eprintln!("Shared RMK owner listening on {} ({})",path.display(),if opt.allow_key_edits {"guarded edits enabled"}else{"read-only"});
     tokio::select! {
-        r=accept_loop(listener,uid,state_rx,layout_tx,stop_tx,opt.allow_key_edits,editing.clone())=>r,
+        r=accept_loop(listener,uid,state_rx,layout_tx,stop_tx,opt.allow_key_edits,opt.profile_switch_enabled(),editing.clone())=>r,
         _=owner_loop(opt,state,layout_rx,editing)=>Ok(()),
         _=stop_rx.recv()=>Ok(())
     }
@@ -833,6 +897,37 @@ mod tests {
         drop(reader);watcher.await.unwrap().unwrap();
     }
 
+    #[cfg(feature="profile-switch-lab")]
+    #[test]
+    fn profile_control_lost_owner_receipt_never_claims_acceptance_or_retries(){
+        let expected=profile_control::Identity{product:"tmk-sam".into(),serial:"rynk:fixture".into(),generation:4};
+        let (tx,mut rx)=oneshot::channel();
+        OwnerRequest::ProfileControl(profile_control::Command::Confirm{expected:expected.clone(),target:1,token:"0123456789abcdef0123456789abcdef".into()},tx).disconnected(Some("tmk-sam".into()),"Driver ended".into());
+        let value=rx.try_recv().unwrap();assert_eq!(value["status"],"hold");assert_eq!(value["switch_attempted"],Value::Null);assert_eq!(value["accepted"],Value::Null);assert_eq!(value["automatic_retry"],false);
+        let (tx,mut rx)=oneshot::channel();
+        OwnerRequest::ProfileControl(profile_control::Command::Preview{expected,target:1},tx).disconnected(None,"Driver ended".into());
+        let value=rx.try_recv().unwrap();assert_eq!(value["status"],"refused");assert_eq!(value["switch_attempted"],false);
+    }
+    #[cfg(feature="profile-switch-lab")]
+    #[tokio::test]
+    async fn profile_control_peer_requires_explicit_exact_owner_and_typed_request(){
+        let expected=profile_control::Identity{product:"tmk-sam".into(),serial:"rynk:fixture".into(),generation:4};
+        let s=Status{connected:true,device:Some(expected.product.clone()),owner_identity:Some(expected.serial.clone()),session_generation:Some(expected.generation),transport:Some("usb"),..Status::default()};
+        for (permission,wrong_generation,editing) in [(false,false,false),(true,true,false),(true,false,true)]{
+            let (a,b)=UnixStream::pair().unwrap();let (_state,rx)=watch::channel(s.clone());let(tx,mut requests)=mpsc::channel(4);let(stop,_)=mpsc::channel(1);
+            let peer=tokio::spawn(serve_peer_with_controls(b,rx,tx,stop,false,permission,Arc::new(AtomicBool::new(editing)),Arc::new(Semaphore::new(1))));
+            let mut a=a;let mut wire=expected.clone();if wrong_generation{wire.generation+=1}
+            a.write_all(format!("profile-control {}\n",json!({"schema":1,"command":{"op":"preview","expected":wire,"target":1}})).as_bytes()).await.unwrap();
+            let mut line=String::new();BufReader::new(a).read_line(&mut line).await.unwrap();
+            let response:Value=serde_json::from_str(&line).unwrap();assert_eq!(response["status"],"refused");assert_eq!(response["switch_attempted"],false);assert!(requests.try_recv().is_err());peer.await.unwrap().unwrap();
+        }
+        let(a,b)=UnixStream::pair().unwrap();let(_state,rx)=watch::channel(s.clone());let(tx,mut requests)=mpsc::channel(4);let(stop,_)=mpsc::channel(1);
+        let peer=tokio::spawn(serve_peer_with_controls(b,rx,tx,stop,false,true,Arc::new(AtomicBool::new(false)),Arc::new(Semaphore::new(1))));
+        let mut a=a;a.write_all(format!("profile-control {}\n",json!({"schema":1,"command":{"op":"confirm","expected":expected,"target":1,"token":"0123456789abcdef0123456789abcdef"}})).as_bytes()).await.unwrap();
+        let OwnerRequest::ProfileControl(cmd,reply)=requests.recv().await.unwrap()else{panic!("Typed profile control expected")};
+        assert!(cmd.committing());assert!(cmd.matches_status(&s));
+        drop(a);peer.await.unwrap().unwrap();assert!(reply.is_closed());
+    }
     #[test]
     fn activity_gate_prevents_apply_start_during_stop_reservation() {
         let flag=AtomicBool::new(false);

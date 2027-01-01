@@ -1,0 +1,68 @@
+name: Experimental Rynk 0.4 owner profile parity and typed consent
+on:
+  push:
+    branches: [dot/tmk-rynk04-owner-profile-lab-20270101]
+permissions:
+  contents: read
+jobs:
+  profile-source-lab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: stable
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/rmk-status
+          key: rynk04-owner-profile-source-lab
+      - name: Host dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libudev-dev
+      - name: Default owner remains read-only
+        working-directory: tools/rmk-status
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --target x86_64-unknown-linux-gnu
+          cargo build --locked --target x86_64-unknown-linux-gnu
+          default=target/x86_64-unknown-linux-gnu/debug/rmk-status
+          "$default" --help
+          if "$default" --allow-profile-switch --list; then exit 1; fi
+          if "$default" --help | grep -q -- '--allow-profile-switch'; then exit 1; fi
+      - name: Explicit feature native synthetic policy and actual socket queue
+        working-directory: tools/rmk-status
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --target x86_64-unknown-linux-gnu --features profile-switch-lab
+          cargo build --locked --target x86_64-unknown-linux-gnu --features profile-switch-lab
+          lab=target/x86_64-unknown-linux-gnu/debug/rmk-status
+          "$lab" --help | grep -F -- '--allow-profile-switch'
+          if "$lab" --allow-profile-switch --list; then exit 1; fi
+          if "$lab" --allow-profile-switch --socket /tmp/not-owner.sock; then exit 1; fi
+          if "$lab" --allow-profile-switch --serve --socket /tmp/not-owner.sock --device tmk-sam --transport usb --exact-device; then exit 1; fi
+          echo 'Synthetic tests only: no device access or public release.'
+      - name: Additional Rynk 0.4 temporary-reader and matrix opt-in refusals
+        working-directory: tools/rmk-status
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab=target/x86_64-unknown-linux-gnu/debug/rmk-status
+          if "$lab" --allow-profile-switch --serve --socket /tmp/not-owner.sock --device tmk-sam --transport usb --exact-device --temporary-read-serial rynk:fixture; then exit 1; fi
+          if "$lab" --allow-profile-switch --transport usb --device tmk-sam --exact-device --selected-usb-serial rynk:fixture --matrix-check; then exit 1; fi
+      - name: Exact source-only typed canonical helper consent proof
+        working-directory: tools/rmk-install
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' d8186bdb6237337c2ebb5e741df947a74fe363c9ecffb3595f5f6e8521c37bad tmk-rmk-owner 980af6cb084247cdf81224c3308b6371c02c4a8d97e0a8dd9eb6e4c361a973d8 tmk-rmk-owner.service e7394a39129d052008fec7efcd4a063a444a247aef235331c70e57dd511e1f92 tmk-rmk-owner@.service | sha256sum -c -
+          test ! -e profile-control-lab-manifest.json
+          python3 -m unittest -v test_profile_control_lab
+          if python3 profile-control-lab.py inspect --profile default; then exit 1; fi
+          echo 'No ordinary optional-component marker or live owner access.'
