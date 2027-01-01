@@ -1,0 +1,612 @@
+{
+  "schema": "tmk.rynk04-wiring-review.v1",
+  "status": "source_review_candidate_not_released",
+  "source_repository": "WaylonWalker/rmk-config-42block",
+  "source_commit": "5526b868575ce5e3630d893e89c477aa03045f27",
+  "source_tree": "1080750e3e209470beb1e01ea8e9c736551056e2",
+  "protocol": "Rynk 0.4",
+  "rmk_pin": "c803cdf737f6f0b3395a7a0021434176a7009082",
+  "build_run_id": 53202122568,
+  "source_scope": "Compiled ordered RC and source-derived electrical nets only; not a physical harness or CAD match. No actual switch/pad/connector or bootloader qualification.",
+  "physical_qualification": "HOLD",
+  "flash_action": "none",
+  "transfer_admitted": false,
+  "steps": [
+    {
+      "id": "model",
+      "title": "Confirm your board",
+      "detail": "Count the switches. Choose the exact model, not the USB name. For Ironhorse, confirm standalone 42 with no View."
+    },
+    {
+      "id": "controller",
+      "title": "Confirm the controller",
+      "detail": "Identify the exact nRF52840 PCB revision and documented Adafruit-compatible UF2 bootloader. Do not infer the keyboard from Board-ID."
+    },
+    {
+      "id": "isolate",
+      "title": "Disconnect power",
+      "detail": "Unplug USB and disconnect the battery before continuity or soldering checks. No unknown-pad short."
+    },
+    {
+      "id": "continuity",
+      "title": "Check each net",
+      "detail": "Use the row and column table and source diagram. Confirm every populated switch, diode band direction, continuity, isolation and no unintended shorts."
+    },
+    {
+      "id": "backup",
+      "title": "Keep recovery firmware",
+      "detail": "Save the exact previously working UF2 and configuration/keymap. RMK version/schema changes may reset saved bindings and Bluetooth pairings. A generic recovery image is not a backup."
+    },
+    {
+      "id": "review",
+      "title": "Review only",
+      "detail": "The candidate compiled and its UF2 bytes were checked. No physical flash admitted. The 0.4 firmware is not publicly available from this guide; wait for exact model, serial/volume and safety confirmation."
+    },
+    {
+      "id": "postflight",
+      "title": "After an authorized flash",
+      "detail": "Reconnect over USB, verify exact expected product and stable unit identity, then inspect every populated key and layers. Stop before enabling Bluetooth if any unresolved position or identity differs."
+    }
+  ],
+  "boards": [
+    {
+      "id": "wyatt-macro15",
+      "display": "Wyatt Macro15 · 3×5",
+      "model_scope": "Plain 15-key 3×5, no thumb keys. Not SAM or the calibration shield.",
+      "matrix_rows": 3,
+      "matrix_columns": 5,
+      "row2col": false,
+      "row_gpios": [
+        "P1.06",
+        "P1.04",
+        "P0.11"
+      ],
+      "column_gpios": [
+        "P0.09",
+        "P0.10",
+        "P1.11",
+        "P1.13",
+        "P1.15"
+      ],
+      "typing_side_column_order": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "positions": [
+        {
+          "row": 0,
+          "col": 0
+        },
+        {
+          "row": 0,
+          "col": 1
+        },
+        {
+          "row": 0,
+          "col": 2
+        },
+        {
+          "row": 0,
+          "col": 3
+        },
+        {
+          "row": 0,
+          "col": 4
+        },
+        {
+          "row": 1,
+          "col": 0
+        },
+        {
+          "row": 1,
+          "col": 1
+        },
+        {
+          "row": 1,
+          "col": 2
+        },
+        {
+          "row": 1,
+          "col": 3
+        },
+        {
+          "row": 1,
+          "col": 4
+        },
+        {
+          "row": 2,
+          "col": 0
+        },
+        {
+          "row": 2,
+          "col": 1
+        },
+        {
+          "row": 2,
+          "col": 2
+        },
+        {
+          "row": 2,
+          "col": 3
+        },
+        {
+          "row": 2,
+          "col": 4
+        }
+      ],
+      "wire_order": [
+        {
+          "step": 1,
+          "net": "R0",
+          "gpio": "P1.06",
+          "terminal": "diode_cathode",
+          "positions": 5
+        },
+        {
+          "step": 2,
+          "net": "R1",
+          "gpio": "P1.04",
+          "terminal": "diode_cathode",
+          "positions": 5
+        },
+        {
+          "step": 3,
+          "net": "R2",
+          "gpio": "P0.11",
+          "terminal": "diode_cathode",
+          "positions": 5
+        },
+        {
+          "step": 4,
+          "net": "C0",
+          "gpio": "P0.09",
+          "terminal": "switch",
+          "positions": 3
+        },
+        {
+          "step": 5,
+          "net": "C1",
+          "gpio": "P0.10",
+          "terminal": "switch",
+          "positions": 3
+        },
+        {
+          "step": 6,
+          "net": "C2",
+          "gpio": "P1.11",
+          "terminal": "switch",
+          "positions": 3
+        },
+        {
+          "step": 7,
+          "net": "C3",
+          "gpio": "P1.13",
+          "terminal": "switch",
+          "positions": 3
+        },
+        {
+          "step": 8,
+          "net": "C4",
+          "gpio": "P1.15",
+          "terminal": "switch",
+          "positions": 3
+        }
+      ],
+      "unlock_positions": [
+        {
+          "row": 0,
+          "col": 0
+        },
+        {
+          "row": 1,
+          "col": 4
+        }
+      ],
+      "unlock_label": "Esc + F on the original default layout",
+      "layers": 5,
+      "ble_profiles": 10,
+      "config_sha256": "2fde013559a5cecfd19f50dcc651daa881d3df6a9cf98089258ff223db835975",
+      "source_paths": [
+        "variants/wyatt-macro15.toml",
+        "scripts/validate_macro15.py",
+        "source/wyatt-macro15.overlay",
+        "source/wyatt-macro15.keymap"
+      ],
+      "firmware_receipt_sha256": "082de366d5956b46966b740833c7a564950f402dea0d6b3d8d8fa7bb40ceb50a",
+      "firmware_image": {
+        "filename": "wyatt-macro15-rynk04.uf2",
+        "sha256": "345ac450a2838782dd3b3771d5146dba7b9cd66daf995723318e40aaa966532b",
+        "bytes": 790016,
+        "source_range": {
+          "start": 4096,
+          "end_exclusive": 399104,
+          "allowed_end_exclusive": 655360
+        },
+        "download_url": null
+      },
+      "physical_qualification": "HOLD",
+      "transfer_admitted": false,
+      "geometry": {
+        "kind": "electrical_schematic",
+        "case_outline": null,
+        "cad_registration": null,
+        "usb_anchor": null
+      },
+      "diagram": "wyatt-macro15-rynk04-schematic.svg",
+      "diagram_sha256": "a94e048c5958e7587a54ba4588f969d3ce9bdf68727dc3d16b7341766e56ac3c"
+    },
+    {
+      "id": "ironhorse",
+      "display": "Ironhorse · standalone 42",
+      "model_scope": "Standalone central 42 only. The separate 9-key View is not supported.",
+      "matrix_rows": 4,
+      "matrix_columns": 12,
+      "row2col": false,
+      "row_gpios": [
+        "P0.10",
+        "P0.09",
+        "P1.04",
+        "P1.06"
+      ],
+      "column_gpios": [
+        "P1.11",
+        "P1.13",
+        "P1.15",
+        "P0.02",
+        "P0.29",
+        "P0.31",
+        "P0.17",
+        "P0.20",
+        "P0.22",
+        "P0.24",
+        "P1.00",
+        "P0.11"
+      ],
+      "typing_side_column_order": [
+        11,
+        10,
+        9,
+        8,
+        7,
+        6,
+        5,
+        4,
+        3,
+        2,
+        1,
+        0
+      ],
+      "positions": [
+        {
+          "row": 0,
+          "col": 11
+        },
+        {
+          "row": 0,
+          "col": 10
+        },
+        {
+          "row": 0,
+          "col": 9
+        },
+        {
+          "row": 0,
+          "col": 8
+        },
+        {
+          "row": 0,
+          "col": 7
+        },
+        {
+          "row": 0,
+          "col": 6
+        },
+        {
+          "row": 0,
+          "col": 5
+        },
+        {
+          "row": 0,
+          "col": 4
+        },
+        {
+          "row": 0,
+          "col": 3
+        },
+        {
+          "row": 0,
+          "col": 2
+        },
+        {
+          "row": 0,
+          "col": 1
+        },
+        {
+          "row": 0,
+          "col": 0
+        },
+        {
+          "row": 1,
+          "col": 11
+        },
+        {
+          "row": 1,
+          "col": 10
+        },
+        {
+          "row": 1,
+          "col": 9
+        },
+        {
+          "row": 1,
+          "col": 8
+        },
+        {
+          "row": 1,
+          "col": 7
+        },
+        {
+          "row": 1,
+          "col": 6
+        },
+        {
+          "row": 1,
+          "col": 5
+        },
+        {
+          "row": 1,
+          "col": 4
+        },
+        {
+          "row": 1,
+          "col": 3
+        },
+        {
+          "row": 1,
+          "col": 2
+        },
+        {
+          "row": 1,
+          "col": 1
+        },
+        {
+          "row": 1,
+          "col": 0
+        },
+        {
+          "row": 2,
+          "col": 11
+        },
+        {
+          "row": 2,
+          "col": 10
+        },
+        {
+          "row": 2,
+          "col": 9
+        },
+        {
+          "row": 2,
+          "col": 8
+        },
+        {
+          "row": 2,
+          "col": 7
+        },
+        {
+          "row": 2,
+          "col": 6
+        },
+        {
+          "row": 2,
+          "col": 5
+        },
+        {
+          "row": 2,
+          "col": 4
+        },
+        {
+          "row": 2,
+          "col": 3
+        },
+        {
+          "row": 2,
+          "col": 2
+        },
+        {
+          "row": 2,
+          "col": 1
+        },
+        {
+          "row": 2,
+          "col": 0
+        },
+        {
+          "row": 3,
+          "col": 8
+        },
+        {
+          "row": 3,
+          "col": 7
+        },
+        {
+          "row": 3,
+          "col": 6
+        },
+        {
+          "row": 3,
+          "col": 5
+        },
+        {
+          "row": 3,
+          "col": 4
+        },
+        {
+          "row": 3,
+          "col": 3
+        }
+      ],
+      "wire_order": [
+        {
+          "step": 1,
+          "net": "R0",
+          "gpio": "P0.10",
+          "terminal": "diode_cathode",
+          "positions": 12
+        },
+        {
+          "step": 2,
+          "net": "R1",
+          "gpio": "P0.09",
+          "terminal": "diode_cathode",
+          "positions": 12
+        },
+        {
+          "step": 3,
+          "net": "R2",
+          "gpio": "P1.04",
+          "terminal": "diode_cathode",
+          "positions": 12
+        },
+        {
+          "step": 4,
+          "net": "R3",
+          "gpio": "P1.06",
+          "terminal": "diode_cathode",
+          "positions": 6
+        },
+        {
+          "step": 5,
+          "net": "C0",
+          "gpio": "P1.11",
+          "terminal": "switch",
+          "positions": 3
+        },
+        {
+          "step": 6,
+          "net": "C1",
+          "gpio": "P1.13",
+          "terminal": "switch",
+          "positions": 3
+        },
+        {
+          "step": 7,
+          "net": "C2",
+          "gpio": "P1.15",
+          "terminal": "switch",
+          "positions": 3
+        },
+        {
+          "step": 8,
+          "net": "C3",
+          "gpio": "P0.02",
+          "terminal": "switch",
+          "positions": 4
+        },
+        {
+          "step": 9,
+          "net": "C4",
+          "gpio": "P0.29",
+          "terminal": "switch",
+          "positions": 4
+        },
+        {
+          "step": 10,
+          "net": "C5",
+          "gpio": "P0.31",
+          "terminal": "switch",
+          "positions": 4
+        },
+        {
+          "step": 11,
+          "net": "C6",
+          "gpio": "P0.17",
+          "terminal": "switch",
+          "positions": 4
+        },
+        {
+          "step": 12,
+          "net": "C7",
+          "gpio": "P0.20",
+          "terminal": "switch",
+          "positions": 4
+        },
+        {
+          "step": 13,
+          "net": "C8",
+          "gpio": "P0.22",
+          "terminal": "switch",
+          "positions": 4
+        },
+        {
+          "step": 14,
+          "net": "C9",
+          "gpio": "P0.24",
+          "terminal": "switch",
+          "positions": 3
+        },
+        {
+          "step": 15,
+          "net": "C10",
+          "gpio": "P1.00",
+          "terminal": "switch",
+          "positions": 3
+        },
+        {
+          "step": 16,
+          "net": "C11",
+          "gpio": "P0.11",
+          "terminal": "switch",
+          "positions": 3
+        }
+      ],
+      "unlock_positions": [
+        {
+          "row": 0,
+          "col": 9
+        },
+        {
+          "row": 0,
+          "col": 1
+        }
+      ],
+      "unlock_label": "W + P on the original default layout",
+      "layers": 12,
+      "ble_profiles": 10,
+      "config_sha256": "687172691694a06eaa1a05b184f4111f60793dbd27232511da72a8e5cb1fbbfe",
+      "source_paths": [
+        "keyboard.toml",
+        "scripts/variant.py",
+        "source/ironhorse.overlay",
+        "source/ironhorse_view_transform.dtsi",
+        "source/ironhorse.keymap",
+        "source/42block.overlay"
+      ],
+      "firmware_receipt_sha256": "391e75555332438e018311a4cf509cab33fe697dd6c9f8c59c336b103d95da44",
+      "firmware_image": {
+        "filename": "ironhorse-rynk04.uf2",
+        "sha256": "d8343ef5a36a8e0264299d7e09de328f18599d0cc08670892beb38294312c760",
+        "bytes": 838144,
+        "source_range": {
+          "start": 4096,
+          "end_exclusive": 423168,
+          "allowed_end_exclusive": 655360
+        },
+        "download_url": null
+      },
+      "physical_qualification": "HOLD",
+      "transfer_admitted": false,
+      "geometry": {
+        "kind": "electrical_schematic",
+        "case_outline": null,
+        "cad_registration": null,
+        "usb_anchor": null
+      },
+      "diagram": "ironhorse-rynk04-schematic.svg",
+      "diagram_sha256": "5235cf6aa51595fb021ead8a93079d5e30051983d02007c23290e1fd30d321b1"
+    }
+  ]
+}
