@@ -1,0 +1,114 @@
+name: Publish explicitly approved immutable Workbench prerelease
+on:
+  push:
+    branches: [dot/tmk-workbench-release-final-publish-20270101]
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: tmk-workbench-beta-a267a8b49427
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/dot/tmk-workbench-release-final-publish-20270101'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_COMMIT: a267a8b494271860d2db66259da64d267a7bc3db
+      SOURCE_TREE: 3388bf35d88d8dc2eab722ac3d9a2b3cbc90e4b6
+      TAG: tmk-workbench-beta-a267a8b49427
+      APPROVED_ARCHIVE_RUN: "53064631446"
+      APPROVED_ARCHIVE_ID: "18371027836"
+      APPROVED_ARCHIVE_HEAD: 8c5b86acb5ec08878b44123b550047bd8e014826
+      EXPECTED_SHA256: 06702aede9cbc9a91ca943e57c257ef7be8a7c3433f1f1b436627813d44b6463
+      EXPECTED_BYTES: "7393333"
+      EXPECTED_OUTER_ZIP_SHA256: 84f2f66c35451d9b46831ee0f199d9c53b565ffdb3059e1692586df742069ec9
+    steps:
+      - name: Verify pinned build-only artifact and exact source
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          test "$GITHUB_REPOSITORY" = "WaylonWalker/rmk-config-42block"
+          gh api "repos/$GITHUB_REPOSITORY/commits/$SOURCE_COMMIT" > source.json
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" > publish-commit.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$APPROVED_ARCHIVE_RUN" > run.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$APPROVED_ARCHIVE_ID" > artifact.json
+          python3 - <<'PY'
+          import os,json
+          e=os.environ
+          s=json.load(open('source.json')); r=json.load(open('run.json')); a=json.load(open('artifact.json')); p=json.load(open('publish-commit.json'))
+          assert s['sha']==e['SOURCE_COMMIT'] and s['commit']['tree']['sha']==e['SOURCE_TREE']
+          assert p['sha']==e['GITHUB_SHA'] and [x['sha'] for x in p['parents']]==[e['SOURCE_COMMIT']]
+          assert [x['filename'] for x in p['files']]==['.github/workflows/workbench-release-prerelease.yml']
+          assert str(r['id'])==e['APPROVED_ARCHIVE_RUN'] and r['head_sha']==e['APPROVED_ARCHIVE_HEAD'] and r['conclusion']=='success' and r['event']=='push'
+          assert r['head_branch']=='dot/tmk-workbench-release-final-archive-glibc235-20270101' and r['path']=='.github/workflows/workbench-standalone-archive.yml'
+          assert str(a['id'])==e['APPROVED_ARCHIVE_ID'] and not a['expired'] and a['name']=='exact-reviewed-standalone-workbench-build-only' and a['digest']=='sha256:'+e['EXPECTED_OUTER_ZIP_SHA256']
+          assert str(a['workflow_run']['id'])==e['APPROVED_ARCHIVE_RUN'] and a['workflow_run']['head_sha']==e['APPROVED_ARCHIVE_HEAD']
+          PY
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$APPROVED_ARCHIVE_ID/zip" > approved.zip
+          python3 - <<'PY'
+          import os,zipfile,tarfile,hashlib,pathlib
+          e=os.environ;tag=e['TAG']; archive=tag+'.tar.gz';sidecar=archive+'.sha256'
+          assert hashlib.file_digest(open('approved.zip','rb'),'sha256').hexdigest()==e['EXPECTED_OUTER_ZIP_SHA256']
+          with zipfile.ZipFile('approved.zip') as z:
+              assert sorted(z.namelist())==sorted([archive,sidecar])
+              assert z.getinfo(archive).file_size==int(e['EXPECTED_BYTES']) and z.getinfo(sidecar).file_size<512
+              with z.open(archive) as f,open(archive,'wb') as out:
+                  for chunk in iter(lambda:f.read(1024*1024),b''):out.write(chunk)
+              pathlib.Path(sidecar).write_bytes(z.read(sidecar))
+          h=hashlib.file_digest(open(archive,'rb'),'sha256').hexdigest()
+          assert h==e['EXPECTED_SHA256']
+          assert pathlib.Path(sidecar).read_text()==f'{h}  {archive}\n'
+          expected={'README.md','SOURCE-COMMIT','VERSION','rmk-desktop','rmk-status','start-workbench.sh','tmk-rmk-owner','owner-inspect-source','tmk-rmk-owner.service','tmk-rmk-owner@.service','KEY-COURSE.md','MATRIX-CHECK-SAM.md','SAM-GUARDED-USB-EDIT-BETA.md','SAM-GUARDED-EXISTING-LAYERS.md','GUARDED-COMBO-REFERENCE-DETAILS.md','SELECTED-USB-STALE-LEASE-RECOVERY.md','WAYLAND-RESPONSIVENESS.md','ASSEMBLY-GUIDE.md','SHA256SUMS'}
+          with tarfile.open(archive,'r:gz') as t:
+              members=t.getmembers(); assert len(members)==len(expected)+1
+              assert sum(m.isdir() and m.name.rstrip('/')==tag for m in members)==1
+              files={m.name:m for m in members if m.isfile()}
+              assert set(files)=={tag+'/'+n for n in expected}
+              assert all(m.isfile() or m.isdir() for m in members)
+              assert t.extractfile(tag+'/SOURCE-COMMIT').read().decode()==e['SOURCE_COMMIT']+'\n'
+              assert t.extractfile(tag+'/VERSION').read().decode()=='0.3.2\n'
+              rows=t.extractfile(tag+'/SHA256SUMS').read().decode().splitlines()
+              hashes={line.split('  ',1)[1]:line.split('  ',1)[0] for line in rows}
+              assert len(rows)==len(hashes) and set(hashes)==expected-{'SHA256SUMS'}
+              for n,d in hashes.items():
+                  with t.extractfile(tag+'/'+n) as f: assert hashlib.file_digest(f,'sha256').hexdigest()==d
+              assert all(files[tag+'/'+n].mode&0o111 for n in ('rmk-desktop','rmk-status','start-workbench.sh','tmk-rmk-owner','owner-inspect-source'))
+          print('Exact approved archive and source, all checksums verified')
+          PY
+      - name: Create only the approved absent prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          absent() {
+            local output
+            if output=$(gh api "$1" 2>&1); then
+              printf 'Refusing existing target: %s\n' "$1"; exit 1
+            fi
+            [[ "$output" == *"(HTTP 404)"* ]] || { printf '%s\n' "$output"; exit 1; }
+          }
+          absent "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG"
+          absent "repos/$GITHUB_REPOSITORY/releases/tags/$TAG"
+          cat > notes.md <<'EOF'
+          Optional standalone Linux x86_64 Workbench beta for Rynk 0.4. Built on Ubuntu22.04; verified maximum ELF glibc symbol requirements desktop2.35 and status2.34. Requires glibc2.35+, libdbus runtime and a working graphical session; no macOS/Windows/musl qualification. Binary Cargo package version remains 0.3.2. The source and SHA256SUMS are pinned. No firmware, experimental first-flash feature, installer change, tmk CLI/skill or stable service change. Extract into a separate folder and use the included README and launcher.
+          
+          Includes key course, manual diagnostics, guarded USB single-key and scoped allocated-layer editing, combo refusal detail, explicit selected stale lease recovery, human-only raw firmware matrix diagnostics, Wayland pacing. Physical SAM and final exact integrated build direct Hyprland/NVIDIA qualification remain HOLD. Separate nested Hyprland/NVIDIA A/B of the narrow pacing mitigation source9b0bf58 on a physical host reported baseline14/14 ANR intervals, candidate0/14, max return56ms; this was isolated fake-owner/nested compositor testing, not direct host or final integrated qualification. Corrected PortaJohn CAD-derived key positions and approved case outline; electrical reference remains separate and SAM/Wyatt/Shortblock physical mapping is unqualified. Legacy unbound edit server/client modes disabled; GUI writes exact identity-bound USB only. MO undo and advanced combo preservation follow separately.
+          EOF
+          printf '\nSource: %s\nArchive SHA256: %s\n' "$SOURCE_COMMIT" "$EXPECTED_SHA256" >> notes.md
+          gh release create "$TAG" "$TAG.tar.gz" "$TAG.tar.gz.sha256" --repo "$GITHUB_REPOSITORY" --target "$SOURCE_COMMIT" --title "TMK Workbench beta (Rynk 0.4) · a267a8b49427" --notes-file notes.md --prerelease --latest=false
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > release.json
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" > tag.json
+          python3 - <<'PY'
+          import os,json
+          e=os.environ;r=json.load(open('release.json'));t=json.load(open('tag.json'))
+          assert r['tag_name']==e['TAG'] and r['prerelease'] and not r['draft']
+          assert t['object']['type']=='commit' and t['object']['sha']==e['SOURCE_COMMIT']
+          assets={a['name']:a for a in r['assets']}; assert set(assets)=={e['TAG']+'.tar.gz',e['TAG']+'.tar.gz.sha256'}
+          a=assets[e['TAG']+'.tar.gz']; assert a['size']==int(e['EXPECTED_BYTES'])
+          if a.get('digest'): assert a['digest']=='sha256:'+e['EXPECTED_SHA256']
+          assert assets[e['TAG']+'.tar.gz.sha256']['size']==len(f"{e['EXPECTED_SHA256']}  {e['TAG']}.tar.gz\n".encode())
+          print(r['html_url'])
+          PY
