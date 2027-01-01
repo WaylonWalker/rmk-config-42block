@@ -170,10 +170,11 @@ async fn clear(tx:&watch::Sender<Snapshot>) {
 async fn stop_child(child:&mut tokio::process::Child) {
     // The process group was created only for this exact subscriber and its
     // read-only command children; never signal a managed owner service.
+    if child.try_wait().ok().flatten().is_some(){return}
     if let Some(pid)=child.id() {
         let pg=unsafe{libc::getpgid(pid as i32)};
         if pg==pid as i32 {unsafe{libc::kill(-pg,libc::SIGTERM)};}
-        else {unsafe{libc::kill(pid as i32,libc::SIGTERM)};}
+        else {let _=child.start_kill();}
         if time::timeout(Duration::from_secs(3),child.wait()).await.is_err() {
             if pg==pid as i32 {unsafe{libc::kill(-pg,libc::SIGKILL)};}
             let _=child.kill().await;
