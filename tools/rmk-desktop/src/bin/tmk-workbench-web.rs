@@ -270,7 +270,7 @@ impl eframe::App for BrowserWorkbench {
                 if self.practice_open {
                     let variant = &self.layout.variants[self.layout.default_variant];
                     self.practice
-                        .draw(ui, variant, &self.keymap, self.layer, Some(DEMO_PRODUCT));
+                        .draw(ui, variant, &self.keymap, self.layer, Some(DEMO_PRODUCT), false, false);
                     return;
                 }
                 let width = ui.available_width().min(1540.);
