@@ -38,9 +38,17 @@ def run(mode,disconnect=False):
                 tree=cmd("xwininfo","-root","-tree").decode()
                 lines=[x for x in tree.splitlines() if "TMK · Device Workbench" in x]
                 return lines[0].split()[0] if lines else None
-            win=wait_for(locate);subprocess.run(["xdotool","windowfocus","--sync",win],check=True)
+            def mapped_and_focused():
+                win=locate()
+                if not win:return None
+                state=subprocess.run(["xwininfo","-id",win],capture_output=True,text=True)
+                if state.returncode!=0 or "Map State: IsViewable" not in state.stdout:return None
+                focused=subprocess.run(["xdotool","windowfocus","--sync",win],capture_output=True)
+                return win if focused.returncode==0 else None
+            win=wait_for(mapped_and_focused)
             if mode=="setup":
                 wait_for(lambda:any(x["args"]==["--list","--transport","usb"] and not x["present"] for x in calls(root)))
+                wait_for(lambda:"connect your keyboard" in text(win,image),15)
                 screen(win,OUT/"setup-empty.png")
                 def set_state(present):
                     p=root/"state.tmp";p.write_text(json.dumps({"present":present}));p.replace(root/"state.json")

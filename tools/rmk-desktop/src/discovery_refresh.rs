@@ -26,13 +26,20 @@ impl Refresh{
     }
     pub(super) fn set_error(&mut self,t:Transport,error:bool){let l=match t{Transport::Usb=>&mut self.usb,Transport::Ble=>&mut self.ble};l.error=error;if !error{l.seen=true;}}
     pub(super) fn transport_known(&self,t:Transport)->bool{let l=match t{Transport::Usb=>&self.usb,Transport::Ble=>&self.ble};l.seen&&!l.error}
+    fn note_usb_hint(&mut self,revision:u64,now:Instant){
+        if revision!=self.seen_revision{
+            self.seen_revision=revision;self.usb.seen=false;
+            // A burst must not keep moving the earliest scan deadline forward.
+            self.usb.next=self.usb.next.min(now+Duration::from_millis(125));
+        }
+    }
     pub(super) fn poll(&mut self)->Vec<Scan>{
         let current=self.watcher.as_ref().map_or(0,|w|w.revision.load(std::sync::atomic::Ordering::Acquire));
-        if current!=self.seen_revision{self.seen_revision=current;self.usb.next=Instant::now()+Duration::from_millis(125);}
+        self.note_usb_hint(current,Instant::now());
         let mut out=Vec::new();
         for lane in [&mut self.usb,&mut self.ble]{
             let Some(rx)=lane.pending.as_ref()else{continue};
-            match rx.try_recv(){Ok(s)=>{lane.pending=None;if s.transport!=Transport::Usb||s.revision==current{out.push(s)}else{lane.next=Instant::now()+Duration::from_millis(125);}},Err(TryRecvError::Disconnected)=>{lane.pending=None;lane.error=true;},Err(TryRecvError::Empty)=>{}}
+            match rx.try_recv(){Ok(s)=>{lane.pending=None;if s.transport!=Transport::Usb||s.revision==current{out.push(s)}else{lane.next=lane.next.min(Instant::now()+Duration::from_millis(125));}},Err(TryRecvError::Disconnected)=>{lane.pending=None;lane.error=true;},Err(TryRecvError::Empty)=>{}}
         }
         out
     }
@@ -134,6 +141,11 @@ fn usb_hint(message:&[u8])->bool{
 #[cfg(test)]
 mod hotplug_tests{
     use super::*;
+    #[test]fn event_burst_never_postpones_scan_and_invalidates_prior_presence(){
+        let mut r=Refresh::disabled();let start=Instant::now();r.usb.seen=true;r.usb.next=start+Duration::from_secs(2);
+        r.note_usb_hint(1,start);let deadline=r.usb.next;assert_eq!(deadline,start+Duration::from_millis(125));
+        r.note_usb_hint(2,start+Duration::from_millis(100));assert_eq!(r.usb.next,deadline);assert!(!r.transport_known(Transport::Usb));
+    }
     #[test]fn only_usb_device_events_are_dirty_hints(){
         assert!(usb_hint(b"add@/devices/something\0ACTION=add\0SUBSYSTEM=usb\0DEVTYPE=usb_device\0"));
         assert!(usb_hint(b"ACTION=remove\0SUBSYSTEM=usb\0DEVTYPE=usb_device\0"));

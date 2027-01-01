@@ -1012,6 +1012,7 @@ impl Desktop {
     }
     fn enroll_selected(&mut self){
         if !self.recovery_allows_setup(){return}
+        if self.auto_discovery.enabled()&&(!self.auto_discovery.transport_known(discovery_refresh::Transport::Usb)||!self.auto_discovery.transport_known(discovery_refresh::Transport::Ble)){self.enrollment_confirmed=false;return}
         if !self.enrollment_confirmed || self.owner_state.as_ref().is_none_or(|s|s.configured||!s.service_available){return}
         let (Some(u),Some(b))=(self.enrollment_usb.and_then(|i|self.devices.get(i)),self.enrollment_ble.and_then(|i|self.devices.get(i))) else{return};
         if !u.eligible_usb()||!b.eligible_ble(){return}
@@ -1060,6 +1061,7 @@ impl Desktop {
     }
     fn tick_auto_discovery(&mut self,ctx:&egui::Context){
         for scan in self.auto_discovery.poll(){self.apply_auto_discovery(scan);}
+        if self.auto_discovery.enabled()&&(!self.auto_discovery.transport_known(discovery_refresh::Transport::Usb)||!self.auto_discovery.transport_known(discovery_refresh::Transport::Ble)){self.enrollment_confirmed=false;}
         if self.discovery_quiescent(){self.auto_discovery.schedule(self.generation,&self.epoch,ctx,ctx.input(|i|i.focused),Instant::now());}
     }
     fn discover(&mut self) {
@@ -1101,7 +1103,7 @@ impl Desktop {
     }
     fn can_inspect_usb(&self,d:&Device)->bool{
         let Some(serial)=d.usb_serial.as_deref().filter(|s|valid_owner_serial(s))else{return false};
-        self.discovery_quiescent()&&self.recovery_allows_setup()&&self.helper.is_some()&&d.eligible_usb()&&
+        self.usb_presence_known()&&self.discovery_quiescent()&&self.recovery_allows_setup()&&self.helper.is_some()&&d.eligible_usb()&&
         self.registry.as_ref().is_some_and(|r|r.service_available&&r.error.is_none()&&r.profiles.iter().all(|p|p.configured&&ProfileIdentity::from_state(p).is_ok_and(|identity|identity.serial!=serial)))&&
         discovery_refresh::unique_index(&self.devices,d).is_some()
     }
@@ -1116,7 +1118,9 @@ impl Desktop {
         self.busy=true;self.monitoring=true;
         if self.tx.send(Request::Connect(self.generation,Target::SelectedUsb(d,helper))).is_err(){self.reset_session();self.errors.push("Connection worker unavailable".into());}
     }
+    fn usb_presence_known(&self)->bool{!self.auto_discovery.enabled()||self.auto_discovery.transport_known(discovery_refresh::Transport::Usb)}
     fn choose_usb(&mut self,d:Device){
+        if !self.usb_presence_known(){self.errors.push("Checking USB connection. Wait for discovery to refresh, then choose the board.".into());return}
         if !self.discovery_quiescent(){self.errors.push("Finish the current action before switching keyboards.".into());return}
         if discovery_refresh::unique_index(&self.devices,&d).is_none(){self.errors.push("USB identity is ambiguous or no longer detected. Scan again.".into());return}
         let saved=self.registry.as_ref().and_then(|r|r.profiles.iter().find(|p|ProfileIdentity::from_state(p).is_ok_and(|i|i.product==d.name&&Some(i.serial)==d.usb_serial)).and_then(|p|p.profile_id.clone()));
@@ -1129,11 +1133,11 @@ impl Desktop {
             let selected=if usb{self.enrollment_usb==Some(i)}else{self.enrollment_ble==Some(i)};
             let identity=d.usb_serial.as_deref().or(d.ble_id.as_deref()).unwrap_or("");
             connection_view::board_panel(ui,selected,("discover",&d.transport,&d.name,identity,i),|ui|{
-                connection_view::board_identity(ui,&d.name,if usb{"USB · detected"}else{"Bluetooth · paired"},identity,selected,false);
+                connection_view::board_identity(ui,&d.name,if usb{if self.usb_presence_known(){"USB · detected"}else{"USB · checking connection"}}else{"Bluetooth · paired"},identity,selected,false);
                 if bench::ghost(ui,"Select for link",!self.busy){if usb{self.enrollment_usb=Some(i)}else{self.enrollment_ble=Some(i)}self.enrollment_confirmed=false;}
                 if usb{
                     let saved=self.registry.as_ref().is_some_and(|r|r.profiles.iter().any(|p|ProfileIdentity::from_state(p).is_ok_and(|p|p.product==d.name&&Some(p.serial)==d.usb_serial)));
-                    if bench::primary(ui,"Open read only",self.discovery_quiescent()&&discovery_refresh::unique_index(&self.devices,&d).is_some()&&(saved||self.can_inspect_usb(&d))){self.choose_usb(d.clone());}
+                    if bench::primary(ui,"Open read only",self.usb_presence_known()&&self.discovery_quiescent()&&discovery_refresh::unique_index(&self.devices,&d).is_some()&&(saved||self.can_inspect_usb(&d))){self.choose_usb(d.clone());}
                 }else if bench::primary(ui,"Open read only",!self.busy&&self.can_use_paired_ble()&&discovery_refresh::unique_index(&self.devices,&d).is_some()){self.connect_paired_ble(d.clone());}
             });
             ui.add_space(4.);
@@ -2049,7 +2053,7 @@ impl eframe::App for Desktop {
                 if !self.needs_onboarding(){
                     bench::etch(ui,"DETECTED USB");
                     let rows:Vec<_>=self.devices.iter().filter(|d|d.eligible_usb()).cloned().collect();
-                    for d in rows{let same=self.selected.as_ref()==Some(&d)&&self.ephemeral_usb;let saved=self.registry.as_ref().is_some_and(|r|r.profiles.iter().any(|p|ProfileIdentity::from_state(p).is_ok_and(|p|p.product==d.name&&Some(p.serial)==d.usb_serial)));if !same&&bench::ghost(ui,&format!("Open {}",d.name),self.discovery_quiescent()&&discovery_refresh::unique_index(&self.devices,&d).is_some()&&(saved||self.can_inspect_usb(&d))){self.choose_usb(d);}}
+                    for d in rows{let same=self.selected.as_ref()==Some(&d)&&self.ephemeral_usb;let saved=self.registry.as_ref().is_some_and(|r|r.profiles.iter().any(|p|ProfileIdentity::from_state(p).is_ok_and(|p|p.product==d.name&&Some(p.serial)==d.usb_serial)));if !same&&bench::ghost(ui,&format!("Open {}",d.name),self.usb_presence_known()&&self.discovery_quiescent()&&discovery_refresh::unique_index(&self.devices,&d).is_some()&&(saved||self.can_inspect_usb(&d))){self.choose_usb(d);}}
                     ui.label(RichText::new("Read only · switch viewer").small().color(MUTED));
                 }
                 ui.add_space(8.);ui.separator();ui.add_space(8.);
