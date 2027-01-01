@@ -33,6 +33,11 @@ const TEMPLATE: [(&str,&[u8]);7]=[
     ("memory.x",include_bytes!("../../tmk-factory/template/memory.x")),
 ];
 const MAX_JSON: usize=65536;
+fn rendered_fixture(s:&str){
+    if std::env::var("TMK_FACTORY_SYNTHETIC_TRACE").ok().as_deref()!=Some("1"){return}
+    static LAST:std::sync::OnceLock<std::sync::Mutex<String>>=std::sync::OnceLock::new();
+    if let Ok(mut last)=LAST.get_or_init(||std::sync::Mutex::new(String::new())).lock(){if *last!=s{eprintln!("FACTORY RENDERED: {s}");*last=s.into();}}
+}
 const MAX_LOG: usize=4096;
 
 fn sha(s:&str)->bool{s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f'))}
@@ -696,6 +701,7 @@ impl FactoryPanel{
                     ui.label(egui::RichText::new(display(&self.stage)).strong().color(bench::CYAN));
                 }
                 ui.label(&self.notice);
+                rendered_fixture(&if self.busy(){format!("{} | {}",display(&self.stage),self.notice)}else{self.notice.clone()});
                 if self.busy()&&ui.button("Cancel build").clicked(){if let Some(c)=&self.cancel{c.store(true,Ordering::Release);self.notice="Stopping local build…".into();}}
             });
         });
