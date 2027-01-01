@@ -270,16 +270,16 @@ fn menu_command(menu:Menu,selected:&mut usize,fresh:&[Logical])->Option<MenuActi
 pub(crate) struct GameView {
     course:Course,input:InputTracker, mode:Mode,challenge:Challenge, active:bool,
     start_requested:bool,reason:&'static str,
-    menu:Menu,menu_selected:usize,focus_requested:bool,celebration:f32,
+    menu:Menu,menu_selected:usize,focus_requested:bool,canvas_owned:bool,celebration:f32,
 }
 impl Default for GameView{
-    fn default()->Self{Self{course:Course::default(),input:InputTracker::default(),mode:Mode::Course,challenge:Challenge::default(),active:false,start_requested:false,reason:"",menu:Menu::Title,menu_selected:0,focus_requested:true,celebration:0.}}
+    fn default()->Self{Self{course:Course::default(),input:InputTracker::default(),mode:Mode::Course,challenge:Challenge::default(),active:false,start_requested:false,reason:"",menu:Menu::Title,menu_selected:0,focus_requested:true,canvas_owned:false,celebration:0.}}
 }
 impl GameView {
     pub(crate) fn clear(&mut self){*self=Self::default()}
     fn pause(&mut self,reason:&'static str){
         if self.mode==Mode::Course&&self.menu==Menu::Playing{self.menu=Menu::Paused;self.menu_selected=0;}
-        self.active=false;self.start_requested=false;self.input.stop();self.course.pause();self.reason=reason;
+        self.active=false;self.start_requested=false;self.canvas_owned=false;self.input.stop();self.course.pause();self.reason=reason;
     }
     fn enter_menu(&mut self,menu:Menu,current:&BTreeSet<Logical>){
         self.active=false;self.menu=menu;self.menu_selected=0;self.course.pause();
@@ -346,7 +346,16 @@ impl GameView {
                         response.request_focus();self.focus_requested=false;
                         if window_focused&&!self.input.active{self.input.start(&ctx.input(Self::current_keys));}
                     }
-                    let focused=window_focused&&response.has_focus();
+                    // Egui normally surrenders widget focus on Esc before
+                    // draw. Recover only the previously focused game canvas
+                    // on that exact in-window key, never on Tab, a pointer
+                    // focus transfer or an unfocused application.
+                    let esc_return=window_focused&&self.canvas_owned&&!response.has_focus()&&ctx.input(|i|
+                        i.key_pressed(Key::Escape)&&!i.key_pressed(Key::Tab)&&
+                        !i.events.iter().any(|e|matches!(e,egui::Event::PointerButton{pressed:true,..})));
+                    if esc_return{response.request_focus();}
+                    let focused=window_focused&&(response.has_focus()||esc_return);
+                    self.canvas_owned=focused;
                     if !focused{
                         if self.active{self.pause("Input cleared · focus lost");}
                         else{self.input.stop();}
@@ -382,7 +391,7 @@ impl GameView {
                         if let Some(action)=draw_menu(ui,&p,rect,self.menu,self.menu_selected,focused){
                             response.request_focus();
                             let current=ctx.input(Self::current_keys);
-                            if window_focused{close|=self.menu_action(action,&current);}
+                            if window_focused{self.canvas_owned=true;close|=self.menu_action(action,&current);}
                         }
                     }
                     if self.active||(self.menu==Menu::Complete&&self.celebration<1.8){
@@ -448,7 +457,7 @@ fn key_chip(ui:&mut egui::Ui,i:&InputTracker,k:Logical){
     let (rect,_)=ui.allocate_exact_size(Vec2::new(82.,36.),Sense::hover());
     let color=if i.down(k){bench::LIME}else if i.seen(k){bench::INK}else{bench::DIM};
     let p=ui.painter_at(rect);p.rect_filled(rect,6.,if i.seen(k){bench::PLATE_RAISE}else{bench::CASE});
-    p.rect_stroke(rect,6.,Stroke::new(1.,color),StrokeKind::Inside);
+    p.rect_stroke(rect,6.,Stroke::new(1.0_f32,color),StrokeKind::Inside);
     p.text(rect.center_top()+Vec2::new(0.,10.),Align2::CENTER_CENTER,k.name(),bench::mono_bold(12.),color);
     let note=if i.down(k){"held"}else if i.released(k){"release ✓"}else if i.cleared(k){"cleared"}else if i.seen(k){"seen"}else{"—"};
     p.text(rect.center_bottom()-Vec2::new(0.,8.),Align2::CENTER_CENTER,note,bench::mono(9.),color);
@@ -458,16 +467,18 @@ fn draw_menu(ui:&mut egui::Ui,p:&egui::Painter,r:Rect,menu:Menu,selected:usize,f
     let w=(r.width()-22.).min(342.);let h=94.+choices.len() as f32*29.;
     let card=Rect::from_center_size(r.center(),Vec2::new(w,h));
     p.rect_filled(card,12.,Color32::from_rgba_unmultiplied(14,20,25,248));
-    p.rect_stroke(card,12.,Stroke::new(1.5,if menu==Menu::Complete{bench::LIME}else{bench::DIM}),StrokeKind::Inside);
+    p.rect_stroke(card,12.,Stroke::new(1.5_f32,if menu==Menu::Complete{bench::LIME}else{bench::DIM}),StrokeKind::Inside);
     let title=match menu{Menu::Title=>"KEY COURSE",Menu::Paused=>"PAUSED",Menu::Complete=>"COURSE COMPLETE!",Menu::Playing=>""};
     p.text(card.center_top()+Vec2::new(0.,16.),Align2::CENTER_TOP,title,bench::display(21.),bench::LIME);
     p.text(card.center_top()+Vec2::new(0.,43.),Align2::CENTER_TOP,match menu{Menu::Title=>"Jump · crouch · climb · open both gates",Menu::Paused=>"Inputs released. Pick up where you left off.",Menu::Complete=>"Two gates cleared — nice run!",_=>""},bench::mono(11.),bench::INK);
     let mut chosen=None;
+    // Overlay widgets must not move the parent layout cursor behind the canvas.
+    let mut menu_ui=ui.new_child(egui::UiBuilder::new().id_salt("key-course-menu-overlay").max_rect(card));
     for (i,(action,label)) in choices.iter().enumerate(){
         let rr=Rect::from_center_size(Pos2::new(card.center().x,card.top()+70.+i as f32*29.),Vec2::new(w-30.,25.));
         let chosen_here=focused&&i==selected;
-        let button=egui::Button::new(RichText::new(if chosen_here{format!("›  {label}")}else{label.to_string()}).color(if chosen_here{bench::LIME}else{bench::INK})).fill(if chosen_here{bench::PLATE_RAISE}else{bench::CASE}).stroke(Stroke::new(1.,if chosen_here{bench::LIME}else{bench::DIM}));
-        if ui.put(rr,button).clicked(){chosen=Some(*action);}
+        let button=egui::Button::new(RichText::new(if chosen_here{format!("›  {label}")}else{label.to_string()}).color(if chosen_here{bench::LIME}else{bench::INK})).fill(if chosen_here{bench::PLATE_RAISE}else{bench::CASE}).stroke(Stroke::new(1.0_f32,if chosen_here{bench::LIME}else{bench::DIM}));
+        if menu_ui.put(rr,button).clicked(){chosen=Some(*action);}
     }
     p.text(card.center_bottom()-Vec2::new(0.,8.),Align2::CENTER_BOTTOM,if focused{"W/S or ↑/↓ select · Enter · Esc"}else{"Click to focus · or choose a button"},bench::mono(10.),bench::DIM);
     chosen
@@ -483,7 +494,7 @@ fn draw_confetti(p:&egui::Painter,r:Rect,t:f32){
         let angle=f*1.25+t*(2.+(j%4)as f32);
         let center=Pos2::new(x,y);
         let axis=Vec2::new(angle.cos(),angle.sin())*(3.+(j%4)as f32);
-        p.line_segment([center-axis,center+axis],Stroke::new(3.,colors[j%colors.len()]));
+        p.line_segment([center-axis,center+axis],Stroke::new(3.0_f32,colors[j%colors.len()]));
     }
 }
 fn draw_course(p:&egui::Painter,r:Rect,c:&Course){
@@ -491,28 +502,28 @@ fn draw_course(p:&egui::Painter,r:Rect,c:&Course){
     let left=r.center().x-WIDTH*scale/2.;let ground=r.bottom()-30.;
     let pt=|x:f32,y:f32|Pos2::new(left+x*scale,ground-y*scale);
     let box_at=|x,y,w,h|Rect::from_min_max(pt(x,y+h),pt(x+w,y));
-    p.line_segment([pt(0.,0.),pt(WIDTH,0.)],Stroke::new(2.,bench::DIM));
+    p.line_segment([pt(0.,0.),pt(WIDTH,0.)],Stroke::new(2.0_f32,bench::DIM));
     for b in BLOCKS {
         let color=if b.gate==1{Color32::from_rgb(235,182,87)}else if b.gate==2{Color32::from_rgb(96,211,211)}else{bench::PLATE_RAISE};
         let rr=box_at(b.x,b.y,b.w,b.h);
-        if c.solid(b){p.rect_filled(rr,3.,color);}else{p.rect_stroke(rr,3.,Stroke::new(1.,color),StrokeKind::Inside);}
+        if c.solid(b){p.rect_filled(rr,3.,color);}else{p.rect_stroke(rr,3.,Stroke::new(1.0_f32,color),StrokeKind::Inside);}
 
         if b.gate==0{
             p.text(pt(b.x+b.w/2.,b.y+b.h+12.),Align2::CENTER_BOTTOM,b.label,bench::mono_bold(11.),bench::DIM);
         }else{
             let key=Rect::from_center_size(pt(b.x+b.w/2.,177.),Vec2::new(29.,27.));
             p.rect_filled(key,5.,Color32::from_rgb(22,28,32));
-            p.rect_stroke(key,5.,Stroke::new(if c.near_gate()==Some(b.gate){3.}else{1.5},color),StrokeKind::Inside);
+            p.rect_stroke(key,5.,Stroke::new(if c.near_gate()==Some(b.gate){3.0_f32}else{1.5_f32},color),StrokeKind::Inside);
             p.text(key.center(),Align2::CENTER_CENTER,if c.solid(b){b.label}else{"✓"},bench::display(19.),color);
             p.text(pt(b.x+b.w/2.,213.),Align2::CENTER_BOTTOM,if c.solid(b){format!("PRESS [{}]",b.gate)}else{format!("GATE {} OPEN",b.gate)},bench::mono_bold(12.),color);
         }
     }
-    for x in [520.,555.] {p.line_segment([pt(x,0.),pt(x,92.)],Stroke::new(2.,bench::DIM));}
-    for y in (8..92).step_by(10){p.line_segment([pt(520.,y as f32),pt(555.,y as f32)],Stroke::new(1.5,bench::DIM));}
+    for x in [520.,555.] {p.line_segment([pt(x,0.),pt(x,92.)],Stroke::new(2.0_f32,bench::DIM));}
+    for y in (8..92).step_by(10){p.line_segment([pt(520.,y as f32),pt(555.,y as f32)],Stroke::new(1.5_f32,bench::DIM));}
     p.text(pt(537.,104.),Align2::CENTER_BOTTOM,"W / S",bench::mono_bold(10.),bench::DIM);
     let rr=box_at(c.x,c.y,BODY_WIDTH,c.height);p.rect_filled(rr,4.,bench::LIME);
     p.circle_filled(Pos2::new(rr.right()-6.*scale,rr.top()+9.*scale),2.8*scale,Color32::from_rgb(22,28,32));
-    p.line_segment([pt(WIDTH-8.,0.),pt(WIDTH-8.,80.)],Stroke::new(2.,bench::LIME));
+    p.line_segment([pt(WIDTH-8.,0.),pt(WIDTH-8.,80.)],Stroke::new(2.0_f32,bench::LIME));
     p.text(pt(WIDTH-16.,90.),Align2::RIGHT_BOTTOM,"FINISH",bench::mono_bold(10.),bench::LIME);
     
     p.text(Pos2::new(r.left()+10.,r.top()+10.),Align2::LEFT_TOP,format!("{}%  ·  Gates {}/2",((c.x/(WIDTH-BODY_WIDTH))*100.) as u32,(c.opened&0b110).count_ones()),bench::mono(12.),bench::INK);
