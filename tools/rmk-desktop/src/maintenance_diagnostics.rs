@@ -1,5 +1,5 @@
 //! Native, full-screen maintenance diagnostics. In-memory, observed evidence only.
-use crate::{bench, diagnostic_core::{self, Evidence, Finding, FocusPulse, Position, Trial}, portable};
+use crate::{bench, case_reference, diagnostic_core::{self, Evidence, Finding, FocusPulse, Position, Trial}, portable};
 use eframe::egui::{self,Color32,Pos2,Rect,RichText,Shape,Stroke,Vec2};
 use std::collections::BTreeSet;
 
@@ -15,11 +15,15 @@ struct ViewKey {
     face:String, can_observe:bool, action:Option<serde_json::Value>,
 }
 #[derive(Clone,Debug,PartialEq)]
+struct ReferenceOutline {
+    label:String, points:Vec<Pos2>,
+}
+#[derive(Clone,Debug,PartialEq)]
 pub(super) struct Snapshot {
-    epoch:(u64,Option<u64>), layer:usize, rows:usize, cols:usize, keys:Vec<ViewKey>,
+    outline:Option<ReferenceOutline>, epoch:(u64,Option<u64>), layer:usize, rows:usize, cols:usize, keys:Vec<ViewKey>,
 }
 impl Snapshot {
-    pub(super) fn capture(layout:&portable::Layout,keymap:&portable::Keymap,epoch:(u64,Option<u64>),layer:usize)->Result<Self,&'static str>{
+    pub(super) fn capture(layout:&portable::Layout,keymap:&portable::Keymap,epoch:(u64,Option<u64>),layer:usize,product:Option<&str>)->Result<Self,&'static str>{
         if !(1..=64).contains(&keymap.rows)||!(1..=64).contains(&keymap.cols)||layer>=keymap.layers {
             return Err("Reported matrix dimensions or layer unavailable.");
         }
@@ -40,7 +44,12 @@ impl Snapshot {
             keys.push(ViewKey{pos,poly,poly2,face,can_observe,action});
         }
         keys.sort_by_key(|k|k.pos);
-        Ok(Self{epoch,layer,rows:keymap.rows,cols:keymap.cols,keys})
+        // The selected firmware product plus every actual center and yaw must
+        // match exactly. The diagnostic model dropdown cannot grant a case.
+        let outline=case_reference::for_layout(product,variant).map(|case|ReferenceOutline {
+            label:case.display_label.clone(),points:case.points().collect(),
+        });
+        Ok(Self{outline,epoch,layer,rows:keymap.rows,cols:keymap.cols,keys})
     }
     pub(super) fn layer(&self)->usize{self.layer}
 }
@@ -120,6 +129,12 @@ impl PanelState {
     fn draw_map(&self,ui:&mut egui::Ui,s:&Snapshot){
         let mut bounds=Rect::NOTHING;
         for k in &s.keys{for q in k.poly.iter().chain(k.poly2.iter().flatten()){bounds.extend_with(*q);}}
+        if let Some(outline)=&s.outline{
+            for p in &outline.points{bounds.extend_with(*p);}
+            ui.label(egui::RichText::new(&outline.label).small().color(DIM));
+        }else{
+            ui.label(egui::RichText::new("Case outline unavailable · keys from device").small().color(DIM));
+        }
         let width=ui.available_width().max(1.);
         let scale=((width-22.).max(1.)/bounds.width().max(0.1)).min(270./bounds.height().max(0.1)).min(60.);
         let (space,_)=ui.allocate_exact_size(Vec2::new(width,bounds.height()*scale+24.),egui::Sense::hover());
@@ -127,6 +142,9 @@ impl PanelState {
         painter.rect_filled(space,10.,bench::PLATE_RAISE);
         let origin=space.center()-bounds.center().to_vec2()*scale;
         let map=|xy:Pos2|origin+xy.to_vec2()*scale;
+        if let Some(outline)=&s.outline{
+            painter.add(Shape::closed_line(outline.points.iter().copied().map(map).collect(),Stroke::new(1.5_f32,bench::CASE_EDGE)));
+        }
         for (i,k) in s.keys.iter().enumerate(){
             let e=self.trials[i].evidence;
             let color=match e{Evidence::ObservedResponse=>GREEN,Evidence::ObservedNoResponse=>BAD,Evidence::Skipped=>AMBER,Evidence::Untested=>bench::KEY_EDGE};
@@ -267,7 +285,21 @@ mod tests{
     fn fixture()->Snapshot{
         let layout:portable::Layout=serde_json::from_str(r#"{"default_variant":0,"variants":[{"name":"test","keys":[{"row":0,"col":0,"rect":{"x":0,"y":0,"w":1,"h":1}},{"row":0,"col":1,"rect":{"x":1,"y":0,"w":1,"h":1}}]}]}"#).unwrap();
         let keymap:portable::Keymap=serde_json::from_str(r#"{"rows":1,"cols":2,"layers":1,"labels":["A","MO1"],"actions":[{"Single":{"Key":{"Hid":"A"}}},{"Single":{"LayerOn":1}}]}"#).unwrap();
-        Snapshot::capture(&layout,&keymap,(1,Some(2)),0).unwrap()
+        Snapshot::capture(&layout,&keymap,(1,Some(2)),0,None).unwrap()
+    }
+    #[test] fn diagnostic_uses_exact_same_registered_outline_as_workbench(){
+        let mut layout:portable::Layout=serde_json::from_str(include_str!("../tests/fixtures/42-source-layout.json")).unwrap();
+        let map=portable::Keymap{rows:4,cols:12,layers:1,labels:vec!["—".into();48],actions:vec![],layer_names:vec![]};
+        let known=Snapshot::capture(&layout,&map,(1,None),0,Some("portajohn")).unwrap();
+        let exact=case_reference::for_layout(Some("portajohn"),&layout.variants[0]).unwrap();
+        assert_eq!(known.outline.as_ref().unwrap().points,exact.points().collect::<Vec<_>>());
+        assert_eq!(known.outline.as_ref().unwrap().label,exact.display_label);
+        let unknown=Snapshot::capture(&layout,&map,(1,None),0,Some("shortblock")).unwrap();
+        assert!(unknown.outline.is_none());
+        let mut panel=PanelState::default();panel.begin(Some(unknown));panel.model=Model::PortaJohn;
+        assert!(panel.snapshot.as_ref().unwrap().outline.is_none(),"dropdown cannot infer a different case");
+        layout.variants[0].keys[0].rect.x+=0.01;
+        assert!(Snapshot::capture(&layout,&map,(1,None),0,Some("portajohn")).unwrap().outline.is_none());
     }
     #[test] fn non_hid_missing_refused_and_export_no_key_labels(){
         let s=fixture();let mut p=PanelState::default();p.begin(Some(s));p.observe(Evidence::ObservedResponse);
