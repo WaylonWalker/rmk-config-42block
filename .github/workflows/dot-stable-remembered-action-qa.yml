@@ -1,0 +1,63 @@
+name: Stable exact remembered board action regression
+on:
+  push:
+    branches: [dot/tmk-remembered-action-stable-qa-20270101]
+permissions:
+  contents: read
+jobs:
+  remembered-action-regression:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    env:
+      SOURCE_COMMIT: 67a58b918599a58d6f67fcc4b1db9866e98ac0fa
+      SOURCE_TREE: c739fc5956634fb68230fa91ad068c3d0acf3906
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify immutable runtime source and fixture-only child
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD^^{tree})" = "$SOURCE_TREE"
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: tools/rmk-desktop -> target
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr ffmpeg python3-pil
+      - name: Locked exact source all native unit tests including press-release moved parent and focus
+        run: cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop
+      - name: Build exact default native desktop
+        id: build
+        run: |
+          cd tools/rmk-desktop
+          cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop
+          mkdir -p "$RUNNER_TEMP/rename-proof"
+          printf '%s\n' "$SOURCE_COMMIT" > "$RUNNER_TEMP/rename-proof/SOURCE-COMMIT"
+          printf '%s\n' "$SOURCE_TREE" > "$RUNNER_TEMP/rename-proof/SOURCE-TREE"
+          sha256sum target/x86_64-unknown-linux-gnu/release/rmk-desktop > "$RUNNER_TEMP/rename-proof/DESKTOP-SHA256"
+      - name: Actual native exact single-click rename, cancel and local forget persistence first run
+        run: env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1440x1000x24" bash tools/rmk-desktop/tests/fixtures/autoscan_native.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$RUNNER_TEMP/rename-proof/first"
+      - name: Actual native exact single-click rename, cancel and local forget persistence repeat
+        if: always() && steps.build.outcome == 'success'
+        run: env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1440x1000x24" bash tools/rmk-desktop/tests/fixtures/autoscan_native.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$RUNNER_TEMP/rename-proof/repeat"
+      - name: Verify exact executable and seal proof
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          (cd tools/rmk-desktop && sha256sum -c "$RUNNER_TEMP/rename-proof/DESKTOP-SHA256")
+          cd "$RUNNER_TEMP/rename-proof"
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.build.outcome == 'success'
+        with:
+          name: exact-stable-remembered-action-proof
+          path: ${{ runner.temp }}/rename-proof/
+          if-no-files-found: error
