@@ -1,0 +1,79 @@
+name: Isolated integrated beta UI wake experiment
+on:
+  push:
+    branches: [dot/tmk-typed-ui-wake-research-20270101]
+permissions:
+  contents: read
+jobs:
+  qa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Native host and X11 fixture dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils mesa-utils libgl1-mesa-dri imagemagick
+          rustup toolchain install stable --profile minimal
+          rustc +stable -Vv
+      - name: Compile matching exact baseline status and desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=079acfa1060e6382faea3950276d5235946f9092
+          git merge-base --is-ancestor "$base" HEAD
+          git diff --exit-code "$base" HEAD -- tools/rmk-status/ tools/rmk-install/
+          root="$RUNNER_TEMP/tmk-wake-study"
+          mkdir -p "$root/binaries" "$root/backend" "$root/candidate-source"
+          files=(main.rs take_control.rs maintenance.rs read_recovery.rs)
+          for name in "${files[@]}"; do
+            p="tools/rmk-desktop/src/$name"
+            cp "$p" "$root/candidate-source/$name"
+            git show "$base:$p" > "$p"
+          done
+          git diff --exit-code "$base" -- tools/rmk-desktop/ tools/rmk-status/
+          (cd tools/rmk-status; cargo +stable build --locked --release --target x86_64-unknown-linux-gnu)
+          cp tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status "$root/backend/rmk-status"
+          install -m755 tools/rmk-install/tmk-rmk-owner "$root/backend/tmk-rmk-owner"
+          (cd tools/rmk-desktop; cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop)
+          cp tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$root/binaries/baseline"
+          { rustc +stable -Vv; echo "$base"; sha256sum "$root/backend/"* "$root/binaries/baseline" tools/rmk-desktop/src/{main,take_control,maintenance,read_recovery}.rs; } > "$root/build-receipts.txt"
+          for name in "${files[@]}"; do cp "$root/candidate-source/$name" "tools/rmk-desktop/src/$name"; done
+          git diff --exit-code -- tools/rmk-desktop/
+      - name: Test exact event delivery and all native fixture paths, compile candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/tmk-wake-study"
+          git diff --binary 079acfa1060e6382faea3950276d5235946f9092 HEAD -- tools/rmk-desktop/src/ > "$root/experiment.patch"
+          cd tools/rmk-desktop
+          cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop
+          cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop --features first-flash-beta
+          cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop
+          cp target/x86_64-unknown-linux-gnu/release/rmk-desktop "$root/binaries/candidate"
+          sha256sum "$root/binaries/candidate" src/{main,take_control,maintenance,read_recovery}.rs >> "$root/build-receipts.txt"
+      - name: Same-run alternating baseline vs wake-driven empty GUI
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          XDG_SESSION_TYPE: x11
+        run: |
+          root="$RUNNER_TEMP/tmk-wake-study"
+          for label in baseline candidate; do
+            mkdir -p "$root/$label"/{home,data,config,run}
+            chmod 700 "$root/$label/run"
+          done
+          xvfb-run -a -s "-screen 0 1280x900x24" python3 scripts/measure_ui_wake_experiment.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: exact-integrated-ui-wake-experiment
+          path: |
+            ${{ runner.temp }}/tmk-wake-study/gui-performance.json
+            ${{ runner.temp }}/tmk-wake-study/experiment.patch
+            ${{ runner.temp }}/tmk-wake-study/build-receipts.txt
+            ${{ runner.temp }}/tmk-wake-study/*-actual.png
+            ${{ runner.temp }}/tmk-wake-study/*.log
+          if-no-files-found: warn

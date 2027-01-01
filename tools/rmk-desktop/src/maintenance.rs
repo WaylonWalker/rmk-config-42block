@@ -1,4 +1,4 @@
-use super::{AgentCapability, AgentSchema};
+use super::{AgentCapability, AgentSchema,UiWake,wake_after};
 use eframe::egui::{self, FontId, RichText};
 use serde_json::Value;
 use std::{
@@ -62,6 +62,7 @@ struct TaskResult {
 pub(super) struct PanelState {
     tx: Sender<TaskResult>,
     rx: Receiver<TaskResult>,
+    wake:Option<UiWake>,
     busy: bool,
     review_revision: u64,
     models: Vec<Model>,
@@ -86,6 +87,7 @@ impl Default for PanelState {
         Self {
             tx,
             rx,
+            wake:None,
             busy: false,
             review_revision: 0,
             models: Vec::new(),
@@ -107,6 +109,7 @@ impl Default for PanelState {
 }
 
 impl PanelState {
+    pub(super) fn with_wake(wake:UiWake)->Self{Self{wake:Some(wake),..Self::default()}}
     pub(super) fn transfer_quiescent(&self)->bool{!self.busy}
     // An edit invalidates a displayed or in-flight review, even if the
     // user changes a field back before its asynchronous response arrives.
@@ -265,12 +268,13 @@ impl PanelState {
         }
         let cli = cli.to_path_buf();
         let tx = self.tx.clone();
+        let wake=self.wake.clone();
         let revision = self.review_revision;
         self.busy = true;
         self.message = Some((format!("Running native {operation} review…"), false));
         thread::spawn(move || {
             let result = run_json(&cli, &args, operation);
-            let _ = tx.send(TaskResult { revision, task, result });
+            if tx.send(TaskResult { revision, task, result }).is_ok(){wake_after(&wake,std::time::Duration::ZERO);}
         });
     }
 

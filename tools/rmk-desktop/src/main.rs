@@ -199,9 +199,14 @@ struct UsbReadinessJob {
 struct UsbReadiness {
     revision:u64, job:Option<UsbReadinessJob>,
     result:Option<(UsbChoice,u64,Instant,UsbAvailability)>,
+    wake:Option<UiWake>,
 }
 impl UsbReadiness {
     const REFRESH:Duration=Duration::from_secs(12);
+    fn with_wake(wake:UiWake)->Self{Self{wake:Some(wake),..Self::default()}}
+    fn refresh_deadline(&self,choice:&UsbChoice,generation:u64)->Option<Instant>{
+        self.result.as_ref().filter(|(c,g,_,_)|c==choice&&*g==generation).map(|(_,_,at,_)|*at+Self::REFRESH)
+    }
     // Keep at most one in-flight read-only check, including selection changes.
     fn clear(&mut self){self.revision=self.revision.wrapping_add(1);self.result=None;}
     fn value(&self,choice:&UsbChoice,generation:u64,now:Instant)->UsbAvailability{
@@ -229,9 +234,13 @@ impl UsbReadiness {
             }
         }
         let (Some(choice),Some(helper))=(choice,helper)else{return};
-        if self.value(&choice,generation,now)!=UsbAvailability::Checking{return}
+        if self.value(&choice,generation,now)!=UsbAvailability::Checking{
+            if let Some(due)=self.refresh_deadline(&choice,generation){wake_after(&self.wake,due.saturating_duration_since(now));}
+            return
+        }
         let (tx,rx)=mpsc::channel();let command_choice=choice.clone();let path=helper.clone();let epoch=Arc::clone(epoch);
         let revision=self.revision;
+        let wake=self.wake.clone();
         self.job=Some(UsbReadinessJob{choice,revision,generation,rx});
         thread::spawn(move||{
             // Existing exact helper inspects local serial socket/descriptors
@@ -239,7 +248,7 @@ impl UsbReadiness {
             let result=capture(&path,&["inspect-serial-lease","--device",&command_choice.product,"--serial",&command_choice.serial],
                 Duration::from_secs(35),&epoch,generation).and_then(|raw|serde_json::from_str::<SerialLeaseReview>(&raw)
                     .map_err(|e|format!("Invalid availability response: {e}")));
-            let _=tx.send(result);
+            if tx.send(result).is_ok(){wake_after(&wake,Duration::ZERO);}
         });
     }
 }
@@ -479,8 +488,45 @@ const EVENT_QUEUE_LIMIT: usize = 256;
 const FRAME_EVENT_LIMIT: usize = 64;
 const FRAME_EVENT_BUDGET: Duration = Duration::from_millis(4);
 
-fn event_channel() -> (SyncSender<Event>, Receiver<Event>) {
-    mpsc::sync_channel(EVENT_QUEUE_LIMIT)
+// Every UI-bound event is delivered unchanged to the same bounded FIFO.
+// egui coalesces requests to the earliest deadline per viewport. Delay
+// high-rate status by at most 16ms; all terminal/operation events wake now.
+// No callback on rejected sends, and no new queue or worker lifetime.
+type UiWake = Arc<dyn Fn(Duration) + Send + Sync>;
+fn egui_wake(ctx:egui::Context)->UiWake{
+    Arc::new(move |delay|ctx.request_repaint_after(delay))
+}
+fn wake_after(wake:&Option<UiWake>,delay:Duration){
+    if let Some(callback)=wake{callback(delay);}
+}
+#[derive(Clone)]
+struct UiEventSender{
+    inner:SyncSender<Event>,wake:Option<UiWake>,
+}
+impl UiEventSender{
+    fn delay(event:&Event)->Duration{
+        if matches!(event,Event::Status(..)){Duration::from_millis(16)}else{Duration::ZERO}
+    }
+    fn send(&self,event:Event)->Result<(),mpsc::SendError<Event>>{
+        let delay=Self::delay(&event);
+        self.inner.send(event)?;
+        wake_after(&self.wake,delay);
+        Ok(())
+    }
+    #[cfg(test)]
+    fn try_send(&self,event:Event)->Result<(),mpsc::TrySendError<Event>>{
+        let delay=Self::delay(&event);
+        self.inner.try_send(event)?;
+        wake_after(&self.wake,delay);
+        Ok(())
+    }
+}
+fn event_channel_with_wake(wake:Option<UiWake>)->(UiEventSender,Receiver<Event>){
+    let (inner,rx)=mpsc::sync_channel(EVENT_QUEUE_LIMIT);
+    (UiEventSender{inner,wake},rx)
+}
+fn event_channel() -> (UiEventSender, Receiver<Event>) {
+    event_channel_with_wake(None)
 }
 
 // A single serial worker owns all backend process lifetimes. No second USB
@@ -672,7 +718,7 @@ fn verify_usb_unowned(helper:&PathBuf,selected:&Device,epoch:&AtomicU64,generati
 // The temporary bound owner is not a service. Only close its private parent
 // pipe; never kill it while unlock/write/readback/relock may be active.
 // A reaped watcher or cancelled edit exchange is NOT owner teardown proof.
-fn stop_temporary_edit(child:&mut Option<(u64,Child,PathBuf)>,events:&SyncSender<Event>){
+fn stop_temporary_edit(child:&mut Option<(u64,Child,PathBuf)>,events:&UiEventSender){
     if let Some((generation,mut owner,path))=child.take(){
         let tx=events.clone();drop(owner.stdin.take());
         thread::spawn(move||{
@@ -742,7 +788,7 @@ fn start_temporary_reader(backend:&PathBuf,d:&Device,helper:&PathBuf,path:&PathB
 }
 
 #[cfg(target_os="linux")]
-fn stop_take_control(child:&mut Option<(u64,Child,PathBuf)>,events:&SyncSender<Event>){
+fn stop_take_control(child:&mut Option<(u64,Child,PathBuf)>,events:&UiEventSender){
     if let Some((generation,mut helper,path))=child.take(){
         let tx=events.clone();drop(helper.stdin.take());
         thread::spawn(move||{
@@ -754,7 +800,7 @@ fn stop_take_control(child:&mut Option<(u64,Child,PathBuf)>,events:&SyncSender<E
         });
     }
 }
-fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Event>, epoch: Arc<AtomicU64>,latest_refresh:Arc<AtomicU64>,ctx:egui::Context) {
+fn worker(backend: PathBuf, requests: Receiver<Request>, events: UiEventSender, epoch: Arc<AtomicU64>,latest_refresh:Arc<AtomicU64>,_ctx:egui::Context) {
     let mut child = None;
     let mut direct_watch=None;
     let mut released_watch=None;
@@ -827,7 +873,7 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Even
                 let id=request.request_id();
                 let result=if epoch.load(Ordering::Acquire)!=generation{Err("Obsolete queued behavior operation".into())}
                     else{editor_transport::exchange_behavior(&path,&request,||epoch.load(Ordering::Acquire)!=generation)};
-                let _=events.send(Event::ComboEdit(generation,id,result));ctx.request_repaint();
+                let _=events.send(Event::ComboEdit(generation,id,result));
             },
             #[cfg(target_os="linux")]
             Ok(Request::ReadBehaviors(generation,id,path))=>{
@@ -836,7 +882,7 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Even
                     capture(&backend,&["--socket",p,"--behaviors"],Duration::from_secs(45),&epoch,generation)
                         .map_err(|_|"Couldn’t read behavior from the selected owner".into()))
                     .and_then(|raw|behavior_inspector::Snapshot::parse(&raw));
-                let _=events.send(Event::Behaviors(generation,id,result));ctx.request_repaint();
+                let _=events.send(Event::Behaviors(generation,id,result));
             },
             Ok(Request::RefreshShared(generation, request_id, path)) => {
                 if epoch.load(Ordering::Acquire) != generation || latest_refresh.load(Ordering::Acquire)!=request_id { continue; }
@@ -968,18 +1014,12 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Even
                         let stdout = c.stdout.take().expect("piped stdout");
                         let stderr = c.stderr.take().expect("piped stderr");
                         let tx = events.clone();
-                        let status_ctx=ctx.clone();
                         thread::spawn(move || {
                             for line in BufReader::new(stdout).lines() {
                                 match line {
                                     Ok(line) => match serde_json::from_str::<Status>(&line) {
                                         Ok(s) => {
                                             if tx.send(Event::Status(generation, s)).is_err() { break; }
-                                            // Wake egui as soon as the owner publishes a new layer/status.
-                                            // The regular frame timer remains for local sample accounting.
-                                            // Coalesce burst telemetry to one UI repaint per ~16ms;
-                                            // device status is delivered unchanged through the bounded queue.
-                                            status_ctx.request_repaint_after(Duration::from_millis(16));
                                         }
                                         Err(e) => { let _ = tx.send(Event::InvalidStatus(generation, format!("Invalid status JSON: {e}"))); break; }
                                     },
@@ -1174,7 +1214,7 @@ struct Desktop {
     game: key_course::GameView,
     agent_cli: Option<PathBuf>,
     agent_schema: Option<AgentSchema>,
-    route_tx:SyncSender<Event>,
+    route_tx:UiEventSender,
     latest_route:Arc<AtomicU64>,
     route_seq:u64,
     training:TrainingState,
@@ -1213,14 +1253,13 @@ impl Desktop {
     fn new(backend: PathBuf, socket: Option<PathBuf>, profile:Option<String>,ctx:egui::Context) -> Self {
         let helper=if socket.is_none(){find_owner_helper(&backend)}else{None};
         let (tx, requests) = mpsc::channel();
-        let (events, rx) = event_channel();
+        let wake=egui_wake(ctx.clone());
+        let (events, rx) = event_channel_with_wake(Some(wake.clone()));
         let route_tx=events.clone();
         let schema_tx = events.clone();
-        let schema_ctx = ctx.clone();
         thread::spawn(move || {
             let schema = load_agent_cli();
             let _ = schema_tx.send(Event::AgentSchema(schema));
-            schema_ctx.request_repaint();
         });
         let epoch = Arc::new(AtomicU64::new(0));
         let worker_epoch = Arc::clone(&epoch);
@@ -1233,14 +1272,14 @@ impl Desktop {
         let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), auto_discovery, usb_replug:None,usb_reconnecting:false,#[cfg(target_os="linux")]remembered,#[cfg(target_os="linux")]remember_intent:None,errors: Vec::new(),technical_notes:read_recovery::TechnicalNotes::default(),layout_recovery:read_recovery::ReadRecovery::default(),layout_retry_permitted:false,owner_read_ticket:Arc::new(AtomicU64::new(0)),owner_read_pending:None,owner_other_pending:0,watch_recovery:None,
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
-            enrollment_usb:None,serial_lease_review:None,usb_readiness:UsbReadiness::default(),pending_usb_edit:None,
+            enrollment_usb:None,serial_lease_review:None,usb_readiness:UsbReadiness::with_wake(wake.clone()),pending_usb_edit:None,
              #[cfg(target_os="linux")] direct_edit_pending:None,
              #[cfg(target_os="linux")] direct_owner_readonly:false,
              #[cfg(target_os="linux")] reader_opening:false,
              #[cfg(target_os="linux")] direct_edit_uncertain:false,
              #[cfg(target_os="linux")] direct_edit_recheck:false,
-             #[cfg(target_os="linux")] direct_edit_readiness:UsbReadiness::default(),
-             #[cfg(target_os="linux")] take_control_readiness:take_control::Readiness::default(),
+             #[cfg(target_os="linux")] direct_edit_readiness:UsbReadiness::with_wake(wake.clone()),
+             #[cfg(target_os="linux")] take_control_readiness:take_control::Readiness::with_wake(wake.clone()),
              #[cfg(target_os="linux")] takeover_pending:None,
              #[cfg(target_os="linux")] takeover_uncertain:false,
              #[cfg(target_os="linux")] takeover_recheck:false,
@@ -1248,7 +1287,7 @@ impl Desktop {
              enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_reader:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
             status: None, layer_usage: analytics::LayerUsage::default(), wpm_history: wpm_history::History::default(), status_received: None, device_rail: false, practice_open: false, practice: practice::Practice::default(), game_open:false, game:key_course::GameView::default(), agent_cli: None, agent_schema: None,
             route_tx,latest_route,route_seq:0,training:TrainingState::default(),
-            maintenance: maintenance::PanelState::default(), diagnostics: maintenance_diagnostics::PanelState::default(), wiring_guide: wiring_guide::PanelState::default(), layout: None, layout_error: None, layout_stale: false, busy: false,
+            maintenance: maintenance::PanelState::with_wake(wake.clone()), diagnostics: maintenance_diagnostics::PanelState::default(), wiring_guide: wiring_guide::PanelState::default(), layout: None, layout_error: None, layout_stale: false, busy: false,
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
             firmware_transfer: first_flash_gui::PanelState::default(),
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
@@ -1274,6 +1313,43 @@ impl Desktop {
         else if this.launch_profile.is_some(){this.errors.push("A profile requires the installed TMK owner helper; no direct connection attempted".into());}
         else{this.discover();}
         this
+    }
+    // Keep a bounded fallback for the only screen proven quiescent.
+    // Discovery and event delivery are independently scheduled. Never infer
+    // that lack of focus means it is safe to delay an active operation.
+    fn empty_idle_view(&self)->bool {
+        if !self.discovery_quiescent() || self.monitoring || self.selected.is_some() ||
+            self.socket.is_some() || self.status.is_some() || self.layout.is_some() ||
+            !self.devices.is_empty() || self.usb_replug.is_some() || self.usb_reconnecting ||
+            self.selected_profile.is_some() || self.expected_profile.is_some() ||
+            self.launch_profile.is_some() || self.adding_board || self.enrollment_usb.is_some() ||
+            self.enrollment_ble.is_some() || self.pending_usb_edit.is_some() ||
+            self.usb_readiness.job.is_some() || self.serial_lease_review.is_some() ||
+            self.ephemeral_usb || self.ephemeral_ble || self.ephemeral_reader.is_some() ||
+            self.practice_open || self.wiring_guide.open || self.training.pending ||
+            self.owner_read_pending.is_some() || self.owner_other_pending!=0 ||
+            self.layout_recovery.pending() || self.watch_recovery.is_some() ||
+            self.registry.as_ref().is_some_and(|r|!r.profiles.is_empty()) ||
+            self.owner_state.as_ref().is_some_and(|o|o.configured||o.active) {return false}
+        #[cfg(target_os="linux")]
+        if self.remember_intent.is_some() || self.remembered.busy() || !self.remembered.records().is_empty() ||
+            self.direct_edit_readiness.job.is_some() || self.direct_edit_uncertain ||
+            self.takeover_uncertain || self.acquired_edit_session.is_some() ||
+            self.direct_owner_readonly || self.reader_opening || self.editor_reopen.is_some() {return false}
+        true
+    }
+    fn workbench_poll_interval(&self,backlog:bool,focused:bool)->Duration{
+        if !backlog && self.empty_idle_view(){Duration::from_secs(if focused{2}else{5})}
+        else {frame_poll_interval(backlog,focused)}
+    }
+    fn schedule_recovery_repaint(&self,ctx:&egui::Context,now:Instant){
+        let mut due=self.layout_recovery.next_deadline();
+        if let Some(state)=self.watch_recovery.as_ref(){
+            for candidate in [state.due,state.started.filter(|_|self.status.is_none()).map(|t|t+Duration::from_secs(5)),state.verified_since.map(|t|t+Duration::from_secs(10))].into_iter().flatten(){
+                due=Some(due.map_or(candidate,|old|old.min(candidate)));
+            }
+        }
+        if let Some(due)=due{ctx.request_repaint_after(due.saturating_duration_since(now));}
     }
     fn diagnostic_snapshot(&self,layer:Option<usize>)->Option<maintenance_diagnostics::Snapshot>{
         let status=self.status.as_ref().filter(|s|s.connected)?;
@@ -3270,6 +3346,7 @@ impl eframe::App for Desktop {
         #[cfg(target_os="linux")] {self.remembered.poll();self.advance_usb_edit();self.tick_take_control(Instant::now());self.tick_direct_edit_recovery(Instant::now());}
         self.tick_watch_recovery(Instant::now(),backlog);
         self.tick_layout_recovery(Instant::now(),backlog);
+        if !backlog{self.schedule_recovery_repaint(ctx,Instant::now());}
         #[cfg(target_os="linux")]
         {
             if self.reader_opening{
@@ -3356,7 +3433,7 @@ impl eframe::App for Desktop {
         let bound_owner = self.bound_edit_owner();
         #[cfg(not(target_os="linux"))]
         let bound_owner=false;
-        ctx.request_repaint_after(frame_poll_interval(backlog, ctx.input(|i| i.focused)));
+        ctx.request_repaint_after(self.workbench_poll_interval(backlog, ctx.input(|i| i.focused)));
         // The guide is a full work-surface route, not a floating dialog.
         // Status/transfer polling above remains live; no other editor, overlay or
         // maintenance UI is drawn or accepts input behind this route.
@@ -4128,6 +4205,66 @@ mod tests {
         assert!(d.firmware_mutations.clear());
         assert!(d.firmware_transfer_quiescent(false));
     }
+    #[test]
+    fn ui_events_wake_on_success_and_keep_terminal_events_ordered(){
+        let calls=Arc::new(std::sync::Mutex::new(Vec::<Duration>::new()));
+        let sink=calls.clone();let wake:UiWake=Arc::new(move|d|sink.lock().unwrap().push(d));
+        let (tx,rx)=event_channel_with_wake(Some(wake));
+        assert!(tx.send(Event::Status(7,Status::default())).is_ok());
+        assert!(tx.send(Event::InvalidStatus(7,"fixture error".into())).is_ok());
+        assert!(tx.send(Event::Ended(7)).is_ok());
+        assert!(tx.send(Event::DirectEditFinished(7,false)).is_ok());
+        #[cfg(target_os="linux")]
+        assert!(tx.send(Event::TakeControlFinished(7,false)).is_ok());
+        assert!(matches!(rx.recv().unwrap(),Event::Status(7,_)));
+        assert!(matches!(rx.recv().unwrap(),Event::InvalidStatus(7,_)));
+        assert!(matches!(rx.recv().unwrap(),Event::Ended(7)));
+        assert!(matches!(rx.recv().unwrap(),Event::DirectEditFinished(7,false)));
+        #[cfg(target_os="linux")]
+        assert!(matches!(rx.recv().unwrap(),Event::TakeControlFinished(7,false)));
+        let observed=calls.lock().unwrap().clone();
+        assert_eq!(observed[0],Duration::from_millis(16));
+        assert!(observed[1..].iter().all(|d|*d==Duration::ZERO));
+        // A full FIFO remains bounded. Do not request a wake for a rejected
+        // try_send, and dropping the receiver unblocks outstanding senders.
+        for _ in 0..EVENT_QUEUE_LIMIT{assert!(tx.try_send(Event::Ended(7)).is_ok());}
+        let count=calls.lock().unwrap().len();
+        assert!(matches!(tx.try_send(Event::Ended(7)),Err(mpsc::TrySendError::Full(_))));
+        assert_eq!(calls.lock().unwrap().len(),count);
+        drop(rx);
+        assert!(tx.send(Event::Ended(7)).is_err());
+        assert_eq!(calls.lock().unwrap().len(),count);
+    }
+    #[test]
+    fn empty_idle_poll_never_slows_active_or_animated_operation(){
+        let (mut d,_)=test_viewer();
+        assert_eq!(d.workbench_poll_interval(false,true),Duration::from_millis(150));
+        d.socket=None;d.monitoring=false;
+        assert_eq!(d.workbench_poll_interval(false,true),Duration::from_secs(2));
+        assert_eq!(d.workbench_poll_interval(false,false),Duration::from_secs(5));
+        assert_eq!(d.workbench_poll_interval(true,true),Duration::from_millis(8));
+        d.busy=true;assert_eq!(d.workbench_poll_interval(false,true),Duration::from_millis(150));d.busy=false;
+        d.usb_reconnecting=true;assert_eq!(d.workbench_poll_interval(false,false),Duration::from_millis(350));d.usb_reconnecting=false;
+        d.game_open=true;assert_eq!(d.workbench_poll_interval(false,true),Duration::from_millis(150));d.game_open=false;
+        d.wiring_guide.open=true;assert_eq!(d.workbench_poll_interval(false,true),Duration::from_millis(150));d.wiring_guide.open=false;
+        d.owner_other_pending=1;assert_eq!(d.workbench_poll_interval(false,false),Duration::from_millis(350));d.owner_other_pending=0;
+        d.training.pending=true;assert_eq!(d.workbench_poll_interval(false,true),Duration::from_millis(150));d.training.pending=false;
+        d.pending_refresh=Some(1);assert_eq!(d.workbench_poll_interval(false,false),Duration::from_millis(350));d.pending_refresh=None;
+        d.devices.push(Device::default());assert_eq!(d.workbench_poll_interval(false,true),Duration::from_millis(150));
+    }
+    #[test]
+    fn usb_readiness_wakes_at_expiry_for_exact_choice(){
+        let calls=Arc::new(std::sync::Mutex::new(Vec::<Duration>::new()));
+        let sink=calls.clone();let wake:UiWake=Arc::new(move|d|sink.lock().unwrap().push(d));
+        let mut r=UsbReadiness::with_wake(wake);
+        let choice=UsbChoice{product:"fixture".into(),serial:"rynk:fixture".into()};
+        let at=Instant::now();r.result=Some((choice.clone(),1,at,UsbAvailability::Ready));
+        assert_eq!(r.refresh_deadline(&choice,1),Some(at+Duration::from_secs(12)));
+        assert_eq!(r.refresh_deadline(&choice,2),None);
+        r.tick(Some(choice.clone()),Some(&PathBuf::from("/not-executed")), &Arc::new(AtomicU64::new(1)),1,at+Duration::from_secs(3));
+        assert_eq!(*calls.lock().unwrap(),vec![Duration::from_secs(9)]);
+        assert_eq!(r.value(&choice,1,at+Duration::from_secs(12)),UsbAvailability::Checking);
+    }
     fn test_viewer()->(Desktop,Receiver<Request>){
         let (tx,requests)=mpsc::channel();
         let (_events,rx)=event_channel();
@@ -4711,15 +4848,19 @@ esac
         for invalid in [true,false]{
             let fixture=TestBackend::new(if invalid{"invalid.sh"}else{"eof.sh"});
             let path=fixture.path.clone();
-            let (tx,requests)=mpsc::channel();let (events,rx)=event_channel();
+            let (tx,requests)=mpsc::channel();let(wake_tx,wake_rx)=mpsc::channel();
+            let wake:UiWake=Arc::new(move|delay|{let _=wake_tx.send(delay);});
+            let (events,rx)=event_channel_with_wake(Some(wake));
             let epoch=Arc::new(AtomicU64::new(1));let e=epoch.clone();
             let executable=path.clone();
             let w=thread::spawn(move||worker(executable,requests,events,e,Arc::new(AtomicU64::new(0)),egui::Context::default()));
             tx.send(Request::Connect(1,Target::Shared("/tmp/test-owner.sock".into()))).unwrap();
             let observed=rx.recv_timeout(Duration::from_secs(5)).expect("fixture status within 5s");
             assert!(matches!(&observed,Event::Status(1,_)),"unexpected fixture event: {}",event_description(&observed));
+            assert_eq!(wake_rx.recv_timeout(Duration::from_secs(1)).unwrap(),Duration::from_millis(16));
             let terminal=rx.recv_timeout(Duration::from_secs(5)).unwrap();
             if invalid{assert!(matches!(terminal,Event::InvalidStatus(1,_)));}else{assert!(matches!(terminal,Event::Ended(1)));}
+            assert_eq!(wake_rx.recv_timeout(Duration::from_secs(1)).unwrap(),Duration::ZERO);
             let start=Instant::now();epoch.store(2,Ordering::Release);tx.send(Request::Shutdown).unwrap();w.join().unwrap();
             assert!(start.elapsed()<Duration::from_secs(3));
         }
@@ -5462,11 +5603,14 @@ esac
     #[test]
     fn passive_availability_checks_only_selected_helper_and_no_device_claim(){
         let fixture=TestBackend::new("usb-readiness.sh");
-        let choice=UsbChoice::device(&temporary_usb_fixture()).unwrap();let mut r=UsbReadiness::default();
-        let epoch=Arc::new(AtomicU64::new(1));let deadline=Instant::now()+Duration::from_secs(3);
-        while Instant::now()<deadline&&r.value(&choice,1,Instant::now())==UsbAvailability::Checking{
-            r.tick(Some(choice.clone()),Some(&fixture.path),&epoch,1,Instant::now());thread::sleep(Duration::from_millis(20));
-        }
+        let choice=UsbChoice::device(&temporary_usb_fixture()).unwrap();
+        let(wake_tx,wake_rx)=mpsc::channel();let wake:UiWake=Arc::new(move|delay|{let _=wake_tx.send(delay);});
+        let mut r=UsbReadiness::with_wake(wake);
+        let epoch=Arc::new(AtomicU64::new(1));
+        r.tick(Some(choice.clone()),Some(&fixture.path),&epoch,1,Instant::now());
+        assert_eq!(wake_rx.recv_timeout(Duration::from_secs(3)).unwrap(),Duration::ZERO);
+        r.tick(Some(choice.clone()),Some(&fixture.path),&epoch,1,Instant::now());
+        assert!(wake_rx.recv_timeout(Duration::from_secs(1)).unwrap()<=Duration::from_secs(12));
         assert_eq!(r.value(&choice,1,Instant::now()),UsbAvailability::Ready);
         let log=std::fs::read_to_string(fixture.path.with_extension("sh.log")).unwrap();
         assert_eq!(log.trim(),"inspect-serial-lease --device tmk-sam --serial rynk:sam-fixture");

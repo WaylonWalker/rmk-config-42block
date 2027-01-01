@@ -1,6 +1,6 @@
 //! Explicit cooperative handoff. This module never unlocks or writes a key.
 //! One exact managed read-only service may yield to this GUI's bound owner.
-use super::{ProfileIdentity,Status,capture,editor_state::Session};
+use super::{ProfileIdentity,Status,capture,editor_state::Session,UiWake,wake_after};
 use serde::Deserialize;
 use std::{io::{Read,BufRead,BufReader},path::PathBuf,process::{Child,Command,Stdio},sync::{Arc,Mutex,atomic::{AtomicU64,Ordering},mpsc::{self,Receiver}},thread,time::{Duration,Instant}};
 
@@ -33,10 +33,12 @@ impl Review {
 struct Job {choice:Choice,revision:u64,ui_generation:u64,rx:Receiver<Result<Review,String>>}
 #[derive(Default)]
 pub(super) struct Readiness {
-    revision:u64,job:Option<Job>,result:Option<(Choice,u64,Instant,Result<Review,String>)>,
+    revision:u64,job:Option<Job>,result:Option<(Choice,u64,Instant,Result<Review,String>)>,wake:Option<UiWake>,
 }
 impl Readiness {
     const FRESH:Duration=Duration::from_secs(12);
+    pub(super) fn with_wake(wake:UiWake)->Self{Self{wake:Some(wake),..Self::default()}}
+    fn refresh_deadline(&self,c:&Choice,g:u64)->Option<Instant>{self.result.as_ref().filter(|(p,ui,_,_)|p==c&&*ui==g).map(|(_,_,at,_)|*at+Self::FRESH)}
     pub fn clear(&mut self){self.result=None;self.revision=self.revision.wrapping_add(1);}
     fn fresh(&self,c:&Choice,g:u64,now:Instant)->Option<&Result<Review,String>>{
         self.result.as_ref().filter(|(p,ui,at,_)|p==c&&*ui==g&&now.saturating_duration_since(*at)<Self::FRESH).map(|(_,_,_,r)|r)
@@ -61,15 +63,19 @@ impl Readiness {
             }
         }
         let (Some(choice),Some(helper))=(choice,helper)else{return};
-        if self.fresh(&choice,ui_generation,now).is_some(){return}
+        if self.fresh(&choice,ui_generation,now).is_some(){
+            if let Some(due)=self.refresh_deadline(&choice,ui_generation){wake_after(&self.wake,due.saturating_duration_since(now));}
+            return
+        }
         let Some(args)=choice.args("inspect-take-control")else{return};
         let (tx,rx)=mpsc::channel();let path=helper.clone();let epoch=Arc::clone(epoch);
+        let wake=self.wake.clone();
         self.job=Some(Job{choice,revision:self.revision,ui_generation,rx});
         thread::spawn(move||{
             let refs=args.iter().map(String::as_str).collect::<Vec<_>>();
             let result=capture(&path,&refs,Duration::from_secs(35),&epoch,ui_generation)
                 .and_then(|raw|serde_json::from_str::<Review>(&raw).map_err(|_|"Invalid handoff readiness response".into()));
-            let _=tx.send(result);
+            if tx.send(result).is_ok(){wake_after(&wake,Duration::ZERO);}
         });
     }
 }
@@ -143,6 +149,15 @@ pub(super) fn acquire(backend:&PathBuf,helper:&PathBuf,choice:&Choice,token:&str
 mod tests{
     use super::*;
     fn choice()->Choice{Choice{profile:ProfileIdentity{id:"board-aaaaaaaaaaaa".into(),product:"tmk-sam".into(),serial:"rynk:sam-fixture".into(),socket:"/tmp/tmk-rmk/board-aaaaaaaaaaaa.sock".into()},generation:4}}
+    #[test]fn readiness_schedules_exact_expiry_without_polling_fresh_result(){
+        let calls=Arc::new(Mutex::new(Vec::<Duration>::new()));let sink=calls.clone();
+        let wake:UiWake=Arc::new(move|d|sink.lock().unwrap().push(d));let mut r=Readiness::with_wake(wake);
+        let c=choice();let at=Instant::now();r.result=Some((c.clone(),1,at,Err("fixture".into())));
+        assert_eq!(r.refresh_deadline(&c,1),Some(at+Duration::from_secs(12)));assert_eq!(r.refresh_deadline(&c,2),None);
+        r.tick(Some(c.clone()),Some(&PathBuf::from("/not-executed")),&Arc::new(AtomicU64::new(1)),1,at+Duration::from_secs(3));
+        assert_eq!(*calls.lock().unwrap(),vec![Duration::from_secs(9)]);
+        assert!(r.fresh(&c,1,at+Duration::from_secs(12)).is_none());
+    }
     #[test]fn exact_review_rejects_wrong_identity_generation_and_unreviewed_token(){
         let c=choice();let mut r=Review{schema:1,state:"ready".into(),profile_id:c.profile.id.clone(),product:c.profile.product.clone(),serial:c.profile.serial.clone(),socket:c.profile.socket.to_str().unwrap().into(),generation:4,reason:"fixture".into(),owner_token:Some("1:2:3:4:5".into())};
         assert!(r.token(&c).is_some());r.generation=3;assert!(r.token(&c).is_none());r.generation=4;r.serial="rynk:other".into();assert!(r.token(&c).is_none());
