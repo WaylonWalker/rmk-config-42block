@@ -662,7 +662,11 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Even
                 if epoch.load(Ordering::Acquire) != generation { continue; }
                 stop(&mut child);stop_temporary_edit(&mut temporary_edit,&events);
                 #[cfg(target_os="linux")] stop_take_control(&mut take_control_child,&events);
-                let r = capture(&backend, &["--list"], Duration::from_secs(20), &epoch, generation)
+                #[cfg(target_os="linux")]
+                let args=&["--list"][..];
+                #[cfg(not(target_os="linux"))]
+                let args=&["--transport","usb","--list"][..];
+                let r = capture(&backend, args, Duration::from_secs(20), &epoch, generation)
                     .and_then(|s| serde_json::from_str::<Discovery>(&s).map_err(|e| e.to_string()));
                 let _ = events.send(Event::Devices(generation, r));
             }
@@ -1012,12 +1016,18 @@ struct Desktop {
 }
 impl Desktop {
     fn new(backend: PathBuf, socket: Option<PathBuf>, profile:Option<String>,ctx:egui::Context) -> Self {
+        #[cfg(target_os="linux")]
         let helper=if socket.is_none(){find_owner_helper(&backend)}else{None};
+        #[cfg(not(target_os="linux"))]
+        let helper=None;
         let (tx, requests) = mpsc::channel();
         let (events, rx) = event_channel();
         let route_tx=events.clone();
+        #[cfg(target_os="linux")]
         let schema_tx = events.clone();
+        #[cfg(target_os="linux")]
         let schema_ctx = ctx.clone();
+        #[cfg(target_os="linux")]
         thread::spawn(move || {
             let schema = load_agent_cli();
             let _ = schema_tx.send(Event::AgentSchema(schema));
@@ -2700,6 +2710,23 @@ impl Desktop {
 }
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(not(target_os="linux"))]
+        {
+            // A separate passive discovery surface: never invoke owner,
+            // direct connection, pairing, setup, firmware or edit actions.
+            let backlog=self.drain();
+            ctx.request_repaint_after(frame_poll_interval(backlog,ctx.input(|i|i.focused)));
+            egui::CentralPanel::default().show(ctx,|ui|{
+                ui.heading("TMK · Discovery preview");
+                ui.label("USB enumeration only. Device sessions, BLE, editing and firmware updates require a qualified platform-native owner and lease.");
+                if ui.add_enabled(!self.busy,egui::Button::new("Scan USB")).clicked(){self.discover();}
+                if self.busy { ui.spinner(); }
+                if self.devices.is_empty()&&!self.busy{ui.label("No compatible USB endpoints reported.");}
+                for d in &self.devices{ui.label(format!("{} · {}",d.name,d.transport));}
+                for e in &self.errors{ui.label(e);}
+            });
+            return;
+        }
 
         #[cfg(all(target_os="linux",feature="first-flash-beta"))]
         {
@@ -3346,6 +3373,8 @@ fn main() -> eframe::Result<()> {
         Ok(args) => args,
         Err(e) => { eprintln!("{e}\nUsage: rmk-desktop [--backend PATH] [--socket PATH | --profile ID]"); std::process::exit(2); }
     };
+    #[cfg(not(target_os="linux"))]
+    if socket.is_some()||profile.is_some(){eprintln!("Discovery-only platform preview: owner/profile launch unsupported.");std::process::exit(2);}
     let vsync = native_vsync();
     #[cfg(target_os="linux")]
     eprintln!("TMK render pacing: {}", if vsync {"X11/default swap interval"} else {"native Wayland nonblocking swap interval"});
