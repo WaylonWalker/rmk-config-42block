@@ -23,7 +23,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = b7bfc341536534b39cb3c6bdeaca7bc186243cdc
+          git merge-base --is-ancestor b7bfc341536534b39cb3c6bdeaca7bc186243cdc HEAD
+          git diff --exit-code b7bfc341536534b39cb3c6bdeaca7bc186243cdc HEAD -- tools/rmk-desktop/ tools/rmk-status/
           root="$RUNNER_TEMP/tmk-repaint-study"
           mkdir -p "$root/binaries" "$root/backend"
           archive=tmk-workbench-beta-b7bfc3415365.tar.gz
@@ -32,8 +33,8 @@ jobs:
           tar -xzf "$root/$archive" -C "$root/backend" --no-same-owner
           (cd "$root/backend/tmk-workbench-beta-b7bfc3415365"; sha256sum -c SHA256SUMS; grep -Fx b7bfc341536534b39cb3c6bdeaca7bc186243cdc SOURCE-COMMIT)
           cd tools/rmk-desktop
-          cargo +stable build --locked --release --bin rmk-desktop
-          cp target/release/rmk-desktop "$root/binaries/baseline"
+          cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop
+          cp target/x86_64-unknown-linux-gnu/release/rmk-desktop "$root/binaries/baseline"
           { rustc +stable -Vv; sha256sum src/main.rs "$root/binaries/baseline"; } > "$root/build-receipts.txt"
       - name: Apply narrow empty-view experiment, test and build candidate
         shell: bash
@@ -44,9 +45,9 @@ jobs:
           git diff --exit-code -- . ':(exclude)tools/rmk-desktop/src/main.rs'
           git diff -- tools/rmk-desktop/src/main.rs > "$root/experiment.patch"
           cd tools/rmk-desktop
-          cargo +stable test --locked --release --bin rmk-desktop
-          cargo +stable build --locked --release --bin rmk-desktop
-          cp target/release/rmk-desktop "$root/binaries/candidate"
+          cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop
+          cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop
+          cp target/x86_64-unknown-linux-gnu/release/rmk-desktop "$root/binaries/candidate"
           sha256sum src/main.rs "$root/binaries/candidate" >> "$root/build-receipts.txt"
       - name: Same-host alternating offline GUI runs
         env:

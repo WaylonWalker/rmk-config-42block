@@ -2,7 +2,7 @@
 """Apply one exact experimental repaint change to verified b7 source only."""
 import pathlib, subprocess
 p=pathlib.Path("tools/rmk-desktop/src/main.rs")
-assert subprocess.check_output(["git","rev-parse","HEAD^"],text=True).strip()=="b7bfc341536534b39cb3c6bdeaca7bc186243cdc"
+assert p.read_bytes()==subprocess.check_output(["git","show","b7bfc341536534b39cb3c6bdeaca7bc186243cdc:tools/rmk-desktop/src/main.rs"])
 s=p.read_text()
 old="        ctx.request_repaint_after(frame_poll_interval(backlog, ctx.input(|i| i.focused)));"
 new="        ctx.request_repaint_after(self.workbench_poll_interval(backlog, ctx.input(|i| i.focused)));"
