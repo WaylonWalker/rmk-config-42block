@@ -60,6 +60,9 @@ def run(mode,disconnect=False):
                 focused=subprocess.run(["xdotool","windowfocus","--sync",win],capture_output=True)
                 return win if focused.returncode==0 else None
             win=wait_for(mapped_and_focused)
+            # Focus is asynchronous across X11/egui. Verify the app's actual
+            # input focus before measuring the focused 2-second scan fallback.
+            wait_for(lambda:widgets(root).get("focused") is True,5)
             if mode=="setup":
                 wait_for(lambda:any(x["args"]==["--list","--transport","usb"] and not x["present"] for x in calls(root)))
                 wait_for(lambda:find(root,"heading","Connect your keyboard"),15)
