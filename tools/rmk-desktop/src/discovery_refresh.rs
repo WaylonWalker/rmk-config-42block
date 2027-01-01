@@ -56,8 +56,32 @@ fn validate(t:Transport,d:Discovery)->Result<Vec<Device>,String>{
 /// The input is from the exact selected enumeration row, never product-only
 /// rebinding. Duplicate identities are ambiguous and never return an index.
 pub(super) fn unique_index(devices:&[Device],selection:&Device)->Option<usize>{
-    let mut matches=devices.iter().enumerate().filter(|(_,d)|*d==selection);
-    let (i,_)=matches.next()?;matches.next().is_none().then_some(i)
+    let same_identity=|d:&Device|d.transport==selection.transport&&if selection.transport=="usb"{
+        selection.usb_serial.as_ref().map_or(d.name==selection.name,|serial|d.usb_serial.as_ref()==Some(serial))
+    }else{selection.ble_id.as_ref().map_or(d.name==selection.name,|id|d.ble_id.as_ref()==Some(id))};
+    let mut matches=devices.iter().enumerate().filter(|(_,d)|same_identity(d));
+    let (i,d)=matches.next()?;(*d==*selection&&matches.next().is_none()).then_some(i)
+}
+/// Generic USB port illustration, not a board/CAD pose. A brief one-shot
+/// unplug/replug motion only while focused; no repeating hidden-window work.
+pub(super) fn cable_visual(ui:&mut egui::Ui,elapsed:f32){
+    use egui::{Color32,Pos2,Rect,Stroke,Vec2};
+    let (r,_)=ui.allocate_exact_size(Vec2::new(122.,46.),egui::Sense::hover());
+    let reduced=std::env::var("TMK_REDUCE_MOTION").ok().as_deref()==Some("1")||ui.ctx().style().animation_time<=0.;
+    let animate=!reduced&&ui.ctx().input(|i|i.focused)&&elapsed<1.35;
+    let gap=if animate{let phase=(elapsed/1.35).clamp(0.,1.);4.+25.*(std::f32::consts::PI*phase).sin()}else{18.};
+    if animate{ui.ctx().request_repaint_after(Duration::from_millis(33));}
+    let p=ui.painter_at(r);let y=r.center().y;let x=r.right()-25.;
+    let port=Rect::from_min_max(Pos2::new(x-10.,y-13.),Pos2::new(x+19.,y+13.));
+    p.rect_filled(port,4.,crate::bench::PLATE_RAISE);
+    p.rect_stroke(port,4.,Stroke::new(1.5,crate::bench::DIM),egui::StrokeKind::Inside);
+    let slot=Rect::from_min_max(Pos2::new(x-5.,y-6.),Pos2::new(x+13.,y+6.));
+    p.rect_filled(slot,2.,crate::bench::CASE);
+    let right=x-5.-gap;let body=Rect::from_min_max(Pos2::new(right-27.,y-9.),Pos2::new(right,y+9.));
+    p.rect_filled(body,3.,crate::bench::PLATE_RAISE);
+    p.rect_stroke(body,3.,Stroke::new(1.5,crate::bench::LIME),egui::StrokeKind::Inside);
+    p.rect_filled(Rect::from_min_max(Pos2::new(right,y-5.),Pos2::new(right+8.,y+5.)),1.,Color32::GRAY);
+    p.line_segment([Pos2::new(r.left()+3.,y),Pos2::new(body.left(),y)],Stroke::new(4.,crate::bench::DIM));
 }
 #[cfg(test)]mod tests{
     use super::*;
@@ -66,6 +90,7 @@ pub(super) fn unique_index(devices:&[Device],selection:&Device)->Option<usize>{
         let a=usb("sam","rynk:a");let b=usb("sam","rynk:b");
         assert_eq!(unique_index(&[b.clone(),a.clone()],&a),Some(1));
         assert_eq!(unique_index(&[b],&a),None);assert_eq!(unique_index(&[a.clone(),a.clone()],&a),None);
+        let conflicting=usb("other-product","rynk:a");assert_eq!(unique_index(&[a.clone(),conflicting],&a),None);
     }
     #[test]fn failed_or_wrong_transport_snapshot_is_not_authority(){
         let a=usb("sam","rynk:a");

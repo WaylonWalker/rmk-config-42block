@@ -753,6 +753,7 @@ impl FirmwareMutationFence{
     fn settled(&mut self){self.0=self.0.and_then(|n|n.checked_sub(1));}
     fn clear(&self)->bool{self.0==Some(0)}
 }
+struct UsbReplug {device:Device,seen_absent:bool,started:Instant}
 struct Desktop {
     tx: Sender<Request>,
     rx: Receiver<Event>,
@@ -761,6 +762,8 @@ struct Desktop {
     generation: u64,
     devices: Vec<Device>,
     auto_discovery: discovery_refresh::Refresh,
+    usb_replug: Option<UsbReplug>,
+    usb_reconnecting: bool,
     errors: Vec<String>,
     selected: Option<Device>,
     socket: Option<PathBuf>,
@@ -846,7 +849,7 @@ impl Desktop {
         let latest_route=Arc::new(AtomicU64::new(0));
         let auto_discovery=discovery_refresh::Refresh::new(backend.clone());
         let worker = Some(thread::spawn(move || worker(backend, requests, events, worker_epoch,worker_refresh,ctx)));
-        let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), auto_discovery, errors: Vec::new(),
+        let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), auto_discovery, usb_replug:None,usb_reconnecting:false,errors: Vec::new(),
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,serial_lease_review:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
@@ -883,6 +886,7 @@ impl Desktop {
             (self.generation,status.session_generation),layer.or(status.layer)?).ok()
     }
     fn reset_session(&mut self) {
+        self.cancel_usb_replug();
         self.game_open=false;self.game.clear();
         self.latest_route.fetch_add(1,Ordering::AcqRel);
         self.training=TrainingState::default();
@@ -1129,6 +1133,60 @@ impl Desktop {
     }
     /// Reset any selection-bound permission/recovery presentation. An
     /// integration adding another readiness cache must clear it here too.
+    fn cancel_usb_replug(&mut self){self.usb_replug=None;self.usb_reconnecting=false;}
+    /// Only a previously explicitly opened *and verified* ephemeral USB
+    /// reader may be remembered for a one-shot read-only reconnect.
+    fn wait_for_usb_replug(&mut self,seen_absent:bool)->bool{
+        if !self.ephemeral_usb||self.ephemeral_edit.is_some()||self.socket.is_some(){return false}
+        let Some(d)=self.selected.as_ref().filter(|d|d.eligible_usb()&&d.usb_serial==self.ephemeral_serial).cloned()else{return false};
+        if !self.status.as_ref().is_some_and(|s|s.connected&&s.transport.as_deref()==Some("usb")&&s.device.as_deref()==Some(d.name.as_str())&&s.direct_serial==d.usb_serial){return false}
+        self.reset_session();self.selected=None;self.invalidate_discovery_selection();
+        self.usb_replug=Some(UsbReplug{device:d,seen_absent,started:Instant::now()});
+        let _=self.tx.send(Request::Stop);true
+    }
+    fn advance_usb_replug(&mut self){
+        let Some(wait)=self.usb_replug.as_ref()else{return};
+        let d=wait.device.clone();
+        let same_serial=self.devices.iter().filter(|other|other.transport=="usb"&&other.usb_serial==d.usb_serial).count();
+        let exact=discovery_refresh::unique_index(&self.devices,&d);
+        if same_serial>1||(same_serial==1&&exact.is_none()){
+            self.cancel_usb_replug();self.errors.push("USB identity is ambiguous or changed. Choose the keyboard again.".into());return
+        }
+        if exact.is_none(){
+            // An unidentified descriptor with the same label is not proof
+            // the old physical controller disappeared.
+            if !self.devices.iter().any(|other|other.transport=="usb"&&other.name==d.name&&other.usb_serial.is_none()){
+                if let Some(wait)=self.usb_replug.as_mut(){wait.seen_absent=true;}
+            }
+            return
+        }
+        if !wait.seen_absent{return}
+        // Existing inspector repeats exact current registry/physical-serial
+        // claims checks in its worker. A returned descriptor never grants edit.
+        if self.can_inspect_usb(&d){
+            self.inspect_usb(d);self.usb_reconnecting=self.ephemeral_usb;
+        }else{
+            self.cancel_usb_replug();self.errors.push("Keyboard returned, but read-only access is not available. Choose it again.".into());
+        }
+    }
+    fn show_usb_replug(&mut self,ui:&mut egui::Ui){
+        if self.usb_reconnecting{
+            ui.horizontal(|ui|{ui.spinner();ui.label("Reconnecting in read-only mode…");});
+            return
+        }
+        let Some(wait)=self.usb_replug.as_ref()else{return};
+        let label=wait.device.name.clone();let elapsed=wait.started.elapsed().as_secs_f32();
+        ui.group(|ui|{
+            ui.horizontal(|ui|{
+                discovery_refresh::cable_visual(ui,elapsed);
+                ui.vertical(|ui|{
+                    ui.label(RichText::new(format!("{label} disconnected")).strong());
+                    ui.label("Unplug, then reconnect the same USB cable. We’ll reopen read-only.");
+                });
+            });
+            if ui.small_button("Cancel reconnect").clicked(){self.cancel_usb_replug();}
+        });
+    }
     fn invalidate_discovery_selection(&mut self){
         self.enrollment_confirmed=false;self.serial_lease_review=None;
     }
@@ -1147,6 +1205,7 @@ impl Desktop {
         use discovery_refresh::unique_index;
         if scan.generation!=self.generation||!self.discovery_quiescent(){return}
         let name=scan.transport.name();
+        let had_usb=self.enrollment_usb.is_some();let had_ble=self.enrollment_ble.is_some();
         let old_usb=self.enrollment_usb.and_then(|i|self.devices.get(i)).cloned();
         let old_ble=self.enrollment_ble.and_then(|i|self.devices.get(i)).cloned();
         let ok=scan.result.is_ok();
@@ -1157,17 +1216,21 @@ impl Desktop {
         if let Ok(rows)=scan.result{self.devices.extend(rows);}
         self.enrollment_usb=old_usb.as_ref().and_then(|d|unique_index(&self.devices,d));
         self.enrollment_ble=old_ble.as_ref().and_then(|d|unique_index(&self.devices,d));
-        if old_usb.is_some()&&self.enrollment_usb.is_none()||old_ble.is_some()&&self.enrollment_ble.is_none(){
+        if had_usb&&self.enrollment_usb.is_none()||had_ble&&self.enrollment_ble.is_none(){
             self.invalidate_discovery_selection();
         }
         // A confirmed missing/ambiguous direct read-only selection is no
         // longer a connected viewer target. Never interrupt shared owners
         // (they can independently follow USB to BLE) or active edits.
         if ok&&self.socket.is_none()&&self.selected.as_ref().is_some_and(|d|d.transport==name&&unique_index(&self.devices,d).is_none()){
-            self.reset_session();self.selected=None;
-            let _=self.tx.send(Request::Stop);
-            self.errors.push("Keyboard disconnected; choose it again after reconnecting.".into());
+            let proven_absent=name=="usb"&&self.selected.as_ref().is_some_and(|d|!self.devices.iter().any(|other|other.transport=="usb"&&(other.usb_serial==d.usb_serial||(other.name==d.name&&other.usb_serial.is_none()))));
+            if !proven_absent||!self.wait_for_usb_replug(true){
+                self.reset_session();self.selected=None;
+                let _=self.tx.send(Request::Stop);
+                self.errors.push("Keyboard disconnected or identity changed. Choose it again.".into());
+            }
         }
+        if ok&&name=="usb"{self.advance_usb_replug();}
     }
     fn tick_auto_discovery(&mut self,ctx:&egui::Context){
         for scan in self.auto_discovery.poll(){self.apply_auto_discovery(scan);}
@@ -1313,7 +1376,7 @@ impl Desktop {
                     ui.label(RichText::new("Plug in a data cable. Choose the exact detected keyboard; read its layout and status without flashing, enrolling or unlocking.").color(MUTED));
                     for (i,d) in self.devices.iter().enumerate().filter(|(_,d)|d.eligible_usb()){
                         let text=format!("{} · {}",d.name,d.usb_serial.as_deref().unwrap_or(""));
-                        if ui.selectable_label(self.enrollment_usb==Some(i),text).clicked(){self.enrollment_usb=Some(i);self.enrollment_confirmed=false;self.serial_lease_review=None;}
+                        if ui.selectable_label(self.enrollment_usb==Some(i),text).clicked(){self.usb_replug=None;self.enrollment_usb=Some(i);self.enrollment_confirmed=false;self.serial_lease_review=None;}
                     }
                     if self.devices.iter().filter(|d|d.eligible_usb()).count()==0{ui.label(RichText::new("No eligible USB keyboard found. Check the data cable and scan again.").small().color(MUTED));}
                     let usb=self.enrollment_usb.and_then(|i|self.devices.get(i)).filter(|d|d.eligible_usb()).cloned();
@@ -1334,7 +1397,7 @@ impl Desktop {
                     ui.label(RichText::new("Pair and connect in system Bluetooth settings. Compatible Rynk keyboards appear here.").color(MUTED));
                     for (i,d) in self.devices.iter().enumerate().filter(|(_,d)|d.eligible_ble()){
                         let text=format!("{}\n{}",d.name,d.ble_id.as_deref().unwrap_or(""));
-                        if ui.selectable_label(self.enrollment_ble==Some(i),text).clicked(){self.enrollment_ble=Some(i);self.enrollment_confirmed=false;}
+                        if ui.selectable_label(self.enrollment_ble==Some(i),text).clicked(){self.usb_replug=None;self.enrollment_ble=Some(i);self.enrollment_confirmed=false;}
                     }
                     if self.can_use_paired_ble(){
                         if self.devices.iter().filter(|d|d.eligible_ble()).count()>1{ui.label(RichText::new("More than one paired keyboard found. Choose its exact Bluetooth entry above.").small().color(MUTED));}
@@ -1691,6 +1754,7 @@ impl Desktop {
                 Event::Status(g, status) if g == self.generation => {
                     self.status_received = Some(Instant::now());
                     self.busy = false;
+                    if self.ephemeral_usb&&!status.connected&&self.wait_for_usb_replug(false){continue;}
                     if (self.ephemeral_ble||self.ephemeral_usb) && (!status.connected||self.ephemeral_serial.is_none()||status.direct_serial!=self.ephemeral_serial||self.layout.as_ref().and_then(|r|r.device.as_ref())!=status.device.as_ref()){
                         self.stop_mismatch(status.error.unwrap_or("Temporary read-only session ended or identity changed; choose the keyboard again".into()));
                     } else if status.connected && !self.accept_direct_identity(status.device.as_deref(), status.transport.as_deref()) {
@@ -1699,6 +1763,7 @@ impl Desktop {
                         let _ = self.tx.send(Request::Stop);
                     } else {
                         if !status.connected && self.layout.is_some() { self.layout_stale = true; }
+                        if self.ephemeral_usb&&status.connected{self.usb_reconnecting=false;}
                         self.status = Some(status);
                     }
                 }
@@ -1714,6 +1779,7 @@ impl Desktop {
                     }
                 }
                 Event::Ended(g) if g == self.generation => {
+                    if self.wait_for_usb_replug(false){continue;}
                     let prior = self.errors.last().cloned().or_else(|| self.layout_error.clone());
                     self.reset_session();
                     if self.socket.is_some() { self.selected = None; }
@@ -2307,11 +2373,14 @@ impl eframe::App for Desktop {
                     if can_select{
                         if ui.add(egui::Button::new(RichText::new(label).font(FontId::proportional(11.)).color(if selected{ACCENT}else{INK}))
                             .fill(if selected{bench::LIME_DEEP}else{bench::PLATE_RAISE}).min_size(Vec2::new(176.,40.))).clicked(){
+                            self.cancel_usb_replug();
                             if d.transport=="usb"{self.enrollment_usb=index;}else{self.enrollment_ble=index;}
                             self.invalidate_discovery_selection();
                         }
                     }else{
-                        ui.group(|ui|{ui.label(RichText::new(label).font(FontId::proportional(11.)).color(if selected{ACCENT}else{MUTED}));});
+                        egui::Frame::new().fill(if selected{bench::LIME_DEEP}else{bench::PLATE_RAISE}).stroke(Stroke::new(1.,if selected{ACCENT}else{bench::ETCH_SOFT})).corner_radius(4).inner_margin(7).show(ui,|ui|{
+                            ui.set_min_width(162.);ui.label(RichText::new(label).font(FontId::proportional(11.)).color(if selected{ACCENT}else{MUTED}));
+                        });
                     }
                 }
                 if let Some(warning)=self.auto_discovery.scan_warning(){ui.label(RichText::new(warning).small().color(MUTED));}
@@ -2410,6 +2479,7 @@ impl eframe::App for Desktop {
             if bench::ghost(ui,"Assembly / wiring guide",guide_available){self.wiring_guide.open=true;}
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
             if bench::ghost(ui,"Experimental local firmware",true){self.firmware_transfer.open=true;}
+            self.show_usb_replug(ui);
             if self.needs_onboarding(){
                 egui::ScrollArea::vertical().show(ui,|ui|{ui.set_max_width(560.);self.show_onboarding(ui);for e in &self.errors{ui.label(RichText::new(e).color(ERR));}});
                 return;
@@ -2811,7 +2881,7 @@ mod tests {
     fn test_viewer()->(Desktop,Receiver<Request>){
         let (tx,requests)=mpsc::channel();
         let (_events,rx)=event_channel();
-        let d=Desktop{tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],auto_discovery:discovery_refresh::Refresh::disabled(),errors:vec![],
+        let d=Desktop{tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],auto_discovery:discovery_refresh::Refresh::disabled(),usb_replug:None,usb_reconnecting:false,errors:vec![],
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,serial_lease_review:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
@@ -3554,6 +3624,51 @@ mod tests {
         owned.status=Some(Status{connected:true,device:Some("shortblock".into()),transport:Some("ble".into()),..Status::default()});
         owned.apply_auto_discovery(Scan{generation:owned.generation,transport:Transport::Usb,result:Ok(vec![])});
         assert!(owned.socket.is_some()&&owned.status.as_ref().is_some_and(|s|s.connected));assert!(requests.try_recv().is_err());
+    }
+    fn replug_reader_fixture()->(Desktop,Receiver<Request>,Device){
+        let (mut d,requests)=test_viewer();d.socket=None;d.helper=Some("/tmp/fixture-helper".into());
+        d.registry=Some(OwnerRegistry{service_available:true,..Default::default()});
+        d.owner_state=Some(OwnerState{service_available:true,..Default::default()});
+        let a=temporary_usb_fixture();d.devices=vec![a.clone()];d.selected=Some(a.clone());
+        d.ephemeral_usb=true;d.ephemeral_serial=a.usb_serial.clone();
+        d.layout=Some(LayoutReply::default());d.status=Some(Status{connected:true,device:Some(a.name.clone()),transport:Some("usb".into()),direct_serial:a.usb_serial.clone(),..Status::default()});
+        (d,requests,a)
+    }
+    #[test]
+    fn replug_requires_confirmed_absence_then_unique_exact_usb_and_read_only_target(){
+        use discovery_refresh::{Scan,Transport};
+        let (mut d,requests,a)=replug_reader_fixture();
+        assert!(d.wait_for_usb_replug(false));assert!(matches!(requests.try_recv(),Ok(Request::Stop)));
+        assert!(d.layout.is_none()&&d.status.is_none());
+        let g=d.generation;
+        let scan=|generation,devices|Scan{generation,transport:Transport::Usb,result:Ok(devices)};
+        d.apply_auto_discovery(scan(g,vec![a.clone()])); // still present, not a replug
+        assert!(requests.try_recv().is_err());assert!(!d.usb_replug.as_ref().unwrap().seen_absent);
+        d.apply_auto_discovery(scan(g-1,vec![])); // stale result cannot arm reconnect
+        assert!(!d.usb_replug.as_ref().unwrap().seen_absent);
+        d.apply_auto_discovery(scan(g,vec![]));assert!(d.usb_replug.as_ref().unwrap().seen_absent);
+        let mut other=a.clone();other.usb_serial=Some("rynk:other-sam".into());
+        d.apply_auto_discovery(scan(g,vec![other]));assert!(requests.try_recv().is_err());
+        d.apply_auto_discovery(scan(g,vec![a.clone()]));
+        assert!(matches!(requests.try_recv(),Ok(Request::Connect(_,Target::SelectedUsb(ref exact,_))) if exact==&a));
+        assert!(d.ephemeral_usb&&d.usb_replug.is_none()&&d.usb_reconnecting);
+        assert!(d.ephemeral_edit.is_none()&&d.layout.is_none());
+        assert!(requests.try_recv().is_err());
+    }
+    #[test]
+    fn replug_ambiguous_or_cancelled_never_opens_even_same_name(){
+        use discovery_refresh::{Scan,Transport};
+        let (mut d,requests,a)=replug_reader_fixture();
+        assert!(d.wait_for_usb_replug(true));let _=requests.try_recv();
+        let mut conflict=a.clone();conflict.name="different-product".into();
+        let g=d.generation;
+        d.apply_auto_discovery(Scan{generation:g,transport:Transport::Usb,result:Ok(vec![a.clone(),conflict])});
+        assert!(d.usb_replug.is_none()&&requests.try_recv().is_err());
+        d.apply_auto_discovery(Scan{generation:g,transport:Transport::Usb,result:Ok(vec![a.clone()])});
+        assert!(requests.try_recv().is_err());
+        let (mut d,requests,a)=replug_reader_fixture();assert!(d.wait_for_usb_replug(true));let _=requests.try_recv();
+        d.cancel_usb_replug();d.apply_auto_discovery(Scan{generation:d.generation,transport:Transport::Usb,result:Ok(vec![a])});
+        assert!(requests.try_recv().is_err());
     }
     #[test]
     fn autoscan_ignores_results_during_active_operation_and_sidebar_keeps_distinct_serials(){

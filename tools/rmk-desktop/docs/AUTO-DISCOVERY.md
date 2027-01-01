@@ -23,7 +23,16 @@ USB product+serial can deduplicate a saved profile; similar names and
 unproven BLE identity remain separate. Connected temporary SAM appears as
 read-only/editing session, not silently enrolled. Selecting a detected row
 only highlights it in existing explicit onboarding; no automatic board
-substitution or claim. Actual physical USB/BLE qualification remains pending.
+substitution or claim. 
+Explicit previously verified temporary USB viewers may remember one pending
+read-only reconnect within this app session. A successful discovery snapshot
+must first prove absence of the exact serial, then a later snapshot must show
+its unique exact product+serial; existing selected USB inspector repeats its
+registry and exact lease checks. Ambiguous/mismatched identity, failed attempt,
+manual cancellation or any explicit new selection prevents automatic retry.
+Never reopen an edit or claim an enrolled board. Generic cable/port illustration
+is not CAD; one short focused animation respects egui animation time and
+TMK_REDUCE_MOTION=1, static while unfocused. Actual physical USB/BLE qualification remains pending.
 
 At integration, clear any independent reservation readiness cache and pending
 USB edit consent in `invalidate_discovery_selection()` as well as the existing
@@ -32,4 +41,7 @@ confirmation/lease fields. Do not turn a discovery snapshot into write authority
 Test entry: cargo test --target x86_64-unknown-linux-gnu --locked --manifest-path
 tools/rmk-desktop/Cargo.toml --bin rmk-desktop. The native synthetic fixture
 `tests/fixtures/autoscan_native.sh` captures actual Xvfb app screenshots before
-and after USB removal, without clicking Scan or invoking real device operations.
+and after USB removal, without clicking Scan. It then explicitly opens the
+synthetic USB reader once, unplugs, rejects a different same-name serial,
+and verifies exactly one automatic read-only reopen of the original. No
+real device operation or authority is involved.

@@ -15,10 +15,20 @@ cat > "$tmp/rmk-status" <<'EOF'
 #!/bin/sh
 printf 'status %s\n' "$*" >> "$AUTOSCAN_FIXTURE/argv.log"
 case "$*" in
-  '--list --transport usb')
-    if [ "$(cat "$AUTOSCAN_FIXTURE/present")" = on ]; then
-      printf '%s\n' '{"devices":[{"name":"autoscan-sam","transport":"usb","usb_serial":"rynk:fixture-one"}],"errors":[]}'
-    else printf '%s\n' '{"devices":[],"errors":[]}'; fi;;
+  '--list --transport usb'|'--list')
+    state=$(cat "$AUTOSCAN_FIXTURE/present")
+    if [ "$state" = on ]; then serial=rynk:fixture-one
+    elif [ "$state" = other ]; then serial=rynk:fixture-other
+    else printf '%s\n' '{"devices":[],"errors":[]}'; exit 0; fi
+    printf '%s\n' '{"devices":[{"name":"autoscan-sam","transport":"usb","usb_serial":"'"$serial"'"}],"errors":[]}';;
+  '--transport usb --device autoscan-sam --exact-device --selected-usb-serial rynk:fixture-one --layout')
+    [ "$(cat "$AUTOSCAN_FIXTURE/present")" = on ] || exit 14
+    printf '%s\n' '{"connected":true,"device":"autoscan-sam","transport":"usb","direct_serial":"rynk:fixture-one","layout":{"default_variant":0,"variants":[{"name":"Fixture","keys":[{"row":0,"col":0,"rect":{"x":0,"y":0,"w":1,"h":1}}]}]},"keymap":{"rows":1,"cols":1,"layers":1,"labels":["A"],"actions":[{"Single":{"KeyCode":"A"}}],"layer_names":["Base"]}}';;
+  '--transport usb --device autoscan-sam --exact-device --selected-usb-serial rynk:fixture-one --watch')
+    [ "$(cat "$AUTOSCAN_FIXTURE/present")" = on ] || exit 14
+    printf '%s\n' '{"connected":true,"device":"autoscan-sam","transport":"usb","direct_serial":"rynk:fixture-one","layer":0}'
+    while [ "$(cat "$AUTOSCAN_FIXTURE/present")" = on ]; do sleep .2; done
+    printf '%s\n' '{"connected":false,"device":"autoscan-sam","transport":"usb","error":"synthetic cable removed"}';;
   '--list --transport ble')
     printf '%s\n' '{"devices":[{"name":"fixture-ble","transport":"ble","ble_id":"fixture-os-id","paired":true}],"errors":[]}';;
   *) exit 12;;
@@ -33,7 +43,7 @@ EOF
 chmod 755 "$tmp/rmk-status" "$tmp/tmk-rmk-owner"
 "$bin" --backend "$tmp/rmk-status" >"$out/native.log" 2>&1 &
 pid=$!
-snapshot(){ import -window root "$out/current.png"; tesseract "$out/current.png" stdout 2>/dev/null >"$out/current.txt"; }
+snapshot(){ import -window root "$out/current.png"; convert "$out/current.png" -crop 204x430+0+45 +repage -resize 300% -colorspace Gray -negate -contrast-stretch 5%x5% "$out/sidebar-ocr.png"; tesseract "$out/sidebar-ocr.png" stdout --psm 6 2>/dev/null >"$out/current.txt"; }
 for i in $(seq 1 20); do
   kill -0 "$pid"
   snapshot
@@ -58,9 +68,65 @@ grep -qi 'shortblock' "$out/current.txt"
 grep -qi 'fixture.ble' "$out/current.txt"
 cp "$out/current.png" "$out/unplugged.png"
 cp "$out/current.txt" "$out/unplugged.txt"
+# Explicit open, then no clicks for unplug/replug.
+printf on > "$tmp/present"
+for i in $(seq 1 20); do snapshot; if grep -qi 'autoscan' "$out/current.txt"; then break; fi; sleep .5; done
+grep -qi 'autoscan' "$out/current.txt"
+xdotool mousemove 80 160 click 1
+click_text(){
+  local needle="$1"
+  for i in $(seq 1 20); do
+    import -window root "$out/current-full.png"
+    convert "$out/current-full.png" -crop 1076x844+204+56 +repage -resize 200% -colorspace Gray -negate -contrast-stretch 5%x5% "$out/main-ocr.png"
+    tesseract "$out/main-ocr.png" stdout --psm 11 tsv 2>/dev/null >"$out/main.tsv"
+    coords=$(python3 - "$needle" "$out/main.tsv" <<'PY'
+import csv,re,sys,collections
+lines=collections.defaultdict(list)
+for row in csv.DictReader(open(sys.argv[2]),delimiter='\t'):
+ if row.get('text','').strip() and row.get('level')=='5':
+  k=tuple(row[x] for x in ('block_num','par_num','line_num'))
+  lines[k].append(row)
+for group in lines.values():
+ text=' '.join(r['text'] for r in group)
+ if re.search(sys.argv[1], text,re.I):
+  l=min(int(r['left']) for r in group);r=max(int(x['left'])+int(x['width']) for x in group)
+  top=min(int(x['top']) for x in group);bot=max(int(x['top'])+int(x['height']) for x in group)
+  print(204+(l+r)//4,56+(top+bot)//4);break
+PY
+)
+    if [[ -n "$coords" ]]; then read -r x y <<< "$coords"; xdotool mousemove "$x" "$y" click 1; return 0; fi
+    sleep .5
+  done
+  return 1
+}
+click_text 'autoscan.?sam.*fixture.one'
+click_text 'Inspect USB.*Read.only'
+for i in $(seq 1 30); do
+  if grep -q ' --selected-usb-serial rynk:fixture-one --watch$' "$tmp/argv.log"; then break; fi
+  sleep .3
+done
+test "$(grep -c ' --selected-usb-serial rynk:fixture-one --watch$' "$tmp/argv.log")" = 1
+sleep 1
+import -window root "$out/explicit-read-only.png"
+printf off > "$tmp/present"
+sleep 3
+import -window root "$out/waiting-replug.png"
+printf other > "$tmp/present"
+sleep 3
+test "$(grep -c ' --selected-usb-serial rynk:fixture-one --watch$' "$tmp/argv.log")" = 1
+! grep -q ' --selected-usb-serial rynk:fixture-other ' "$tmp/argv.log"
+printf on > "$tmp/present"
+for i in $(seq 1 30); do
+  if [[ "$(grep -c ' --selected-usb-serial rynk:fixture-one --watch$' "$tmp/argv.log")" = 2 ]]; then break; fi
+  sleep .3
+done
+test "$(grep -c ' --selected-usb-serial rynk:fixture-one --watch$' "$tmp/argv.log")" = 2
+test "$(grep -c ' --selected-usb-serial rynk:fixture-one --layout$' "$tmp/argv.log")" = 2
+sleep 1
+import -window root "$out/reconnected-read-only.png"
 cp "$tmp/argv.log" "$out/argv.log"
 grep -q '^status --list --transport usb$' "$out/argv.log"
 grep -q '^status --list --transport ble$' "$out/argv.log"
-! grep -Ev '^(owner list|status --list --transport (usb|ble))$' "$out/argv.log"
+! grep -Ev '^(owner list|status --list( --transport (usb|ble))?|status --transport usb --device autoscan-sam --exact-device --selected-usb-serial rynk:fixture-one --(layout|watch))$' "$out/argv.log"
 ! grep -Ei 'panicked|Application Not Responding' "$out/native.log"
-printf '%s\n' 'Actual native automatic plugged/unplugged rows, retained saved and BLE rows; only read-only discovery and registry list.' > "$out/result.txt"
+printf '%s\n' 'Actual native passive rows + explicit read-only open, unplug, wrong same-name serial refused, exact serial replug reopened read-only; no non-read-only action.' > "$out/result.txt"
