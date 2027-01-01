@@ -3062,7 +3062,7 @@ impl Desktop {
                     // the selected identity's passive check, not an automatic
                     // retry or edit. Never adopt an identity mismatch.
                     let lease_attention=e.to_ascii_lowercase().contains("owner lease needs attention");
-                    if self.ephemeral_usb&&self.ephemeral_edit.is_none()&&self.layout.is_none()&&self.status.is_none()&&(fault==ConnectionFault::Busy||lease_attention){
+                    if self.ephemeral_usb&&self.ephemeral_edit.is_none()&&self.layout.is_none()&&self.status.is_none()&&lease_attention&&self.selected.as_ref().is_some_and(|d|discovery_refresh::unique_index(&self.devices,d).is_some())&&self.helper.is_some(){
                         let exact=self.selected.clone();self.reset_session();self.selected=None;
                         self.enrollment_usb=exact.as_ref().and_then(|d|discovery_refresh::unique_index(&self.devices,d));
                         self.technical_notes.push(&e);
