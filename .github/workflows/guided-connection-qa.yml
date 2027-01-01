@@ -1,0 +1,50 @@
+name: Guided native connection UI QA
+on:
+  push:
+    branches: [dot/tmk-guided-connection-ui-qa-20270101]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/rmk-desktop
+          cache-on-failure: true
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install --no-install-recommends -y libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils imagemagick xdotool tesseract-ocr
+      - name: Exact native unit tests
+        working-directory: tools/rmk-desktop
+        run: cargo +stable test --locked --target x86_64-unknown-linux-gnu --bin rmk-desktop
+      - name: Exact native beta compile
+        working-directory: tools/rmk-desktop
+        run: cargo +stable check --locked --target x86_64-unknown-linux-gnu --bin rmk-desktop --features first-flash-beta
+      - name: Actual native binary
+        working-directory: tools/rmk-desktop
+        run: cargo +stable build --locked --target x86_64-unknown-linux-gnu --bin rmk-desktop
+      - name: Guided setup rendered native
+        run: |
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x1000x24" bash tools/rmk-desktop/tests/fixtures/guided_setup_qa.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/debug/rmk-desktop guided-evidence
+      - name: Existing discovery and saved board native fixture
+        if: always()
+        run: |
+          test -x tools/rmk-desktop/target/x86_64-unknown-linux-gnu/debug/rmk-desktop
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x1000x24" bash tools/rmk-desktop/tests/fixtures/autoscan_native.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/debug/rmk-desktop autoscan-evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: guided-native-synthetic-evidence
+          path: |
+            guided-evidence/
+            autoscan-evidence/
+          retention-days: 5
