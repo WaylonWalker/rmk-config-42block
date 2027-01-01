@@ -18,6 +18,14 @@ def lime(win,name):
     # Exact active cap fill color from the audited bench style; text/badge
     # pixels are baseline. No screenshots are edited for visual evidence.
     return float(cmd("convert",str(p),"-fill","black","+opaque","#d5f25a","-fill","white","-opaque","#d5f25a","-colorspace","Gray","-format","%[fx:mean*w*h]","info:").decode())
+def visible(win,phrase):
+    p=screenshot(win,"ready")
+    wanted=re.sub(r"[^a-z0-9]","",phrase.lower())
+    for crop in [[],["-crop","1100x500+0+40","+repage"]]:
+        px=cmd("convert",str(p),*crop,"-resize","300%","-colorspace","Gray","-threshold","45%","png:-")
+        text=cmd("tesseract","stdin","stdout","--psm","11",input=px,stderr=subprocess.DEVNULL,env={**os.environ,"OMP_THREAD_LIMIT":"1"}).decode()
+        if wanted in re.sub(r"[^a-z0-9]","",text.lower()):return True
+    return False
 def click(win,phrase,name):
     subprocess.run([sys.executable,str(HERE/"click_fixture_text.py"),win,str(OUT/(name+".png")),phrase],check=True)
 def press(action,k):subprocess.run(["xdotool",action,k],check=True)
@@ -38,7 +46,7 @@ with tempfile.TemporaryDirectory(prefix="tmk-live-preview-") as t:
             win=wait(lambda:locate("TMK · Device Workbench"))
             subprocess.run(["xdotool","windowfocus","--sync",win],check=True)
             wait(lambda:(OUT/"calls.jsonl").exists() and "--layout" in (OUT/"calls.jsonl").read_text())
-            time.sleep(1)
+            wait(lambda:visible(win,"Live key preview") and visible(win,"Follow live"),35)
             off=lime(win,"off")
             press("keydown","w");time.sleep(.3);assert lime(win,"off-press")<off+900
             press("keyup","w")
