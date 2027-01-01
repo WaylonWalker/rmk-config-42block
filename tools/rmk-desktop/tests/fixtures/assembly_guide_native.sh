@@ -11,10 +11,13 @@ if [[ "${1-}" == "--inside" ]]; then
     for _ in $(seq 1 80); do
         kill -0 "$app"
         xwininfo -root -tree >"$out/assembly-guide-window-tree.txt"
-        win=$(awk '/TMK.*Device Workbench/{print $1; exit}' "$out/assembly-guide-window-tree.txt")
-        if [[ -z "$win" ]]; then
-            win=$(xdotool search --onlyvisible --name 'TMK.*Device Workbench' 2>/dev/null | head -n1 || true)
-        fi
+        win=""
+        while read -r candidate; do
+            if xwininfo -id "$candidate" | grep -q 'Map State: IsViewable'; then
+                win=$candidate
+                break
+            fi
+        done < <(xdotool search --onlyvisible --name 'TMK.*Device Workbench' 2>/dev/null || true)
         if [[ -n "$win" ]]; then break; fi
         sleep .25
     done
@@ -24,22 +27,59 @@ if [[ "${1-}" == "--inside" ]]; then
         echo "Native app window never became visible" >&2; exit 1
     fi
     echo "Native review window: $win"
-    import -window "$win" "$out/assembly-guide-initial-native.png"
-    click(){ python3 "$locator" "$win" "$out/assembly-guide-locator.png" "$1"; sleep .7; }
+    xwininfo -id "$win" >"$out/assembly-guide-window-info.txt"
+    xdotool windowfocus --sync "$win"
+    test "$(xdotool getwindowfocus)" = "$win"
+    sleep 1
+    # Actual Xvfb root pixels, with a fixed screen size. Avoid window-specific
+    # ImageMagick import, which failed on the previous CI runner.
+    cat >"$temp/capture-screen" <<'CAPTURE'
+#!/usr/bin/env bash
+set -euo pipefail
+dest=$1
+for _ in 1 2 3; do
+    rm -f "$dest"
+    if command -v ffmpeg >/dev/null && timeout 10s ffmpeg -hide_banner -loglevel error -y \
+          -f x11grab -video_size 1280x900 -framerate 1 -i "${DISPLAY}+0,0" \
+          -frames:v 1 -threads 1 -update 1 "$dest" && test -s "$dest"; then
+        exit 0
+    fi
+    rm -f "$dest"
+    if timeout 10s import -window root "png:$dest" && test -s "$dest"; then exit 0; fi
+    sleep .5
+done
+exit 1
+CAPTURE
+    chmod +x "$temp/capture-screen"
+    capture(){ "$temp/capture-screen" "$1"; identify "$1"; }
+    # Reuse exact OCR implementation but use genuine root pixels and absolute
+    # X coordinates, not the unavailable window-capture import.
+    python3 - "$locator" "$temp/root-locator.py" "$temp/capture-screen" <<'PYLOC'
+import pathlib, sys
+src=pathlib.Path(sys.argv[1]).read_text()
+old='subprocess.run(["import","-window",window,image],check=True)'
+target='"xdotool","mousemove","--window",window,'
+assert src.count(old)==1 and src.count(target)==1
+src=src.replace(old,'subprocess.run(['+repr(sys.argv[3])+',image],check=True)')
+src=src.replace(target,'"xdotool","mousemove",')
+pathlib.Path(sys.argv[2]).write_text(src)
+PYLOC
+    capture "$out/assembly-guide-initial-native.png"
+    click(){ python3 "$temp/root-locator.py" "$win" "$out/assembly-guide-locator.png" "$1"; sleep .7; }
     click "wiring guide"
     click "Choose the physical model"
     click "PortaJohn"
-    click "Next"
-    click "Next"
-    import -window "$win" "$out/assembly-guide-mechanical-native.png"
+    xdotool key Right; sleep .7
+    xdotool key Right; sleep .7
+    capture "$out/assembly-guide-mechanical-native.png"
     tesseract "$out/assembly-guide-mechanical-native.png" stdout --psm 11 2>/dev/null >"$out/assembly-guide-mechanical-ocr.txt"
     grep -qi "CAD assembly sequence" "$out/assembly-guide-mechanical-ocr.txt"
-    click "Next"
-    import -window "$win" "$out/assembly-guide-wire-native.png"
+    xdotool key Right; sleep .7
+    capture "$out/assembly-guide-wire-native.png"
     tesseract "$out/assembly-guide-wire-native.png" stdout --psm 11 2>/dev/null >"$out/assembly-guide-wire-ocr.txt"
     grep -qi "Electrical matrix" "$out/assembly-guide-wire-ocr.txt"
     click "Full electrical schematic"
-    import -window "$win" "$out/assembly-guide-schematic-native.png"
+    capture "$out/assembly-guide-schematic-native.png"
     test "$(identify -format "%k" "$out/assembly-guide-schematic-native.png")" -gt 100
     xdotool key Escape
     sleep .5; kill -0 "$app"
