@@ -1,0 +1,113 @@
+name: Exact integrated guided UI and recovery QA
+on:
+  push:
+    branches: [dot/tmk-guided-recovery-integrated-qa-v3-20270101]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify immutable source parent
+        run: |
+          test "$(git rev-parse HEAD^)" = 4e0895686b1413c5ad9bcfbca6bd79da44670d30
+          test "$(git rev-parse HEAD^^{tree})" = 9619cbf9c98c47fdc7525c1158fd66499b85fbda
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            tools/rmk-desktop -> target
+            tools/rmk-status -> target
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr
+      - name: Exact native default, feature and status tests
+        id: native_tests
+        run: |
+          (cd tools/rmk-status && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu)
+          (cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu)
+          (cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --features first-flash-beta --bin rmk-desktop)
+          (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu)
+      - name: Actual native managed owner read-only recovery matrix
+        run: |
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash tools/rmk-desktop/tests/fixtures/recovery_matrix_native.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$RUNNER_TEMP/recovery"
+      - name: Actual native guided connection
+        if: success() || (failure() && steps.native_tests.outcome == 'success')
+        run: |
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x1000x24" bash tools/rmk-desktop/tests/fixtures/guided_setup_qa.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$RUNNER_TEMP/guided"
+      - name: Actual native direct-read transition and failed prior release (synthetic only)
+        if: success() || (failure() && steps.native_tests.outcome == 'success')
+        shell: bash
+        run: |
+          set -euo pipefail
+          desktop="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+          fixtures="$PWD/tools/rmk-desktop/tests/fixtures"
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          for outcome in clean nonzero; do
+            temp="$scratch/$outcome"
+            mkdir -p "$temp/bin" "$temp/runtime" "$temp/home" "$temp/data" "$temp/config" "$temp/cache"
+            chmod 700 "$temp/runtime" "$temp/home"
+            install -m 755 "$fixtures/behavior_reader_backend.py" "$temp/bin/rmk-status"
+            ln -s rmk-status "$temp/bin/tmk-rmk-owner"
+            env HOME="$temp/home" XDG_DATA_HOME="$temp/data" XDG_CONFIG_HOME="$temp/config" XDG_CACHE_HOME="$temp/cache" XDG_RUNTIME_DIR="$temp/runtime" \
+                TMK_READER_FIXTURE_LOG="$temp/events.txt" TMK_READER_FAIL="$outcome" LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 \
+                xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+                  temp="$2"; fixture_dir="$3"; outcome="$4"; log="$temp/events.txt"
+                  "$1" --backend "$temp/bin/rmk-status" >"$temp/native.log" 2>&1 & app=$!
+                  trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+                  sleep 5
+                  win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}")
+                  test -n "$win"; xdotool windowfocus --sync "$win"
+                  click(){ echo "Click $2 ($outcome)"; python3 "$fixture_dir/click_fixture_text.py" "$win" "$temp/$1.png" "$2"; sleep 1; }
+                  check(){ import -window "$win" "$temp/current.png"; convert "$temp/current.png" -resize 200% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null >"$temp/ocr.txt"; grep -Eqi "$1" "$temp/ocr.txt" || { cat "$temp/ocr.txt"; cat "$log"; return 1; }; }
+                  wait_event(){ for _ in $(seq 1 100); do grep -qx "$1" "$log" 2>/dev/null && return 0; sleep .15; done; cat "$log"; cat "$temp/native.log"; return 1; }
+                  click board "tmk-sam"
+                  sleep 2
+                  click direct "Read only"
+                  wait_event direct-open
+                  sleep 1
+                  click behaviors "Behaviors"
+                  if [ "$outcome" = clean ]; then
+                    wait_event behavior-read
+                    python3 -c "import sys; l=open(sys.argv[1]).read().splitlines(); assert l.index(\"direct-clean\") < l.index(\"reader-open\") < l.index(\"behavior-read\")" "$log"
+                    check "Combo timeout"
+                    click back "Back to keyboard"
+                    check "Read only"
+                    click close "Close inspection"
+                    wait_event reader-closed
+                    test -z "$(find "$temp/runtime/tmk-rmk" -type s -print -quit)"
+                  else
+                    wait_event direct-uncertain
+                    sleep 1
+                    ! grep -qx reader-open "$log"
+                    ! grep -qx behavior-read "$log"
+                    check "closure not verified|previous read-only connection"
+                  fi
+                  ! grep -q unexpected "$log"
+                  kill -0 "$app"
+                ' _ "$desktop" "$temp" "$fixtures" "$outcome"
+          done
+
+      - name: Actual native guided rename, cancel and local forget persistence
+        if: success() || (failure() && steps.native_tests.outcome == 'success')
+        run: |
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1440x1000x24" bash tools/rmk-desktop/tests/fixtures/autoscan_native.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$RUNNER_TEMP/autoscan"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: integrated-guided-recovery-synthetic
+          path: |
+            ${{ runner.temp }}/guided/
+            ${{ runner.temp }}/autoscan/
+            ${{ runner.temp }}/recovery/
+          if-no-files-found: warn
+          retention-days: 7
