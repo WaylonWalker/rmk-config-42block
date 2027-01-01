@@ -49,12 +49,13 @@ if program == "tmk-rmk-owner":
     else:
         sys.exit("Unexpected fixture owner action; no enrollment or system service invoked")
 elif program == "rmk-status":
-    if mode == "onboarding" and args == ["--list"]:
-        emit({"devices": [{"name": product, "transport": "usb", "usb_serial": "rynk:fixture-one"},
-                          {"name": product + "_2", "transport": "ble", "ble_id": '"fixture-paired"', "paired": True},
-                          {"name": "Unpaired fixture", "transport": "ble", "ble_id": '"fixture-unpaired"', "paired": False}],
-              "errors": []})
-        ready.touch()
+    if args == ["--list"] or (len(args)==3 and args[:2]==["--list","--transport"] and args[2] in ("usb","ble")):
+        devices = [{"name": product, "transport": "usb", "usb_serial": "rynk:fixture-one"},
+                   {"name": product + "_2", "transport": "ble", "ble_id": '"fixture-paired"', "paired": True},
+                   {"name": "Unpaired fixture", "transport": "ble", "ble_id": '"fixture-unpaired"', "paired": False}] if mode=="onboarding" else []
+        if len(args)==3: devices=[d for d in devices if d["transport"]==args[2]]
+        emit({"devices":devices,"errors":[]})
+        if mode=="onboarding":ready.touch()
     elif mode in ("registry", "training") and args[:2] == ["--socket", pinned["socket"]] and len(args) == 3:
         status = {"connected": True, "device": product, "transport": "ble",
                   "owner_identity": pinned["owner_identity"], "session_generation": 2,
