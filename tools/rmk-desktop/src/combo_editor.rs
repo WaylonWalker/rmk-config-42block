@@ -20,12 +20,19 @@ pub(crate) struct DraftWire{triggers:Vec<Value>,output:Value,layer:Option<u8>}
 pub(crate) struct Preview{identity:Identity,slot:u8,expected_old:Value,draft:DraftWire}
 #[derive(Clone,Debug,Serialize)]
 pub(crate) struct Apply{identity:Identity,slot:u8,expected_old:Value,expected_new:Value,preview_request_id:u64,token:String}
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="snake_case")]
+enum PairChoice{PreservePhysical,PreserveValues}
+#[derive(Clone,Debug,Serialize)]
+pub(crate) struct PairPreview{identity:Identity,row:u8,col:u8,expected_old:Value,candidate_name:String}
+#[derive(Clone,Debug,Serialize)]
+pub(crate) struct PairApply{identity:Identity,row:u8,col:u8,expected_old:Value,expected_new:Value,preview_request_id:u64,token:String,choice:PairChoice,rewritten_slots:Vec<u8>}
 #[derive(Clone,Debug,Serialize)]
 #[serde(tag="op",content="data",rename_all="snake_case")]
-pub(crate) enum Request{InspectCombos(Identity),PreviewCombo(Preview),ApplyCombo(Apply)}
+pub(crate) enum Request{InspectCombos(Identity),PreviewCombo(Preview),ApplyCombo(Apply),PreviewKeyCombo(PairPreview),ApplyKeyCombo(PairApply)}
 impl Request{
     pub(crate) fn binding(&self)->(&Session,u64,u64){
-        let i=match self{Self::InspectCombos(i)=>i,Self::PreviewCombo(p)=>&p.identity,Self::ApplyCombo(a)=>&a.identity};
+        let i=match self{Self::InspectCombos(i)=>i,Self::PreviewCombo(p)=>&p.identity,Self::ApplyCombo(a)=>&a.identity,Self::PreviewKeyCombo(p)=>&p.identity,Self::ApplyKeyCombo(a)=>&a.identity};
         (&i.session,i.capture_id,i.request_id)
     }
     pub(crate) fn request_id(&self)->u64{self.binding().2}
@@ -100,15 +107,38 @@ struct DraftUi{slot:u8,triggers:Vec<String>,output:String,base:bool}
 #[derive(Clone)]
 struct Intent{slot:u8,old:Value,new:Value,request_id:u64,requested:Instant}
 struct Confirm{intent:Intent,receipt:Receipt}
-enum Phase{Idle,Reading(u64),Ready,Draft(DraftUi),Previewing(Intent),Review(Confirm),Applying(Confirm,u64),Complete,
+#[derive(Clone,Debug,Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairChord{slot:u8,before:Effect,after:Effect,before_definition:Value,after_definition:Value,matching_original_values_after:Effect}
+#[derive(Clone,Debug,Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairReview{choice:PairChoice,row:u8,col:u8,old_key:Value,new_key:Value,selected:Vec<PairChord>,key_value_alternative_changes:Vec<u8>,step_count:usize,instruction:String}
+#[derive(Clone,Debug,Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairReceipt{token:String,request_id:u64,expires_in_seconds:u64,row:u8,col:u8,old_key:Value,new_key:Value,recommended:Option<PairChoice>,
+    preserve_physical:Option<PairReview>,preserve_values:Option<PairReview>,physical_hold:Option<String>,values_hold:Option<String>,physical_rewrite_slots:Vec<u8>,
+    challenge:Vec<(u8,u8)>,write_attempted:bool}
+#[derive(Clone)]
+struct PairIntent{row:u8,col:u8,old:Value,new:Value,id:u64,requested:Instant}
+struct PairConfirm{intent:PairIntent,receipt:PairReceipt,choice:Option<PairChoice>}
+fn pair_review_valid(r:&PairReview,i:&PairIntent,c:PairChoice,slots:&[u8],physical:&[(u8,u8)])->bool{
+    if r.choice!=c||r.row!=i.row||r.col!=i.col||r.old_key!=i.old||r.new_key!=i.new||r.selected.len()>64||
+        r.instruction.is_empty()||r.instruction.len()>4096||r.key_value_alternative_changes.len()>64{return false}
+    let mut ids=r.selected.iter().map(|x|x.slot).collect::<Vec<_>>();ids.sort_unstable();ids.dedup();
+    if ids.len()!=r.selected.len()||!r.selected.iter().all(|x|effect_matches(&x.before,&x.before_definition,physical)&&
+        effect_matches(&x.after,&x.after_definition,physical)&&effect_matches(&x.matching_original_values_after,&x.before_definition,physical)){return false}
+    match c{PairChoice::PreserveValues=>r.step_count==1&&r.selected.iter().all(|x|x.before_definition==x.after_definition),
+        PairChoice::PreservePhysical=>r.step_count==slots.len()+1&&slots.len()<=4&&ids==slots&&r.selected.iter().all(|x|x.before_definition!=x.after_definition)}
+}
+enum Phase{PairWaiting(PairIntent),PairReview(PairConfirm),PairApplying(PairIntent,PairChoice,u64,usize),Idle,Reading(u64),Ready,Draft(DraftUi),Previewing(Intent),Review(Confirm),Applying(Confirm,u64),Complete,
     Refused(String),Uncertain(String),Stale(String),AwaitFresh(Selection)}
 pub(crate) enum Action{Send(Request),Back,Refresh,Disconnect}
 pub(crate) struct Panel{pub open:bool,selection:Option<Selection>,seq:u64,phase:Phase,table:Option<Inspect>,inflight_apply:Option<u64>}
 impl Default for Panel{fn default()->Self{Self{open:false,selection:None,seq:0,phase:Phase::Idle,table:None,inflight_apply:None}}}
 impl Panel{
     pub(crate) fn reset(&mut self){self.open=false;self.selection=None;self.phase=Phase::Idle;self.table=None;self.inflight_apply=None;}
-    pub(crate) fn pending(&self)->bool{self.inflight_apply.is_some()||matches!(self.phase,Phase::Reading(_)|Phase::Previewing(_)|Phase::Applying(..))}
-    pub(crate) fn applying(&self)->bool{self.inflight_apply.is_some()||matches!(self.phase,Phase::Applying(..))}
+    pub(crate) fn pending(&self)->bool{self.inflight_apply.is_some()||matches!(self.phase,Phase::Reading(_)|Phase::Previewing(_)|Phase::Applying(..)|Phase::PairWaiting(_)|Phase::PairApplying(..))}
+    pub(crate) fn applying(&self)->bool{self.inflight_apply.is_some()||matches!(self.phase,Phase::Applying(..)|Phase::PairApplying(..))}
     fn id(&mut self)->Option<Identity>{
         let s=self.selection.as_ref()?;self.seq=self.seq.checked_add(1)?;
         Some(Identity{session:s.session.clone(),capture_id:s.capture_id,request_id:self.seq})
@@ -116,6 +146,23 @@ impl Panel{
     pub(crate) fn begin(&mut self,s:Selection)->Option<Request>{
         if self.open{return None}
         self.open=true;self.selection=Some(s);self.table=None;self.read()
+    }
+    pub(crate) fn begin_pair(&mut self,s:Selection,target:editor_state::Selection,candidate:String)->Option<Request>{
+        if self.open||target.position.layer!=0||target.session!=s.session||target.capture_id!=s.capture_id||target.layout_revision!=s.revision||
+            !s.physical.contains(&(target.position.row,target.position.col))||editor_state::exact_hid(&target.old).is_none(){return None}
+        let new=editor_state::hid(&candidate)?;if new==target.old{return None}
+        self.open=true;self.selection=Some(s);self.table=None;
+        let identity=self.id()?;let p=target.position;
+        self.phase=Phase::PairWaiting(PairIntent{row:p.row,col:p.col,old:target.old.clone(),new,id:identity.request_id,requested:Instant::now()});
+        Some(Request::PreviewKeyCombo(PairPreview{identity,row:p.row,col:p.col,expected_old:target.old,candidate_name:candidate}))
+    }
+    fn confirm_pair(&mut self)->Option<Request>{
+        let Phase::PairReview(c)=&self.phase else{return None};
+        if c.intent.requested.elapsed().as_secs()>=c.receipt.expires_in_seconds{return None}
+        let choice=c.choice?;let slots=match choice{PairChoice::PreservePhysical=>{c.receipt.preserve_physical.as_ref()?;c.receipt.physical_rewrite_slots.clone()},PairChoice::PreserveValues=>{c.receipt.preserve_values.as_ref()?;vec![]}};
+        let i=c.intent.clone();let token=c.receipt.token.clone();let identity=self.id()?;let id=identity.request_id;
+        let req=Request::ApplyKeyCombo(PairApply{identity,row:i.row,col:i.col,expected_old:i.old.clone(),expected_new:i.new.clone(),preview_request_id:i.id,token,choice,rewritten_slots:slots.clone()});
+        self.inflight_apply=Some(id);self.phase=Phase::PairApplying(i,choice,id,slots.len()+1);Some(req)
     }
     fn read(&mut self)->Option<Request>{
         let identity=self.id()?;self.phase=Phase::Reading(identity.request_id);Some(Request::InspectCombos(identity))
@@ -170,6 +217,41 @@ impl Panel{
         }
         let Some(s)=self.selection.as_ref()else{return};
         match &self.phase{
+            Phase::PairWaiting(i) if i.id==id=>{
+                let i=i.clone();self.phase=Phase::Refused("Paired review unavailable. Read fresh layout.".into());
+                if let Ok(reply)=result{
+                    if !reply.matches(&s.session,s.capture_id,id){return}
+                    let v=reply.result();if let Some(e)=refusal(v){self.phase=Phase::Refused(e);return}
+                    if v["ok"]!=true||v["stage"]!="key_combo_preview"{return}
+                    if let Ok(p)=serde_json::from_value::<PairReceipt>(v["receipt"].clone()){
+                        let valid=p.row==i.row&&p.col==i.col&&p.old_key==i.old&&p.new_key==i.new&&p.request_id==id&&!p.write_attempted&&
+                            !p.token.is_empty()&&p.token.len()<=64&&p.token.bytes().all(|b|b.is_ascii_hexdigit()||b==b'-')&&
+                            (1..=60).contains(&p.expires_in_seconds)&&i.requested.elapsed().as_secs()<p.expires_in_seconds&&
+                            !p.challenge.is_empty()&&p.challenge.len()<=16&&!p.challenge.contains(&(i.row,i.col))&&unique_physical(&p.challenge,&s.physical)&&
+                            p.physical_rewrite_slots.windows(2).all(|w|w[0]<w[1])&&p.physical_rewrite_slots.len()<=4&&
+                            p.preserve_physical.as_ref().is_none_or(|r|pair_review_valid(r,&i,PairChoice::PreservePhysical,&p.physical_rewrite_slots,&s.physical))&&
+                            p.preserve_values.as_ref().is_none_or(|r|pair_review_valid(r,&i,PairChoice::PreserveValues,&[],&s.physical))&&
+                            p.recommended==p.preserve_physical.as_ref().map(|_|PairChoice::PreservePhysical)&&
+                            (p.preserve_physical.is_some()||p.preserve_values.is_some());
+                        if valid{let choice=p.recommended;self.phase=Phase::PairReview(PairConfirm{intent:i,receipt:p,choice});}
+                    }
+                }
+            },
+            Phase::PairApplying(i,choice,n,planned) if *n==id=>{
+                let (row,col,choice,planned)=(i.row,i.col,*choice,*planned);
+                self.phase=Phase::Uncertain("Paired outcome unknown. Reconnect and inspect; do not retry.".into());self.table=None;
+                if let Ok(reply)=result{
+                    if !reply.matches(&s.session,s.capture_id,id){return}
+                    let v=reply.result();let a=&v["receipt"];
+                    if v["stage"]!="key_combo_apply"||v["row"]!=row||v["col"]!=col||v["choice"]!=json!(choice){return}
+                    if v["ok"]==true&&a["status"]=="verified"&&a["write_attempted"]==true&&a["lock_verified"]==true&&a["reconnect"]==false&&a["reason"].is_null()&&
+                        ["planned_steps","attempted_steps","acknowledged_steps","verified_prefix_steps","observed_exact_prefix"].iter().all(|k|a[*k].as_u64()==Some(planned as u64)){
+                        self.phase=Phase::Complete;
+                    }else if v["ok"]==false&&a["status"]=="not_attempted"&&a["write_attempted"]==false&&a["lock_verified"]==true&&a["reconnect"]==false{
+                        self.phase=Phase::Refused("No change attempted. Re-read the keyboard before another choice.".into());
+                    }
+                }
+            },
             Phase::Reading(n) if *n==id=>{
                 self.phase=Phase::Refused("Could not read the guarded combo table.".into());
                 if let Ok(reply)=result{
@@ -227,7 +309,7 @@ impl Panel{
     }
     pub(crate) fn show(&mut self,ctx:&egui::Context)->Option<Action>{
         if !self.open{return None}
-        let mut action=None;let mut edit=None;let mut submit=None;let mut confirm=false;let mut refresh=false;
+        let mut action=None;let mut edit=None;let mut submit=None;let mut confirm=false;let mut pair_confirm=false;let mut refresh=false;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(20))).show(ctx,|ui|{
             ui.horizontal(|ui|{
                 ui.heading(RichText::new("Combo editor").font(bench::display(25.)).color(INK));
@@ -240,6 +322,30 @@ impl Panel{
             if let Some(s)=&self.selection{ui.label(RichText::new(format!("{} · {} · Guarded USB",s.session.product,s.session.serial)).color(MUTED));}
             ui.separator();
             match &mut self.phase{
+                Phase::PairWaiting(_)=>{ui.spinner();ui.label("Checking both combo choices. No write requested.");},
+                Phase::PairApplying(_,_,_,_)=>{ui.spinner();ui.label("Waiting for physical unlock and exact readback. Do not disconnect or repeat.");},
+                Phase::PairReview(c)=>{
+                    ui.heading(format!("Change {} to {} · row {} / col {}",action_label(&c.intent.old),action_label(&c.intent.new),c.intent.row,c.intent.col));
+                    let left=c.receipt.expires_in_seconds.saturating_sub(c.intent.requested.elapsed().as_secs());
+                    ui.label(format!("Review expires in {left}s"));
+                    egui::ScrollArea::vertical().max_height(360.).show(ui,|ui|{
+                        for (choice,title,review,hold) in [(PairChoice::PreservePhysical,"Keep same physical keys (recommended when available)",&c.receipt.preserve_physical,&c.receipt.physical_hold),
+                            (PairChoice::PreserveValues,"Keep matching original key values",&c.receipt.preserve_values,&c.receipt.values_hold)]{
+                            if let Some(r)=review{
+                                ui.radio_value(&mut c.choice,Some(choice),title);ui.label(&r.instruction);
+                                for ch in &r.selected{
+                                    ui.label(RichText::new(format!("Slot {}",ch.slot)).strong());
+                                    for (title,e) in [("Before",&ch.before),("After",&ch.after)]{
+                                        ui.label(format!("{title}: {} · {} · {}",scope_label(e.layer),action_label(&e.output),if e.reachable{"Reachable"}else{"Unreachable"}));
+                                        for tr in &e.triggers{ui.label(format!("{} · {:?}",action_label(&tr.action),tr.coordinates));}
+                                    }
+                                }
+                            }else{ui.label(format!("{title}: {}",hold.as_deref().unwrap_or("Unavailable")));}
+                        }
+                    });
+                    ui.label(format!("Hold challenge keys: {:?}",c.receipt.challenge));
+                    if ui.add_enabled(left>0&&c.choice.is_some(),egui::Button::new("Confirm chosen change")).clicked(){pair_confirm=true;}
+                },
                 Phase::Idle|Phase::Reading(_)|Phase::AwaitFresh(_)=>{ui.spinner();ui.label("Reading exact combo slots…");},
                 Phase::Ready=>{
                     let Some(t)=&self.table else{return};
@@ -329,6 +435,7 @@ impl Panel{
         if let Some(slot)=edit{self.start_draft(slot);}
         if let Some((slot,d))=submit{action=self.submit_draft(d,slot).map(Action::Send)}
         if confirm{action=self.confirm().map(Action::Send)}
+        if pair_confirm{action=self.confirm_pair().map(Action::Send)}
         if refresh{action=self.fresh();}
         action
     }

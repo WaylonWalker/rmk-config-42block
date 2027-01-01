@@ -2244,6 +2244,9 @@ impl Desktop {
             },
             Some(editor_dialog::Action::Refresh)=>{self.clear_layout();self.refresh_shared();}
             Some(editor_dialog::Action::RefreshEditor(previous))=>self.refresh_for_editor(previous),
+            Some(editor_dialog::Action::PairedReview(target,candidate))=>{
+                if let Some(s)=self.combo_selection(){if let Some(request)=self.combo_panel.begin_pair(s,target,candidate){self.send_combo_request(request);}}
+            },
             None=>{}
         }
     }
