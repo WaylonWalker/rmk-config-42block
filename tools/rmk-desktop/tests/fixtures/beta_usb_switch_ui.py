@@ -2,6 +2,7 @@
 """Actual native device rail: select exact newly detected USB, not an owner-service action."""
 import csv, io, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
 from collections import defaultdict
+import importlib.machinery, importlib.util
 BIN=pathlib.Path(sys.argv[1]).resolve(); OUT=pathlib.Path(sys.argv[2]).resolve(); HERE=pathlib.Path(__file__).resolve().parent
 OUT.mkdir(parents=True,exist_ok=True)
 def cmd(*a,**kw):return subprocess.check_output(a,**kw)
@@ -66,6 +67,13 @@ def run(mode):
         (root/"config/ticklemykeys").mkdir(parents=True,exist_ok=True)
         (root/"config/ticklemykeys/workbench-theme").write_text("graphite\n")
         env={**os.environ,"HOME":str(root/"home"),"XDG_RUNTIME_DIR":str(root/"runtime"),"XDG_CONFIG_HOME":str(root/"config"),"XDG_DATA_HOME":str(root/"data"),"TMK_BETA_USB_SWITCH":str(root),"TMK_BETA_USB_MODE":mode,"TMK_REDUCE_MOTION":"1","TMK_NO_UPDATE_CHECK":"1"}
+        if mode in ("feed","feed-disabled"):
+            env["TMK_WORKBENCH_BETA_STATUS"]="1" if mode=="feed" else "0"
+            lab=HERE.parents[2]/"rmk-install/desktop-panel/lab/beta-panel-feed.py"
+            loader=importlib.machinery.SourceFileLoader("beta_panel_feed",str(lab))
+            spec=importlib.util.spec_from_loader(loader.name,loader);feed=importlib.util.module_from_spec(spec);loader.exec_module(feed)
+            def feed_rows(stable=({"_identity":"rynk:old","active":True},),verified=True):
+                return feed.ephemeral_rows(root/"runtime",stable,verified)
         with (OUT/(mode+".log")).open("wb") as log:
             proc=subprocess.Popen([str(BIN),"--backend",str(root/"rmk-status")],env=env,stdout=log,stderr=log)
             image=OUT/(mode+"-current.png")
@@ -80,6 +88,7 @@ def run(mode):
                 win=wait_for(locate)
                 wait_for(lambda:(root/"old-viewer.pid").exists())
                 oldpid=int((root/"old-viewer.pid").read_text())
+                if mode in ("feed","feed-disabled"):assert not feed_rows()["boards"] and not (root/"runtime/tmk-beta-status").exists()
                 wait_for(lambda:visible(win,image,"Shortblock"))
                 # Wide main layout always has rail, no Devices toggle.
                 wait_for(lambda:visible(win,image,"Shortblock managed",True))
@@ -158,6 +167,23 @@ def run(mode):
                     wait_for(lambda:visible(win,image,"tmk-sam") and visible(win,image,"USB read-only",True),18)
                     assert any(x["args"]==exact+["--watch"] for x in calls(root))
                 screen(win,OUT/(mode+"-result.png"))
+                if mode=="feed":
+                    rows=wait_for(lambda:feed_rows()["boards"])
+                    assert len(rows)==1 and rows[0]["name"]=="tmk-sam" and rows[0]["wpm"]==22 and rows[0]["enrolled"] is False and not any(rows[0]["controls"].values())
+                    assert "rynk:" not in json.dumps(rows)
+                    frames=list((root/"runtime/tmk-beta-status/v1").glob("session-*/status.json"));assert len(frames)==1
+                    before=json.loads(frames[0].read_text())["heartbeat_boottime_ms"]
+                    wait_for(lambda:json.loads(frames[0].read_text())["heartbeat_boottime_ms"]>before,6)
+                    assert feed_rows([{"_identity":"rynk:sam-fixture","active":False}])["conflicts"]==1
+                    assert not feed_rows(verified=False)["boards"]
+                    # Physical removal comes through the same existing passive autoscan.
+                    tmp=root/"state.tmp";tmp.write_text(json.dumps({"present":False}));tmp.replace(root/"state.json")
+                    wait_for(lambda:not feed_rows()["boards"] and not frames[0].exists(),12)
+                    (OUT/"beta-status-receipt.json").write_text(json.dumps({"read_only_projection":True,"redacted":True,"heartbeat":True,"stable_conflict_refused":True,"unplug_cleared":True})+"\n")
+                if mode=="feed-disabled":
+                    time.sleep(3)
+                    assert not feed_rows()["boards"] and not (root/"runtime/tmk-beta-status").exists()
+                    (OUT/"beta-status-opt-out.txt").write_text("Explicit opt-out did not create a feed.\n")
                 for row in calls(root):
                     assert not any(s in row["args"] for s in ("--serve","--stop","--allow-key-edits","enroll","start","restart","stop","pin")),row
                 assert proc.poll() is None

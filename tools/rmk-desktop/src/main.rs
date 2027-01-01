@@ -6,6 +6,7 @@ mod connection_view;
 mod factory_ui;
 #[cfg(target_os="linux")]mod remembered_boards;
 #[cfg(target_os="linux")]mod remembered_ui;
+#[cfg(all(target_os="linux",feature="panel-status-beta"))]mod beta_panel_status;
 mod bench;
 mod case_reference;
 mod maintenance;
@@ -1177,6 +1178,8 @@ impl ConnectionFault{
 struct UsbReplug {device:Device,seen_absent:bool}
 struct Desktop {
     theme:bench::ThemeUi,
+    #[cfg(all(target_os="linux",feature="panel-status-beta"))]
+    panel_status:beta_panel_status::Publisher,
     tx: Sender<Request>,
     rx: Receiver<Event>,
     worker: Option<thread::JoinHandle<()>>,
@@ -1306,7 +1309,7 @@ impl Desktop {
         let auto_discovery=discovery_refresh::Refresh::new(backend.clone());
         #[cfg(target_os="linux")]let remembered=remembered_ui::Client::new(ctx.clone());
         let worker = Some(thread::spawn(move || worker(backend, requests, events, worker_epoch,worker_refresh,ctx)));
-        let mut this = Self { theme,tx, rx, worker, epoch, generation: 0, devices: Vec::new(), auto_discovery, usb_replug:None,usb_reconnecting:false,#[cfg(target_os="linux")]remembered,#[cfg(target_os="linux")]remember_intent:None,errors: Vec::new(),technical_notes:read_recovery::TechnicalNotes::default(),layout_recovery:read_recovery::ReadRecovery::default(),layout_retry_permitted:false,owner_read_ticket:Arc::new(AtomicU64::new(0)),owner_read_pending:None,owner_other_pending:0,watch_recovery:None,
+        let mut this = Self { theme,#[cfg(all(target_os="linux",feature="panel-status-beta"))]panel_status:beta_panel_status::Publisher::from_env(),tx, rx, worker, epoch, generation: 0, devices: Vec::new(), auto_discovery, usb_replug:None,usb_reconnecting:false,#[cfg(target_os="linux")]remembered,#[cfg(target_os="linux")]remember_intent:None,errors: Vec::new(),technical_notes:read_recovery::TechnicalNotes::default(),layout_recovery:read_recovery::ReadRecovery::default(),layout_retry_permitted:false,owner_read_ticket:Arc::new(AtomicU64::new(0)),owner_read_pending:None,owner_other_pending:0,watch_recovery:None,
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,serial_lease_review:None,recovering_usb:None,usb_readiness:UsbReadiness::with_wake(wake.clone()),pending_usb_edit:None,
@@ -1400,6 +1403,7 @@ impl Desktop {
             (self.generation,status.session_generation),layer.or(status.layer)?,reply.device.as_deref()).ok()
     }
     fn reset_session(&mut self) {
+        #[cfg(all(target_os="linux",feature="panel-status-beta"))]self.panel_status.clear();
         self.live_key_preview.stop();
         self.cancel_usb_replug();
         #[cfg(target_os="linux")]{self.remember_intent=None;}
@@ -3175,6 +3179,7 @@ impl Desktop {
 
 impl Drop for Desktop {
     fn drop(&mut self) {
+        #[cfg(all(target_os="linux",feature="panel-status-beta"))]self.panel_status.clear();
         self.epoch.fetch_add(1, Ordering::AcqRel);
         let _ = self.tx.send(Request::Shutdown);
         let (_, closed) = event_channel();
@@ -3541,6 +3546,7 @@ impl eframe::App for Desktop {
         {
             self.firmware_transfer.poll();
             if self.firmware_transfer.active_transfer(){
+                #[cfg(feature="panel-status-beta")]self.panel_status.clear();
                 self.game_open=false;self.game.clear();
                 self.diagnostics=maintenance_diagnostics::PanelState::default();
                 // Critically before drain(): processing queued events can
@@ -3555,6 +3561,13 @@ impl eframe::App for Desktop {
         #[cfg(target_os="linux")] {self.remembered.poll();self.advance_usb_edit();self.tick_take_control(Instant::now());self.tick_direct_edit_recovery(Instant::now());}
         self.tick_watch_recovery(Instant::now(),backlog);
         self.tick_layout_recovery(Instant::now(),backlog);
+        #[cfg(all(target_os="linux",feature="panel-status-beta"))]
+        if self.panel_status.enabled(){
+            // A bounded queued-event backlog may contain a disconnect or identity failure.
+            // Do not renew until the existing reader's accepted state is current.
+            let projection=if backlog{None}else{beta_panel_status::StatusProjection::verified(self)};
+            self.panel_status.tick(ctx,projection);
+        }
         if !backlog{self.schedule_recovery_repaint(ctx,Instant::now());}
         #[cfg(target_os="linux")]
         {
@@ -4605,7 +4618,7 @@ mod tests {
     fn test_viewer()->(Desktop,Receiver<Request>){
         let (tx,requests)=mpsc::channel();
         let (_events,rx)=event_channel();
-        let d=Desktop{theme:bench::ThemeUi::test_default(),tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],auto_discovery:discovery_refresh::Refresh::disabled(),usb_replug:None,usb_reconnecting:false,#[cfg(target_os="linux")]remembered:remembered_ui::Client::disabled(),#[cfg(target_os="linux")]remember_intent:None,errors:vec![],technical_notes:read_recovery::TechnicalNotes::default(),layout_recovery:read_recovery::ReadRecovery::default(),layout_retry_permitted:false,owner_read_ticket:Arc::new(AtomicU64::new(0)),owner_read_pending:None,owner_other_pending:0,watch_recovery:None,
+        let d=Desktop{theme:bench::ThemeUi::test_default(),#[cfg(all(target_os="linux",feature="panel-status-beta"))]panel_status:beta_panel_status::Publisher::default(),tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],auto_discovery:discovery_refresh::Refresh::disabled(),usb_replug:None,usb_reconnecting:false,#[cfg(target_os="linux")]remembered:remembered_ui::Client::disabled(),#[cfg(target_os="linux")]remember_intent:None,errors:vec![],technical_notes:read_recovery::TechnicalNotes::default(),layout_recovery:read_recovery::ReadRecovery::default(),layout_retry_permitted:false,owner_read_ticket:Arc::new(AtomicU64::new(0)),owner_read_pending:None,owner_other_pending:0,watch_recovery:None,
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,serial_lease_review:None,recovering_usb:None,usb_readiness:UsbReadiness::default(),pending_usb_edit:None,
@@ -5718,6 +5731,25 @@ esac
         d.ephemeral_usb=true;d.ephemeral_serial=a.usb_serial.clone();
         d.layout=Some(LayoutReply::default());d.status=Some(Status{connected:true,device:Some(a.name.clone()),transport:Some("usb".into()),direct_serial:a.usb_serial.clone(),..Status::default()});
         (d,requests,a)
+    }
+    #[cfg(all(target_os="linux",feature="panel-status-beta"))]
+    #[test]
+    fn panel_projection_requires_exact_current_verified_direct_readonly(){
+        let (mut d,requests,dev)=replug_reader_fixture();
+        d.monitoring=true;d.selected_profile=None;d.busy=false;d.usb_reconnecting=false;d.layout_stale=false;
+        d.layout=Some(serde_json::from_value(serde_json::json!({"connected":true,"device":dev.name,"transport":"usb","direct_serial":dev.usb_serial})).unwrap());
+        assert!(beta_panel_status::StatusProjection::verified(&d).is_some());
+        assert!(requests.try_recv().is_err()); // projection never requests transport work
+        d.layout_stale=true;assert!(beta_panel_status::StatusProjection::verified(&d).is_none());d.layout_stale=false;
+        d.ephemeral_ble=true;assert!(beta_panel_status::StatusProjection::verified(&d).is_none());d.ephemeral_ble=false;
+        d.layout.as_mut().unwrap().direct_serial=Some("rynk:wrong-layout".into());assert!(beta_panel_status::StatusProjection::verified(&d).is_none());d.layout.as_mut().unwrap().direct_serial=d.ephemeral_serial.clone();
+        d.status.as_mut().unwrap().direct_serial=Some("rynk:mismatch".into());assert!(beta_panel_status::StatusProjection::verified(&d).is_none());d.status.as_mut().unwrap().direct_serial=d.ephemeral_serial.clone();
+        d.socket=Some("/tmp/not-a-direct-status.sock".into());assert!(beta_panel_status::StatusProjection::verified(&d).is_none());d.socket=None;
+        d.pending_usb_edit=Some(UsbChoice::device(&dev).unwrap());assert!(beta_panel_status::StatusProjection::verified(&d).is_none());d.pending_usb_edit=None;
+        d.status.as_mut().unwrap().connected=false;assert!(beta_panel_status::StatusProjection::verified(&d).is_none());d.status.as_mut().unwrap().connected=true;
+        assert!(beta_panel_status::StatusProjection::verified(&d).is_some());
+        d.reset_session();assert!(beta_panel_status::StatusProjection::verified(&d).is_none());
+        assert!(requests.try_recv().is_err());
     }
     #[test]
     fn detected_rows_keep_stable_visual_identity_order_across_transport_refresh(){
