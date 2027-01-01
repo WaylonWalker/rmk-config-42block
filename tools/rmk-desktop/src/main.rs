@@ -5066,7 +5066,7 @@ esac
     }
     fn registry_profile(id:&str,serial:&str,socket:&str)->OwnerState{
         OwnerState{configured:true,profile_id:Some(id.into()),alias:Some(id.into()),device:Some("shortblock".into()),
-            owner_identity:Some(serial.into()),service_available:true,active:true,enabled:true,socket:Some(socket.into()),error:None,socket_recovery:None}
+            owner_identity:Some(serial.into()),enrolled_ble_id:None,service_available:true,active:true,enabled:true,socket:Some(socket.into()),error:None,socket_recovery:None}
     }
     fn two_board_registry()->OwnerRegistry{
         OwnerRegistry{profiles:vec![registry_profile("default","rynk:one","/tmp/tmk-rmk/status.sock"),
