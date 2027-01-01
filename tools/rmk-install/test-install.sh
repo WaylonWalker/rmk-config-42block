@@ -145,7 +145,7 @@ fi
 exec /usr/bin/mv "$@"
 MV
 chmod +x "$work/failpath/mv"
-if PATH="$work/failpath:$PATH" TMK_FAIL_MARK="$work/failed" install_it --yes --from-dir "$work/v0.3.2"; then echo 'Injected install failure accepted' >&2; exit 1; fi
+if PATH="$work/failpath:$PATH" TMK_FAIL_MARK="$work/failed" install_it --yes --version v0.3.2 --from-dir "$work/v0.3.2"; then echo 'Injected install failure accepted' >&2; exit 1; fi
 test -f "$work/failed"; test "$(readlink "$root/current")" = releases/v0.3.1
 grep -Fx 'manual fixture' "$bin/rmk-status"
 grep -Fx 'user edit before upgrade' "$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"

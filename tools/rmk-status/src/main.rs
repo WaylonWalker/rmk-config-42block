@@ -48,6 +48,7 @@ struct Options {
     follow: Option<follow::Enrollment>,
     bound_edit: Option<shared::bound::BoundSelection>,
     paired_ble_id:Option<String>,
+    selected_usb_serial:Option<String>,
     expected_serial:Option<String>,
     expected_product:Option<String>,
 }
@@ -67,6 +68,7 @@ Read-only by default. Auto prefers USB; BLE uses already-connected devices.\n\
 --bound-edit-serial SERIAL   Manual USB-only identity-bound versioned edit owner; rejects legacy unbound commands\n\
 --edit-preview / --edit-apply   Legacy unbound commands; identity-bound owner refuses them; use the matching guarded viewer\n\
 --paired-ble-id JSON   Selected paired BLE OS identity for one read-only layout or serial-pinned watch\n\
+--selected-usb-serial SERIAL   Exact selected USB descriptor serial; read-only --layout or --watch only\n\
 --expected-serial SERIAL --expected-product PRODUCT   Required for paired BLE watch; no automatic reconnect or enrollment\n\
 --list          Discover available devices without opening/configuring them\n\
 --layout        Read live physical geometry and complete keymap once (read-only)\n\
@@ -76,7 +78,7 @@ Default is one JSON snapshot. No device is a valid disconnected status.\n";
 
 fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String> {
     let mut args = args.into_iter();
-    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, exact_device: false, socket: None, serve: false, stop: false, allow_key_edits: false, key_edit: None, follow: None, bound_edit:None,paired_ble_id:None,expected_serial:None,expected_product:None };
+    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, exact_device: false, socket: None, serve: false, stop: false, allow_key_edits: false, key_edit: None, follow: None, bound_edit:None,paired_ble_id:None,selected_usb_serial:None,expected_serial:None,expected_product:None };
     let mut follow_serial=None;
     let mut ble_id=None;
     let mut bound_serial=None;
@@ -117,6 +119,12 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
             "--paired-ble-id" => {
                 if opt.paired_ble_id.is_some(){return Err("Specify one paired BLE ID".into())}
                 opt.paired_ble_id=Some(follow::canonical_ble_id(&args.next().ok_or("Missing paired BLE ID")?)?);
+            },
+            "--selected-usb-serial" => {
+                if opt.selected_usb_serial.is_some(){return Err("Specify one selected USB serial".into())}
+                let serial=args.next().ok_or("Missing exact selected USB serial")?;
+                if !valid_ephemeral_serial(&serial){return Err("Invalid Rynk serial".into())}
+                opt.selected_usb_serial=Some(serial);
             },
             "--expected-serial" => {
                 if opt.expected_serial.is_some(){return Err("Specify one expected serial".into())}
@@ -169,6 +177,11 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
         opt.bound_edit=Some(shared::bound::BoundSelection::new(opt.device.clone().ok_or("Expected exact product")?,
             bound_serial.ok_or("Expected exact physical serial")?,opt.transport)?);
     }
+    if opt.selected_usb_serial.is_some(){
+        if opt.transport!=Transport::Usb||!opt.exact_device||opt.device.as_ref().is_none_or(|p|p.trim().is_empty()||p.len()>128)||opt.socket.is_some()||opt.serve||opt.stop||opt.follow.is_some()||opt.bound_edit.is_some()||opt.allow_key_edits||opt.key_edit.is_some()||opt.list||opt.waybar||opt.paired_ble_id.is_some()||opt.expected_serial.is_some()||opt.expected_product.is_some()||(!opt.layout&&!opt.watch){
+            return Err("Selected USB requires exact enumerated product/serial and explicit --layout or --watch; no owner, edit, or enrollment".into())
+        }
+    }
     if opt.paired_ble_id.is_some(){
         if opt.transport!=Transport::Ble||!opt.exact_device||opt.device.is_none()||opt.socket.is_some()||opt.serve||opt.stop||opt.follow.is_some()||opt.bound_edit.is_some()||opt.allow_key_edits||opt.key_edit.is_some()||opt.list||opt.waybar||(!opt.layout&&!opt.watch)|| (opt.watch&&(opt.expected_serial.is_none()||opt.expected_product.is_none())){
             return Err("Paired BLE is an explicit read-only layout or serial-pinned watch, not an owner or enrollment".into())
@@ -193,6 +206,9 @@ fn valid_ephemeral_serial(s:&str)->bool{
     s.len()<=32&&s.bytes().all(|b|b.is_ascii_graphic())&&s.strip_prefix("rynk:").is_some_and(|i|!i.is_empty()&&!i.eq_ignore_ascii_case("RMK"))
 }
 fn verify_ephemeral_identity(opt:&Options,product:&str,serial:&str)->Result<(),String>{
+    if let Some(expected)=opt.selected_usb_serial.as_deref(){
+        if !valid_ephemeral_serial(serial)||expected!=serial||opt.device.as_deref()!=Some(product){return Err("Selected USB returned a different or invalid Rynk identity; no status or layout accepted".into())}
+    }
     if opt.paired_ble_id.is_some() && (!valid_ephemeral_serial(serial)||product.is_empty()||
         !name_matches(opt.device.as_deref().unwrap_or(""),Some(product),false)||
         opt.expected_serial.as_deref().is_some_and(|s|s!=serial)||opt.expected_product.as_deref().is_some_and(|p|p!=product)){
@@ -253,6 +269,10 @@ fn choose(mut devices: Vec<Device>, opt: &Options) -> Result<Option<Device>, Str
 }
 
 async fn discover_one(opt: &Options) -> Result<Option<Device>, String> {
+    if let Some(serial)=opt.selected_usb_serial.as_deref(){
+        let product=opt.device.as_deref().ok_or("Missing selected USB product")?;
+        return follow::usb_selected(product,serial).await.map(|d|d.map(Device::Usb)).map_err(|e|e.to_string())
+    }
     if let Some(id)=opt.paired_ble_id.as_deref() {
         let selected=follow::paired_ble(id).await?;
         if selected.as_ref().is_some_and(|d|opt.device.as_deref()!=Some(d.label().as_str())){return Err("Paired BLE advertisement changed; select again".into())}
@@ -558,6 +578,15 @@ async fn inspect_layout(client: &Client, transport: &str, labels: &[String], enr
         .map_err(|_| "Rynk layout/keymap read timed out".to_string())?
 }
 
+fn handshake_error(label: &str, error: RynkHostError) -> String {
+    match error {
+        RynkHostError::VersionMismatch { firmware_major, firmware_minor, host_major, host_minor } => format!(
+            "{label}: protocol version mismatch: firmware speaks v{firmware_major}.{firmware_minor}, this tool speaks v{host_major}.{host_minor}. Use a matching configurator before considering a firmware update. Do not reset or erase to fix this mismatch."
+        ),
+        other => format!("{label}: {other}"),
+    }
+}
+
 async fn session<D:RynkDevice>(
     device:D, transport:&'static str, opt:&Options, labels:&[String], last:&mut Option<Status>
 ) -> Result<(),String> {
@@ -567,24 +596,24 @@ async fn session<D:RynkDevice>(
     // A watch has already learned its exact serial from the explicitly paired
     // layout session; reserve that serial before GATT opens, matching owner
     // reservation order. First discovery can only reserve serial after GET.
-    let _known_serial_lease=opt.expected_serial.as_deref().map(|serial|shared::ephemeral_lease(&follow::serial_guard_name(serial))).transpose()?;
+    let _known_serial_lease=opt.expected_serial.as_deref().or(opt.selected_usb_serial.as_deref()).map(|serial|shared::ephemeral_lease(&follow::serial_guard_name(serial))).transpose()?;
     let _ble_lease=opt.paired_ble_id.as_deref().map(|id|shared::ephemeral_lease(&follow::ble_guard_name(id))).transpose()?;
     let (client, mut driver) = tokio::time::timeout(HANDSHAKE_TIMEOUT, device.connect()).await
         .map_err(|_| format!("{label}: Rynk handshake timed out"))?
-        .map_err(|e| format!("{label}: {e}"))?;
+        .map_err(|e| handshake_error(&label, e))?;
     let work = async {
         let mut serial_lease=None;
         let mut lease_identity=None;
-        if opt.paired_ble_id.is_some(){
+        if opt.paired_ble_id.is_some()||opt.selected_usb_serial.is_some(){
             let info=required(client.get_device_info()).await?;
             verify_ephemeral_identity(opt,info.product_name.as_str(),info.serial_number.as_str())?;
-            if opt.expected_serial.is_none(){serial_lease=Some(shared::ephemeral_lease(&follow::serial_guard_name(info.serial_number.as_str()))?);}
+            if opt.expected_serial.is_none()&&opt.selected_usb_serial.is_none(){serial_lease=Some(shared::ephemeral_lease(&follow::serial_guard_name(info.serial_number.as_str()))?);}
             lease_identity=Some((info.product_name.to_string(),info.serial_number.to_string()));
         }
         let _serial_lease=serial_lease;
         if opt.layout {
             let mut layout=inspect_layout(&client,transport,labels,None).await?;
-            if opt.paired_ble_id.is_some(){
+            if opt.paired_ble_id.is_some()||opt.selected_usb_serial.is_some(){
                 let product=layout["device_info"]["product_name"].as_str().ok_or("Missing Rynk product")?;
                 let serial=layout["device_info"]["serial_number"].as_str().ok_or("Missing Rynk serial")?;
                 verify_ephemeral_identity(opt,product,serial)?;
@@ -596,7 +625,7 @@ async fn session<D:RynkDevice>(
         }
         let info = required(client.get_device_info()).await?;
         verify_ephemeral_identity(opt,info.product_name.as_str(),info.serial_number.as_str())?;
-        let mut status = Status { connected:true, device:Some(info.product_name.to_string()), transport:Some(transport), direct_serial:opt.paired_ble_id.as_ref().map(|_|info.serial_number.to_string()), ..Status::default() };
+        let mut status = Status { connected:true, device:Some(info.product_name.to_string()), transport:Some(transport), direct_serial:(opt.paired_ble_id.is_some()||opt.selected_usb_serial.is_some()).then(||info.serial_number.to_string()), ..Status::default() };
         refresh(&client, &mut status, labels).await?;
         emit(&status,opt,last);
         if !opt.watch { return Ok(()) }
@@ -650,7 +679,7 @@ async fn run_main() {
     }
     if opt.list { println!("{}", discover_all(&opt).await); return }
     let labels = layer_names();
-    if opt.paired_ble_id.is_some(){
+    if opt.paired_ble_id.is_some()||opt.selected_usb_serial.is_some(){
         // GUI holds an anonymous stdin pipe open; EOF cancels the work and
         // drops the runtime leases even during discovery/handshake/read.
         let (closed,rx)=tokio::sync::oneshot::channel();
@@ -677,7 +706,7 @@ async fn run_direct(opt:&Options,labels:&[String]){
             if opt.layout { println!("{}", layout_offline(&opt,Some(e))); }
             else { emit(&Status::disconnected(&opt,Some(e)),&opt,&mut last); }
         }
-        if !opt.watch || opt.paired_ble_id.is_some() { break }
+        if !opt.watch || opt.paired_ble_id.is_some() || opt.selected_usb_serial.is_some() { break }
         tokio::time::sleep(RETRY).await;
     }
 }
@@ -686,6 +715,18 @@ async fn run_direct(opt:&Options,labels:&[String]){
 mod tests {
     use super::*;
     use rynk::rmk_types::{ble::BleState, connection::UsbState};
+    #[test]
+    fn selected_usb_only_permits_exact_readonly_and_explicit_matching_identity(){
+        let make=|extra:&[&str]| {let mut a=vec!["--transport","usb","--device","sam","--exact-device","--selected-usb-serial","rynk:fixture"];a.extend(extra);parse(a.into_iter().map(str::to_owned))};
+        for args in [&["--layout"][..],&["--watch"][..]]{
+            let opt=make(args).unwrap().unwrap();
+            assert!(verify_ephemeral_identity(&opt,"sam","rynk:fixture").is_ok());
+            assert!(verify_ephemeral_identity(&opt,"sam","rynk:other").is_err());
+            assert!(verify_ephemeral_identity(&opt,"other","rynk:fixture").is_err());
+        }
+        for args in [&[][..],&["--list"][..],&["--watch","--waybar"][..],&["--layout","--allow-key-edits"][..],&["--layout","--socket","/tmp/foreign"][..],&["--layout","--paired-ble-id","anything"][..]] {assert!(make(args).is_err(),"unsafe selected USB flags accepted: {args:?}");}
+        assert!(handshake_error("sam",RynkHostError::VersionMismatch{firmware_major:0,firmware_minor:4,host_major:0,host_minor:3}).contains("firmware speaks v0.4, this tool speaks v0.3"));
+    }
     #[test]
     fn host_runtime_supports_bluest_sync_uuid_bridge() {
         // Exact shape of bluest 0.7's ServiceImpl::uuid on Linux:
