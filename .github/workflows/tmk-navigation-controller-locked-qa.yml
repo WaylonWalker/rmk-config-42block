@@ -1,0 +1,83 @@
+name: Optional locked controller prototype platform qualification
+on:
+  push:
+    branches: [dot/tmk-navigation-controller-host-target-qa-20270101]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact locked source
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD^)" = 0a40f607074c1e5af9f725cdb4f80c4313dc05f8
+          test "$(git rev-parse HEAD^^{tree})" = 61c00eeb6c08663cf3a21ae22988f16c7de33136
+          test "$(git rev-parse HEAD^:tools/rmk-desktop/Cargo.lock)" = db7b53f2eb46f2d4eced8d2b808ef822c2b9de06
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: tools/rmk-desktop -> target
+      - name: Linux native prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends pkg-config libudev-dev libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev
+      - name: Native optional controller build and synthetic focus tests
+        shell: bash
+        run: |
+          cd tools/rmk-desktop
+          host=$(rustc +stable -vV | awk '/^host:/ {print $2}')
+          test -n "$host"
+          cargo +stable test --locked --release --target "$host" --features navigation-controller-preview --bin rmk-desktop navigation_controller::tests
+      - name: Linux full optional native tests and dependency footprint
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mkdir -p controller-proof
+          cd tools/rmk-desktop
+          cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --features navigation-controller-preview --bin rmk-desktop
+          cargo +stable tree --locked --target x86_64-unknown-linux-gnu --features navigation-controller-preview -e normal > ../../controller-proof/controller-deps.txt
+          cargo +stable tree --locked --target x86_64-unknown-linux-gnu --features navigation-preview -e normal > ../../controller-proof/base-deps.txt
+          cargo +stable metadata --locked --format-version 1 --filter-platform x86_64-unknown-linux-gnu --features navigation-controller-preview > ../../controller-proof/metadata.json
+      - name: Linux release binary size delta (same source, optional off/on)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cd tools/rmk-desktop
+          cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --features navigation-preview --bin rmk-desktop
+          stat -c '%s' target/x86_64-unknown-linux-gnu/release/rmk-desktop > ../../controller-proof/base-bytes.txt
+          cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --features navigation-controller-preview --bin rmk-desktop
+          stat -c '%s' target/x86_64-unknown-linux-gnu/release/rmk-desktop > ../../controller-proof/controller-bytes.txt
+          target/x86_64-unknown-linux-gnu/release/rmk-desktop --navigation-schema > ../../controller-proof/schema.json
+          cd ../..
+          python3 - <<'PY'
+          import json
+          d=json.load(open('controller-proof/schema.json'))
+          assert d['controller_transport']=='gilrs_native_focus_only_preview' and not d['controller_hardware_verified']
+          print('base bytes',open('controller-proof/base-bytes.txt').read().strip())
+          print('controller bytes',open('controller-proof/controller-bytes.txt').read().strip())
+          PY
+      - name: Exact source receipt
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p controller-proof
+          git rev-parse HEAD^ >controller-proof/SOURCE-COMMIT
+          git diff --exit-code -- tools/rmk-desktop/Cargo.lock
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: controller-locked-${{ runner.os }}
+          path: controller-proof/
