@@ -161,10 +161,14 @@ def compile_source(root,cache,version,host,flip_link):
     actual_recipe_key=factory.digest({"plan":p["cache_key"],"actual_tools":actual})
     compatibility_key=compatible_key(p,actual)
     pool=private_dir(private_dir(cache/"compatible")/compatibility_key)
-    target=private_dir(pool/"target")
+    target=pool/"target"
     state=pool/"state.json"
     path=target/TARGET/"release"/"rmk-config-42block"
     with cache_lock(pool/"build.lock"):
+        # Let Cargo create its target directory and CACHEDIR.TAG. Never add a
+        # tag ourselves to make a pre-existing unrelated directory cleanable.
+        need(not target.is_symlink(),"cache target cannot be a symlink")
+        if target.exists(): private_dir(target)
         # All reads and writes of shared target/state are serialized.
         reusable=can_reuse_root(state,path,actual_recipe_key,root)
         atomic_write(state,factory.canonical({"status":"building","recipe_key":actual_recipe_key})+b"\n")
@@ -177,7 +181,7 @@ def compile_source(root,cache,version,host,flip_link):
         start=time.monotonic_ns()
         # A newly-created empty target has no CACHEDIR.TAG yet; Cargo
         # correctly refuses to clean it. It cannot contain stale outputs.
-        if not reusable and any(target.iterdir()):
+        if not reusable and target.exists() and any(target.iterdir()):
             subprocess.run(["cargo","+"+version,"clean","-p","rmk-config-42block","--release",
                             "--target",TARGET,"--target-dir",str(target)],cwd=root,env=env,check=True)
         subprocess.run(p["argv"]+["--target-dir",str(target)],cwd=root,env=env,check=True)
