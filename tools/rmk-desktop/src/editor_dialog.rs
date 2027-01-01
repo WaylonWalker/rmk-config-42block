@@ -179,7 +179,7 @@ impl Dialog{
                         if button(ui,"Close and re-read layout",true,false){self.close();action=Some(Action::Refresh);}
                     }
                     Phase::Rejected(message)|Phase::Stale(message)=>{
-                        ui.label(RichText::new(message).color(ERR));
+                        egui::ScrollArea::vertical().max_height(250.).show(ui,|ui|{ui.label(RichText::new(message).color(ERR));});
                         muted(ui,"A fresh locked layout is required before another edit.");
                         if button(ui,"Close and re-read layout",true,false){self.close();action=Some(Action::Refresh);}
                     }

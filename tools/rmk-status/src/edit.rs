@@ -23,6 +23,7 @@ pub(super) struct Position { pub layer:u8,pub row:u8,pub col:u8 }
 #[derive(Clone)]
 pub(super) struct Guard {
     old:KeyAction, lock:LockStatus, storage:bool, physical:bool, num_layers:u8, combos:Vec<Combo>, forks:Vec<Fork>,
+    ble_enabled:bool,num_ble_profiles:u8,
 }
 pub(super) struct Preview {
     token:String, deadline:Instant, position:Position, old:KeyAction,new:KeyAction,
@@ -116,7 +117,7 @@ impl EditLink for Client {
             if combos.len()!=caps.max_combos as usize {return Err("Incomplete combo snapshot".into())}
             let mut forks=Vec::with_capacity(caps.max_forks as usize);
             for n in 0..caps.max_forks {forks.push(self.get_fork(n).await.map_err(|e|e.to_string())?);}
-            Ok(Guard{old,lock,storage:caps.storage_enabled,physical,num_layers:caps.num_layers,combos,forks})
+            Ok(Guard{old,lock,storage:caps.storage_enabled,physical,num_layers:caps.num_layers,combos,forks,ble_enabled:caps.ble_enabled,num_ble_profiles:caps.num_ble_profiles})
         }).await.map_err(|_|"Edit guard read timed out".to_string())?
     }
     async fn read_key(&self,p:Position)->Result<KeyAction,String> {required(self.get_key(p.layer,p.row,p.col)).await}
@@ -255,9 +256,56 @@ pub(super) async fn read_only_layer_plan<L:EditLink>(link:&L,p:Position,expected
         "route_verified":false,"indirect_references_verified":false,"warnings":warnings})
 }
 
+// Human-readable exact live typed reference details, never inferred from a
+// configured source profile or from a firmware product name. Read-only
+// agent eligibility still receives stable code; only opted-in bound owner
+// rejection explains the actual live combination.
+fn action_label(a:KeyAction,g:&Guard)->String{
+    match a{
+        KeyAction::Single(Action::Key(KeyCode::Hid(h)))=>serde_json::to_value(h).ok().and_then(|v|v.as_str().map(str::to_owned)).unwrap_or_else(||"HID action".into()),
+        KeyAction::Single(Action::User(n)) if g.ble_enabled&&n<g.num_ble_profiles=>format!("User({n}) · BLE profile {n} (zero-based; hold 5s may re-pair)"),
+        KeyAction::Single(Action::User(n))=>format!("User({n})"),
+        KeyAction::Single(Action::LayerOn(n))=>format!("Hold layer {n}"),
+        KeyAction::No=>"No action".into(),
+        KeyAction::Transparent=>"Transparent".into(),
+        _=>serde_json::to_string(&a).unwrap_or_else(|_|"Unknown typed action".into()).chars().take(150).collect(),
+    }
+}
+fn combo_reference_reason(g:&Guard,new:KeyAction)->String{
+    let mut affected=Vec::new();
+    for (index,combo) in g.combos.iter().enumerate(){
+        if combo.actions.is_empty()&&exact(combo.output,KeyAction::No)&&combo.layer.is_none(){continue}
+        let mut roles=Vec::new();
+        if combo.actions.contains(&g.old){roles.push("current action is a trigger")}
+        if combo.actions.contains(&new){roles.push("proposed action is a trigger")}
+        if combo.output==g.old{roles.push("current action is the output")}
+        if combo.output==new{roles.push("proposed action is the output")}
+        if roles.is_empty(){continue}
+        let triggers=combo.actions.iter().map(|&a|action_label(a,g)).collect::<Vec<_>>().join(" + ");
+        let scope=combo.layer.map_or("all layers".into(),|n|format!("layer {n}"));
+        let output=action_label(combo.output,g);
+        affected.push(format!("Combo slot {index} ({scope}): {triggers} → {output}. {}.",roles.join("; ")));
+    }
+    let mut reason=String::from("Change refused: live combo references this key action. No write attempted.");
+    let count=affected.len();
+    for line in &affected{
+        if reason.len()+line.len()+1>3500{break}
+        reason.push('\n');reason.push_str(line);
+    }
+    reason.push_str(&format!("\n{count} matching combo slot(s). Changing a trigger can enable/disable or change a chord. A combo may fire during normal typing (including gaming). Review combo effects before changing this key; automatic combo changes are not available."));
+    reason
+}
 pub(super) async fn preview<L:EditLink>(link:&L,p:Position,new:KeyAction)->Result<(Preview,Value),String> {
+    preview_policy(link,p,new,false).await
+}
+pub(super) async fn preview_bound_detailed<L:EditLink>(link:&L,p:Position,new:KeyAction)->Result<(Preview,Value),String>{
+    preview_policy(link,p,new,true).await
+}
+async fn preview_policy<L:EditLink>(link:&L,p:Position,new:KeyAction,detail:bool)->Result<(Preview,Value),String>{
     let g=link.guard(p).await?;
-    validate(p,new,&g)?;
+    if let Err(reason)=validate(p,new,&g){
+        return Err(if detail&&reason=="Old or replacement action is referenced by a combo; edit refused"{combo_reference_reason(&g,new)}else{reason});
+    }
     let time=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e|e.to_string())?.as_nanos();
     let token=format!("{time:x}-{:x}",NEXT_TOKEN.fetch_add(1,Ordering::Relaxed));
     let challenge=challenge(&g.lock);
@@ -354,7 +402,7 @@ mod tests {
     fn lock_status(locked:bool)->LockStatus {
         LockStatus{locked,unlocking:false,remaining_keys:if locked{2}else{0},key_positions:[(0,2),(0,10)].into_iter().collect()}
     }
-    fn fixture()->Guard {Guard{old:hid("A"),lock:lock_status(true),storage:true,physical:true,num_layers:4,combos:vec![],forks:vec![]}}
+    fn fixture()->Guard {Guard{old:hid("A"),lock:lock_status(true),storage:true,physical:true,num_layers:4,combos:vec![],forks:vec![],ble_enabled:true,num_ble_profiles:5}}
     const POS:Position=Position{layer:1,row:2,col:3};
     struct Fake {
         g:Guard,current:Cell<KeyAction>,locked:Cell<bool>,polls:Cell<u32>,
@@ -415,6 +463,31 @@ mod tests {
         let mut f=Fake::new();f.g.combos.push(Combo::new([hid("B"),hid("C")],hid("D"),Some(0)));
         assert_eq!(read_only_plan(&f,POS,hid("A"),hid("B")).await["error_code"],"COMBO_REFERENCE");
         assert_eq!(f.polls.get(),0);assert_eq!(f.writes.get(),0);
+    }
+    #[tokio::test]
+    async fn bound_combo_refusal_identifies_actual_slot_layer_trigger_and_live_ble_output(){
+        let mut f=Fake::new();f.current.set(hid("Up"));
+        f.g.combos.extend((0..3).map(|_|Combo::empty()));
+        f.g.combos.push(Combo::new([hid("W"),hid("S"),hid("X")],KeyAction::Single(Action::User(3)),Some(0)));
+        f.g.combos.push(Combo::empty());
+        let result=preview_bound_detailed(&f,POS,hid("W")).await;
+        let message=result.err().expect("must refuse");
+        for s in ["Combo slot 3 (layer 0)","W + S + X","BLE profile 3","proposed action is a trigger","No write attempted","gaming","1 matching combo"]{assert!(message.contains(s),"{message}")}
+        assert_eq!(f.writes.get(),0);assert_eq!(f.polls.get(),0);assert_eq!(f.locks.get(),0);
+        assert_eq!(preview(&f,POS,hid("W")).await.err().unwrap(),"Old or replacement action is referenced by a combo; edit refused");
+        assert_eq!(read_only_plan(&f,POS,hid("Up"),hid("W")).await["error_code"],"COMBO_REFERENCE");
+        f.g.ble_enabled=false;
+        let message=preview_bound_detailed(&f,POS,hid("W")).await.err().unwrap();
+        assert!(message.contains("User(3)"));assert!(!message.contains("BLE profile"));
+    }
+    #[tokio::test]
+    async fn bound_combo_refusal_roles_are_precise_for_old_new_output_and_trigger(){
+        let mut f=Fake::new();
+        f.g.combos.push(Combo::new([hid("A"),hid("Z")],hid("B"),None));
+        f.g.combos.push(Combo::new([hid("B"),hid("Y")],hid("A"),Some(1)));
+        let message=preview_bound_detailed(&f,POS,hid("B")).await.err().unwrap();
+        for s in ["Combo slot 0 (all layers)","current action is a trigger","proposed action is the output","Combo slot 1 (layer 1)","proposed action is a trigger","current action is the output"]{assert!(message.contains(s),"{message}")}
+        assert_eq!(f.writes.get(),0);
     }
     #[tokio::test]
     async fn layer_plan_is_typed_bounded_read_only_and_not_ordinary_apply() {
