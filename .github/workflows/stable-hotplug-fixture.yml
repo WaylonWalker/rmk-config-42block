@@ -1,0 +1,85 @@
+name: Native deterministic hotplug proof (non-shipping)
+on:
+  pull_request:
+    paths:
+      - 'tools/rmk-desktop/**'
+      - 'tools/rmk-status/**'
+      - 'tools/rmk-install/package-release.sh'
+      - '.github/workflows/stable-hotplug-fixture.yml'
+  workflow_dispatch:
+  push:
+    branches: [dot/tmk-stable-reusable-release-gates-20270101]
+permissions:
+  contents: read
+jobs:
+  hotplug:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            tools/rmk-desktop -> target
+            tools/rmk-status -> target
+      - name: Native fixture dependencies
+        timeout-minutes: 5
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick
+      - name: Default release package has no fixture hook
+        shell: bash
+        run: |
+          set -euo pipefail
+          started=$(date +%s)
+          (cd tools/rmk-status && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --bin rmk-status)
+          (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop)
+          status=tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status
+          desktop=tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop
+          version=$(sed -n 's/^version = "\([0-9.]*\)"$/v\1/p' tools/rmk-desktop/Cargo.toml)
+          revision=$(git rev-parse HEAD)
+          python3 tools/rmk-install/make-notices.py "$RUNNER_TEMP/release-notices.txt"
+          bash tools/rmk-install/package-release.sh "$version" "$revision" "$status" "$desktop" "$RUNNER_TEMP/default-package" "$RUNNER_TEMP/release-notices.txt"
+          python3 - "$RUNNER_TEMP/default-package/rmk-tools-$version-linux-x86_64.tar.gz" <<'PY'
+          import sys, tarfile
+          with tarfile.open(sys.argv[1], "r:gz") as t:
+              desktop=t.extractfile("rmk-desktop").read()
+              assert b"TMK_STABLE_UI_PROOF" not in desktop and b"ui-proof.json" not in desktop
+          print("Actual default package excludes test-only hook")
+          PY
+          echo "Default build/package seconds: $(( $(date +%s) - started ))"
+      - name: Real hooks-instrumented build is refused by package script
+        shell: bash
+        run: |
+          set -euo pipefail
+          started=$(date +%s)
+          (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --features native-fixture-proof --bin rmk-desktop)
+          status=tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status
+          desktop=tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop
+          grep -aFq TMK_STABLE_UI_PROOF "$desktop"
+          version=$(sed -n 's/^version = "\([0-9.]*\)"$/v\1/p' tools/rmk-desktop/Cargo.toml)
+          if bash tools/rmk-install/package-release.sh "$version" "$(git rev-parse HEAD)" "$status" "$desktop" "$RUNNER_TEMP/forbidden-package" "$RUNNER_TEMP/release-notices.txt" >"$RUNNER_TEMP/refusal" 2>&1; then
+            echo 'Test feature package unexpectedly accepted' >&2; exit 1
+          fi
+          grep -Fx 'Refusing desktop built with native-fixture-proof in a release package' "$RUNNER_TEMP/refusal"
+          test ! -e "$RUNNER_TEMP/forbidden-package"
+          echo "Fixture build/refusal seconds: $(( $(date +%s) - started ))"
+      - name: Actual native widget input and managed viewer teardown
+        shell: bash
+        run: |
+          set -euo pipefail
+          started=$(date +%s)
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" python3 tools/rmk-desktop/tests/fixtures/stable_hotplug_ui.py tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop stable-hotplug-proof
+          echo "Actual native fixture seconds: $(( $(date +%s) - started ))"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: stable-hotplug-native-proof
+          path: stable-hotplug-proof/
+          if-no-files-found: warn

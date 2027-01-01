@@ -59,7 +59,7 @@ fn label_status(ui:&mut egui::Ui,signal:Signal){
     });
 }
 pub fn heading(ui:&mut egui::Ui,title:&str,sub:&str){
-    ui.horizontal_wrapped(|ui|{ui.label(RichText::new(title).font(bench::display(30.)).color(bench::INK));ui.add_space(6.);motion_toggle(ui);});
+    ui.horizontal_wrapped(|ui|{let _response=ui.label(RichText::new(title).font(bench::display(30.)).color(bench::INK));#[cfg(all(feature="native-fixture-proof",not(feature="web")))] crate::fixture_proof::record(ui,"heading",title,&_response,true);ui.add_space(6.);motion_toggle(ui);});
     ui.label(RichText::new(sub).size(14.).color(bench::DIM));
     ui.add_space(12.);
 }
@@ -148,7 +148,8 @@ pub fn connection_card(ui:&mut egui::Ui,kind:Kind,signal:Signal,id:&str,title:&s
 pub fn warning(ui:&mut egui::Ui,title:&str,description:&str,details:&[String]){
     ui.push_id(("setup-notice",title),|ui|{egui::Frame::new().fill(WARM_BG).stroke(Stroke::new(1.,WARM.gamma_multiply(0.5))).inner_margin(12).corner_radius(10).show(ui,|ui|{
         ui.set_min_width(ui.available_width());
-        ui.label(RichText::new(title).font(bench::display(16.)).color(WARM));
+        let _response=ui.label(RichText::new(title).font(bench::display(16.)).color(WARM));
+        #[cfg(all(feature="native-fixture-proof",not(feature="web")))] crate::fixture_proof::record(ui,"warning",title,&_response,true);
         ui.label(RichText::new(description).size(13.).color(bench::INK));
         if !details.is_empty(){ui.collapsing("Technical details",|ui|{for d in details{ui.label(RichText::new(d).font(bench::mono(11.)).color(bench::DIM));}});}
     });});
@@ -177,7 +178,8 @@ pub fn board_panel(ui:&mut egui::Ui,selected:bool,id:impl std::hash::Hash,conten
         });});
 }
 pub fn board_identity(ui:&mut egui::Ui,name:&str,detail:&str,identity:&str,selected:bool,saved:bool){
-    ui.label(RichText::new(name).font(bench::display(14.)).color(if selected{bench::LIME}else{bench::INK}));
+    let _response=ui.label(RichText::new(name).font(bench::display(14.)).color(if selected{bench::LIME}else{bench::INK}));
+    #[cfg(all(feature="native-fixture-proof",not(feature="web")))] crate::fixture_proof::record(ui,"board",name,&_response,true);
     ui.label(RichText::new(detail).size(11.).color(bench::DIM));
     if saved{ui.label(RichText::new("Saved on this computer").size(10.).color(bench::INK));}
     ui.collapsing("Identity",|ui|{ui.label(RichText::new(identity).font(bench::mono(10.)).color(bench::DIM));});

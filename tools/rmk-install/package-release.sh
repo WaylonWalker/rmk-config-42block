@@ -10,6 +10,14 @@ repo=$(cd "$here/../.." && pwd)
 for binary in "$status" "$desktop"; do
   [[ -x $binary ]] && readelf -h "$binary" | grep -Eq 'Machine:.*(X86-64|x86-64|Advanced Micro Devices X86-64)' || { echo "Not an executable Linux x86_64 ELF: $binary" >&2; exit 1; }
 done
+# Keep fixture builds out of stable packages. The feature is off by default;
+# this defense-in-depth marker is compiled into its real test-only renderer.
+for marker in TMK_STABLE_UI_PROOF ui-proof.json; do
+  if grep -aFq -- "$marker" "$desktop"; then
+    echo 'Refusing desktop built with native-fixture-proof in a release package' >&2
+    exit 1
+  fi
+done
 glibc_min=$({ readelf --version-info "$status"; readelf --version-info "$desktop"; } | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sed 's/^GLIBC_//' | sort -Vu | tail -n1)
 [[ $glibc_min =~ ^[0-9]+\.[0-9]+$ ]] || { echo 'Cannot determine glibc minimum' >&2; exit 1; }
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
