@@ -146,6 +146,8 @@ struct OwnerState{
 }
 #[derive(Clone,Debug,Deserialize)]
 struct SocketRecovery{state:String,reason:String,token:Option<String>,archive:Option<String>}
+#[derive(Clone,Debug,Deserialize)]
+struct SerialLeaseReview{product:String,serial:String,state:String,reason:String,token:Option<String>,archive:Option<String>}
 #[derive(Clone,Default,Debug,Deserialize)]
 struct OwnerRegistry{
     profiles:Vec<OwnerState>,
@@ -189,6 +191,8 @@ enum OwnerAction{
     List,
     InspectStale,
     RecoverStale(String),
+    InspectSerialLease{product:String,serial:String},
+    ArchiveSerialLease{product:String,serial:String,token:String},
     ProfileStatus(String),
     ProfileStart(String),
     Restart{profile:String,product:String,serial:String,socket:String},
@@ -204,6 +208,8 @@ impl OwnerAction{
             Self::List=>vec!["list"],
             Self::InspectStale=>vec!["inspect-stale"],
             Self::RecoverStale(token)=>vec!["recover-stale","--expected-inode",token],
+            Self::InspectSerialLease{product,serial}=>vec!["inspect-serial-lease","--device",product,"--serial",serial],
+            Self::ArchiveSerialLease{product,serial,token}=>vec!["archive-serial-lease","--device",product,"--serial",serial,"--expected-inode",token],
             Self::ProfileStatus(id)=>vec!["status","--profile",id],
             Self::ProfileStart(id)=>vec!["start","--profile",id],
             Self::Restart{profile,product,serial,socket}=>vec!["restart","--profile",profile,"--expected-device",product,"--expected-serial",serial,"--expected-socket",socket],
@@ -315,6 +321,7 @@ enum Event {
     Edit(u64,u64,Result<editor_state::BoundReply,String>),
     Owner(u64,Result<OwnerState,String>),
     Registry(u64,Result<OwnerRegistry,String>),
+    SerialLease(u64,Result<SerialLeaseReview,String>),
     Status(u64, Status),
     InvalidStatus(u64,String),
     Error(u64, String),
@@ -534,7 +541,9 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Even
                     // settle the queued operation even when generation is stale.
                     #[cfg(all(target_os="linux",feature="first-flash-beta"))]
                     {
-                        let _=if matches!(action,OwnerAction::List|OwnerAction::Pin(_)){
+                        let _=if matches!(action,OwnerAction::InspectSerialLease{..}|OwnerAction::ArchiveSerialLease{..}){
+                            events.send(Event::SerialLease(generation,Err("Obsolete queued operation".into())))
+                        }else if matches!(action,OwnerAction::List|OwnerAction::Pin(_)){
                             events.send(Event::Registry(generation,Err("Obsolete queued operation".into())))
                         }else{events.send(Event::Owner(generation,Err("Obsolete queued operation".into())))};
                     }
@@ -542,8 +551,15 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Even
                 }
                 // Explicit GUI selection invokes the local helper as argv;
                 // no shell and no direct Rynk transport claim.
-                let raw=capture(&helper,&action.args(),Duration::from_secs(60),&epoch,generation);
-                if matches!(action,OwnerAction::List|OwnerAction::Pin(_)){
+                // Once explicitly confirmed, let the archive finish its atomic rename
+                // and final kernel check even if the UI closes.
+                let archive_epoch=AtomicU64::new(generation);
+                let active_epoch=if matches!(action,OwnerAction::ArchiveSerialLease{..}){&archive_epoch}else{&*epoch};
+                let raw=capture(&helper,&action.args(),Duration::from_secs(60),active_epoch,generation);
+                if matches!(action,OwnerAction::InspectSerialLease{..}|OwnerAction::ArchiveSerialLease{..}){
+                    let result=raw.and_then(|s|serde_json::from_str::<SerialLeaseReview>(&s).map_err(|e|format!("Invalid selected lease response: {e}")));
+                    let _=events.send(Event::SerialLease(generation,result));
+                }else if matches!(action,OwnerAction::List|OwnerAction::Pin(_)){
                     let result=raw.and_then(|s|serde_json::from_str::<OwnerRegistry>(&s).map_err(|e|format!("Invalid board registry response: {e}")));
                     let _=events.send(Event::Registry(generation,result));
                 }else{
@@ -753,6 +769,7 @@ struct Desktop {
     adding_board:bool,
     enrollment_alias:String,
     enrollment_usb:Option<usize>,
+    serial_lease_review:Option<SerialLeaseReview>,
     enrollment_ble:Option<usize>,
     enrollment_confirmed:bool,
     ephemeral_ble:bool,
@@ -820,7 +837,7 @@ impl Desktop {
         let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), errors: Vec::new(),
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
-            enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
+            enrollment_usb:None,serial_lease_review:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
             status: None, layer_usage: analytics::LayerUsage::default(), wpm_history: wpm_history::History::default(), status_received: None, device_rail: false, practice_open: false, practice: practice::Practice::default(), agent_cli: None, agent_schema: None,
             route_tx,latest_route,route_seq:0,training:TrainingState::default(),
             maintenance: maintenance::PanelState::default(), wiring_guide: wiring_guide::PanelState::default(), layout: None, layout_error: None, layout_stale: false, busy: false,
@@ -851,7 +868,7 @@ impl Desktop {
         self.wpm_history.reset_observation();
         #[cfg(target_os="linux")] {self.editor.observe(None);self.editor_highlight=None;}
         if self.ephemeral_edit.take().is_some(){self.socket=None;}
-        self.ephemeral_ble=false;self.ephemeral_usb=false;self.ephemeral_serial=None;
+        self.ephemeral_ble=false;self.ephemeral_usb=false;self.ephemeral_serial=None;self.serial_lease_review=None;
         self.generation += 1;
         self.epoch.store(self.generation, Ordering::Release);
         self.status = None;
@@ -1153,6 +1170,33 @@ impl Desktop {
         self.busy=true;self.monitoring=true;
         if self.tx.send(Request::Connect(self.generation,Target::GuardedUsb(d,helper,path))).is_err(){self.reset_session();self.errors.push("Editor worker unavailable".into())}
     }
+    fn selected_lease_device(&self)->Option<Device>{
+        if self.busy||self.ephemeral_usb||self.ephemeral_ble||self.ephemeral_edit.is_some()||self.socket.is_some()||self.selected_profile.is_some()||self.helper.is_none(){return None}
+        let d=self.enrollment_usb.and_then(|i|self.devices.get(i))?.clone();
+        let serial=d.usb_serial.as_deref().filter(|s|valid_owner_serial(s))?;
+        if !d.eligible_usb()||self.devices.iter().filter(|other|other.usb_serial.as_deref()==Some(serial)).count()!=1||
+            !self.registry.as_ref().is_some_and(|r|r.service_available&&r.error.is_none()&&r.profiles.iter().all(|p|p.configured&&ProfileIdentity::from_state(p).is_ok_and(|i|i.serial!=serial))){return None}
+        Some(d)
+    }
+    fn inspect_selected_lease(&mut self){
+        if let Some(d)=self.selected_lease_device(){self.serial_lease_review=None;self.owner_action(OwnerAction::InspectSerialLease{product:d.name,serial:d.usb_serial.unwrap()});}
+    }
+    fn archive_selected_lease(&mut self){
+        let Some(d)=self.selected_lease_device()else{return};
+        let Some(review)=self.serial_lease_review.as_ref()else{return};
+        if review.state!="stale"||review.product!=d.name||Some(&review.serial)!=d.usb_serial.as_ref(){return}
+        let Some(token)=review.token.clone()else{return};
+        self.serial_lease_review=None;
+        self.owner_action(OwnerAction::ArchiveSerialLease{product:d.name,serial:d.usb_serial.unwrap(),token});
+    }
+    fn apply_serial_lease(&mut self,result:Result<SerialLeaseReview,String>){
+        self.busy=false;
+        match result{
+            Ok(r) if self.selected_lease_device().is_some_and(|d|d.name==r.product&&d.usb_serial.as_ref()==Some(&r.serial))=>self.serial_lease_review=Some(r),
+            Ok(_)=>{self.serial_lease_review=None;self.errors.push("Selected USB identity changed; lease review discarded".into());},
+            Err(e)=>{self.serial_lease_review=None;self.errors.push(e);}
+        }
+    }
     fn needs_onboarding(&self)->bool{
         self.helper.is_some()&&self.socket.is_none()&&!self.ephemeral_ble&&!self.ephemeral_usb&&
         !(self.registry.as_ref().is_some_and(|r|!r.profiles.is_empty())&&self.owner_state.is_none()&&!self.adding_board)
@@ -1186,13 +1230,22 @@ impl Desktop {
                     ui.label(RichText::new("Plug in a data cable. Choose the exact detected keyboard; read its layout and status without flashing, enrolling or unlocking.").color(MUTED));
                     for (i,d) in self.devices.iter().enumerate().filter(|(_,d)|d.eligible_usb()){
                         let text=format!("{} · {}",d.name,d.usb_serial.as_deref().unwrap_or(""));
-                        if ui.selectable_label(self.enrollment_usb==Some(i),text).clicked(){self.enrollment_usb=Some(i);self.enrollment_confirmed=false;}
+                        if ui.selectable_label(self.enrollment_usb==Some(i),text).clicked(){self.enrollment_usb=Some(i);self.enrollment_confirmed=false;self.serial_lease_review=None;}
                     }
                     if self.devices.iter().filter(|d|d.eligible_usb()).count()==0{ui.label(RichText::new("No eligible USB keyboard found. Check the data cable and scan again.").small().color(MUTED));}
                     let usb=self.enrollment_usb.and_then(|i|self.devices.get(i)).filter(|d|d.eligible_usb()).cloned();
                     let can=usb.as_ref().is_some_and(|d|self.can_inspect_usb(d));
                     if ui.add_enabled(can,egui::Button::new("Inspect USB · Read-only")).clicked(){if let Some(d)=usb{self.inspect_usb(d);}}
                     if !can&&self.enrollment_usb.is_some(){ui.label(RichText::new("If this serial is already enrolled, select its existing owner. Otherwise check the cable, device selection and refresh boards.").small().color(MUTED));}
+                    if ui.add_enabled(self.selected_lease_device().is_some(),egui::Button::new("Inspect USB reservation")).clicked(){self.inspect_selected_lease();}
+                    if let Some(review)=self.serial_lease_review.clone(){
+                        ui.label(format!("{} · {}: {}",review.product,review.serial,review.reason));
+                        if let Some(path)=review.archive.as_ref(){ui.label(format!("Retained archive: {path}"));}
+                        if review.state=="stale"{
+                            ui.label("Archive only this reviewed stale socket. No owner will be stopped or started.");
+                            if ui.add_enabled(self.selected_lease_device().is_some()&&review.token.is_some(),egui::Button::new("Archive reviewed stale reservation")).clicked(){self.archive_selected_lease();}
+                        }
+                    }
                     ui.separator();
                     ui.add_space(8.);ui.label(RichText::new("Bluetooth for this session").size(20.).strong());
                     ui.label(RichText::new("Pair and connect in system Bluetooth settings. Compatible Rynk keyboards appear here.").color(MUTED));
@@ -1514,7 +1567,7 @@ impl Desktop {
             // Consume completion before generation filtering, including stale
             // operations; never clear this fence merely because UI busy changed.
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
-            if matches!(&event,Event::Owner(..)|Event::Registry(..)|Event::Edit(..)){
+            if matches!(&event,Event::Owner(..)|Event::Registry(..)|Event::SerialLease(..)|Event::Edit(..)){
                 self.firmware_mutations.settled();
             }
             match event {
@@ -1545,6 +1598,7 @@ impl Desktop {
                 }
                 Event::Owner(g,result) if g==self.generation=>self.apply_owner_state(result),
                 Event::Registry(g,result) if g==self.generation=>self.apply_registry(result),
+                Event::SerialLease(g,result) if g==self.generation=>self.apply_serial_lease(result),
                 Event::SharedLayout(g,id,result) if g==self.generation=>self.apply_shared_layout(id,result),
                 #[cfg(target_os="linux")]
                 Event::Edit(g,id,result) if g==self.generation=>self.receive_edit(id,result),
@@ -2520,6 +2574,7 @@ mod tests {
             Event::Edit(g,id,r)=>format!("Edit({g}, {id}, {})",r.is_ok()),
             Event::Devices(g,_)=>format!("Devices({g})"),
             Event::Owner(g,_)=>format!("Owner({g})"),Event::Registry(g,_)=>format!("Registry({g})"),
+            Event::SerialLease(g,_)=>format!("SerialLease({g})"),
             Event::Route(id,result)=>format!("Route({id}, {})",result.is_ok()),
             Event::AgentSchema(schema) => format!("AgentSchema({})", schema.is_some()),
         }
@@ -2554,7 +2609,7 @@ mod tests {
         let d=Desktop{tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],errors:vec![],
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
-            enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
+            enrollment_usb:None,serial_lease_review:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
             status:None,layer_usage:analytics::LayerUsage::default(),wpm_history:wpm_history::History::default(),status_received:None,device_rail:false,practice_open:false,practice:practice::Practice::default(),agent_cli:None,agent_schema:None,route_tx:_events.clone(),latest_route:Arc::new(AtomicU64::new(0)),route_seq:0,training:TrainingState::default(),maintenance:maintenance::PanelState::default(),wiring_guide:wiring_guide::PanelState::default(),layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
             preview_layer:None,search:SearchState::default(),selected_key:None,
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
@@ -3321,6 +3376,20 @@ mod tests {
             assert_eq!(log.contains("--watch"),serial_matches);
             assert!(!log.contains("--stop"));assert!(!log.contains("enroll"));
         }
+    }
+    #[test]
+    fn selected_serial_recovery_requires_explicit_review_same_device_and_token(){
+        let (mut d,requests)=test_viewer();d.socket=None;d.monitoring=false;d.helper=Some("/fixture/helper".into());d.adding_board=true;
+        d.registry=Some(OwnerRegistry{service_available:true,profiles:vec![other_enrolled_owner("rynk:other")],..Default::default()});
+        let selected=temporary_usb_fixture();d.devices=vec![selected.clone()];d.enrollment_usb=Some(0);
+        d.archive_selected_lease();assert!(requests.try_recv().is_err());
+        d.inspect_selected_lease();assert!(matches!(requests.try_recv().unwrap(),Request::Owner(_,_,OwnerAction::InspectSerialLease{product,serial}) if product=="tmk-sam"&&serial=="rynk:sam-fixture"));
+        d.apply_serial_lease(Ok(SerialLeaseReview{product:"tmk-sam".into(),serial:"rynk:other".into(),state:"stale".into(),reason:"fixture".into(),token:Some("1:2:3".into()),archive:None}));
+        assert!(d.serial_lease_review.is_none());d.archive_selected_lease();assert!(requests.try_recv().is_err());
+        d.apply_serial_lease(Ok(SerialLeaseReview{product:"tmk-sam".into(),serial:"rynk:sam-fixture".into(),state:"stale".into(),reason:"fixture".into(),token:Some("1:2:3".into()),archive:None}));
+        d.archive_selected_lease();assert!(matches!(requests.try_recv().unwrap(),Request::Owner(_,_,OwnerAction::ArchiveSerialLease{product,serial,token}) if product=="tmk-sam"&&serial=="rynk:sam-fixture"&&token=="1:2:3"));
+        assert!(d.serial_lease_review.is_none());d.busy=false;d.registry.as_mut().unwrap().profiles[0].owner_identity=selected.usb_serial.clone();
+        assert!(d.selected_lease_device().is_none());
     }
     #[cfg(unix)]
     #[test]

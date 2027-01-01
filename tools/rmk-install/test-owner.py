@@ -151,6 +151,64 @@ class Fixture(unittest.TestCase):
         stream.close()
         return None
 
+    def make_serial_socket(self,serial=SERIAL,bound=False,relative=False):
+        runtime=Path(owner.RUNTIME);runtime.mkdir(mode=0o700,exist_ok=True)
+        parent=runtime/"tmk-rmk";parent.mkdir(mode=0o700,exist_ok=True)
+        path=parent/owner.serial_lease_name(DEVICE,serial)
+        stream=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+        if relative:
+            cwd=os.getcwd()
+            try:
+                os.chdir(parent);stream.bind(path.name)
+            finally:os.chdir(cwd)
+        else:stream.bind(str(path))
+        os.chmod(path,0o600)
+        if bound:self.addCleanup(stream.close)
+        else:stream.close()
+        return path
+
+    def test_selected_usb_serial_stale_archive_only_after_exact_review(self):
+        path=self.make_serial_socket(); original=path.lstat()
+        sibling=self.make_serial_socket("rynk:other")
+        r=self.cli("inspect-serial-lease","--device",DEVICE,"--serial",SERIAL)
+        self.assertEqual(r["state"],"stale")
+        self.assertTrue(path.exists());self.assertTrue(sibling.exists())
+        bad=self.cli("archive-serial-lease","--device",DEVICE,"--serial",SERIAL,"--expected-inode","1:2:3")
+        self.assertEqual(bad["state"],"blocked");self.assertTrue(path.exists())
+        good=self.cli("archive-serial-lease","--device",DEVICE,"--serial",SERIAL,"--expected-inode",r["token"])
+        self.assertEqual(good["state"],"archived",good)
+        self.assertFalse(path.exists());self.assertTrue(sibling.exists())
+        self.assertEqual(Path(good["archive"]).lstat().st_ino,original.st_ino)
+        self.assertTrue(all(str(owner.BACKEND)==cmd[0] and cmd[1:]==["--list"] for cmd in self.calls))
+
+    def test_selected_serial_lease_live_relative_and_changed_identity_blocked(self):
+        path=self.make_serial_socket(bound=True,relative=True)
+        self.assertEqual(self.cli("inspect-serial-lease","--device",DEVICE,"--serial",SERIAL)["state"],"live")
+        self.assertEqual(self.cli("archive-serial-lease","--device",DEVICE,"--serial",SERIAL,"--expected-inode",owner.inode_token(path.lstat()))["state"],"blocked")
+        self.devices.append(dict(self.devices[0]))
+        self.assertEqual(self.cli("inspect-serial-lease","--device",DEVICE,"--serial",SERIAL)["state"],"blocked")
+        self.assertTrue(path.exists())
+
+    def test_selected_serial_lease_enrolled_and_malformed_path_blocked(self):
+        path=self.make_serial_socket()
+        with patch.object(owner,"all_configs",return_value={"default":{"owner_identity":SERIAL}}):
+            self.assertEqual(self.cli("inspect-serial-lease","--device",DEVICE,"--serial",SERIAL)["state"],"blocked")
+        os.chmod(path,0o644)
+        self.assertEqual(self.cli("inspect-serial-lease","--device",DEVICE,"--serial",SERIAL)["state"],"blocked")
+        self.assertTrue(path.exists())
+
+    def test_selected_serial_lease_race_after_move_restores_without_overwrite(self):
+        path=self.make_serial_socket();original=path.lstat()
+        review=self.cli("inspect-serial-lease","--device",DEVICE,"--serial",SERIAL)
+        real_kernel_has=owner.kernel_has_socket
+        def race(p):
+            if not path.exists():return True
+            return real_kernel_has(p)
+        with patch.object(owner,"kernel_has_socket",side_effect=race):
+            result=self.cli("archive-serial-lease","--device",DEVICE,"--serial",SERIAL,"--expected-inode",review["token"])
+        self.assertEqual(result["state"],"blocked")
+        self.assertEqual(path.lstat().st_ino,original.st_ino)
+
     def test_first_setup_stale_socket_inspect_then_explicit_archive(self):
         self.main_pid = 0
         self.make_socket()

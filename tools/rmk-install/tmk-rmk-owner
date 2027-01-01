@@ -762,6 +762,131 @@ def recover_stale(token):
                     "reason": "Moved the reviewed stale socket aside. No owner was stopped or started. Scan and enroll again."}
 
 
+# Selected unowned USB serial lease recovery. This deliberately never uses
+# default status.sock recovery or stops/enrolls an owner. The only mutation
+# is a reviewed no-replace rename of the exact stale per-serial socket.
+def serial_lease_name(device, serial):
+    if not isinstance(device, str) or not device.strip() or len(device)>128 or device.startswith("--"):
+        raise ValueError("Select an exact USB product name")
+    if not isinstance(serial,str) or not serial.startswith("rynk:") or len(serial)>32:
+        raise ValueError("Select a non-default Rynk USB serial")
+    ident=serial[5:]
+    if not ident or ident.lower()=="rmk" or any(ord(c)<33 or ord(c)>126 for c in serial):
+        raise ValueError("Select a non-default printable Rynk USB serial")
+    return "enrolled-"+serial.encode("ascii").hex()+".sock"
+
+
+def verify_unowned_usb(device,serial):
+    name=serial_lease_name(device,serial)
+    if any(c["owner_identity"]==serial for c in all_configs().values()):
+        raise ValueError("This exact serial is enrolled; inspect its existing owner, no archive")
+    result=command([str(BACKEND),"--list"],timeout=15)
+    if result.returncode or len(result.stdout)>1024*1024:
+        raise ValueError("Cannot verify selected USB identity; reconnect and scan")
+    data=json.loads(result.stdout)
+    devices=data.get("devices") if isinstance(data,dict) else None
+    if not isinstance(devices,list) or not all(isinstance(d,dict) for d in devices):
+        raise ValueError("Malformed USB discovery")
+    matches=[d for d in devices if d.get("transport")=="usb" and d.get("usb_serial")==serial]
+    if len(matches)!=1 or matches[0].get("name")!=device:
+        raise ValueError("Selected exact USB serial/product is absent or ambiguous; no archive")
+    return name
+
+
+@contextlib.contextmanager
+def serial_recovery_dir():
+    if not RUNTIME or not Path(RUNTIME).is_absolute():
+        raise ValueError("Private runtime unavailable")
+    runtime=Path(RUNTIME); parent=runtime/"tmk-rmk"
+    private_dir(runtime); private_dir(parent)
+    fd=os.open(parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        verify_recovery_dir(fd,parent)
+        yield fd,parent
+    finally:
+        os.close(fd)
+
+
+def serial_lease_inode(fd,name):
+    try:
+        info=os.stat(name,dir_fd=fd,follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid!=os.getuid() or stat.S_IMODE(info.st_mode)!=0o600:
+        raise ValueError("Selected path is not an owner-owned mode 0600 Unix socket; no archive")
+    return info
+
+
+def probe_serial_lease(fd,parent,name):
+    verify_recovery_dir(fd,parent)
+    info=serial_lease_inode(fd,name)
+    if info is None:
+        return {"state":"absent","reason":"No local reservation socket for this selected USB keyboard."}
+    path=str(parent/name); token=inode_token(info)
+    if kernel_has_socket(path):
+        return {"state":"live","reason":"An owner may still have this exact socket bound, including non-listening or aliased paths. No archive."}
+    try:
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as stream:
+            stream.settimeout(0.5)
+            stream.connect(path)
+        return {"state":"live","reason":"Selected reservation responds; no archive."}
+    except OSError as err:
+        if err.errno!=errno.ECONNREFUSED:
+            return {"state":"blocked","reason":"Cannot prove selected reservation stale; no archive."}
+    current=serial_lease_inode(fd,name)
+    verify_recovery_dir(fd,parent)
+    if current is None or inode_token(current)!=token or kernel_has_socket(path):
+        return {"state":"blocked","reason":"Selected reservation changed during inspection; scan again."}
+    return {"state":"stale","token":token,"reason":"Selected reservation has no kernel socket entry and refused connection. Review the exact identity before archiving."}
+
+
+def inspect_serial_lease(device,serial):
+    name=verify_unowned_usb(device,serial)
+    parent=Path(RUNTIME)/"tmk-rmk" if RUNTIME else None
+    if parent is not None and not parent.exists() and not parent.is_symlink():
+        private_dir(Path(RUNTIME))
+        return {"state":"absent","reason":"No local reservation socket directory."}
+    with serial_recovery_dir() as (fd,parent):
+        result=probe_serial_lease(fd,parent,name)
+        verify_unowned_usb(device,serial)
+        return result
+
+
+def recover_serial_lease(device,serial,token):
+    if not isinstance(token,str) or not re.fullmatch(r"[0-9]+:[0-9]+:[0-9]+",token):
+        raise ValueError("Review the exact stale reservation before archiving")
+    with registry_lock():
+        name=verify_unowned_usb(device,serial)
+        with serial_recovery_dir() as (fd,parent):
+            result=probe_serial_lease(fd,parent,name)
+            if result.get("state")!="stale" or result.get("token")!=token:
+                raise ValueError("Selected stale reservation no longer matches review; inspect again")
+            verify_unowned_usb(device,serial)
+            result=probe_serial_lease(fd,parent,name)
+            if result.get("state")!="stale" or result.get("token")!=token:
+                raise ValueError("Selected reservation changed before archive; no change")
+            info=serial_lease_inode(fd,name)
+            verify_recovery_dir(fd,parent)
+            path=str(parent/name)
+            if info is None or inode_token(info)!=token or kernel_has_socket(path):
+                raise ValueError("Selected reservation changed before archive; no change")
+            archive=name+".stale-"+str(info.st_ino)+"-"+secrets.token_hex(6)
+            rename_noreplace(fd,name,archive)
+            def restore(reason):
+                try: rename_noreplace(fd,archive,name)
+                except OSError: raise ValueError(reason+"; retained separate archive, no owner started")
+                raise ValueError(reason+"; restored original path, no owner started")
+            moved=os.stat(archive,dir_fd=fd,follow_symlinks=False)
+            if (moved.st_dev,moved.st_ino,moved.st_uid,moved.st_mode)!=(info.st_dev,info.st_ino,info.st_uid,info.st_mode):
+                restore("Archive identity changed")
+            try:
+                verify_recovery_dir(fd,parent)
+                raced=kernel_has_socket(path) or kernel_has_socket(str(parent/archive))
+            except (OSError,ValueError): raced=True
+            if raced: restore("Socket state changed during archive")
+            return {"state":"archived","archive":str(parent/archive),"reason":"Archived only the reviewed stale USB reservation. Nothing was stopped or started; scan and inspect this keyboard again."}
+
+
 # A subscriber is scoped to one explicit enrolled board. This uses the same
 # managed MainPID/SO_PEERCRED verified stream as Waybar, not a new Rynk link.
 # Return only safe telemetry fields; serials, BLE IDs, edit state, raw matrix
@@ -1464,6 +1589,12 @@ def main():
     sub.add_parser("inspect-stale", help="Inspect the first-setup default socket without changes")
     recovery = sub.add_parser("recover-stale", help="Explicitly archive only the reviewed stale default socket")
     recovery.add_argument("--expected-inode", required=True)
+    for name,help_text in (("inspect-serial-lease","Inspect exact selected unowned USB lease"),("archive-serial-lease","Explicitly archive reviewed stale selected unowned USB lease")):
+        lease=sub.add_parser(name,help=help_text)
+        lease.add_argument("--device",required=True)
+        lease.add_argument("--serial",required=True)
+        if name=="archive-serial-lease":lease.add_argument("--expected-inode",required=True)
+
     telemetry_parser=sub.add_parser("telemetry",help="Read one explicit enrolled owner telemetry stream; no direct claim")
     telemetry_parser.add_argument("--profile",required=True)
     telemetry_parser.add_argument("--watch",action="store_true")
@@ -1516,6 +1647,13 @@ def main():
         if args.command == "list":
             print(json.dumps(list_profiles()))
             return 0
+        if args.command in ("inspect-serial-lease","archive-serial-lease"):
+            try:
+                result=inspect_serial_lease(args.device,args.serial) if args.command=="inspect-serial-lease" else recover_serial_lease(args.device,args.serial,args.expected_inode)
+            except (OSError,ValueError,TypeError,subprocess.TimeoutExpired,json.JSONDecodeError) as e:
+                result={"state":"blocked","reason":str(e)}
+            result.update({"product":args.device,"serial":args.serial})
+            print(json.dumps(result));return 0
         if args.command in ("inspect-stale", "recover-stale"):
             result = inspect_stale() if args.command == "inspect-stale" else recover_stale(args.expected_inode)
             row = status(); row["socket_recovery"] = result
