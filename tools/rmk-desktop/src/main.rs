@@ -757,6 +757,7 @@ fn stop_temporary_edit(child:&mut Option<(u64,Child,PathBuf)>,events:&UiEventSen
         });
     }
 }
+#[cfg(target_os="linux")]
 fn start_temporary_edit(backend:&PathBuf,d:&Device,helper:&PathBuf,path:&PathBuf,epoch:&AtomicU64,generation:u64)->Result<Child,(String,Option<Child>)>{
     verify_usb_unowned(helper,d,epoch,generation).map_err(|e|(e,None))?;
     if epoch.load(Ordering::Acquire)!=generation{return Err(("Edit session cancelled".into(),None))}
@@ -788,6 +789,7 @@ fn start_temporary_edit(backend:&PathBuf,d:&Device,helper:&PathBuf,path:&PathBuf
     Err(("Cannot open guarded USB session. Check the exact selected keyboard and close other configurators for it; no edit attempted.".into(),Some(owner)))
 }
 
+#[cfg(target_os="linux")]
 fn start_temporary_reader(backend:&PathBuf,d:&Device,helper:&PathBuf,path:&PathBuf,epoch:&AtomicU64,generation:u64)->Result<Child,(String,Option<Child>)>{
     verify_usb_unowned(helper,d,epoch,generation).map_err(|e|(e,None))?;
     if epoch.load(Ordering::Acquire)!=generation{return Err(("Inspection cancelled".into(),None))}
@@ -815,6 +817,17 @@ fn start_temporary_reader(backend:&PathBuf,d:&Device,helper:&PathBuf,path:&PathB
         thread::sleep(Duration::from_millis(100));
     }
     Err(("Cannot open read-only inspection. Check the exact selected keyboard and its connection.".into(),Some(owner)))
+}
+
+// Guarded owner leases use the Linux-only native transport. On other hosts
+// a dispatched request must fail closed before spawning a hardware helper.
+#[cfg(not(target_os="linux"))]
+fn start_temporary_edit(_backend:&PathBuf,_d:&Device,_helper:&PathBuf,_path:&PathBuf,_epoch:&AtomicU64,_generation:u64)->Result<Child,(String,Option<Child>)>{
+    Err(("Guarded USB editing is not supported by this native host preview.".into(),None))
+}
+#[cfg(not(target_os="linux"))]
+fn start_temporary_reader(_backend:&PathBuf,_d:&Device,_helper:&PathBuf,_path:&PathBuf,_epoch:&AtomicU64,_generation:u64)->Result<Child,(String,Option<Child>)>{
+    Err(("Temporary owner inspection is not supported by this native host preview.".into(),None))
 }
 
 #[cfg(target_os="linux")]
@@ -2668,10 +2681,15 @@ impl Desktop {
                 self.stop_mismatch("Read-only inspection connection ended or identity changed. Reconnect explicitly.".into());return
             }
         }
+        #[cfg(target_os="linux")]
         if let Some((product,serial))=self.ephemeral_edit.as_ref(){
             if !status.connected||status.transport.as_deref()!=Some("usb")||status.device.as_ref()!=Some(product)||status.owner_identity.as_ref()!=Some(serial)||status.guarded_single_hid_enabled!=Some(true){
                 self.stop_mismatch(status.error.unwrap_or("Guarded USB session disconnected or identity changed. Reconnect explicitly.".into()));return
             }
+        }
+        #[cfg(not(target_os="linux"))]
+        if self.ephemeral_edit.is_some(){
+            self.stop_mismatch("Guarded USB editing is not supported by this native host preview.".into());return
         }
         if let Some(serial)=status.owner_identity.as_deref(){
             let Some(product)=status.device.as_deref().filter(|p|!p.is_empty()) else{
