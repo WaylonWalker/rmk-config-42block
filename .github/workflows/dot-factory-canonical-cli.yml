@@ -1,0 +1,19 @@
+name: Verify canonical source-only factory CLI
+on:
+  push:
+    branches: [dot/tmk-factory-cli-qa-skill-20270101]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Source-only fixtures
+        working-directory: tools/rmk-install
+        run: |
+          python3 -B -m unittest -v test_factory_cli test_cli test_management_cli
+          python3 -B tmk skill show | grep -F 'local source-only'
