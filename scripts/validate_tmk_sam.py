@@ -84,7 +84,7 @@ aliases = {"ESC":"Escape","LSHFT":"LShift","LCTRL":"LCtrl","N1":"Kc1","N2":"Kc2"
 src_keys = re.findall(r"&kp\s+(\w+)", source.split("    keymap {", 1)[1])
 actions = [aliases.get(k,k) for k in src_keys]
 assert len(actions) == len(set(actions)) == len(src_keys) == 21
-assert cfg["keymap"]["layers"] == len(cfg["keymap"]["layer"]) == 1
+assert cfg["keymap"]["layers"] == 4 and len(cfg["keymap"]["layer"]) == 1
 assert cfg["keymap"]["layer"][0]["keys"].split() == actions
 assert "CONFIG_BT_MAX_CONN=5" in source_conf and "CONFIG_BT_MAX_PAIRED=5" in source_conf
 assert cfg["rmk"]["num_ble_profiles"] == cfg["ble"]["max_connections"] == 5

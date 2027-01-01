@@ -1,0 +1,28 @@
+name: SAM 0.4 four-layer compile-only qualification
+on:
+  push:
+    branches: [dot/rynk04-sam-four-layers-20261231]
+permissions:
+  contents: read
+jobs:
+  sam:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Verify exact one-setting change
+        run: python3 scripts/verify_tmk_sam_reserved_layers.py
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          targets: thumbv7em-none-eabihf
+          components: llvm-tools
+      - name: Nordic prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get -o Acquire::Retries=2 install --no-install-recommends -y gcc-arm-none-eabi libnewlib-arm-none-eabi libclang-dev
+          cargo install flip-link --locked
+      - name: Compile and verify only (no artifact upload)
+        run: |
+          bash scripts/build.sh tmk-sam
+          sha256sum -c dist/SHA256SUMS
+          python3 scripts/verify_rynk04_sam_beta.py dist/tmk-sam-rmk.uf2 dist/tmk-sam-rmk.bin

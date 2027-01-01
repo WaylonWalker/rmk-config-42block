@@ -65,7 +65,7 @@ debounce_time = 20
 split_central_sleep_timeout_seconds = 3600
 
 [keymap]
-layers = 1
+layers = 4
 
 [[keymap.layer]]
 name = "default_layer"
