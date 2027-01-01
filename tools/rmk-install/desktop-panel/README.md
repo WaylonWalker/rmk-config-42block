@@ -71,7 +71,13 @@ not automatically included in the official release installer.
 
 ## Waybar (Omarchy/Hyprland)
 
-Merge the installed waybar.jsonc module into your actual Waybar config and
+Preview a merge without editing your config (substitute your actual config path):
+
+```sh
+tmk-panel waybar-plan --config ~/.config/waybar/config.jsonc --position right
+```
+
+Includes, differing existing modules and ambiguous placements need a manual review; no config is written. Merge the installed waybar.jsonc module into your actual Waybar config and
 add `"custom/tmk"` to your chosen modules array, removing `custom/rmk` from
 that array to avoid showing two indicators. Merge the optional small CSS
 snippet only if desired; no theme edits required. Reload through your normal
@@ -80,7 +86,7 @@ location, since distributions can use includes and symlinks. Do not reset
 Omarchy's configuration. See
 [Waybar custom module manual](https://manpages.ubuntu.com/manpages/noble/man5/waybar-custom.5.html).
 
-- Left click opens Workbench explicitly targeted to the panel's selected ID.
+- Left click opens/toggles the Quickshell popup, or opens Workbench when Quickshell is absent. Right click opens Workbench for the selected ID.
 - Middle click cycles small / medium / large without restarting the stream.
 - Scroll up/down cycles enrolled profile IDs (including offline boards).
 - Hover lists all boards, live telemetry and selected board.
@@ -136,15 +142,18 @@ Use an existing Quickshell installation (documented 0.2-style Process /
 SplitParser / IpcHandler / PanelWindow APIs). With the optional files installed:
 
 ```sh
-panel_dir="${XDG_DATA_HOME:-$HOME/.local/share}/ticklemykeys/desktop-panel/quickshell"
-qs -p "$panel_dir/shell.qml"
-# In another terminal:
-qs -p "$panel_dir/shell.qml" ipc call tmk toggle
+tmk-panel popup --show  # launch/show explicitly
+tmk-panel popup         # toggle if already running
+tmk-panel popup --close # close without launching
 ```
 
-To use the popup from Waybar, change the left-click action to the same
-explicit IPC command (with your actual absolute config path); keep the
-original action on right click if you like. Do not run this as a replacement
+The helper addresses the exact installed shell path. If it is absent it uses
+Quickshell's no-duplicate daemon launch, then retries an idempotent show.
+The raw shell is hidden by default for opt-in autostart. On older panel
+packages these helper commands do not exist; install only a reviewed matching
+package, never overwrite differing installed files manually.
+
+The updated Waybar sample has the popup on left click and Workbench on right click. No Quickshell install or autostart is required. Do not run this as a replacement
 for your entire existing Quickshell/Omarchy shell. Add to autostart only after
 validating it on your desktop. No compositor or Waybar is required for the
 JSON stream itself. In a native Quickshell setup import the local directory
