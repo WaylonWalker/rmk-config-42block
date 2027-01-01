@@ -81,14 +81,14 @@ fn new_uuid()->Result<String,String>{
 pub struct Draft{
     pub model_uuid:String,pub part:String,pub revision:String,pub model_name:String,pub product:String,
     pub row_pins:String,pub col_pins:String,pub row2col:Option<bool>,pub wiring_confirmed:bool,
-    pub positions:String,pub unlock:String,pub layers:String,pub ble_profiles:u32,
+    pub positions:String,pub unlock:String,pub layers:String,pub ble_profiles:u32,pub layer_capacity:Option<u32>,
     pub catalog_reference:String,pub diy:bool,
     pub geometry_digest:String,pub catalog_digest:String,pub connector_kind:String,pub connector_x:String,pub connector_y:String,pub connector_z:String,pub connector_yaw:String,pub connector_confirmed:bool,
 }
 impl Default for Draft{
     fn default()->Self{Self{model_uuid:String::new(),part:String::new(),revision:"1".into(),model_name:String::new(),product:String::new(),
         row_pins:String::new(),col_pins:String::new(),row2col:None,wiring_confirmed:false,positions:String::new(),unlock:String::new(),
-        layers:String::new(),ble_profiles:3,catalog_reference:String::new(),diy:true,geometry_digest:String::new(),catalog_digest:String::new(),connector_kind:String::new(),connector_x:String::new(),connector_y:String::new(),connector_z:String::new(),connector_yaw:String::new(),connector_confirmed:false}}
+        layers:String::new(),ble_profiles:3,layer_capacity:None,catalog_reference:String::new(),diy:true,geometry_digest:String::new(),catalog_digest:String::new(),connector_kind:String::new(),connector_x:String::new(),connector_y:String::new(),connector_z:String::new(),connector_yaw:String::new(),connector_confirmed:false}}
 }
 fn words(s:&str)->Vec<&str>{s.split(|c:char|c.is_whitespace()||c==',').filter(|x|!x.is_empty()).collect()}
 fn coords(s:&str)->Result<Vec<[u32;2]>,String>{
@@ -123,7 +123,7 @@ impl Draft{
         let layers=b["keymap"].as_array().ok_or("Recovery keymap missing".to_owned())?.iter().enumerate().map(|(i,_)|list(&format!("/keymap/{i}"))).collect::<Result<Vec<_>,_>>()?.join("\n");
         let d=Self{model_uuid:str_at("/model/model_uuid")?,part:str_at("/model/part_number")?,revision:number("/model/revision"),model_name:str_at("/model/name")?,product:str_at("/identity/product_name")?,
             row_pins:list("/matrix/row_pins")?,col_pins:list("/matrix/col_pins")?,row2col:b.pointer("/matrix/row2col").and_then(Value::as_bool),wiring_confirmed:b.pointer("/controller/wiring_confirmed").and_then(Value::as_bool)==Some(true),
-            positions:coord("/layout/positions")?,unlock:coord("/layout/unlock_keys")?,layers,ble_profiles:b.pointer("/features/ble_profiles").and_then(Value::as_u64).and_then(|v|u32::try_from(v).ok()).ok_or("Invalid BLE capacity".to_owned())?,
+            positions:coord("/layout/positions")?,unlock:coord("/layout/unlock_keys")?,layers,ble_profiles:b.pointer("/features/ble_profiles").and_then(Value::as_u64).and_then(|v|u32::try_from(v).ok()).ok_or("Invalid BLE capacity".to_owned())?,layer_capacity:b.pointer("/features/layer_capacity").and_then(Value::as_u64).and_then(|v|u32::try_from(v).ok()),
             geometry_digest:opt("/hardware_geometry/geometry_sha256"),catalog_digest:opt("/hardware_geometry/catalog_manifest_sha256"),connector_kind:opt("/hardware_geometry/usb_anchor/kind"),connector_x:number("/hardware_geometry/usb_anchor/x_um"),connector_y:number("/hardware_geometry/usb_anchor/y_um"),connector_z:number("/hardware_geometry/usb_anchor/z_um"),connector_yaw:number("/hardware_geometry/usb_anchor/yaw_mdeg"),connector_confirmed:b.pointer("/hardware_geometry/usb_anchor/kind").is_some(),..Self::default()};
         need(d.body()?==*b,"Recipe cannot be represented exactly; no import performed")?;Ok(d)
     }
@@ -133,18 +133,22 @@ impl Draft{
         let diode=self.row2col.ok_or("Choose the verified diode direction".to_owned())?;
         need(self.wiring_confirmed,"Confirm the physical pin wiring before generating source")?;
         let keys:Vec<Vec<&str>>=self.layers.lines().filter(|l|!l.trim().is_empty()).map(words).collect();
+        let features=if let Some(cap)=self.layer_capacity{
+            need(cap>=keys.len() as u32&&(1..=8).contains(&cap),"Reserved capacity must cover all defined layers (1–8)")?;
+            json!({"ble_profiles":self.ble_profiles,"layer_capacity":cap})
+        }else{json!({"ble_profiles":self.ble_profiles})};
         Ok(json!({"schema":"tmk.factory-project.v1","base_source":SOURCE,"rmk_commit":RMK,
             "model":{"model_uuid":self.model_uuid,"revision":rev,"part_number":self.part,"name":self.model_name},
             "controller":{"chip":"nrf52840","bootloader":"adafruit-compatible-uf2","wiring_confirmed":true},
             "identity":{"product_name":self.product},
             "matrix":{"row_pins":words(&self.row_pins),"col_pins":words(&self.col_pins),"row2col":diode},
             "layout":{"positions":coords(&self.positions)?,"unlock_keys":coords(&self.unlock)?},
-            "features":{"ble_profiles":self.ble_profiles},"keymap":keys,"hardware_geometry":self.geometry()?}))
+            "features":features,"keymap":keys,"hardware_geometry":self.geometry()?}))
     }
     pub fn synthetic()->Self{Self{model_uuid:"bf892d96-f23b-4399-bd60-1ad137ee5899".into(),part:"SYNTHETIC-3".into(),revision:"1".into(),
         model_name:"Synthetic three key".into(),product:"factory-test".into(),row_pins:"P1_06".into(),col_pins:"P1_11 P1_13 P1_15".into(),
         row2col:Some(false),wiring_confirmed:true,positions:"0,0 0,1 0,2".into(),unlock:"0,0 0,2".into(),layers:"A B C".into(),
-        ble_profiles:3,catalog_reference:String::new(),diy:true,geometry_digest:String::new(),catalog_digest:String::new(),connector_kind:String::new(),connector_x:String::new(),connector_y:String::new(),connector_z:String::new(),connector_yaw:String::new(),connector_confirmed:false}}
+        ble_profiles:3,layer_capacity:None,catalog_reference:String::new(),diy:true,geometry_digest:String::new(),catalog_digest:String::new(),connector_kind:String::new(),connector_x:String::new(),connector_y:String::new(),connector_z:String::new(),connector_yaw:String::new(),connector_confirmed:false}}
 }
 #[derive(Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -327,6 +331,12 @@ fn work(job:Job,cancel:Arc<AtomicBool>,tx:Updates){
         let (receipt,parser)=run_child(&work,"primary",&args,true,&cancel,&tx)?;
         let got=parser.receipt(&receipt,job.kind)?;
         need(got==digest,"Final receipt belongs to another recipe")?;
+        if matches!(job.kind,Kind::Prepare|Kind::Build){
+            let defined=job.body["keymap"].as_array().ok_or("Missing defined layers".to_owned())?.len() as u64;
+            let allocated=job.body.pointer("/features/layer_capacity").and_then(Value::as_u64).unwrap_or(defined);
+            need(receipt.pointer("/layer_allocation/defined_layers").and_then(Value::as_u64)==Some(defined)&&receipt.pointer("/layer_allocation/allocated_layers").and_then(Value::as_u64)==Some(allocated)&&receipt.pointer("/layer_allocation/reserved_transparent_layers").and_then(Value::as_u64)==Some(allocated-defined)&&receipt.pointer("/layer_allocation/runtime_reallocation")==Some(&Value::Bool(false)),"Layer allocation receipt mismatch")?;
+            need(receipt.pointer("/memory_map/schema").and_then(Value::as_str)==Some("tmk.factory-memory-map.v1"),"Missing independent ELF memory map receipt")?;
+        }
         Ok((digest,receipt,read_bounded(Path::new(&project),MAX_JSON)?))
     })();
     // This private temporary job contains a copy of the user's keymap.
@@ -481,6 +491,12 @@ impl FactoryPanel{
             ui.label(egui::RichText::new("One layer per line · key names in row/column order").color(bench::DIM));
             ui.add(egui::TextEdit::multiline(&mut self.draft.layers).desired_width(f32::INFINITY).desired_rows(3).font(bench::mono(13.)));
             ui.horizontal(|ui|{ui.label("Bluetooth profiles");ui.add(egui::DragValue::new(&mut self.draft.ble_profiles).range(1..=5));});
+            let defined=self.draft.layers.lines().filter(|line|!line.trim().is_empty()).count();
+            let mut reserve=self.draft.layer_capacity.is_some();
+            if ui.checkbox(&mut reserve,"Reserve extra compiled layers").changed(){self.draft.layer_capacity=if reserve{Some(((defined as u32).saturating_add(1)).clamp(1,8))}else{None};}
+            if let Some(cap)=self.draft.layer_capacity.as_mut(){ui.horizontal(|ui|{ui.label("Allocated slots");ui.add(egui::DragValue::new(cap).range((defined as u32).clamp(1,8)..=8));});
+                ui.label(egui::RichText::new("Unused slots are transparent defaults. Extra slots consume memory; existing settings may reset if later flashed.").color(bench::DIM));}
+            else{ui.label(egui::RichText::new(format!("Default: {defined} defined layer(s), no extra slots.")).color(bench::DIM));}
         });
     }
     fn draft_card(&mut self,ui:&mut egui::Ui){
@@ -548,6 +564,8 @@ impl FactoryPanel{
             if let Some(r)=&self.receipt{card(ui,"✓","Result",|ui|{ui.label(egui::RichText::new(if r["build_status"]=="compiled-local-unqualified"{"Verified local build receipt"}else{"Validated project receipt"}).color(bench::LIME));
                 if let Some(ms)=r["elapsed_ms"].as_u64(){ui.label(format!("Compile: {:.2}s",ms as f64/1000.0));}
                 if let Some(count)=r.pointer("/dependency_lock/package_count").and_then(Value::as_u64){ui.label(format!("{count} pinned lock entries · local dependency cache"));}
+                if let (Some(n),Some(extra))=(r.pointer("/layer_allocation/allocated_layers").and_then(Value::as_u64),r.pointer("/layer_allocation/reserved_transparent_layers").and_then(Value::as_u64)){ui.label(format!("Allocated layers: {n} · reserved transparent: {extra}"));}
+                if let Some(flash)=r.pointer("/memory_map/flash_margin_after_high_water").and_then(Value::as_u64){ui.label(format!("App flash margin: {:.1} KiB · RAM load bounds checked",flash as f64/1024.));ui.label(egui::RichText::new("Runtime RAM/stack use is not measured.").color(bench::DIM));}
                 ui.label(egui::RichText::new("Source only · No flash authority").color(bench::DIM));});}
             if !self.details.is_empty(){ui.collapsing("Technical details",|ui|{ui.monospace(&self.details);});}
         });
@@ -592,6 +610,12 @@ mod tests{
         assert_eq!(Draft::from_body(&b).unwrap(),d);
         let panel=FactoryPanel::for_selected_board("tmk-sam");
         assert_eq!(panel.selected_label,"tmk-sam");assert!(panel.draft.model_uuid.is_empty());assert!(panel.draft.body().is_err());
+    }
+    #[test]fn reserved_capacity_is_explicit_and_default_unchanged(){
+        let mut d=Draft::synthetic();let a=d.body().unwrap();assert!(a.pointer("/features/layer_capacity").is_none());
+        d.layer_capacity=Some(8);let b=d.body().unwrap();assert_eq!(b["features"]["layer_capacity"],8);assert_eq!(a["keymap"],b["keymap"]);
+        assert_eq!(Draft::from_body(&b).unwrap(),d);
+        d.layer_capacity=Some(0);assert!(d.body().is_err());
     }
     #[test]fn factory_updates_wake_after_accepted_send_only(){
         use std::sync::atomic::AtomicUsize;
