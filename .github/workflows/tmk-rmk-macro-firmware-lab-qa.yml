@@ -1,0 +1,89 @@
+name: Pinned RMK macro firmware simulator lab (no deploy)
+on:
+  push:
+    branches: [dot/tmk-rmk-macro-firmware-lab-qa-v3-20270101]
+permissions:
+  contents: read
+jobs:
+  simulation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Exact lab source
+        run: |
+          test "$(git rev-parse HEAD^)" = "3b2dec92e62cc6c8c76fec50b64b7f8d6d32fbfd"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/tmk-rmk-macro-firmware-lab-qa.yml"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: rmk-rs/rmk
+          ref: c803cdf737f6f0b3395a7a0021434176a7009082
+          path: upstream
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9
+          fallback: none
+      - name: Prepare exact baseline synthetic fixtures
+        run: |
+          mkdir -p macro-lab-proof
+          # Isolate from the TMK parent Cargo config (embedded target and board TOML).
+          isolated="$RUNNER_TEMP/rmk-macro-lab-upstream"
+          cp -a upstream "$isolated"
+          echo "TMK_LAB_UPSTREAM=$isolated" >>"$GITHUB_ENV"
+          python3 tools/rmk-status/firmware-macro-lab/prepare.py "$isolated" baseline
+          git -C "$isolated" diff >macro-lab-proof/baseline-fixtures.patch
+          git -C "$isolated" rev-parse HEAD >macro-lab-proof/UPSTREAM-COMMIT
+          git rev-parse HEAD^ >macro-lab-proof/LAB-SOURCE
+      - name: Observe pinned playback queue-clearing bug
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$PWD/macro-lab-target"
+          (cd "$TMK_LAB_UPSTREAM" && cargo +stable nextest run --config-file "$TMK_LAB_UPSTREAM/.config/nextest.toml" --profile ci --status-level pass --success-output immediate --failure-output immediate --manifest-path rmk/Cargo.toml --target x86_64-unknown-linux-gnu --no-default-features --features rynk,_ble,split,async_matrix,storage -E 'test(tmk_macro_lab_baseline_observes_queue_clear)') 2>&1 | tee macro-lab-proof/baseline-playback.log
+          grep -E "PASS.*tmk_macro_lab_baseline_observes_queue_clear" macro-lab-proof/baseline-playback.log
+      - name: Prove pinned partial flash repair assertion fails after RAM changed
+        shell: bash
+        run: |
+          set -uo pipefail
+          export CARGO_TARGET_DIR="$PWD/macro-lab-target"
+          (cd "$TMK_LAB_UPSTREAM" && cargo +stable nextest run --config-file "$TMK_LAB_UPSTREAM/.config/nextest.toml" --profile ci --status-level pass --success-output immediate --failure-output immediate --manifest-path rmk/Cargo.toml --target x86_64-unknown-linux-gnu --no-default-features --features rynk,_ble,split,async_matrix,storage -E 'test(tmk_macro_lab_partial_save_repair)') 2>&1 | tee macro-lab-proof/baseline-partial.log
+          result=${PIPESTATUS[0]}
+          set -e
+          test "$result" != 0
+          grep -F TMK_LAB_PARTIAL_RAM_CONFIRMED macro-lab-proof/baseline-partial.log
+          grep -F TMK_LAB_EXPLICIT_SECOND_SAVE_ACK macro-lab-proof/baseline-partial.log
+          grep -E "FAIL.*tmk_macro_lab_partial_save_repair" macro-lab-proof/baseline-partial.log
+          ! grep -q '^error\[E' macro-lab-proof/baseline-partial.log
+      - name: Apply conservative firmware experiment in disposable upstream checkout
+        run: |
+          python3 tools/rmk-status/firmware-macro-lab/prepare.py "$TMK_LAB_UPSTREAM" experiment
+          git -C "$TMK_LAB_UPSTREAM" diff >macro-lab-proof/experiment.patch
+      - name: Actual pinned host-simulator regressions with experimental fence and dirty repair
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$PWD/macro-lab-target"
+          (cd "$TMK_LAB_UPSTREAM" && cargo +stable nextest run --config-file "$TMK_LAB_UPSTREAM/.config/nextest.toml" --profile ci --status-level pass --success-output immediate --failure-output immediate --manifest-path rmk/Cargo.toml --target x86_64-unknown-linux-gnu --no-default-features --features rynk,_ble,split,async_matrix,storage -E 'test(tmk_macro_lab)') 2>&1 | tee macro-lab-proof/experimental.log
+          for name in fence_balanced_and_ambiguous guard_preserves_release paused_guard partial_save_repair; do
+            grep -E "PASS.*tmk_macro_lab_$name" macro-lab-proof/experimental.log
+          done
+          grep -F TMK_LAB_PARTIAL_RAM_CONFIRMED macro-lab-proof/experimental.log
+          grep -F TMK_LAB_EXPLICIT_SECOND_SAVE_ACK macro-lab-proof/experimental.log
+      - name: Existing upstream macro regression suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$PWD/macro-lab-target"
+          (cd "$TMK_LAB_UPSTREAM" && cargo +stable nextest run --config-file "$TMK_LAB_UPSTREAM/.config/nextest.toml" --profile ci --status-level pass --success-output immediate --failure-output immediate --manifest-path rmk/Cargo.toml --target x86_64-unknown-linux-gnu --no-default-features --features rynk,_ble,split,async_matrix,storage -E 'test(macro)') 2>&1 | tee macro-lab-proof/upstream-macro-regression.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: pinned-macro-firmware-simulator-proof
+          path: macro-lab-proof/
+          if-no-files-found: warn
