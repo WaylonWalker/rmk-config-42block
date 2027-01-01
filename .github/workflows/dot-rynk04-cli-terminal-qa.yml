@@ -1,0 +1,28 @@
+name: Isolated Rynk 0.4 CLI terminal UX qualification
+on:
+  push:
+    branches: [dot/tmk-rynk04-cli-terminal-qa-v3-20270101]
+permissions:
+  contents: read
+jobs:
+  cli:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact runtime source and QA-only child
+        run: |
+          test "$(git rev-parse HEAD^)" = e1595aca23ce941c1c32860cdbd52b6e2053bc9b
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/dot-rynk04-cli-terminal-qa.yml
+      - name: Existing beta schema and selected owner fixtures
+        run: |
+          python3 -B tools/rmk-install/test_cli.py
+          python3 -B tools/rmk-install/test_keymap_inventory.py
+      - name: Actual source CLI help, shell completions and PTY restoration
+        run: |
+          python3 -B tools/rmk-install/test_beta_cli_ux.py
+          python3 tools/rmk-install/tmk --help | grep -F 'Tickle My Keys'
+          python3 tools/rmk-install/tmk completions bash | bash -n
