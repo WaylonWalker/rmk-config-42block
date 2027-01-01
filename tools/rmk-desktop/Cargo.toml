@@ -9,6 +9,8 @@ default-run = "rmk-desktop"
 [workspace]
 
 [features]
+# Native focused shortcuts preview. Not enabled in release packages.
+navigation-preview = []
 # Explicit local source only; ordinary packages do not enable this.
 first-flash-beta = []
 # Explicit local source builder candidate; not enabled in default packages.
