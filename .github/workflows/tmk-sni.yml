@@ -1,0 +1,77 @@
+name: Optional native SNI tray qualification
+on:
+  pull_request:
+    paths:
+      - 'tools/tmk-tray-sni/**'
+      - '.github/workflows/tmk-sni.yml'
+      - 'tools/rmk-install/make-notices.py'
+      - 'tools/rmk-install/upstream-notices.json'
+  push:
+    branches: [main]
+    paths:
+      - 'tools/tmk-tray-sni/**'
+      - '.github/workflows/tmk-sni.yml'
+      - 'tools/rmk-install/make-notices.py'
+      - 'tools/rmk-install/upstream-notices.json'
+concurrency:
+  group: tmk-sni-probe-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/tmk-tray-sni -> target
+          cache-on-failure: true
+      - working-directory: tools/tmk-tray-sni
+        run: |
+          cargo +stable test --locked --release --target x86_64-unknown-linux-gnu
+          cargo +stable build --locked --release --target x86_64-unknown-linux-gnu
+          target/x86_64-unknown-linux-gnu/release/tmk-tray-sni --help
+          target/x86_64-unknown-linux-gnu/release/tmk-tray-sni --version
+          if target/x86_64-unknown-linux-gnu/release/tmk-tray-sni --unknown; then exit 1; fi
+      - name: Native session bus fixture dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends dbus-daemon python3-dbus python3-gi gir1.2-glib-2.0
+      - name: Real native menu and two-board owner-feed fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p sni-proof
+          dbus-run-session -- /usr/bin/python3 tools/tmk-tray-sni/tests/native_sni.py tools/tmk-tray-sni/target/x86_64-unknown-linux-gnu/release/tmk-tray-sni | tee sni-proof/receipt.json
+          python3 -c 'import json; r=json.load(open("sni-proof/receipt.json")); assert r["schema"]=="tmk.sni-fixture.v1" and r["boards"]==2 and r["graceful_teardown"] and not r["hardware_access"]'
+          git rev-parse HEAD > sni-proof/SOURCE-COMMIT
+      - name: Build and test standalone reviewed optional archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/tmk-tray-sni/make-notices.py sni-proof/THIRD-PARTY-NOTICES.txt | tee sni-proof/notices-receipt.json
+          python3 tools/tmk-tray-sni/package.py tools/tmk-tray-sni/target/x86_64-unknown-linux-gnu/release/tmk-tray-sni sni-proof/THIRD-PARTY-NOTICES.txt sni-proof/package "$(git rev-parse HEAD)"
+          archive=$(find sni-proof/package -maxdepth 1 -name '*.tar.gz')
+          test "$(printf '%s\n' "$archive"|wc -l)" -eq 1
+          (cd sni-proof/package && sha256sum -c *.sha256)
+          extracted=$(mktemp -d)
+          tar -xzf "$archive" -C "$extracted"
+          (cd "$extracted" && sha256sum -c SHA256SUMS)
+          file "$extracted/tmk-tray-sni" | tee sni-proof/executable-type.txt
+          readelf --version-info "$extracted/tmk-tray-sni" > sni-proof/symbol-versions.txt
+          ldd "$extracted/tmk-tray-sni" | tee sni-proof/linked-libraries.txt
+          ! grep -q 'not found' sni-proof/linked-libraries.txt
+          /usr/bin/python3 tools/tmk-tray-sni/tests/install_fixture.py "$extracted" | tee sni-proof/install-receipt.json
+          rm -rf "$extracted"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: optional-sni-package-proof
+          path: |
+            tools/tmk-tray-sni/Cargo.lock
+            sni-proof/

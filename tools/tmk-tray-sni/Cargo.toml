@@ -1,0 +1,15 @@
+[package]
+name = "tmk-tray-sni"
+version = "0.1.0"
+edition = "2024"
+publish = false
+[workspace]
+[dependencies]
+ksni = "=0.3.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.47", features = ["rt","macros","process","io-util","time","sync","signal"] }
+libc = "0.2"
+[profile.release]
+strip = true
+lto = "thin"

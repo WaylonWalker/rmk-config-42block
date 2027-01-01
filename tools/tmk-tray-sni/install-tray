@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Hash-reviewed optional tray installer; no system files or autostart."""
+import argparse, ctypes, fcntl, hashlib, os, re, stat, sys, tempfile
+from pathlib import Path
+
+NAME="tmk-tray-sni"
+FILES={NAME,"install-tray","README.md","THIRD-PARTY-NOTICES.txt","SOURCE-COMMIT"}
+SHA=re.compile(r"^[0-9a-f]{64}$")
+UID=os.geteuid()
+def fail(message):raise RuntimeError(message)
+def regular(path):
+    m=path.lstat()
+    if not stat.S_ISREG(m.st_mode) or m.st_uid!=UID or m.st_nlink!=1 or m.st_mode&0o022:
+        fail("Unsafe file: "+str(path))
+    return m
+def digest(path):
+    before=regular(path)
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
+    with os.fdopen(fd,'rb') as f:
+        actual=os.fstat(f.fileno())
+        if (actual.st_dev,actual.st_ino)!=(before.st_dev,before.st_ino):fail("File changed: "+str(path))
+        h=hashlib.sha256()
+        while block:=f.read(1024*1024):h.update(block)
+        return h.hexdigest()
+def safe_dir(path,home,create=False):
+    if not path.is_relative_to(home):fail("Path outside home")
+    current=home
+    for component in path.relative_to(home).parts:
+        current=current/component
+        if not os.path.lexists(current):
+            if not create:return
+            current.mkdir(mode=0o700)
+        m=current.lstat()
+        if not stat.S_ISDIR(m.st_mode) or m.st_uid!=UID or m.st_mode&0o022:
+            fail("Unsafe directory: "+str(current))
+def copy_stage(source,parent):
+    fd,p=tempfile.mkstemp(prefix=".tmk-tray-",dir=parent)
+    p=Path(p)
+    try:
+        with os.fdopen(fd,'wb') as dest:
+            src_fd=os.open(source,os.O_RDONLY|os.O_NOFOLLOW)
+            with os.fdopen(src_fd,'rb') as src:
+                while block:=src.read(1024*1024):dest.write(block)
+            dest.flush();os.fchmod(dest.fileno(),0o755);os.fsync(dest.fileno())
+        return p
+    except BaseException:
+        p.unlink(missing_ok=True);raise
+def fsync_dir(path):
+    fd=os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+def exchange(a,b):
+    libc=ctypes.CDLL(None,use_errno=True)
+    if not hasattr(libc,"renameat2"):fail("Atomic exchange not supported on this system")
+    if libc.renameat2(-100,os.fsencode(a),-100,os.fsencode(b),2)!=0:
+        err=ctypes.get_errno();raise OSError(err,os.strerror(err))
+def checksum_manifest(root):
+    regular(root/"SHA256SUMS")
+    entries={}
+    for line in (root/"SHA256SUMS").read_text().splitlines():
+        h,sep,n=line.partition("  ")
+        if not sep or n not in FILES or n in entries or not SHA.fullmatch(h):fail("Invalid package manifest")
+        entries[n]=h
+    if set(entries)!=FILES:fail("Incomplete package manifest")
+    for n,h in entries.items():
+        if digest(root/n)!=h:fail("Package checksum mismatch: "+n)
+    if not re.fullmatch(r"[0-9a-f]{40}",(root/"SOURCE-COMMIT").read_text().strip()):fail("Invalid source commit")
+    return entries[NAME]
+def active_lock(dry):
+    root=Path(os.environ.get("XDG_RUNTIME_DIR",""))
+    if not root.is_absolute():fail("Run from your normal desktop session with XDG_RUNTIME_DIR")
+    m=root.lstat()
+    if not stat.S_ISDIR(m.st_mode) or m.st_uid!=UID or m.st_mode&0o077:fail("Unsafe desktop runtime directory")
+    p=root/"tmk-tray-sni.lock"
+    if dry and not os.path.lexists(p):return None
+    fd=os.open(p,os.O_RDWR|os.O_NOFOLLOW|(0 if dry else os.O_CREAT),0o600)
+    m=os.fstat(fd)
+    if not stat.S_ISREG(m.st_mode) or m.st_uid!=UID or m.st_nlink!=1 or m.st_mode&0o077:
+        os.close(fd);fail("Unsafe tray runtime lock")
+    try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd);fail("Quit the running TMK tray first; no other process will be stopped")
+    return fd
+def backup(path,oldhash,home):
+    parent=home/".local/share/ticklemykeys/tray-sni/backups"/oldhash
+    safe_dir(parent,home,True)
+    dest=parent/NAME
+    if os.path.lexists(dest):
+        if digest(dest)!=oldhash:fail("Existing backup changed; refusing")
+        return dest
+    staged=copy_stage(path,parent)
+    try:
+        if digest(staged)!=oldhash:fail("Installed source changed during backup")
+        # link creates destination only if absent; stage is removed immediately.
+        os.link(staged,dest,follow_symlinks=False)
+        staged.unlink()
+        fsync_dir(parent)
+    finally:staged.unlink(missing_ok=True)
+    return dest
+def replace_checked(dest,oldhash,newsource,newhash,home):
+    if digest(dest)!=oldhash:fail("Installed binary differs from reviewed hash")
+    backup(dest,oldhash,home)
+    staged=copy_stage(newsource,dest.parent)
+    try:
+        if digest(staged)!=newhash or digest(dest)!=oldhash:fail("Staged or installed file changed")
+        exchange(staged,dest)
+        try:
+            if digest(staged)!=oldhash or digest(dest)!=newhash:fail("Exchange validation failed")
+        except BaseException:
+            # Return the prior path only while the installed bytes are still
+            # exactly ours. Preserve both if an external writer interfered.
+            try:
+                if digest(dest)!=newhash:raise RuntimeError("Installed bytes changed after exchange")
+                exchange(staged,dest)
+            except (OSError,RuntimeError):
+                print("Keep staged recovery file:",staged,file=sys.stderr)
+                staged=None
+            raise
+        fsync_dir(dest.parent)
+    finally:
+        if staged is not None:staged.unlink(missing_ok=True)
+def main():
+    if UID==0:fail("Run as your normal desktop user, not root")
+    p=argparse.ArgumentParser(description="Install optional TMK SNI tray; explicit local actions only")
+    p.add_argument("--dry-run",action="store_true",help="Preview only; change no files")
+    g=p.add_mutually_exclusive_group()
+    g.add_argument("--apply",action="store_true",help="Fresh install only")
+    g.add_argument("--upgrade-reviewed",metavar="INSTALLED_SHA256")
+    g.add_argument("--rollback-reviewed",metavar="BACKUP_SHA256")
+    g.add_argument("--uninstall-reviewed",metavar="INSTALLED_SHA256")
+    a=p.parse_args()
+    if not (a.dry_run or a.apply or a.upgrade_reviewed or a.rollback_reviewed or a.uninstall_reviewed):
+        p.error("Choose --dry-run before --apply or a reviewed action")
+    for h in (a.upgrade_reviewed,a.rollback_reviewed,a.uninstall_reviewed):
+        if h and not SHA.fullmatch(h):fail("Expected full reviewed SHA-256")
+    root=Path(__file__).resolve().parent; nexthash=checksum_manifest(root)
+    home=Path.home().resolve()
+    if home.lstat().st_uid!=UID:fail("Home owner mismatch")
+    dest=home/".local/bin"/NAME;safe_dir(dest.parent,home)
+    installed=digest(dest) if os.path.lexists(dest) else None
+    if a.rollback_reviewed:
+        if installed!=nexthash:fail("Current binary isn't this exact managed package")
+        backup_path=home/".local/share/ticklemykeys/tray-sni/backups"/a.rollback_reviewed/NAME
+        safe_dir(backup_path.parent,home)
+        if digest(backup_path)!=a.rollback_reviewed:fail("Backup not exact")
+        action="rollback"
+    elif a.upgrade_reviewed:
+        if installed!=a.upgrade_reviewed:fail("Installed binary differs from reviewed hash")
+        if installed==nexthash:fail("Already this exact package")
+        action="upgrade"
+    elif a.uninstall_reviewed:
+        if installed!=nexthash or installed!=a.uninstall_reviewed:fail("Uninstall only this exact managed package")
+        action="uninstall"
+    else:
+        if installed is not None:fail("Existing binary; inspect its SHA-256 and use --upgrade-reviewed")
+        action="install"
+    if action in ("install","upgrade"):
+        helper=home/".local/bin/tmk-panel"
+        if not os.path.lexists(helper):fail("Install the separately released TMK desktop panel first")
+        if regular(helper).st_mode&0o111==0:fail("Existing tmk-panel is not executable")
+    lock=active_lock(a.dry_run)
+    try:
+        print("Action:",action,"Destination:",dest)
+        print("Installed:",installed or "absent","Package SHA-256:",nexthash)
+        if a.dry_run:
+            print("Dry run: no file, config or service changed")
+            return
+        safe_dir(dest.parent,home,True)
+        if action=="install":
+            staged=copy_stage(root/NAME,dest.parent)
+            try:
+                if digest(staged)!=nexthash:fail("Staged binary changed")
+                os.link(staged,dest,follow_symlinks=False)
+                staged.unlink()
+                fsync_dir(dest.parent)
+            finally:staged.unlink(missing_ok=True)
+        elif action=="upgrade":replace_checked(dest,installed,root/NAME,nexthash,home)
+        elif action=="rollback":replace_checked(dest,installed,backup_path,a.rollback_reviewed,home)
+        else:
+            backup(dest,installed,home)
+            if digest(dest)!=installed:fail("Installed binary changed")
+            temp=Path(tempfile.mkdtemp(prefix=".tmk-uninstall-",dir=dest.parent))
+            moved=temp/NAME
+            os.rename(dest,moved)
+            try:
+                exact=digest(moved)==installed
+            except (OSError,RuntimeError):exact=False
+            if not exact:
+                if not os.path.lexists(dest):
+                    os.rename(moved,dest);temp.rmdir()
+                else:print("Keep staged recovery file:",moved,file=sys.stderr)
+                fail("Uninstall interrupted by changed file")
+            moved.unlink();temp.rmdir()
+            fsync_dir(dest.parent)
+        print("Completed:",action,"No autostart, desktop configuration or system files changed.")
+    finally:
+        if lock is not None:os.close(lock)
+if __name__=="__main__":
+    try:main()
+    except (OSError,RuntimeError) as e:print(f"Refused: {e}",file=sys.stderr);sys.exit(2)
