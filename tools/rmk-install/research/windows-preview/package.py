@@ -1,0 +1,175 @@
+"""Build-only packaging from exact native CI artifact. No publish or installer."""
+import hashlib, io, json, os, pathlib, re, struct, subprocess, sys, zipfile
+ROOT = pathlib.Path.cwd()
+SOURCE = "ebf947c7ea996f0a628a402a3e5f3526bd1ec902"
+RUN = 53183436801
+ARTIFACT = "tmk-workbench-b7-windows-x86_64-probe-only"
+PACKAGE = f"tmk-workbench-discovery-preview-windows-x86_64-{SOURCE[:12]}"
+SHA = lambda b: hashlib.sha256(b).hexdigest()
+def api(path):
+    return subprocess.check_output(["gh","api",f"repos/{os.environ['GITHUB_REPOSITORY']}/{path}"])
+def api_json(path): return json.loads(api(path))
+
+def prepare():
+    run=api_json(f"actions/runs/{RUN}")
+    assert run["head_sha"]==SOURCE and run["conclusion"]=="success" and run["status"]=="completed"
+    jobs=api_json(f"actions/runs/{RUN}/jobs")["jobs"]
+    assert len(jobs)==2 and all(j["conclusion"]=="success" for j in jobs)
+    candidates=[a for a in api_json(f"actions/runs/{RUN}/artifacts")["artifacts"] if a["name"]==ARTIFACT and not a["expired"]]
+    assert len(candidates)==1
+    item=candidates[0]
+    assert item["workflow_run"]["head_sha"]==SOURCE and item["workflow_run"]["id"]==RUN
+    data=api(f"actions/artifacts/{item['id']}/zip")
+    assert item["digest"]=="sha256:"+SHA(data)
+    z=zipfile.ZipFile(io.BytesIO(data))
+    names={"rmk-status.exe","rmk-desktop.exe","SHA256SUMS","SOURCE-COMMIT","PROBE.json"}
+    assert len(z.namelist())==len(names) and set(z.namelist())==names
+    files={n:z.read(n) for n in names}
+    assert files["SOURCE-COMMIT"].decode().strip()==SOURCE
+    sums={n:h for h,n in (line.split("  ") for line in files["SHA256SUMS"].decode().splitlines())}
+    assert set(sums)==names-{"SHA256SUMS"} and all(SHA(files[n])==h for n,h in sums.items())
+    proof=json.loads(files["PROBE.json"])
+    assert proof["source"]==SOURCE and proof["platform"]=="windows-x86_64"
+    assert proof["status_help"]==proof["usb_list_json"]==proof["desktop_usage"]=="passed"
+    assert proof["physical_usb"]==proof["physical_ble"]=="not qualified"
+    out=ROOT/"portable-preview";out.mkdir()
+    for n,v in files.items():
+        if n!="SHA256SUMS": (out/n).write_bytes(v)
+    (out/"ORIGINAL-BUILD.json").write_text(json.dumps({"run_id":RUN,"artifact_id":item["id"],"artifact_zip_sha256":SHA(data),"source":SOURCE,"original_binary_hashes":{n:sums[n] for n in ("rmk-status.exe","rmk-desktop.exe")}},indent=2)+"\n")
+    print("Exact native source and artifact verified",item["id"],SHA(data))
+
+def imports(path):
+    b=path.read_bytes()
+    def u16(o):return struct.unpack_from("<H",b,o)[0]
+    def u32(o):return struct.unpack_from("<I",b,o)[0]
+    assert b[:2]==b"MZ"
+    pe=u32(0x3c); assert b[pe:pe+4]==b"PE\0\0"
+    coff=pe+4;assert u16(coff)==0x8664
+    sections=u16(coff+2);opt_size=u16(coff+16);opt=coff+20
+    assert u16(opt)==0x20b and opt_size>=224 and 0<sections<100
+    headers=u32(opt+60)
+    dirs=u32(opt+108);assert dirs>=14
+    table=opt+opt_size
+    spans=[]
+    for i in range(sections):
+        p=table+i*40
+        virtual_size,virtual_address,raw_size,raw_offset=struct.unpack_from("<IIII",b,p+8)
+        spans.append((virtual_address,max(virtual_size,raw_size),raw_offset,raw_size))
+    def offset(rva,count=1):
+        if rva<headers and rva+count<=min(headers,len(b)):return rva
+        for va,size,raw,raw_size in spans:
+            if va<=rva<va+size and rva-va+count<=raw_size and raw+rva-va+count<=len(b):
+                return raw+rva-va
+        raise ValueError(f"Unmapped PE RVA 0x{rva:x}")
+    def dll(rva):
+        start=offset(rva);tail=b.find(b"\0",start,min(start+260,len(b)))
+        assert tail>start
+        name=b[start:tail].decode("ascii").lower()
+        assert re.fullmatch(r"[a-z0-9_.-]+\.dll",name),name
+        return name
+    def names(index,descriptor_size,name_field):
+        rva,size=struct.unpack_from("<II",b,opt+112+index*8)
+        if not rva:
+            assert not size;return []
+        assert descriptor_size<=size<=16*1024*1024
+        result=[]
+        for i in range(size//descriptor_size):
+            p=offset(rva+i*descriptor_size,descriptor_size)
+            values=struct.unpack_from("<"+"I"*(descriptor_size//4),b,p)
+            if not any(values):break
+            if index==13: assert values[0]&1,"VA-based delay import not qualified"
+            result.append(dll(values[name_field]))
+        else: raise ValueError("Missing terminating PE import descriptor")
+        return sorted(set(result))
+    return {"machine":"AMD64","image_sha256":SHA(b),"size_bytes":len(b),"imports":names(1,20,3),"delay_imports":names(13,32,1)}
+
+def audit():
+    import ctypes
+    out=ROOT/"portable-preview"
+    system=pathlib.Path(os.environ["SystemRoot"])/"System32"
+    kernel=ctypes.WinDLL("kernel32",use_last_error=True)
+    kernel.LoadLibraryExW.argtypes=[ctypes.c_wchar_p,ctypes.c_void_p,ctypes.c_uint32]
+    kernel.LoadLibraryExW.restype=ctypes.c_void_p
+    kernel.FreeLibrary.argtypes=[ctypes.c_void_p];kernel.FreeLibrary.restype=ctypes.c_int
+    reports={p.name:imports(p) for p in sorted(out.glob("*.exe"))}
+    all_dlls=sorted({d for r in reports.values() for d in r["imports"]+r["delay_imports"]})
+    classification={}
+    for name in all_dlls:
+        vc=bool(re.search(r"^(vcruntime|msvcp|concrt|vcomp)\d",name))
+        api_set=name.startswith(("api-ms-win-","ext-ms-win-"))
+        present=(system/name).is_file()
+        handle=kernel.LoadLibraryExW(name,None,0x800) # LOAD_LIBRARY_SEARCH_SYSTEM32 only
+        loaded=bool(handle)
+        if handle: kernel.FreeLibrary(handle)
+        classification[name]={"category":"Microsoft VC runtime prerequisite" if vc else "Windows API-set contract" if api_set else "Windows system DLL" if present else "unresolved/non-system", "System32_file":present,"System32_loader_resolved":loaded}
+    bad=[n for n,v in classification.items() if v["category"]=="unresolved/non-system" or (not v["System32_loader_resolved"] and not v["category"]=="Windows API-set contract")]
+    receipt={"architectures":"x86_64 Windows only","source":SOURCE,"binaries":reports,"dependencies":classification,"unresolved":bad,"scope":"direct PE import and delay-import tables; system loader resolution on this Windows CI image, not a recursive/dynamic runtime DLL proof","bundled_dlls":[]}
+    (out/"DEPENDENCIES.json").write_text(json.dumps(receipt,indent=2)+"\n")
+    print(json.dumps(receipt,indent=2))
+    assert not bad,"Unexpected or unresolved native dependency"
+
+def smoke():
+    out=(ROOT/"portable-preview").resolve()
+    def run(exe,*args):
+        return subprocess.run([str(out/exe),*args],cwd=ROOT,text=True,capture_output=True,timeout=30)
+    help=run("rmk-status.exe","--help")
+    assert help.returncode==0 and "rmk-status" in help.stdout
+    d=run("rmk-status.exe","--transport","usb","--list")
+    assert d.returncode==0 and isinstance(json.loads(d.stdout)["devices"],list)
+    count=len(json.loads(d.stdout)["devices"])
+    for args in [[],["--watch"],["--transport","ble","--list"],["--transport","usb","--device","fixture","--exact-device","--layout"]]:
+        denied=run("rmk-status.exe",*args)
+        assert denied.returncode==2 and "Discovery-only platform preview" in denied.stderr
+    denied=run("rmk-desktop.exe","--profile","default")
+    assert denied.returncode==2 and "Discovery-only platform preview" in denied.stderr
+    (out/"SMOKE.json").write_text(json.dumps({"source":SOURCE,"status_help":"passed","usb_list_json":"passed","reported_compatible_endpoint_count":count,"status_sessions_and_ble":"refused","desktop_owner_launch":"refused","hardware":"not qualified"},indent=2)+"\n")
+
+def finish():
+    out=ROOT/"portable-preview"
+    deps=json.loads((out/"DEPENDENCIES.json").read_text())
+    gui=json.loads((ROOT/"gui-proof"/"GUI-QUALIFICATION.json").read_text())
+    (out/"GUI-QUALIFICATION.json").write_text(json.dumps(gui,indent=2)+"\n")
+    vc=any(v["category"]=="Microsoft VC runtime prerequisite" for v in deps["dependencies"].values())
+    readme=f"""TMK Windows x86_64 discovery preview — build-only research package
+
+Source: {SOURCE}
+Native gate: {RUN}
+Not a release, installer, or configurator. Windows ARM, macOS, Bluetooth,
+owner service, tray, editing and flashing are NOT supported/qualified here.
+The two native EXEs are unsigned and no DLLs are bundled.
+Windows system DLLs and API-set contracts are provided by Windows.
+{'A Microsoft Visual C++ x64 Redistributable runtime appears in the PE dependency audit; an installed compatible runtime may be required. Obtain it only from Microsoft.' if vc else 'No separate Microsoft VC++ runtime DLL appeared in the direct import tables; a clean Windows installation was not tested.'}
+Microsoft runtime documentation:
+https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist
+
+Unzip to a user-controlled directory, verify the SHA256SUMS, and launch
+launch-tmk-preview.cmd which explicitly selects its sibling backend.
+Or PowerShell in that directory:
+  .\\rmk-status.exe --help
+  .\\rmk-status.exe --transport usb --list
+  .\\rmk-desktop.exe --backend "$PWD\\rmk-status.exe"
+No services, registry edits, driver installation, device/saved settings or
+user configuration changes are performed by this archive launcher.
+Do not disable Windows security protections to run an unsigned preview.
+Actual physical USB keyboard discovery and all sessions remain unqualified.
+GUI runner receipt: {gui.get("status","unknown")}. See GUI-QUALIFICATION.json.
+DEPENDENCIES.json is direct static/delay import and runner loader evidence,
+not a full recursive/runtime dynamically loaded dependency audit.
+Remove the folder to remove the preview.
+"""
+    (out/"README.txt").write_text(readme,encoding="utf-8")
+    (out/"launch-tmk-preview.cmd").write_bytes(b'@echo off\r\nsetlocal\r\n"%~dp0rmk-desktop.exe" --backend "%~dp0rmk-status.exe"\r\nexit /b %errorlevel%\r\n')
+    files={p.name:p.read_bytes() for p in out.iterdir() if p.is_file()}
+    files["SHA256SUMS"]="".join(SHA(b)+"  "+n+"\n" for n,b in sorted(files.items())).encode()
+    dist=ROOT/"windows-dist";dist.mkdir()
+    archive=dist/(PACKAGE+".zip")
+    with zipfile.ZipFile(archive,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=9) as z:
+        for n,b in sorted(files.items()):
+            info=zipfile.ZipInfo(PACKAGE+"/"+n,date_time=(1980,1,1,0,0,0))
+            info.compress_type=zipfile.ZIP_DEFLATED
+            info.external_attr=0o100644<<16
+            z.writestr(info,b,compresslevel=9)
+    (dist/(archive.name+".sha256")).write_text(SHA(archive.read_bytes())+"  "+archive.name+"\n")
+    print("Portable archive",archive.name,archive.stat().st_size,SHA(archive.read_bytes()))
+if __name__=="__main__":
+    {"prepare":prepare,"audit":audit,"smoke":smoke,"finish":finish}[sys.argv[1]]()
