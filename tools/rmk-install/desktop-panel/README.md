@@ -77,7 +77,23 @@ Preview a merge without editing your config (substitute your actual config path)
 tmk-panel waybar-plan --config ~/.config/waybar/config.jsonc --position right
 ```
 
-Includes, differing existing modules and ambiguous placements need a manual review; no config is written. Merge the installed waybar.jsonc module into your actual Waybar config and
+Running `tmk-panel waybar-plan` without a path lists standard user config candidates; it does not prove which config is active. Confirm the actual running desktop bar first. If there is no Waybar process or config, this command is not your integration path.
+
+For a simple single-object config, review the exact preview (including SHA256) and explicitly apply to the real file path:
+
+```sh
+tmk-panel waybar-apply --config ~/.config/waybar/config.jsonc --position right --sha256 YOUR_REVIEWED_SHA256
+```
+
+The helper creates an exclusive backup, changes only the module and array,
+validates the parsed result against the expected semantics and preserves
+unrelated JSONC bytes, then atomically replaces the reviewed file. It
+refuses symlinks, shared hardlinks, differing existing modules, changes
+since preview, and ambiguous configurations. No reload or service action
+occurs; inspect the result and reload normally. For symlinks explicitly
+preview the resolved real file after checking its intended use. Manual
+merge remains an option for all supported and unsupported config forms.
+Merge the installed waybar.jsonc module into your actual Waybar config and
 add `"custom/tmk"` to your chosen modules array, removing `custom/rmk` from
 that array to avoid showing two indicators. Merge the optional small CSS
 snippet only if desired; no theme edits required. Reload through your normal
@@ -165,7 +181,7 @@ TmkIndicator { tmkModel: tmkState; onOpenRequested: /* toggle your popup */ {} }
 TmkControl { model: tmkState } // content of your own panel/popup
 ```
 
-The example shell uses a non-reserving top-right window with a 150 ms fade.
+The example shell uses a non-reserving top-right window with a 150 ms fade, a visible Close button and Escape when focused. Keyboard focus is on demand only while open; it never requests exclusive focus. A reusable TmkControl stays without a close button unless `showClose: true` is requested by the embedding shell.
 The controls use Qt's system palette and offer board selection, fields,
 density, follow and Workbench launch. Standalone and Waybar can run together,
 but each creates its own read-only subscriber per active profile. Reuse one
