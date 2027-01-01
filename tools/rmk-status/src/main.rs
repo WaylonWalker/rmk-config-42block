@@ -3,6 +3,10 @@
 //! An explicit shared owner opt-in permits one guarded ordinary-HID edit. Keymap reads
 //! require explicit --layout; ordinary status mode does not read them.
 use std::{future::Future, path::PathBuf, time::Duration};
+#[cfg(target_os="linux")]
+mod shared;
+#[cfg(not(target_os="linux"))]
+#[path="shared_unsupported.rs"]
 mod shared;
 mod edit;
 mod follow;
@@ -698,9 +702,18 @@ fn main() {
 async fn run_main() {
     let opt = match parse(std::env::args().skip(1)) {
         Ok(Some(opt)) => opt,
-        Ok(None) => { print!("{HELP}"); return; }
+        Ok(None) => {
+            #[cfg(target_os="linux")] print!("{HELP}");
+            #[cfg(not(target_os="linux"))] println!("rmk-status --transport usb --list\n{}",shared::REASON);
+            return;
+        }
         Err(err) => { eprintln!("{err}\n{HELP}"); std::process::exit(2); }
     };
+    #[cfg(not(target_os="linux"))]
+    if !(opt.list && opt.transport==Transport::Usb && opt.socket.is_none() && !opt.serve && !opt.stop && opt.device.is_none()) {
+        eprintln!("{}",shared::REASON);
+        std::process::exit(2);
+    }
     if opt.socket.is_some() {
         let result=if opt.serve { shared::serve(&opt).await } else { shared::client(&opt).await };
         if let Err(err)=result { eprintln!("{err}"); std::process::exit(1); }
@@ -962,6 +975,7 @@ mod tests {
         assert!(parse(["--stop"].map(str::to_string)).is_err());
     }
     #[test]
+    #[cfg(target_os="linux")]
     fn optional_beta_refuses_legacy_unbound_edit_clients() {
         assert!(parse(["--edit-preview","1","2","3","A"].map(str::to_string)).is_err());
         assert!(parse(["--socket","/tmp/test.sock","--edit-preview","1","2","3","KbPower"].map(str::to_string)).is_err());
@@ -989,6 +1003,7 @@ mod tests {
         assert!(args(&["--temporary-bound-edit","--serve","--socket","/tmp/test.sock","--transport","usb","--device","tmk-sam","--exact-device","--allow-key-edits","--bound-edit-serial","rynk:fixture"]).unwrap().unwrap().temporary_bound_edit);
     }
     #[test]
+    #[cfg(target_os="linux")]
     fn bound_edits_require_manual_opt_in_exact_identity_and_transport() {
         let parse_owner=|extra:&[&str]|{
             let mut args=vec!["--serve","--socket","/tmp/test.sock","--transport","usb","--device","shortblock","--exact-device"];
