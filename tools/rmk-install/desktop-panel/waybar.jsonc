@@ -1,0 +1,16 @@
+{
+  // Copy/merge only this module and add "custom/tmk" to your modules list.
+  // Remove the old custom/rmk module from that list to avoid duplicate status.
+  "custom/tmk": {
+    "exec": "$HOME/.local/bin/tmk-panel watch --format waybar",
+    "return-type": "json",
+    "format": "{}",
+    "tooltip": true,
+    "restart-interval": 3,
+    "exec-on-event": false,
+    "on-click": "$HOME/.local/bin/tmk-panel open",
+    "on-click-middle": "$HOME/.local/bin/tmk-panel density cycle",
+    "on-scroll-up": "$HOME/.local/bin/tmk-panel next",
+    "on-scroll-down": "$HOME/.local/bin/tmk-panel previous"
+  }
+}

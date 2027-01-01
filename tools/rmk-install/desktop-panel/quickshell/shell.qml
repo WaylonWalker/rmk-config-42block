@@ -1,0 +1,32 @@
+import QtQuick
+import Quickshell
+import Quickshell.Io
+
+ShellRoot {
+    id: root
+    property bool expanded: false
+    TmkModel { id: tmkModel }
+    IpcHandler {
+        target: "tmk"
+        function toggle(): void { root.expanded = !root.expanded }
+        function close(): void { root.expanded = false }
+    }
+    PanelWindow {
+        id: window
+        anchors { top: true; right: true }
+        margins { top: 40; right: 12 }
+        exclusionMode: ExclusionMode.Ignore
+        color: "transparent"
+        implicitWidth: control.implicitWidth
+        implicitHeight: control.implicitHeight
+        visible: root.expanded || control.opacity > 0
+        TmkControl {
+            id: control
+            anchors.fill: parent
+            model: tmkModel
+            opacity: root.expanded ? 1 : 0
+            enabled: root.expanded
+            Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+        }
+    }
+}

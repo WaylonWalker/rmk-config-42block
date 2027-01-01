@@ -1,0 +1,221 @@
+# TMK desktop panel (opt-in Linux candidate)
+
+## Why the original Waybar shows one board
+
+Source inspected: `WaylonWalker/rmk-config-42block@dd0e7b6e3320a84fa122b19c8cd26c4d422a6ffb`.
+The shipped `tools/rmk-status/waybar.jsonc` invokes
+`tmk-rmk-owner waybar`, which runs `pinned_waybar` / `find_selected` in
+`tools/rmk-install/tmk-rmk-owner`. It opens exactly one verified
+`watch-waybar-profile` stream. The owner registry already supports up to eight
+explicit enrollment profiles; a connected but unenrolled physical device is
+not automatically authorized. Workbench already has “Add another board” and
+“Pin in Waybar” in `tools/rmk-desktop/src/main.rs`. Thus a single bar item is
+expected even when two owners are running. We have not inspected the user's
+live hardware or local registry: the other board could also be unenrolled,
+stopped, missing a valid distinct serial/BLE identity, or unavailable.
+
+Immediate workaround on v0.3.1: open Workbench, use Add another board, perform
+its physical enrollment steps and start the owner; select either profile and
+Pin in Waybar. That still displays only the pin. Never launch a second direct
+status monitor to work around this.
+
+## Requirements
+
+Linux user session, Python 3.10+, existing managed TMK owner services, and a
+TMK candidate implementing `tmk-rmk-owner telemetry --profile ID --watch`.
+The public v0.3.1 tag does **not** expose that telemetry command; the inspected
+main source and PR #72's canonical CLI branch do. Do not mix package binaries
+or replace the installed owner manually: use a reviewed package build with the
+matching telemetry helper and native owner. No additional HID access, no root,
+no auto-enrollment/pairing, no owner start/stop/restart, no key logging.
+
+```sh
+# In this folder from the reviewed candidate checkout:
+./install-panel --dry-run
+./install-panel
+~/.local/bin/tmk-panel doctor
+~/.local/bin/tmk-panel doctor --discover
+~/.local/bin/tmk-panel watch --format json
+```
+
+Doctor reports enrolled profile IDs and active state; explicit --discover
+also performs the existing inert Rynk enumeration (not a connection claim),
+matching USB endpoints by exact enrolled serial before redacting serials.
+BLE advertisements are reported as unverified, never merged by name. An
+endpoint is not a physical-board count; USB and BLE can represent one board.
+The panel counts distinct enrolled profiles with live verified status only.
+
+The installer creates a standalone executable at ~/.local/bin/tmk-panel
+and copies sample files to ${XDG_DATA_HOME:-~/.local/share}/ticklemykeys/desktop-panel.
+It refuses differing existing files or destination symlinks, provides a dry
+run, and rolls back newly created files on failure. Existing user Waybar,
+Quickshell, Omarchy, systemd, theme and TMK enrollment files are untouched.
+Remove only those reviewed installed files if desired; preferences are
+private at ${XDG_CONFIG_HOME:-~/.config}/ticklemykeys/desktop-panel/settings.json.
+Leave other TMK configuration alone. This is a standalone opt-in candidate,
+not automatically included in the official release installer.
+
+## Waybar (Omarchy/Hyprland)
+
+Merge the installed waybar.jsonc module into your actual Waybar config and
+add `"custom/tmk"` to your chosen modules array, removing `custom/rmk` from
+that array to avoid showing two indicators. Merge the optional small CSS
+snippet only if desired; no theme edits required. Reload through your normal
+desktop mechanism after reviewing the change. Use the exact active config
+location, since distributions can use includes and symlinks. Do not reset
+Omarchy's configuration. See
+[Waybar custom module manual](https://manpages.ubuntu.com/manpages/noble/man5/waybar-custom.5.html).
+
+- Left click opens Workbench explicitly targeted to the panel's selected ID.
+- Middle click cycles small / medium / large without restarting the stream.
+- Scroll up/down cycles enrolled profile IDs (including offline boards).
+- Hover lists all boards, live telemetry and selected board.
+- Small: count + selected fields; medium: name + selected fields; large:
+  name and all available fields. No custom fixed bar height.
+- Field preferences apply in small and medium; large deliberately adds all
+  fields. BT numbers are raw **zero-based** firmware indices, not the
+  one-based advertisement suffix. Unknown telemetry is shown as unknown.
+- Selecting a device only changes the panel preference; it does not switch
+  host transport, firmware layer or the existing Workbench pin.
+
+```sh
+tmk-panel select board-0123456789ab  # substitute actual ID from doctor / tmk devices
+tmk-panel next
+tmk-panel density medium
+tmk-panel fields wpm bt layer
+tmk-panel fields                   # icon/count only in small
+tmk-panel follow on
+tmk-panel follow off
+```
+
+Manual select/scroll disables follow. Follow uses only an increase in the
+same live session's aggregate firmware WPM, not raw key event, and cannot
+detect typing at a constant WPM or reliably determine the actual last key.
+It ignores initial snapshots, decay and generation changes. The last
+inferred panel selection is stored so click actions and different panels
+agree. If an explicitly selected device goes offline it stays selected;
+live values disappear immediately rather than silently targeting another
+device. The default fallback is the existing owner pin, then sorted ID.
+
+## Optional Quickshell standalone or reusable components
+
+Use an existing Quickshell installation (documented 0.2-style Process /
+SplitParser / IpcHandler / PanelWindow APIs). With the optional files installed:
+
+```sh
+panel_dir="${XDG_DATA_HOME:-$HOME/.local/share}/ticklemykeys/desktop-panel/quickshell"
+qs -p "$panel_dir/shell.qml"
+# In another terminal:
+qs -p "$panel_dir/shell.qml" ipc call tmk toggle
+```
+
+To use the popup from Waybar, change the left-click action to the same
+explicit IPC command (with your actual absolute config path); keep the
+original action on right click if you like. Do not run this as a replacement
+for your entire existing Quickshell/Omarchy shell. Add to autostart only after
+validating it on your desktop. No compositor or Waybar is required for the
+JSON stream itself. In a native Quickshell setup import the local directory
+containing the QML:
+
+```qml
+TmkModel { id: tmkState }
+TmkIndicator { tmkModel: tmkState; onOpenRequested: /* toggle your popup */ {} }
+TmkControl { model: tmkState } // content of your own panel/popup
+```
+
+The example shell uses a non-reserving top-right window with a 150 ms fade.
+The controls use Qt's system palette and offer board selection, fields,
+density, follow and Workbench launch. Standalone and Waybar can run together,
+but each creates its own read-only subscriber per active profile. Reuse one
+TmkModel in a native shell rather than creating one per widget. QML calls
+argument-vector commands only; labels are rendered as plain text. Quickshell
+is optional and no Qt dependency is added to TMK packages.
+
+Quickshell API references:
+[Process](https://quickshell.org/docs/v0.2.0/types/Quickshell.Io/Process/),
+[SplitParser](https://quickshell.org/docs/v0.2.1/types/Quickshell.Io/SplitParser/),
+[IpcHandler](https://quickshell.org/docs/v0.2.1/types/Quickshell.Io/IpcHandler/),
+[PanelWindow](https://quickshell.org/docs/v0.2.0/types/Quickshell/PanelWindow/).
+
+## Security and capability boundary
+
+The adapter uses the owner helper's public list and telemetry commands. The
+helper itself validates the private socket, exact managed service MainPID
+and SO_PEERCRED, and the enrolled product + protocol serial. The adapter
+also validates profile IDs, device names, schema, generation and numeric
+ranges. No direct transport or firmware request can be made by this
+adapter. It consumes owner-published change streams; registry refresh runs
+every 15 s, preference checks every 250 ms, and disconnected watchers retry
+every 3 seconds. No polling of the keyboard by the adapter. On subscriber
+loss, clear live telemetry; do not replay last live readings. Local display
+preferences use private atomic files and a lock.
+
+Current firmware pin:
+[RMK 357ec559 command definitions](https://github.com/rmk-rs/rmk/blob/357ec559547a709292ce95663c8834aefffebd3c/rmk-types/src/protocol/rynk/command.rs)
+and [protocol documentation](https://github.com/rmk-rs/rmk/blob/357ec559547a709292ce95663c8834aefffebd3c/docs/docs/main/docs/development/rynk_protocol.md).
+It has SwitchBleProfile (0x0704, no firmware unlock), SetDefaultLayer
+(0x0104, can require physical unlock), and GetCurrentLayer (read).
+The managed auto-follow owner deliberately has **no write dispatch** for
+these controls; its native socket accepts read-only requests and only
+separate manually opted-in guarded edit owners may write a single allowed
+key. Default layer is not momentary active layer. Neither Write nor Clear
+BLE nor unlock are supported by this panel; capabilities explicitly false.
+No switch is performed by tricking a key press or opening another Rynk link.
+
+Future guarded switch PR: add exact selected profile/serial/generation and
+fresh verified capability-and-target checks on the same owner; explicitly
+opt in to live device actions separate from edit permission; confirm exact
+destination, never automatically retry when BLE may disconnect itself,
+distinguish accepted/observed/unknown; use firmware physical gate as needed
+for persistent default layer and do not unlock on behalf of the user. Test
+reconnect, USB/BLE race and pairing retention on real boards before enabling.
+Names for Bluetooth slots and persistent device metadata are a separate
+firmware schema migration; the current UI displays raw slot indices only.
+
+## Verification and limitations
+
+```sh
+python3 -m unittest -v test_panel
+python3 benchmark_idle.py
+```
+
+Nine local Python tests passed including two same-product live mock profile
+streams, stable exact selection, WPM follow and disconnect, frame rejection,
+zero vs unavailable WPM, escaping, diagnostic redaction, preference safety and
+installer dry-run/conflict handling. A dedicated CI workflow runs the suite.
+Measured in the isolated Linux sandbox over 20 seconds with two inert mock
+owner producers: panel RSS 17.75 MiB, three-process summed RSS 31.50 MiB,
+CPU 0.60% of one core including reaped registry command time. RSS is not PSS;
+shared pages may be double counted. This is not a measurement of the native
+owner, actual Waybar or Quickshell, and is above the original aspirational
+<5 MiB / <0.1% adapter budget. The next optimization should move fan-in to a
+single native owner-side aggregate stream with event-driven registry changes
+and avoid one Python subscriber per board; do not claim a performance win.
+
+Target-hardware checklist:
+- On the current Omarchy installation identify Waybar vs native shell,
+  installed tools version, and actual config paths; inspect doctor results.
+- Enroll 42block and Sam independently with unique identities; ensure both
+  owner units are active and both telemetry streams live, without EBUSY.
+- Test two USB boards, USB + paired BLE, two BLE boards, same product with
+  distinct serials, unplug / reconnect, transport handoff, owner stop/start,
+  and registry addition/removal. Confirm no unrelated owner is restarted.
+- Verify scrolling, manual selection while follow is enabled, density and
+  field changes, WPM estimates, raw BT index interpretation, and no stale
+  status or cross-target Workbench launch. Verify multi-monitor instances.
+- Run actual Waybar config and Quickshell popup, test keyboard/mouse,
+  theme switching, reload and removal; QML has not been run/linted here
+  because Quickshell and the functional Qt lint runtime were unavailable.
+- Repeat idle CPU/RSS/PSS with real owner services and one/two bar clients.
+- Current Windows/macOS direct viewers are not a shared owner service;
+  this adapter is Linux-only. Native tray, Decky/SteamOS, on-device names,
+  Workbench one-click setup and release packaging are follow-up work.
+
+Coordination: PR #72 canonical CLI, #68 Workbench integration, #71
+Hyprland qualification and related branches were open during inspection.
+This change adds only a separate optional directory and CI workflow. Do
+not replace existing CLI/installer/owner/Workbench files or force-push any
+of those branches. Future canonical `tmk integration` can wrap this
+adapter after package/upgrade ownership is agreed. Existing commands
+`tmk devices --json`, `tmk status --profile ID --json`, `tmk events --profile ID`,
+and `tmk gui --profile ID` remain intact.

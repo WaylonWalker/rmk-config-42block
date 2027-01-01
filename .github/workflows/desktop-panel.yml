@@ -1,0 +1,20 @@
+name: Desktop panel fixtures
+on:
+  pull_request:
+    paths:
+      - tools/rmk-install/desktop-panel/**
+      - .github/workflows/desktop-panel.yml
+  push:
+    paths:
+      - tools/rmk-install/desktop-panel/**
+      - .github/workflows/desktop-panel.yml
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run multi-board status and installer fixtures
+        working-directory: tools/rmk-install/desktop-panel
+        run: python3 -m unittest -v test_panel

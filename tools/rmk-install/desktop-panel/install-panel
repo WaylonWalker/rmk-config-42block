@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Install optional panel assets without touching existing desktop configs."""
+import argparse
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+
+HERE=Path(__file__).resolve().parent
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--dry-run",action="store_true")
+    args=p.parse_args()
+    home=Path.home()
+    share=Path(os.environ.get("XDG_DATA_HOME") or home/".local/share")/"ticklemykeys"/"desktop-panel"
+    if not share.is_absolute(): p.error("XDG_DATA_HOME must be absolute")
+    items=[(HERE/"tmk-panel",home/".local/bin/tmk-panel",0o755)]
+    for relative in ("waybar.jsonc","waybar.css","quickshell/shell.qml","quickshell/TmkControl.qml","quickshell/TmkModel.qml","quickshell/TmkIndicator.qml"):
+        items.append((HERE/relative,share/relative,0o644))
+    created=[]
+    try:
+        pending=[]
+        for src,dst,mode in items:
+            data=src.read_bytes()
+            if dst.exists() or dst.is_symlink():
+                info=dst.lstat()
+                if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or dst.read_bytes()!=data or stat.S_IMODE(info.st_mode)!=mode:
+                    raise ValueError(f"Existing file differs; refusing to replace: {dst}")
+                print("Already installed:",dst)
+            else:
+                print("Would install:" if args.dry_run else "Install:",dst)
+                pending.append((data,dst,mode))
+        if args.dry_run: return 0
+        for data,dst,mode in pending:
+            dst.parent.mkdir(parents=True,exist_ok=True)
+            temp=None
+            try:
+                with tempfile.NamedTemporaryFile(dir=dst.parent,delete=False) as f:
+                    temp=Path(f.name); f.write(data); f.flush(); os.fsync(f.fileno())
+                temp.chmod(mode)
+                os.link(temp,dst,follow_symlinks=False) # never overwrite, even under a race
+                st=dst.lstat();created.append((dst,st.st_dev,st.st_ino))
+            finally:
+                if temp:temp.unlink(missing_ok=True)
+        print("No Waybar, Omarchy, Quickshell, or service configuration was edited.")
+        print("Review and merge the module snippet:",share/"waybar.jsonc")
+        return 0
+    except (ValueError,OSError) as e:
+        for dst,dev,ino in reversed(created):
+            try:
+                st=dst.lstat()
+                if (st.st_dev,st.st_ino)==(dev,ino):dst.unlink()
+            except OSError:pass
+        print("install-panel:",e,file=sys.stderr);return 1
+if __name__=="__main__":sys.exit(main())
