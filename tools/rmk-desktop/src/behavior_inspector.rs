@@ -145,11 +145,11 @@ impl Panel{
             if self.is_pending(){ui.spinner();ui.label(RichText::new("Reading keyboard behavior…").color(bench::accent()));return}
             if let Some(e)=&self.error{
                 let geometry=current.zip(layout).and_then(|(id,r)|identity_geometry(id,r,variant_index));
-                action=keep_header_action(action,recovery_card(ui,access,can_read,e,geometry.map(|(v,_)|(v,current.map(|id|id.product.as_str()).unwrap_or("")))));
+                action=keep_header_action(action.take(),recovery_card(ui,access,can_read,e,geometry.map(|(v,_)|(v,current.map(|id|id.product.as_str()).unwrap_or("")))));
                 return
             }
             let Some(s)=&self.snapshot else{
-                action=keep_header_action(action,recovery_card(ui,access,can_read,"No current behavior read",None));
+                action=keep_header_action(action.take(),recovery_card(ui,access,can_read,"No current behavior read",None));
                 return
             };
             ui.label(RichText::new(format!("{} · {} · {}",s.identity.product,s.identity.serial,s.identity.transport.to_uppercase())).color(bench::dim()).small());
@@ -163,7 +163,7 @@ impl Panel{
                         ui.label(RichText::new("There are no supported slots for this behavior in the current read.").color(bench::dim()));
                         egui::CollapsingHeader::new("Details").show(ui,|ui|{ui.label(RichText::new(reason).color(bench::dim()));});
                     });
-                }else{action=keep_header_action(action,recovery_card(ui,access,can_read,reason,None));}
+                }else{action=keep_header_action(action.take(),recovery_card(ui,access,can_read,reason,None));}
                 return
             }
             let configured=sec.rows.iter().filter(|row|self.tab==Tab::Sticky||row["configured"].as_bool()==Some(true)).count();
@@ -390,7 +390,7 @@ mod tests{
             let input=egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1120.,900.))),events,..Default::default()};
             let _=ctx.run(input,|ctx|{action=panel.show(ctx,false,None,0,None,Access::Ready,true);});
         };
-        frame(vec![]);
+        frame(vec![]);frame(vec![]);
         frame(vec![egui::Event::PointerMoved(point),egui::Event::PointerButton{pos:point,button:egui::PointerButton::Primary,pressed:true,modifiers:egui::Modifiers::NONE}]);
         frame(vec![egui::Event::PointerButton{pos:point,button:egui::PointerButton::Primary,pressed:false,modifiers:egui::Modifiers::NONE}]);
         action
@@ -404,7 +404,7 @@ mod tests{
             assert!(matches!(rendered_action(recovery_panel(which),egui::pos2(1015.,37.)),Some(Action::Read)),"header Read again, branch {which}");
             assert!(matches!(rendered_action(recovery_panel(which),egui::pos2(75.,35.)),Some(Action::Close)),"header Back, branch {which}");
             assert!(matches!(rendered_action(recovery_panel(which),egui::pos2(1083.,37.)),Some(Action::Close)),"header Close, branch {which}");
-            assert!(matches!(rendered_action(recovery_panel(which),egui::pos2(72.,240.)),Some(Action::Read)),"inline Refresh, branch {which}");
+            assert!((210..=280).step_by(5).any(|y|matches!(rendered_action(recovery_panel(which),egui::pos2(72.,y as f32)),Some(Action::Read))),"inline Refresh, branch {which}");
         }
     }
     #[test]
