@@ -4018,6 +4018,7 @@ impl eframe::App for Desktop {
                                             self.variant = i;
                                             self.selected_key = None;
                                             self.search.previewing = false;
+                                            #[cfg(target_os="linux")] if self.editor.quick_mode(){self.editor.cancel_quick_target();self.editor.note("Choose a key on the selected board layout.".into());}
                                         }
                                     }
                                     ui.separator();
