@@ -88,6 +88,7 @@ jobs:
           bash -n tools/rmk-install/verify-profile-fixtures.sh
           bash -n tools/rmk-install/verify-legacy-upgrade.sh
           bash -n tools/rmk-install/verify-v02-upgrade.sh
+          python3 -B tools/rmk-install/test-public-release-locks.py
           bash tools/rmk-install/test-install.sh
           python3 tools/rmk-install/test-owner.py
   package:
@@ -196,6 +197,15 @@ jobs:
           bash tools/rmk-install/verify-v02-upgrade.sh "$PWD/release-dist" "$version" "$temp/v031" v0.3.1
           # Actual public v0.3.2 canonical CLI, profile/pin, owner and private preferences; rollback exact.
           bash tools/rmk-install/verify-v02-upgrade.sh "$PWD/release-dist" "$version" "$temp/v032" v0.3.2
+          # Immediately previous immutable v0.3.3: only an actual newer local
+          # candidate exercises the prior installer and canonical rollback.
+          # Version-same main builds continue all historical coverage above.
+          prior_gate=$(python3 tools/rmk-install/public-release-locks.py candidate-gate v0.3.3 "$version")
+          case "$prior_gate" in
+            run) bash tools/rmk-install/verify-v02-upgrade.sh "$PWD/release-dist" "$version" "$temp/v033" v0.3.3 ;;
+            skip) printf 'Previous public v0.3.3 gate awaits a strictly newer candidate (current %s).\n' "$version" ;;
+            *) echo 'Invalid prior candidate gate result' >&2; exit 1 ;;
+          esac
       - uses: actions/upload-artifact@v4
         if: always()
         with:

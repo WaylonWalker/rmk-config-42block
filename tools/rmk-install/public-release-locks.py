@@ -110,8 +110,15 @@ def download(version, directory):
 
 
 def main(argv):
-    require(len(argv) in (3, 4), "Usage: public-release-locks.py pair OLD NEW | fields VERSION | download VERSION DIR | check VERSION DIR")
+    require(len(argv) in (3, 4), "Usage: public-release-locks.py pair OLD NEW | candidate-gate PRIOR CANDIDATE | fields VERSION | download VERSION DIR | check VERSION DIR")
     operation, version = argv[1:3]
+    if operation == "candidate-gate":
+        # The previous public version must have exact immutable reviewed
+        # identity. The future local candidate need not be published.
+        require(len(argv) == 4, "Expected one candidate version")
+        receipt(version)
+        print("run" if version_tuple(argv[3]) > version_tuple(version) else "skip")
+        return
     if operation == "pair":
         require(len(argv) == 4 and version_tuple(version) < version_tuple(argv[3]), "Expected strictly newer target")
         receipt(version)
