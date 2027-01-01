@@ -4,7 +4,7 @@
 //! all mutation commands through one common owner transaction gate.
 use crate::behavior_review::{self as policy,Binding,Snapshot,Proof,Review,Slot,BehaviorValue,MorseDraft,StickyDraft};
 use rynk::{Client,RynkHostError,rmk_types::{
-    action::Action,key_group::KeyGroupItem,key_position::KeyPos,morse::Morse,sticky::StickyProfile,
+    action::Action,fork::Fork,key_group::KeyGroupItem,key_position::KeyPos,morse::Morse,sticky::StickyProfile,
     protocol::rynk::{ProtocolVersion,LockStatus},
 }};
 use serde::{Serialize,Deserialize};
@@ -24,6 +24,7 @@ static NEXT:AtomicU64=AtomicU64::new(1);
 pub enum Draft{
     Morse{index:u8,expected:Morse,draft:MorseDraft},
     Sticky{index:u8,expected:StickyProfile,draft:StickyDraft},
+    Fork{index:u8,expected:Fork,next:Fork},
 }
 #[derive(Clone)]
 pub struct Capture{pub snapshot:Snapshot,pub extra:Value}
@@ -61,6 +62,7 @@ impl Coordinator{
         let proof=match draft{
             Draft::Morse{index,expected,draft}=>policy::review_morse(&before.snapshot,*index,expected,draft)?,
             Draft::Sticky{index,expected,draft}=>policy::review_sticky(&before.snapshot,*index,expected,draft)?,
+            Draft::Fork{index,expected,next}=>policy::review_fork(&before.snapshot,*index,expected,next)?,
         };
         let mut review=proof.review().clone();
         // A macro body is deliberately absent from captures. Layer transitions
@@ -95,15 +97,18 @@ impl Coordinator{
            p.token!=token||Instant::now()>=p.deadline||&p.before.snapshot.binding!=binding||cancelled(){
             r.error=Some("Confirmation/session/capture invalid, expired or cancelled; no write".into());return r;
         }
+        // Consume and poison before the first awaited confirmation operation,
+        // not just before arming. An abandoned capture can leave a parked
+        // host request; only an observed clean locked refusal clears this.
+        // The owner must terminate/reopen its exclusive link if this future
+        // is dropped. Never infer cleanup from task cancellation.
+        self.poisoned=true;r.reconnect_required=true;
         let pre=match capture(link,binding).await{Ok(v)=>v,Err(e)=>{r.error=Some(e);return r}};
-        if !locked(&pre.snapshot.lock){self.poisoned=true;r.reconnect_required=true;r.error=Some("Unexpected lock state; reconnect required".into());return r}
-        if let Err(e)=check_before(&p,&pre,false){r.error=Some(e);return r}
+        if !locked(&pre.snapshot.lock){r.error=Some("Unexpected lock state; reconnect required".into());return r}
         r.lock_verified=true;
-        if cancelled(){r.error=Some("Cancelled before unlock".into());return r}
-        // A dropped task/future must leave this coordinator poisoned.
-        // The owner must terminate/reopen its exclusive link on cancellation
-        // of the coordinator itself; no silent reuse or recovery assumption.
-        self.poisoned=true;r.lock_verified=false;
+        if let Err(e)=check_before(&p,&pre,false){self.poisoned=false;r.reconnect_required=false;r.error=Some(e);return r}
+        if cancelled(){self.poisoned=false;r.reconnect_required=false;r.error=Some("Cancelled before unlock".into());return r}
+        r.lock_verified=false;
         let outcome=async{
             physical_unlock(link,&p.before.snapshot.lock,&cancelled).await?;
             if cancelled(){return Err("Cancelled before write".into())}
@@ -147,6 +152,7 @@ fn first_scope(value:&BehaviorValue)->bool{
     match value{
         BehaviorValue::Morse(m)=>m.actions.iter().all(|(_,a)|simple_action(*a)),
         BehaviorValue::Sticky(s)=>s.ignore.keys.iter().all(|k|match *k{KeyGroupItem::Pos(_)=>true,KeyGroupItem::Action(a)=>simple_action(a)}),
+        BehaviorValue::Fork(_)=>true, // exact fork scope/HOLD already enforced by review_fork
     }
 }
 async fn capture<L:Link>(link:&L,binding:&Binding)->Result<Capture,String>{
@@ -244,6 +250,7 @@ impl Link for RynkBehaviorLink<'_>{
         match(slot,value){
             (Slot::Morse(i),BehaviorValue::Morse(v))=>self.client.set_morse(i,v.clone()).await.map_err(err),
             (Slot::Sticky(i),BehaviorValue::Sticky(v))=>self.client.set_sticky_profile(i,v.clone()).await.map_err(err),
+            (Slot::Fork(i),BehaviorValue::Fork(v))=>self.client.set_fork(i,*v).await.map_err(err),
             _=>Err("Typed slot/value mismatch".into()),
         }
     }
@@ -258,6 +265,7 @@ mod tests{
         sticky::{StickyReleaseConditions,StickyOnKeyReleaseMode},key_group::BuiltinKeyGroup,
         protocol::rynk::DeviceCapabilities};
     use std::cell::{Cell,RefCell};
+    use rynk::rmk_types::fork::StateBits;
     fn hid(v:HidKeyCode)->Action{Action::Key(KeyCode::Hid(v))}
     fn fixture()->Snapshot{
         let mut lock=LockStatus{locked:true,unlocking:false,remaining_keys:2,key_positions:Default::default()};
@@ -301,9 +309,11 @@ mod tests{
     impl Link for Fake{
         async fn capture(&self,_:&Binding)->Result<Capture,String>{
             self.calls.borrow_mut().push("capture");self.reads.set(self.reads.get()+1);let mut c=self.state.borrow().clone();
+            if self.fault.get()=="drop_pre"&&self.reads.get()==2{std::future::pending::<()>().await;}
             match (self.fault.get(),self.reads.get()){
                 ("pre_drift",2)|("unlock_drift",3)|("post_drift",4)=>c.extra=json!({"global":"changed"}),
                 ("post_map",4)=>c.snapshot.keymap[0]=KeyAction::Single(hid(HidKeyCode::Z)),
+                ("post_fork",4)=>c.snapshot.forks[1]=Fork::empty(),
                 ("unlock_identity",3)=>c.snapshot.binding.generation+=1,
                 ("post_read_error",4)=>return Err("read error".into()),
                 ("unlock_relocked",3)=>c.snapshot.lock.locked=true,
@@ -315,6 +325,7 @@ mod tests{
         }
         async fn unlock_poll(&self)->Result<LockStatus,String>{
             self.calls.borrow_mut().push("unlock");
+            if self.fault.get()=="drop_unlock"{std::future::pending::<()>().await;}
             if self.fault.get()=="unlock_error"{return Err("poll failed".into())}
             let mut c=self.state.borrow_mut();c.snapshot.lock.locked=false;
             // Real passive status reports full count; only poll reports zero.
@@ -338,6 +349,7 @@ mod tests{
                     c.snapshot.pool_used=c.snapshot.pool_used-c.snapshot.default_sticky.ignore.keys.len() as u16+v.ignore.keys.len() as u16;
                     c.snapshot.default_sticky=v.clone();
                 },
+                (Slot::Fork(i),BehaviorValue::Fork(v))=>c.snapshot.forks[i as usize]=*v,
                 _=>panic!("wrong slot"),
             }
             if self.fault.get()=="ack_lost"{return Err("ACK lost after RAM changed".into())}
@@ -419,4 +431,90 @@ mod tests{
         let mut d=f.draft();if let Draft::Morse{expected,..}=&mut d{*expected=Morse::default();}
         assert!(c.preview(&f,&f.binding(),"preview-stale",&d,||false).await.is_err());
     }
+
+    fn fork_value()->Fork{
+        Fork{trigger:KeyAction::Single(hid(HidKeyCode::A)),
+            negative_output:KeyAction::Transparent,
+            positive_output:KeyAction::Single(hid(HidKeyCode::B)),
+            match_any:StateBits{modifiers:ModifierCombination::LSHIFT,..Default::default()},
+            match_none:StateBits{modifiers:ModifierCombination::LCTRL,..Default::default()},
+            kept_modifiers:ModifierCombination::default(),bindable:false,layers:1}
+    }
+    fn fork_fixture()->Fake{
+        let f=Fake::new();f.state.borrow_mut().snapshot.keymap[3]=KeyAction::Single(hid(HidKeyCode::A));f
+    }
+    fn fork_draft(f:&Fake)->Draft{Draft::Fork{index:0,expected:f.state.borrow().snapshot.forks[0],next:fork_value()}}
+    #[tokio::test]
+    async fn fork_exact_one_slot_set_and_removal(){
+        let f=fork_fixture();let mut c=Coordinator::default();let t=start(&mut c,&f,&fork_draft(&f)).await;
+        assert!(apply(&mut c,&f,&t).await.ok);assert_eq!(f.writes(),1);assert_eq!(f.state.borrow().snapshot.forks[0],fork_value());
+        let d=Draft::Fork{index:0,expected:fork_value(),next:Fork::empty()};
+        let t=start(&mut c,&f,&d).await;assert!(apply(&mut c,&f,&t).await.ok);
+        assert_eq!(f.writes(),2);assert_eq!(f.state.borrow().snapshot.forks[0],Fork::empty());
+    }
+    #[tokio::test]
+    async fn fork_refuses_weird_conditions_or_protected_indirect_and_peer_chain(){
+        use rynk::rmk_types::{led_indicator::LedIndicator,mouse_button::MouseButtons};
+        for mode in ["empty_any","overlap","reserved_led","bad_mask","no_mask","modifier_trigger","bad_output","kept_unrelated","cap","wrong_old"]{
+            let f=fork_fixture();let mut c=Coordinator::default();let mut n=fork_value();let mut expected=Fork::empty();
+            match mode{
+                "empty_any"=>n.match_any=StateBits::default(),
+                "overlap"=>n.match_none=n.match_any,
+                "reserved_led"=>n.match_any.leds=LedIndicator::from_bits(0x80),
+                "bad_mask"=>n.layers=4,
+                "no_mask"=>n.layers=0,
+                "modifier_trigger"=>n.trigger=KeyAction::Single(hid(HidKeyCode::LShift)),
+                "bad_output"=>n.positive_output=KeyAction::Transparent,
+                "kept_unrelated"=>n.kept_modifiers=ModifierCombination::LCTRL,
+                "cap"=>f.state.borrow_mut().snapshot.capabilities.max_payload_size=1,
+                "wrong_old"=>expected=fork_value(),
+                _=>unreachable!(),
+            }
+            let r=c.preview(&f,&f.binding(),"review-invalid",&Draft::Fork{index:0,expected,next:n},||false).await;
+            assert!(r.is_err(),"{mode}");assert_eq!(f.writes(),0);
+        }
+        for mode in ["protected","combo","encoder","mouse","bindable","peer","chain","nonphysical"]{
+            let f=fork_fixture();let mut n=fork_value();let mut c=Coordinator::default();
+            {
+                let mut b=f.state.borrow_mut();let s=&mut b.snapshot;
+                match mode{
+                    "protected"=>s.keymap[0]=n.trigger,
+                    "combo"=>s.combos[0].output=n.trigger,
+                    "encoder"=>s.encoders[0].clockwise=n.trigger,
+                    "mouse"=>n.match_any.mouse=MouseButtons::BUTTON1,
+                    "bindable"=>n.bindable=true,
+                    "peer"=>{s.capabilities.max_forks=2;s.forks.push(n);},
+                    "chain"=>{s.capabilities.max_forks=2;let mut peer=n;peer.trigger=KeyAction::Single(hid(HidKeyCode::C));peer.positive_output=n.trigger;peer.bindable=true;s.forks.push(peer);},
+                    "nonphysical"=>s.physical.retain(|p|*p!=KeyPos{row:1,col:0}),
+                    _=>unreachable!(),
+                }
+            }
+            let r=c.preview(&f,&f.binding(),"review-hold",&Draft::Fork{index:0,expected:Fork::empty(),next:n},||false).await.unwrap();
+            assert!(r.token.is_none()&&!r.review.holds.is_empty(),"{mode}");assert_eq!(f.writes(),0);
+        }
+    }
+    #[tokio::test]
+    async fn fork_layer_scope_disjoint_peer_and_post_table_drift(){
+        for mode in ["post_map","post_fork"]{
+            let f=fork_fixture();let mut c=Coordinator::default();let n=fork_value();
+            {let mut b=f.state.borrow_mut();let s=&mut b.snapshot;s.capabilities.max_forks=2;let mut peer=n;peer.layers=2;s.forks.push(peer);s.keymap[6]=n.trigger;}
+            let p=c.preview(&f,&f.binding(),"preview-1",&fork_draft(&f),||false).await.unwrap();
+            assert_eq!(p.review.references.len(),1);let token=p.token.unwrap();
+            f.fault.set(mode);let r=apply(&mut c,&f,&token).await;
+            assert!(!r.ok&&r.reconnect_required&&!r.full_readback_verified);assert_eq!(f.writes(),1);
+        }
+    }
+
+
+    #[tokio::test]
+    async fn dropped_confirm_future_poisoned_before_capture_and_after_arm(){
+        for mode in ["drop_pre","drop_unlock"]{
+            let f=fork_fixture();let mut c=Coordinator::default();let t=start(&mut c,&f,&fork_draft(&f)).await;f.fault.set(mode);
+            let binding=f.binding();
+            let result=tokio::time::timeout(Duration::from_millis(10),c.confirm(&f,&binding,"confirm-2","preview-1",&t,true,||false)).await;
+            assert!(result.is_err()&&c.requires_reconnect(),"{mode}");assert_eq!(f.writes(),0);
+            assert!(c.preview(&f,&f.binding(),"retry",&fork_draft(&f),||false).await.is_err());
+        }
+    }
+
 }

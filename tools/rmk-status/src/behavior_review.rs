@@ -3,14 +3,14 @@
 //! A review is NOT write authorization, physical qualification or persistence.
 use rynk::rmk_types::{
     action::{Action,EncoderAction,KeyAction},
-    combo::Combo,fork::Fork,
+    combo::Combo,fork::{Fork,StateBits},
     constants::{MORSE_SIZE,KEY_GROUP_ITEMS,COMBO_SIZE},
     key_group::{BuiltinKeyGroup,KeyGroup,KeyGroupItem,key_group_fits},
     key_position::KeyPos,keycode::{HidKeyCode,KeyCode},
     morse::{Morse,MorseMode,MorsePattern,MorseProfile},
     sticky::{StickyProfile,StickyReleaseConditions,StickyOnKeyReleaseMode,STICKY_PROFILE_DEFAULT},
     protocol::rynk::{Cmd,DeviceCapabilities,LockStatus,ProtocolVersion,RynkHeader,
-        SetMorseRequest,SetStickyProfileRequest,RYNK_HEADER_SIZE,encode_frame,max_wire_size},
+        SetMorseRequest,SetStickyProfileRequest,SetForkRequest,RYNK_HEADER_SIZE,encode_frame,max_wire_size},
 };
 use serde::{Serialize,Deserialize};
 use std::collections::BTreeSet;
@@ -220,7 +220,7 @@ fn rows<T:Serialize>(values:&[T])->Result<Vec<Vec<u8>>,String>{
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize)]
-pub enum Slot{Morse(u8),Sticky(u8)}
+pub enum Slot{Morse(u8),Sticky(u8),Fork(u8)}
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize)]
 #[serde(tag="site",rename_all="snake_case")]
 pub enum Site{
@@ -335,7 +335,7 @@ struct Evidence{
 
 #[derive(Clone,Debug,Serialize)]
 #[serde(tag="kind",content="value",rename_all="snake_case")]
-pub enum BehaviorValue { Morse(Morse),Sticky(StickyProfile) }
+pub enum BehaviorValue { Morse(Morse),Sticky(StickyProfile),Fork(Fork) }
 #[derive(Clone,Debug,Serialize)]
 pub struct Review{
     pub binding:Binding,pub slot:Slot,pub before:BehaviorValue,pub after:BehaviorValue,pub references:Vec<Reference>,
@@ -440,6 +440,110 @@ pub fn review_sticky(s:&Snapshot,index:u8,expected:&StickyProfile,draft:&StickyD
     after.pool_used=next_pool;
     Ok(Proof{before,after,review:Review{binding:s.binding.clone(),slot,before:BehaviorValue::Sticky(old.clone()),after:BehaviorValue::Sticky(next),
         references,warnings,holds,request_payload_bytes:size,pool_before:Some(s.pool_used),pool_after:Some(next_pool),write_attempted:false,write_authorized:false}})
+}
+
+
+/// Typed fork conditions follow pinned resolve_fork: at least one match_any
+/// bit and no match_none bit, in the source layer recorded on press.
+fn fork_mask(layers:u32,count:u8)->Result<u32,String>{
+    if count==0||count>32{return Err("Fork layer mask cannot prove this allocation".into())}
+    let allowed=if count==32{u32::MAX}else{(1u32<<count)-1};
+    if layers==u32::MAX{return Ok(allowed)}
+    if layers==0||layers&!allowed!=0{return Err("Fork mask contains unallocated layers or no layer".into())}
+    Ok(layers)
+}
+fn ordinary_fork_trigger(v:KeyAction)->bool{
+    matches!(v,KeyAction::Single(Action::Key(KeyCode::Hid(h))) if ordinary_hid(h)&&!h.is_modifier())
+}
+fn ordinary_fork_output(v:KeyAction,c:&DeviceCapabilities)->bool{
+    matches!(v,KeyAction::Single(a) if action_check(a,c).is_ok() && matches!(a,Action::Key(_)|Action::KeyWithModifier(..)))
+}
+fn same_fork(a:&Fork,b:&Fork)->Result<bool,String>{Ok(frame(Cmd::GetVersion,a)?==frame(Cmd::GetVersion,b)?)}
+fn fork_empty(f:&Fork)->Result<bool,String>{same_fork(f,&Fork::empty())}
+fn fork_value(f:&Fork,c:&DeviceCapabilities)->Result<(),String>{
+    if fork_empty(f)?{return Ok(())}
+    fork_mask(f.layers,c.num_layers)?;
+    if !ordinary_fork_trigger(f.trigger)||!ordinary_fork_output(f.positive_output,c)||
+        (f.negative_output!=KeyAction::Transparent&&!ordinary_fork_output(f.negative_output,c)){
+        return Err("Initial fork policy requires ordinary HID trigger/output and optional transparent negative branch".into())
+    }
+    if f.match_any==StateBits::default()||((f.match_any&f.match_none)!=StateBits::default()){
+        return Err("Fork requires non-empty match-any and disjoint match-none bits".into())
+    }
+    if (f.match_any.leds.into_bits()|f.match_none.leds.into_bits())&!0x1f!=0{
+        return Err("Reserved LED condition bits; HOLD".into())
+    }
+    if (f.kept_modifiers&!f.match_any.modifiers).into_bits()!=0{
+        return Err("Kept modifiers must be a subset of match-any modifiers".into())
+    }
+    Ok(())
+}
+/// Pure preview for one allocated fork slot, existing actual values and
+/// proposed replacement. No chain/display inference or geometry implication.
+pub fn review_fork(s:&Snapshot,index:u8,expected:&Fork,next:&Fork)->Result<Proof,String>{
+    let before=s.evidence()?;
+    let c=&s.capabilities;
+    let old=s.forks.get(usize::from(index)).ok_or("Fork slot is not allocated")?;
+    if !same_fork(old,expected)?{return Err("Expected old fork slot differs from exact captured bytes".into())}
+    fork_value(old,c)?;fork_value(next,c)?;
+    let old_r=SetForkRequest{index,config:*old};
+    let new_r=SetForkRequest{index,config:*next};
+    let (request,size)=bounded_payload(Cmd::SetFork,&new_r,c)?;
+    if request==frame(Cmd::SetFork,&old_r)?{return Err("No exact fork change".into())}
+    let mut references=Vec::new();let mut warnings=Vec::new();let mut holds=Vec::new();
+    let physical:BTreeSet<_>=s.physical.iter().map(|p|(p.row,p.col)).collect();
+    for candidate in [old,next]{
+        if fork_empty(candidate)?{continue}
+        let mask=fork_mask(candidate.layers,c.num_layers)?;
+        if candidate.bindable{holds.push("Chained fork requires independent order/reachability proof; HOLD".into())}
+        if (candidate.match_any.mouse|candidate.match_none.mouse).into_bits()!=0{
+            holds.push("Mouse-button conditions require independent runtime activation/release qualification; HOLD".into())
+        }
+        for (site,action) in s.actions(){
+            // Exact ordinary Single HID identity; firmware PartialEq can
+            // ignore profile indices on other KeyAction variants, not here.
+            if action!=candidate.trigger{continue}
+            if matches!(site,Site::ForkTrigger{..}|Site::ForkPositive{..}|Site::ForkNegative{..}){continue}
+            let applies=match site{
+                Site::Key{layer,..}|Site::EncoderClockwise{layer,..}|Site::EncoderCounterClockwise{layer,..}=>mask&(1u32<<layer)!=0,
+                // Indirect source layer may not be known statically.
+                _=>true,
+            };
+            if !applies{continue}
+            let reference=Reference{site,configured_index:index,default_fallback:false};
+            if !references.contains(&reference){references.push(reference)}
+            match site{
+                Site::Key{row,col,..}=>{
+                    if !physical.contains(&(row,col)){holds.push("Fork trigger appears in nonphysical map cell; HOLD".into())}
+                    if s.lock.key_positions.contains(&(row,col)){holds.push("Fork trigger affects physical unlock challenge; HOLD".into())}
+                },
+                _=>holds.push("Fork trigger has indirect encoder/combo/fork reference; HOLD".into()),
+            }
+        }
+        for (other_i,other) in s.forks.iter().enumerate(){
+            if other_i==usize::from(index)||fork_empty(other)?{continue}
+            // Refuse uncertain malformed peer masks rather than inventing
+            // precedence. Existing chain outputs into changed trigger or
+            // a changed output feeding another trigger need complete proof.
+            let other_mask=fork_mask(other.layers,c.num_layers)?;
+            if mask&other_mask==0{continue}
+            if other.trigger==candidate.trigger||
+               (other.bindable&&(other.positive_output==candidate.trigger||other.negative_output==candidate.trigger))||
+               (candidate.bindable&&(candidate.positive_output==other.trigger||candidate.negative_output==other.trigger)){
+                holds.push("Overlapping or chained peer fork changes slot-order semantics; HOLD".into());
+                let reference=Reference{site:Site::ForkTrigger{slot:other_i as u8},configured_index:index,default_fallback:false};
+                if !references.contains(&reference){references.push(reference)}
+            }
+        }
+    }
+    if references.is_empty(){warnings.push("No captured physical or indirect input uses this trigger on the selected source layers".into())}
+    warnings.push("Fork conditions match ANY enabled positive bit and NONE of the negative bits; a transparent negative branch leaves the original action unchanged.".into());
+    warnings.push("References are source-layer assignments; transparent higher layers may resolve to those same assignments. Existing held bindings finish using their cached press-time replacement.".into());
+    holds.sort();holds.dedup();
+    let mut after=before.clone();after.forks[usize::from(index)]=frame(Cmd::GetVersion,next)?;
+    Ok(Proof{before,after,review:Review{binding:s.binding.clone(),slot:Slot::Fork(index),
+        before:BehaviorValue::Fork(*old),after:BehaviorValue::Fork(*next),references,warnings,holds,
+        request_payload_bytes:size,pool_before:None,pool_after:None,write_attempted:false,write_authorized:false}})
 }
 
 #[cfg(test)]
