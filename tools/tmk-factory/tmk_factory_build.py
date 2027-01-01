@@ -78,9 +78,18 @@ def actual_tools(version, host, flip_link):
     need("release: "+version in info.splitlines() and "host: "+host in info.splitlines(),"installed compiler identity mismatch")
     targets=subprocess.check_output(["rustup","target","list","--installed","--toolchain",version],text=True)
     need(TARGET in targets.splitlines(),"missing exact ARM target")
-    fl=subprocess.check_output(["flip-link","--version"],text=True).strip()
-    need(re.fullmatch(r"(?:flip-link\s+)?"+re.escape(flip_link),fl) is not None,"flip-link version mismatch")
-    return {"rustc_verbose":info,"flip_link":fl}
+    # flip-link is a linker wrapper; --version is forwarded to the native
+    # linker, not its package version. Verify the installed Cargo record and
+    # hash the actual executable selected on PATH instead.
+    listing=subprocess.check_output(["cargo","+"+version,"install","--list"],text=True)
+    need("flip-link v"+flip_link+":" in listing.splitlines(),"flip-link installed package version mismatch")
+    cargo_home=pathlib.Path(os.environ.get("CARGO_HOME",str(pathlib.Path.home()/".cargo"))).resolve()
+    flip_path=pathlib.Path(shutil.which("flip-link")).resolve(strict=True)
+    need(flip_path==(cargo_home/"bin"/"flip-link").resolve(strict=True),"flip-link PATH does not match Cargo installation")
+    rust_path=pathlib.Path(subprocess.check_output(["rustup","which","--toolchain",version,"rustc"],text=True).strip()).resolve(strict=True)
+    gcc_info=subprocess.check_output(["arm-none-eabi-gcc","--version"],text=True)
+    return {"rustc_verbose":info,"rustc_sha256":hash_bytes(rust_path.read_bytes()),"flip_link":flip_link,
+            "flip_link_sha256":hash_bytes(flip_path.read_bytes()),"gcc_version":gcc_info.splitlines()[0]}
 
 def compile_source(root,cache,version,host,flip_link):
     root,receipt=read_pinned_stage(root)
@@ -89,7 +98,10 @@ def compile_source(root,cache,version,host,flip_link):
     cache=pathlib.Path(cache).absolute()
     need(not cache.is_symlink(),"cache root must not be a symlink")
     cache.mkdir(mode=0o700,parents=True,exist_ok=True)
-    target=cache/p["cache_key"]
+    # Partition actual Cargo outputs by verified local tool executable identity
+    # as well as the declared recipe/toolchain plan.
+    actual_cache_key=factory.digest({"plan":p["cache_key"],"actual_tools":actual})
+    target=cache/actual_cache_key
     need(not target.is_symlink(),"cache target must not be a symlink")
     # The caller explicitly selected local source and cache. No global
     # toolchain install, no UF2 generation, no physical target selection.
@@ -107,7 +119,8 @@ def compile_source(root,cache,version,host,flip_link):
     # Recheck exact source after the compiler finished. Output remains a local
     # build receipt, not authority to flash or publish.
     need(plan(root,version,host,flip_link)==p,"source changed during build")
-    return {**p,"build_status":"compiled-local-unqualified","elapsed_ms":elapsed//1_000_000,
+    need(actual_tools(version,host,flip_link)==actual,"toolchain changed during build")
+    return {**p,"actual_cache_key":actual_cache_key,"build_status":"compiled-local-unqualified","elapsed_ms":elapsed//1_000_000,
             "elf_sha256":hash_bytes(raw),"elf_bytes":len(raw),"actual_tools":actual}
 
 def main():
