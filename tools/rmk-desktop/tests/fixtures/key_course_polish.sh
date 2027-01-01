@@ -20,7 +20,7 @@ if [[ "${1-}" == "--inside" ]]; then
     cat >"$temp/capture" <<'CAP'
 #!/usr/bin/env bash
 set -euo pipefail
-ffmpeg -hide_banner -loglevel error -y -f x11grab -video_size 1280x900 -framerate 1 -i "${DISPLAY}+0,0" -frames:v 1 -threads 1 -update 1 "$1"
+ffmpeg -hide_banner -loglevel error -y -f x11grab -video_size 1280x900 -framerate 30 -i "${DISPLAY}+0,0" -frames:v 1 -threads 1 -update 1 "$1"
 CAP
     chmod +x "$temp/capture"
     python3 - "$locator" "$temp/root-locator.py" "$temp/capture" <<'PY'
@@ -45,17 +45,21 @@ PY
     if grep -qi "START COURSE" "$out/playing.txt"; then click "Start course"; fi
     press Escape; screen paused; grep -qi "PAUSED" "$out/paused.txt"; grep -qi "Resume" "$out/paused.txt"
     press Return; sleep .4
-    hold d 1.1
+    press a
+    xdotool keydown Shift_L keydown d; sleep 1.1; xdotool keyup d keyup Shift_L; sleep .18
     xdotool keydown d keydown space; sleep .12; xdotool keyup space; sleep 1.0; xdotool keyup d
     xdotool keydown Control_L keydown d; sleep 1.5; xdotool keyup d keyup Control_L
     hold d 2.7
-    screen gate-one; grep -Eqi 'GATE 1|PRESS.*1' "$out/gate-one.txt"
-    press 2; screen wrong-gate
-    press 1; screen open-one
-    hold d 1.6; screen gate-two
-    press 2; hold d 1.8
-    # Finish capture occurs inside bounded celebration, then the menu is verified.
-    screen finish; grep -qi 'COURSE COMPLETE' "$out/finish.txt"
+    screen gate-one; grep -Eqi 'GATE 1.*PRESS.*1' "$out/gate-one.txt"
+    press 2; screen wrong-gate; grep -Eqi 'Wrong key.*press.*1' "$out/wrong-gate.txt"
+    press 1; screen open-one; grep -Eqi 'Gates 1/2' "$out/open-one.txt"
+    hold d 1.6; screen gate-two; grep -Eqi 'Gate 2.*PRESS.*2' "$out/gate-two.txt"
+    press 2
+    # Complete while moving and capture before the confetti has finished.
+    xdotool keydown d; sleep 1.15; screen finish; xdotool keyup d
+    grep -qi 'COURSE COMPLETE' "$out/finish.txt"
+    grep -Eqi 'Gates 2/2' "$out/finish.txt"
+    grep -Eqi 'Observed controls 11/11' "$out/finish.txt"
     kill -0 "$app"; exit 0
 fi
 bin=$(realpath "$1"); out=$(mkdir -p "$2"; realpath "$2"); self=$(realpath "$0")
