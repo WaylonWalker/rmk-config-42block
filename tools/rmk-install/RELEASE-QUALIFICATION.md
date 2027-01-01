@@ -17,3 +17,7 @@ Measured original v0.3.3 proof run53190481454: plug visible 2.040 s, unplug remo
 5. Verify the actual website installer SHA equals the released asset, dry-run the live URL, and retain the previous stable receipt and rollback path.
 
 Original postrelease v0.3.2→v0.3.3 run53192384705: actual update command ~4.2 s and actual rollback ~4.2 s, plus public index checks, viewer and disposable fixture setup; not a firmware build or device flash. The generic job prints actual whole fixture seconds on each run. Green CI is a reproducible qualification, not a runtime guarantee on every network or physical keyboard.
+
+### Historical fixture concurrency
+
+The ordinary native package gate runs at most two historical upgrades concurrently. Each uses its own work directory, HOME, XDG paths, fake service state and Xvfb session; its existing named proof directory must be absent before execution. The parent waits for every child, retains ordered logs and fails if any child fails. The existing actual-release fixtures (including rollback) are unchanged; v0.3.3 still runs only against a strictly newer candidate. A same-input qualification A/B using the immutable public v0.3.3 archive took 45.404 s serial versus 29.807 s with two workers, with all five upgrade receipts and rollback receipt equal and ten real native framebuffer images (run 53200248296, proof artifact 18426250654). This is a measured fixture-step result, not a guaranteed overall CI time.
