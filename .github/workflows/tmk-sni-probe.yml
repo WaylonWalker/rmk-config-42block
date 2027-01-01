@@ -2,6 +2,9 @@ name: Optional native SNI tray research
 on:
   push:
     branches: [dot/tmk-sni-tray-research-20270101]
+concurrency:
+  group: tmk-sni-probe-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -36,6 +39,22 @@ jobs:
           dbus-run-session -- /usr/bin/python3 tools/tmk-tray-sni/tests/native_sni.py tools/tmk-tray-sni/target/x86_64-unknown-linux-gnu/release/tmk-tray-sni | tee sni-proof/receipt.json
           python3 -c 'import json; r=json.load(open("sni-proof/receipt.json")); assert r["schema"]=="tmk.sni-fixture.v1" and r["boards"]==2 and r["graceful_teardown"] and not r["hardware_access"]'
           git rev-parse HEAD > sni-proof/SOURCE-COMMIT
+      - name: Build and test standalone reviewed optional archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/tmk-tray-sni/make-notices.py sni-proof/THIRD-PARTY-NOTICES.txt | tee sni-proof/notices-receipt.json
+          python3 tools/tmk-tray-sni/package.py tools/tmk-tray-sni/target/x86_64-unknown-linux-gnu/release/tmk-tray-sni sni-proof/THIRD-PARTY-NOTICES.txt sni-proof/package "$(git rev-parse HEAD)"
+          archive=$(find sni-proof/package -maxdepth 1 -name '*.tar.gz')
+          test "$(printf '%s\n' "$archive"|wc -l)" -eq 1
+          (cd sni-proof/package && sha256sum -c *.sha256)
+          extracted=$(mktemp -d)
+          tar -xzf "$archive" -C "$extracted"
+          (cd "$extracted" && sha256sum -c SHA256SUMS)
+          ldd "$extracted/tmk-tray-sni" | tee sni-proof/linked-libraries.txt
+          ! grep -q 'not found' sni-proof/linked-libraries.txt
+          /usr/bin/python3 tools/tmk-tray-sni/tests/install_fixture.py "$extracted" | tee sni-proof/install-receipt.json
+          rm -rf "$extracted"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
