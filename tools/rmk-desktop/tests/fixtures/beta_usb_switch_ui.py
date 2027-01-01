@@ -67,6 +67,7 @@ def run(mode):
                 # Wide main layout always has rail, no Devices toggle.
                 wait_for(lambda:visible(win,image,"Shortblock managed",True))
                 assert not visible(win,image,"Just now")
+                assert not visible(win,image,"Battery")
                 if mode=="switch":
                     # Resize below the explicit breakpoint; the active board
                     # strip persists. Only the user's button expands it.

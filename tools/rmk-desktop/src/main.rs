@@ -380,6 +380,11 @@ struct Status {
     leds: Option<Leds>,
     error: Option<String>,
 }
+fn battery_badge(status:Option<&Status>)->Option<String>{
+    let status=status.filter(|s|s.connected)?;
+    let percent=status.battery_percent.filter(|p|*p<=100)?;
+    Some(if status.charge_state.as_deref()==Some("charging"){format!("{percent}% · charging")}else{format!("{percent}%")})
+}
 #[derive(Debug, Deserialize)]
 struct Leds {
     caps_lock: bool,
@@ -3443,7 +3448,7 @@ impl Desktop {
                     row("Active layer", live.and_then(|s| s.layer_name.clone().or_else(|| s.layer.map(|n| format!("L{n}")))).unwrap_or_else(|| "not reported".into()), true);
                     row("Last changed status",self.status_received.map(|t|format!("{}s ago (unchanged reports may be deduplicated)",t.elapsed().as_secs())).unwrap_or_else(||"not reported".into()),false);
                     row("Typing WPM", live.and_then(|s| s.wpm).map(|n| n.to_string()).unwrap_or_else(|| "not reported".into()), false);
-                    row("Battery", live.and_then(|s| s.battery_percent).map(|n| format!("{n}%")).unwrap_or_else(|| "not reported".into()), false);
+                    row("Battery",battery_badge(live).unwrap_or_else(||if live.is_some(){"Firmware doesn’t report battery".into()}else{"Connect keyboard to check".into()}),false);
                     row("Charge", reported(live.and_then(|s| s.charge_state.clone())), false);
                     row("Output profile", live.and_then(|s| s.profile).map(|n| format!("BT{n} (reported)")).unwrap_or_else(|| "not reported".into()), false);
                     row("Receiving host", "not reported by firmware".into(), false);
@@ -3638,8 +3643,7 @@ impl eframe::App for Desktop {
             .unwrap_or_else(|| if self.socket.is_some() { "Shared keyboard".into() } else { "No board selected".into() });
         #[cfg(target_os="linux")]let board=self.active_local_nickname().unwrap_or(board);
         let transport = self.status.as_ref().and_then(|status| status.transport.clone());
-        let battery = self.status.as_ref().filter(|status| status.connected)
-            .and_then(|status| status.battery_percent).map(|percent| format!("{percent}%"));
+        let battery=battery_badge(self.status.as_ref());
         let freshness = if !connected {
             if self.busy { "Working".into() } else { "OFFLINE".into() }
         } else {
@@ -3683,8 +3687,11 @@ impl eframe::App for Desktop {
                         connected, &format!("Management connection. The keyboard can send keystrokes elsewhere. Last changed status: {freshness}."));
                     bench::status_badge(ui, bench::StatusIcon::Layer, active_layer_label.as_deref().unwrap_or("Layer —"),
                         connected && live_layer.is_some(), "Active layer reported by the keyboard.");
-                    bench::status_badge(ui, bench::StatusIcon::Battery, battery.as_deref().unwrap_or("Battery —"),
-                        false, "Battery percentage reported by the keyboard.");
+                    if let Some(battery)=battery.as_deref(){
+                        bench::status_badge(ui,bench::StatusIcon::Battery,battery,
+                            self.status.as_ref().is_some_and(|s|s.charge_state.as_deref()==Some("charging")),
+                            "Battery percentage and charging state reported by the selected keyboard.");
+                    }
                     if !connected||self.layout_stale||self.watch_recovery.is_some(){
                         bench::status_badge(ui,bench::StatusIcon::Freshness,if connected{"Connection needs attention"}else{freshness.as_str()},false,
                             "Last reported connection is offline or its snapshot is no longer current.");
@@ -5729,6 +5736,17 @@ esac
         d.direct_edit_uncertain=false;d.ephemeral_reader=Some(("shortblock".into(),"rynk:old".into()));
         assert!(!d.can_switch_usb_read_only(&usb));d.switch_usb_read_only(usb);
         assert!(requests.try_recv().is_err()&&d.ephemeral_reader.is_some());
+    }
+    #[test]
+    fn battery_only_shows_actual_connected_firmware_values(){
+        assert!(battery_badge(None).is_none());
+        let mut status=Status{connected:true,..Default::default()};
+        assert!(battery_badge(Some(&status)).is_none());
+        status.battery_percent=Some(101);assert!(battery_badge(Some(&status)).is_none());
+        status.battery_percent=Some(0);assert_eq!(battery_badge(Some(&status)).as_deref(),Some("0%"));
+        status.battery_percent=Some(42);status.charge_state=Some("charging".into());
+        assert_eq!(battery_badge(Some(&status)).as_deref(),Some("42% · charging"));
+        status.connected=false;assert!(battery_badge(Some(&status)).is_none());
     }
     #[test]
     fn detected_rows_collapse_only_managed_synthetic_and_exact_enrolled_ble_alias(){
