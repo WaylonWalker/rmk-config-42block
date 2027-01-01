@@ -9,6 +9,25 @@ use std::{sync::mpsc::{self,Receiver,SyncSender,TryRecvError},thread};
 enum Work{Remember(Identity),Forget(Identity),Rename(Identity,String)}
 struct RenameDraft{identity:Identity,label:String,focus:bool}
 fn nickname_field_id(identity:&Identity)->egui::Id{egui::Id::new(("tmk-local-nickname-field-v1",identity))}
+fn nickname_action_id(identity:&Identity,action:&'static str)->egui::Id{
+    egui::Id::new(("tmk-local-nickname-action-v1",identity,action))
+}
+/// The device rail may rebuild its UI hierarchy after a passive scan. The
+/// selected board's exact local-memory identity (including transport identity)
+/// must own the press/release and keyboard focus, not an ephemeral row index.
+/// Keep the normal egui button interaction and accessibility metadata.
+fn nickname_button(ui:&mut egui::Ui,identity:&Identity,action:&'static str,label:&'static str,width:f32,enabled:bool)->egui::Response{
+    let (_,rect)=ui.allocate_space(egui::vec2(width,28.0));
+    let enabled=enabled&&ui.is_enabled();
+    let response=ui.interact(rect,nickname_action_id(identity,action),if enabled{egui::Sense::click()}else{egui::Sense::hover()});
+    response.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,enabled,label));
+    if ui.is_rect_visible(rect){
+        let visuals=if enabled{ui.style().interact(&response)}else{&ui.visuals().widgets.noninteractive};
+        ui.painter().rect(rect.expand(visuals.expansion),visuals.corner_radius,visuals.weak_bg_fill,visuals.bg_stroke,egui::StrokeKind::Inside);
+        ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,label,egui::FontId::proportional(13.0),if enabled{visuals.text_color()}else{crate::bench::dim()});
+    }
+    response
+}
 struct Reply{mutation:bool,result:Result<Vec<RememberedBoard>,String>}
 pub(super)struct Client{tx:Option<SyncSender<Work>>,rx:Receiver<Reply>,records:Vec<RememberedBoard>,pending:usize,rename_draft:Option<RenameDraft>,forget_draft:Option<Identity>,pub error:Option<String>}
 impl Client{
@@ -44,6 +63,7 @@ impl Client{
         if self.busy(){return false}
         let Some(d)=self.rename_draft.as_ref()else{return false};
         let Ok(label)=normalize_label(&d.label)else{return false};let id=d.identity.clone();
+        if !self.records.iter().any(|r|r.identity==id){return false}
         if self.submit(Work::Rename(id,label)){self.rename_draft=None;true}else{false}
     }
     /// Same explicit local editor for detected, live, offline and matching
@@ -52,7 +72,7 @@ impl Client{
         ui.push_id(&record.identity,|ui|{
             let active=self.rename_draft.as_ref().is_some_and(|d|d.identity==record.identity);
             if !active{
-                if ui.add_enabled(!self.busy(),egui::Button::new(egui::RichText::new("Rename").size(13.)).min_size(egui::Vec2::new(62.,28.))).on_hover_text("Set a nickname on this computer only.").clicked(){self.begin_rename(record);}
+                if nickname_button(ui,&record.identity,"rename","Rename",62.,!self.busy()).on_hover_text("Set a nickname on this computer only.").clicked()&&!self.busy(){self.begin_rename(record);}
                 return
             }
             let busy=self.busy();let mut save=false;let mut cancel=false;
@@ -65,8 +85,8 @@ impl Client{
                 let valid=normalize_label(&draft.label).is_ok();
                 if !valid{ui.small("1–64 printable characters");}
                 ui.horizontal(|ui|{
-                    save=ui.add_enabled(valid&&!busy,egui::Button::new(egui::RichText::new("Save").size(13.)).min_size(egui::Vec2::new(54.,28.))).clicked();
-                    cancel=ui.add(egui::Button::new(egui::RichText::new("Cancel").size(13.)).min_size(egui::Vec2::new(60.,28.))).clicked();
+                    save=nickname_button(ui,&record.identity,"rename-save","Save",54.,valid&&!busy).clicked()&&valid&&!busy;
+                    cancel=nickname_button(ui,&record.identity,"rename-cancel","Cancel",60.,true).clicked();
                 });
             }
             if cancel{self.rename_draft=None;}else if save{let _=self.save_rename();}
@@ -90,8 +110,8 @@ impl Client{
                 ui.label(egui::RichText::new(if managed{"Only its local nickname/record is removed. Managed owner and Bluetooth pairing stay."}else{"Only the local record is removed. Device, Bluetooth pairing and configuration stay."}).size(11.).color(crate::bench::dim()));
                 let mut confirm=false;
                 ui.horizontal_wrapped(|ui|{
-                    confirm=ui.add_enabled(!self.busy(),egui::Button::new(egui::RichText::new("Forget locally").size(13.)).min_size(egui::Vec2::new(94.,30.))).clicked();
-                    if ui.add(egui::Button::new(egui::RichText::new("Cancel").size(13.)).min_size(egui::Vec2::new(60.,28.))).clicked(){self.forget_draft=None;}
+                    confirm=nickname_button(ui,&record.identity,"forget-confirm","Forget locally",94.,!self.busy()).clicked()&&!self.busy();
+                    if nickname_button(ui,&record.identity,"forget-cancel","Cancel",60.,true).clicked(){self.forget_draft=None;}
                 });
                 return confirm&&self.confirm_forget(record)
             }
@@ -99,7 +119,7 @@ impl Client{
             if renaming{self.draw_rename(ui,record);return false}
             ui.horizontal_wrapped(|ui|{
                 self.draw_rename(ui,record);
-                if ui.add_enabled(!self.busy(),egui::Button::new(egui::RichText::new("Forget").size(13.)).min_size(egui::Vec2::new(60.,28.))).on_hover_text("Remove only this local saved record.").clicked(){self.begin_forget(record);}
+                if nickname_button(ui,&record.identity,"forget","Forget",60.,!self.busy()).on_hover_text("Remove only this local saved record.").clicked()&&!self.busy(){self.begin_forget(record);}
             });false
         }).inner
     }
@@ -163,6 +183,72 @@ pub(super)fn unique_memory<'a>(records:&'a[RememberedBoard],d:&Device)->Option<&
         assert!(client.rename_draft.as_ref().unwrap().label.contains(" draft"));
         assert!(requests.try_recv().is_err());assert_eq!(client.records[0].label.as_deref(),Some("Original"));
         let another=Identity::usb("shortblock","rynk:other").unwrap();assert_ne!(nickname_field_id(&another),id);
+    }
+    #[test]fn rename_buttons_keep_exact_identity_when_parent_changes_between_press_and_release(){
+        let(tx,requests)=mpsc::sync_channel(8);let(_,rx)=mpsc::sync_channel(1);
+        let id=Identity::usb("shortblock","rynk:fixture").unwrap();
+        let other=Identity::usb("shortblock","rynk:other").unwrap();
+        let record=RememberedBoard{identity:id.clone(),label:Some("Original".into())};
+        let another=RememberedBoard{identity:other.clone(),label:Some("Other".into())};
+        let mut client=Client{tx:Some(tx),rx,records:vec![record.clone(),another.clone()],pending:0,rename_draft:None,forget_draft:None,error:None};
+        let ctx=egui::Context::default();
+        let frame=|ctx:&egui::Context,client:&mut Client,scope:&str,record:&RememberedBoard,events:Vec<egui::Event>|{
+            let _=ctx.run(egui::RawInput{focused:true,events,..Default::default()},|ctx|{
+                egui::CentralPanel::default().show(ctx,|ui|{
+                    ui.push_id(scope,|ui|{client.draw_actions(ui,record,false);});
+                });
+            });
+        };
+        let pointer=|pos,pressed|vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}];
+        for (action,should_write) in [("rename-cancel",false),("rename-save",true)]{
+            client.begin_rename(&record);
+            client.rename_draft.as_mut().unwrap().label="Draft only".into();
+            frame(&ctx,&mut client,"first-row",&record,vec![]);
+            frame(&ctx,&mut client,"first-row",&record,vec![]);
+            let action_id=nickname_action_id(&id,action);
+            assert_ne!(action_id,nickname_action_id(&other,action));
+            let pos=ctx.read_response(action_id).unwrap().rect.center();
+            frame(&ctx,&mut client,"first-row",&record,pointer(pos,true));
+            assert!(requests.try_recv().is_err());
+            assert!(client.rename_draft.is_some());
+            frame(&ctx,&mut client,"reordered-row",&record,vec![]);
+            frame(&ctx,&mut client,"offline-row",&record,pointer(pos,false));
+            assert!(client.rename_draft.is_none(),"{action} lost when exact board moved to different parent");
+            if should_write{
+                assert!(matches!(requests.try_recv(),Ok(Work::Rename(ref actual,ref label)) if actual==&id&&label=="Draft only"));
+            }else{assert!(requests.try_recv().is_err());}
+        }
+        client.pending=0;client.begin_rename(&record);
+        frame(&ctx,&mut client,"keyboard-row",&record,vec![]);
+        frame(&ctx,&mut client,"keyboard-row",&record,vec![]);
+        ctx.memory_mut(|m|m.request_focus(nickname_action_id(&id,"rename-cancel")));
+        frame(&ctx,&mut client,"keyboard-row",&record,vec![egui::Event::Key{key:egui::Key::Space,physical_key:Some(egui::Key::Space),pressed:true,repeat:false,modifiers:egui::Modifiers::NONE}]);
+        assert!(client.rename_draft.is_none(),"focused Cancel must respond to Space");
+        assert!(requests.try_recv().is_err());
+        frame(&ctx,&mut client,"keyboard-row",&record,vec![egui::Event::Key{key:egui::Key::Space,physical_key:Some(egui::Key::Space),pressed:false,repeat:false,modifiers:egui::Modifiers::NONE}]);
+        client.begin_rename(&record);
+        frame(&ctx,&mut client,"first-row",&record,vec![]);
+        frame(&ctx,&mut client,"first-row",&record,vec![]);
+        let pos=ctx.read_response(nickname_action_id(&id,"rename-save")).unwrap().rect.center();
+        frame(&ctx,&mut client,"first-row",&record,pointer(pos,true));
+        frame(&ctx,&mut client,"replaced-row",&another,vec![]);
+        frame(&ctx,&mut client,"replaced-row",&another,pointer(pos,false));
+        assert!(requests.try_recv().is_err(),"release must not transfer authority to another board");
+        assert_eq!(client.rename_draft.as_ref().unwrap().identity,id);
+        // A press that began in rename may not activate the differently
+        // scoped Cancel in the local forget confirmation.
+        frame(&ctx,&mut client,"rename-row",&record,vec![]);
+        frame(&ctx,&mut client,"rename-row",&record,vec![]);
+        let old_cancel=nickname_action_id(&id,"rename-cancel");
+        let forget_cancel=nickname_action_id(&id,"forget-cancel");
+        assert_ne!(old_cancel,forget_cancel);
+        let pos=ctx.read_response(old_cancel).unwrap().rect.center();
+        frame(&ctx,&mut client,"rename-row",&record,pointer(pos,true));
+        client.begin_forget(&record);
+        frame(&ctx,&mut client,"forget-row",&record,vec![]);
+        frame(&ctx,&mut client,"forget-row",&record,pointer(pos,false));
+        assert_eq!(client.forget_draft.as_ref(),Some(&id));
+        assert!(requests.try_recv().is_err());
     }
     #[test]fn rename_only_explicit_save_and_exact_identity(){
         let (tx,requests)=mpsc::sync_channel(8);let(_,rx)=mpsc::sync_channel(1);

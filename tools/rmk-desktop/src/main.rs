@@ -1746,7 +1746,7 @@ impl Desktop {
         self.remembered.records().iter().find(|r|r.identity==id).and_then(|r|r.label.clone())
     }
     #[cfg(target_os="linux")]
-    fn draw_offline_remembered(&mut self,ui:&mut egui::Ui){
+    fn draw_offline_remembered(&mut self,ui:&mut egui::Ui,rendered:&mut std::collections::HashSet<remembered_boards::Identity>){
         use remembered_boards::Link;
         let records=self.remembered.records().to_vec();
         let saved=self.registry.as_ref().filter(|r|r.error.is_none()).map(|r|r.profiles.clone()).unwrap_or_default();
@@ -1755,7 +1755,7 @@ impl Desktop {
             let id=&record.identity;
             let represented=detected.iter().any(|(_,d,_)|remembered_ui::unique_memory(&records,d).is_some_and(|r|r.identity==*id));
             let managed=saved.iter().any(|p|Self::managed_memory_match(p,id));
-            if represented||managed{continue}
+            if represented||managed||!rendered.insert(id.clone()){continue}
             let(serial,transport,kind)=match &id.link{Link::Usb{serial}=>(serial,"USB",discovery_refresh::Transport::Usb),Link::Ble{serial,..}=>(serial,"Bluetooth",discovery_refresh::Transport::Ble)};
             let detail=if self.auto_discovery.transport_known(kind){"remembered offline"}else{"remembered · not verified"};
             connection_view::board_panel(ui,false,("offline-board",id),|ui|{
@@ -3920,7 +3920,7 @@ impl eframe::App for Desktop {
                         }
                     });
                 }
-                #[cfg(target_os="linux")]self.draw_offline_remembered(ui);
+                #[cfg(target_os="linux")]self.draw_offline_remembered(ui,&mut rendered_nicknames);
                 if let Some(warning)=self.auto_discovery.scan_warning(){ui.label(RichText::new(warning).small().color(bench::dim()));}
                 if bench::ghost(ui,"Refresh boards",!self.busy&&!self.ephemeral_ble&&!self.ephemeral_usb&&self.ephemeral_edit.is_none()){self.owner_action(OwnerAction::List);}
                 ui.add_space(8.);ui.separator();ui.add_space(8.);
