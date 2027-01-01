@@ -3,6 +3,8 @@ mod bench;
 mod case_reference;
 mod connection_view;
 mod discovery_refresh;
+#[cfg(all(feature="native-fixture-proof",not(feature="web")))]
+mod fixture_proof;
 mod maintenance;
 mod portable;
 mod practice;
@@ -1890,6 +1892,7 @@ impl Desktop {
 }
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(all(feature="native-fixture-proof",not(feature="web")))] fixture_proof::begin();
         let backlog = self.drain();
         self.tick_auto_discovery(ctx);
         if let Some(rx)=self.update_rx.as_ref(){
@@ -1984,8 +1987,10 @@ impl eframe::App for Desktop {
                         self.practice.clear();
                         show_wpm = true;
                     }
-                    if has_board && ui.selectable_label(self.device_rail, "Devices").clicked() {
-                        self.device_rail = !self.device_rail;
+                    if has_board {
+                        let response=ui.selectable_label(self.device_rail,"Devices");
+                        #[cfg(all(feature="native-fixture-proof",not(feature="web")))] fixture_proof::record(ui,"button","Devices",&response,true);
+                        if response.clicked(){self.device_rail=!self.device_rail;}
                     }
                 });
                 if let Some(Ok(update))=self.update_result.as_ref(){
@@ -2348,6 +2353,7 @@ impl eframe::App for Desktop {
             }
             self.show_editor(ctx);
         }
+        #[cfg(all(feature="native-fixture-proof",not(feature="web")))] fixture_proof::finish(ctx);
     }
 }
 fn parse_launch(args: Vec<std::ffi::OsString>) -> Result<(PathBuf, Option<PathBuf>,Option<String>), String> {
