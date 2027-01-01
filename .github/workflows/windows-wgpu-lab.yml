@@ -17,11 +17,14 @@ jobs:
         with:
           python-version: '3.12'
       - name: Locked Windows-only optional feature, no default or Linux change
+        id: native-build
         working-directory: tools/rmk-desktop
         shell: bash
         run: |
           set -euo pipefail
           rustup toolchain install stable --profile minimal
+          cargo +stable tree --locked --target x86_64-pc-windows-msvc --features windows-wgpu-lab -e features -i wgpu | tee wgpu-features.txt
+          grep -F 'wgpu feature "dx12"' wgpu-features.txt
           cargo +stable test --locked --release --target x86_64-pc-windows-msvc --features windows-wgpu-lab
           cargo +stable build --locked --release --target x86_64-pc-windows-msvc --features windows-wgpu-lab --bin rmk-desktop
       - name: Resolve exact Windows WGPU notice closure and verify pinned legal texts
@@ -51,6 +54,7 @@ jobs:
           assert "(normal dependency closure: 0)" in text,"Missing normal dependency notices; distribution hold"
           PY
       - name: Actual native renderer startup, screenshot and bounded idle measurements
+        if: always() && steps.native-build.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -62,4 +66,5 @@ jobs:
           path: |
             wgpu-proof/
             notice-proof/
+            tools/rmk-desktop/wgpu-features.txt
           if-no-files-found: warn
