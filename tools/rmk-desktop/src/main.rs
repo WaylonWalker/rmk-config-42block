@@ -2829,6 +2829,7 @@ impl eframe::App for Desktop {
         #[cfg(target_os="linux")] let mut recheck_edit=false;
         #[cfg(target_os="linux")] let mut recheck_direct_edit=false;
         #[cfg(target_os="linux")] let mut show_behaviors=false;
+        #[cfg(target_os="linux")] let behavior_available=self.behavior_read_allowed();
         let diagnostic_available=!self.wiring_guide.open;
         #[cfg(target_os="linux")] let diagnostic_available=diagnostic_available&&!self.editor.active()&&!self.edit_guide_open;
         #[cfg(all(target_os="linux",feature="first-flash-beta"))] let diagnostic_available=diagnostic_available&&!self.firmware_transfer.open;
@@ -2878,7 +2879,7 @@ impl eframe::App for Desktop {
                     }
                     if ui.add_enabled(diagnostic_available&&!self.game_open,egui::Button::new("Diagnostics")).clicked(){show_diagnostics=true;}
                     #[cfg(target_os="linux")]
-                    if ui.add_enabled(diagnostic_available&&!self.game_open&&self.behavior_read_allowed(),egui::Button::new("Behaviors")).clicked(){show_behaviors=true;}
+                    if ui.add_enabled(diagnostic_available&&!self.game_open&&behavior_available,egui::Button::new("Behaviors")).clicked(){show_behaviors=true;}
                     if (has_board || self.expected_profile.is_some()) && ui.button("WPM history").clicked() {
                         self.practice_open = false;
                         self.practice.clear();
