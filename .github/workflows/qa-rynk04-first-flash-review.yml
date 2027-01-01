@@ -13,6 +13,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+          fetch-depth: 3
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-gnu
@@ -93,7 +94,10 @@ jobs:
       - name: Source evidence
         run: |
           git rev-parse HEAD > uf2-review-proof/QA-COMMIT
-          git rev-parse HEAD^ > uf2-review-proof/SOURCE-COMMIT
+          source=6e0a48ddd5a24cda890eeee02b5b722a5c7612f7
+          test "$(git rev-parse "$source^{commit}")" = "$source"
+          test "$(git diff --name-only "$source" HEAD)" = '.github/workflows/qa-rynk04-first-flash-review.yml'
+          printf '%s\n' "$source" > uf2-review-proof/SOURCE-COMMIT
       - uses: actions/upload-artifact@v4
         if: always()
         with:
