@@ -156,7 +156,7 @@ impl Course {
     fn tick(&mut self, dt:f32, drive:Drive) {
         if self.done{return}
         if let Some(g)=drive.gate.filter(|g|matches!(*g,1|2)) {self.press_gate(g);}
-        self.feedback_time=(self.feedback_time-if dt.is_finite(){dt.clamp(0.,.10)}else{0.}).max(0.);
+        self.feedback_time=(self.feedback_time-if dt.is_finite(){dt.clamp(0.,0.10)}else{0.}).max(0.);
         if self.feedback_time==0.{self.feedback=None;}
         self.jump_queued |= drive.jump;
         self.acc+=(if dt.is_finite(){dt.clamp(0.,0.10)}else{0.});
@@ -371,7 +371,7 @@ impl GameView {
                             }
                         }
                         if self.menu==Menu::Complete{
-                            self.celebration=(self.celebration+dt.clamp(0.,.10)).min(1.8);
+                            self.celebration=(self.celebration+dt.clamp(0.,0.10)).min(1.8);
                         }
                     }
                     let p=ui.painter_at(rect);
