@@ -39,6 +39,8 @@ impl Access {
 pub(crate) enum Next {
     Devices,
     StartGuarded,
+    TakeControl,
+    CheckTakeControl,
     Refresh,
     DefaultLayout,
 }
@@ -48,6 +50,8 @@ pub(crate) fn guide(
     access: Access,
     profile: Option<&str>,
     can_start_guarded:bool,
+    takeover_message:Option<&str>,
+    can_takeover:bool,
 ) -> (bool, Option<Next>) {
     let mut close = false;
     let mut next = None;
@@ -64,6 +68,9 @@ pub(crate) fn guide(
                 if matches!(access, Access::Offline | Access::ConnectUsb | Access::ReadOnly) {
                     if can_start_guarded {
                         step(ui,"Open Edit","This switches the exact selected USB keyboard from Read only to Edit. It does not change keys yet.");
+                    } else if let Some(message)=takeover_message {
+                        step(ui,"Switch to Edit",message);
+                        ui.label("Only this managed keyboard can switch to Edit. Closing Edit attempts to resume the existing read-only owner. Another app is never force-closed.");
                     } else {
                         step(ui,"Choose your keyboard","Open Read only or Edit from Devices. If the USB interface is busy, close the configurator using that keyboard.");
                         if profile.is_some(){ui.label("This saved keyboard is connected in Read only. The current session cannot take control; no other board will be disconnected.");}
@@ -79,6 +86,8 @@ pub(crate) fn guide(
             close = bench::ghost(ui, "Close", true);
             let offer = match access {
                 Access::ReadOnly if can_start_guarded => Some(("Edit", Next::StartGuarded)),
+                Access::ReadOnly if can_takeover => Some(("Take control",Next::TakeControl)),
+                Access::ReadOnly if takeover_message.is_some() => Some(("Check again",Next::CheckTakeControl)),
                 Access::Offline | Access::ConnectUsb | Access::ReadOnly => Some(("Choose keyboard", Next::Devices)),
                 Access::Refresh | Access::Relock => Some(("Re-read layout", Next::Refresh)),
                 Access::DefaultLayout => Some(("Use default layout", Next::DefaultLayout)),
