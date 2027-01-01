@@ -102,8 +102,11 @@ def validate(body, complete=False):
         need(un[0]!=un[1] and all(p in pos for p in un),"two distinct populated unlock keys required")
         if w is not None: need(all(p[0]<len(rows) and p[1]<len(cols) for p in pos),"layout outside matrix")
     if f is not None:
-        fields(f,"ble_profiles","features")
+        need(isinstance(f,dict) and set(f) in ({"ble_profiles"},{"ble_profiles","layer_capacity"}),"invalid features fields")
         need(number(f["ble_profiles"],1,5),"supported profile capacity 1–5")
+        if "layer_capacity" in f:
+            need(number(f["layer_capacity"],1,8),"supported compiled layer capacity 1–8")
+            if k is not None: need(isinstance(k,list) and f["layer_capacity"]>=len(k),"allocated layer capacity cannot be less than defined layers")
     if k is not None:
         need(isinstance(k,list) and 1<=len(k)<=4,"supported layers 1–4")
         for layer in k:
@@ -135,6 +138,13 @@ def open_project(value):
 
 def quoted(v):
     return json.dumps(v,ensure_ascii=True)
+
+def layer_allocation(body):
+    validate(body,True)
+    defined=len(body["keymap"])
+    allocated=body["features"].get("layer_capacity",defined)
+    return {"defined_layers":defined,"allocated_layers":allocated,"reserved_transparent_layers":allocated-defined,
+            "runtime_reallocation":False,"warning":"Source rebuild only. Extra reserved layers consume flash/RAM; existing layout and Bluetooth bonds may reset on migration. No automatic flashing."}
 
 def render(body):
     validate(body,True)
@@ -201,7 +211,7 @@ debounce_time = 20
 split_central_sleep_timeout_seconds = 3600
 
 [keymap]
-layers = {len(k)}
+layers = {layer_allocation(body)["allocated_layers"]}
 '''
     for j,actions in enumerate(k):
         bypos=dict(zip(map(tuple,l["positions"]),actions))
@@ -269,7 +279,7 @@ def stage(body, source, output):
     receipt={"schema":"tmk.factory-source-receipt.v1","project_sha256":digest(body),"source_commit":SOURCE,
         "rmk_commit":RMK,"files":{n:hashlib.sha256(d).hexdigest() for n,d in {**verified,"keyboard.toml":config}.items()},
         "build_status":"not-built","device_identity":"unverified","flash_authority":False,
-        "dependency_lock":dep_lock,
+        "dependency_lock":dep_lock,"layer_allocation":layer_allocation(body),
         "storage_warning":"First boot may erase existing keymaps and bonds even with clear_storage=false. Never flash this generated source to an existing board."}
     (output/"project.json").write_bytes(canonical(seal(body))+b"\n")
     (output/"source-receipt.json").write_bytes(canonical(receipt)+b"\n")
