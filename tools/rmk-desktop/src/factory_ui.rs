@@ -212,6 +212,33 @@ struct Event{
 }
 #[derive(Default)]
 struct Progress{last:u32,last_stage:Option<String>,recipe:Option<String>,terminal:Option<String>}
+fn payload_receipt_ok(r:&Value)->bool{
+    let Some(p)=r.get("loadable_payload") else{return false};
+    let Some(bytes)=p["bytes"].as_u64() else{return false};
+    let Some(end)=4096u64.checked_add(bytes) else{return false};
+    if !(p["schema"]=="tmk.factory-loadable-payload.v1"
+        &&p["sha256"].as_str().is_some_and(sha)
+        &&bytes>=8&&end<=0xA0000
+        &&p["flash_start"].as_u64()==Some(4096)
+        &&p["flash_end_exclusive"].as_u64()==Some(end)
+        &&p["allowed_flash_end_exclusive"].as_u64()==Some(0xA0000)
+        &&r.pointer("/memory_map/flash_high_water").and_then(Value::as_u64)==Some(end)
+        &&p["zero_gap_fill"]==true&&p["independent_objcopy_equal"]==true
+        &&p["flash_authority"]==false
+        &&p.pointer("/verifier/tool").and_then(Value::as_str)==Some("llvm-objcopy")
+        &&p.pointer("/verifier/tool_sha256").and_then(Value::as_str).is_some_and(sha)
+        &&p.pointer("/verifier/rust_toolchain").and_then(Value::as_str)==Some("1.101.0")
+        &&r["payload_verification_ms"].as_u64().is_some()){return false}
+    let Some(segments)=p["file_backed_segments"].as_array().filter(|v|!v.is_empty()&&v.len()<=128)else{return false};
+    let mut previous=4096;
+    for (i,seg) in segments.iter().enumerate(){
+        let (Some(a),Some(b))=(seg["start"].as_u64(),seg["end_exclusive"].as_u64())else{return false};
+        if a<previous||a>=b||b>end||(i==0&&a!=4096)||!seg["sha256"].as_str().is_some_and(sha){return false}
+        previous=b;
+    }
+    previous==end
+}
+
 impl Progress{
     fn accept(&mut self,e:&Event)->Result<(),String>{
         need(e.schema=="tmk.factory-progress.v1"&&e.source_sha==SOURCE&&!e.flash_authority
@@ -252,7 +279,7 @@ impl Progress{
             Kind::Validate|Kind::Import=>need(self.terminal.as_deref()==Some("ready_project_only")&&r["status"]=="validated"&&r["complete_requested"]==true,"Project validation not proven")?,
             _=>need(self.terminal.as_deref()==Some("ready_source_only")&&r["build_status"]=="compiled-local-unqualified"&&r["prebuilt_reuse"]==false
                 &&r.pointer("/inputs/source_commit").and_then(Value::as_str)==Some(SOURCE)
-                &&r["elf_sha256"].as_str().is_some_and(sha)&&r["elf_bytes"].as_u64().is_some_and(|n|n>0)&&r["elf_path"].is_string(),"Local build receipt incomplete")?,
+                &&r["elf_sha256"].as_str().is_some_and(sha)&&r["elf_bytes"].as_u64().is_some_and(|n|n>0)&&r["elf_path"].is_string()&&payload_receipt_ok(r),"Local build receipt or independent application payload verification incomplete")?,
         }
         Ok(digest.into())
     }
@@ -718,6 +745,7 @@ impl FactoryPanel{
                 if let Some(count)=r.pointer("/dependency_lock/package_count").and_then(Value::as_u64){ui.label(format!("{count} pinned lock entries · local dependency cache"));}
                 if let (Some(n),Some(extra))=(r.pointer("/layer_allocation/allocated_layers").and_then(Value::as_u64),r.pointer("/layer_allocation/reserved_transparent_layers").and_then(Value::as_u64)){ui.label(format!("Allocated layers: {n} · reserved transparent: {extra}"));}
                 if let (Some(count),Some(holes),Some(pol))=(r.pointer("/wiring_summary/populated_switches").and_then(Value::as_u64),r.pointer("/wiring_summary/holes").and_then(Value::as_u64),r.pointer("/wiring_summary/polarity").and_then(Value::as_str)){ui.label(format!("Direct GPIO · {count} switches · {holes} holes · {}",if pol=="active_low"{"active low"}else{"active high"}));}
+                if let (Some(bytes),Some(hash))=(r.pointer("/loadable_payload/bytes").and_then(Value::as_u64),r.pointer("/loadable_payload/sha256").and_then(Value::as_str)){ui.label(format!("Application bytes: {bytes} · independently verified SHA {}",hash.get(..12).unwrap_or(hash)));}
                 if let Some(flash)=r.pointer("/memory_map/flash_margin_after_high_water").and_then(Value::as_u64){ui.label(format!("App flash margin: {:.1} KiB · RAM load bounds checked",flash as f64/1024.));ui.label(egui::RichText::new("Runtime RAM/stack use is not measured.").color(bench::dim()));}
                 ui.label(egui::RichText::new("Source only · No flash authority").color(bench::dim()));});}
             if !self.details.is_empty(){ui.collapsing("Technical details",|ui|{ui.monospace(&self.details);});}
@@ -746,6 +774,20 @@ mod tests{
     use super::*;
     fn event(n:u32,stage:&str)->Event{Event{schema:"tmk.factory-progress.v1".into(),sequence:n,stage:stage.into(),source_sha:SOURCE.into(),recipe_sha256:Some("1".repeat(64)),flash_authority:false,
         root_rebuild_forced:None,indeterminate:None,network_may_be_required:None,elapsed_ms:None,reason:None}}
+    #[test]fn independent_payload_receipt_is_required_and_exact(){
+        let r=json!({"memory_map":{"flash_high_water":4104},"payload_verification_ms":2,"loadable_payload":{
+            "schema":"tmk.factory-loadable-payload.v1","sha256":"1".repeat(64),"bytes":8,
+            "flash_start":4096,"flash_end_exclusive":4104,"allowed_flash_end_exclusive":655360,
+            "zero_gap_fill":true,"independent_objcopy_equal":true,"flash_authority":false,
+            "file_backed_segments":[{"start":4096,"end_exclusive":4104,"sha256":"2".repeat(64)}],
+            "verifier":{"tool":"llvm-objcopy","tool_sha256":"3".repeat(64),"rust_toolchain":"1.101.0"}}});
+        assert!(payload_receipt_ok(&r));
+        for key in ["independent_objcopy_equal","flash_authority","flash_end_exclusive","sha256"]{
+            let mut changed=r.clone();changed["loadable_payload"][key]=Value::Null;assert!(!payload_receipt_ok(&changed));
+        }
+        let mut changed=r.clone();changed["loadable_payload"]["file_backed_segments"][0]["start"]=json!(4097);assert!(!payload_receipt_ok(&changed));
+        let mut changed=r;changed["loadable_payload"]=Value::Null;assert!(!payload_receipt_ok(&changed));
+    }
     #[test]fn stale_or_mutated_progress_refused(){let mut p=Progress::default();assert!(p.accept(&event(1,"validating_source")).is_ok());assert!(p.accept(&event(1,"compiling")).is_err());
         let mut skipped=event(2,"compiling");skipped.indeterminate=Some(true);skipped.network_may_be_required=Some(false);assert!(p.accept(&skipped).is_err());
         let mut changed=event(2,"source_validated");changed.recipe_sha256=Some("2".repeat(64));assert!(p.accept(&changed).is_err());}
