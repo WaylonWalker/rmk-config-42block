@@ -4,6 +4,8 @@ description: Inspect local TMK RMK keyboards through native CLI discovery, statu
 ---
 # TMK agent skill — read-only slice v1
 
+Behavior inspection, when listed in the runtime schema: `tmk behaviors inspect --profile ID --json` requests only redacted live behavior counts and timing values from the exact enrolled read-only owner. For an explicitly unowned USB keyboard, use `tmk behaviors usb-devices --json` locally, ask the user to select the exact product and serial, then `tmk behaviors inspect --usb-device NAME --serial SERIAL --json`. This opens a temporary read-only lease only if absent, closes it before returning success, and refuses busy/unknown/failed teardown without takeover or retry. Never expose discovery serials externally. Unavailable counts are null, not zero; sticky profiles report default/named reads, not occupancy. Macro counts and firmware writable declaration are not write authority, remaining capacity, or macro text. No editing, unlock, enrollment or service changes.
+
 For setup diagnostics, `tmk setup inspect --profile ID --json` reports local owner readiness without claiming a keyboard or revealing serial/socket details. For first setup of the inactive unconfigured default owner only, explicitly add `--check-stale` to inspect the default socket; a stale observation never authorizes recovery. Use the GUI for explicit enrollment or reviewed recovery. Owner readiness is not a live device connection.
 
 1. Run `tmk --version-json` and `tmk schema --json`; only the machine command registry is authoritative.
