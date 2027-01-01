@@ -786,16 +786,20 @@ def take_control(device,serial,expected_socket,generation,expected_token,edit_so
         if child.poll() is not None:
             raise ValueError("Guarded USB owner exited; another configurator may hold this board. No automatic retry.")
     finally:
-        closed=True
         if child is not None:
             if child.stdin is not None:
                 with contextlib.suppress(OSError):child.stdin.close()
             try:child.wait(timeout=45)
             except subprocess.TimeoutExpired:
-                closed=False
-                print("Edit owner still closing; wait for relock. No force or restore.",file=sys.stderr,flush=True)
-        if yielded and closed:
-            restore_handoff(cfg,lease)
+                # A helper exit is NOT a clean teardown receipt when the
+                # guard still lives. No force, no restoration, no success.
+                raise ValueError("Edit owner still closing; wait for relock. No force or restore.") from None
+            if os.path.lexists(path):
+                raise ValueError("Edit socket still exists after child exit; no restoration or clean disposition")
+        if yielded and not restore_handoff(cfg,lease):
+            # Do not claim a completed handoff if the exact original owner
+            # could not be safely restored or a competing lease appeared.
+            raise ValueError("Original read-only owner could not be safely restored; inspect the exact board before proceeding")
 
 def list_profiles():
     old = PROFILE

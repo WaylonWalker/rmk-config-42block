@@ -71,3 +71,13 @@ actual parser dispatch, clean self-exit and restart delay controls. Tests use
 disposable fixtures only. No new device or edit command in the actual backend,
 no physical board/device test, no production installation. The GUI integration
 must independently validate acquisition and preserve all existing write gates.
+
+### Teardown is not merely helper exit
+A successfully acquired helper returns exit status zero only after the actual
+guarded child has been waited, the dedicated edit socket is absent, and the
+exact original managed owner restoration was accepted. A timeout waiting for
+the guarded child, surviving edit socket, competing lease or failed restoration
+returns nonzero. No force or automatic retry. The UI independently checks
+socket absence and fences firmware/other owner/edit operations on any uncertain
+teardown. Re-observe the exact selected read-only owner before clearing a
+failure fence; a process exit alone never proves relock or ownership release.
