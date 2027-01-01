@@ -419,7 +419,7 @@ enum Event {
     #[cfg(target_os="linux")]
     TakeControlAcquired(u64,editor_state::Session),
     #[cfg(target_os="linux")]
-    TakeControlFinished(u64),
+    TakeControlFinished(u64,bool),
     Status(u64, Status),
     InvalidStatus(u64,String),
     Error(u64, String),
@@ -618,16 +618,22 @@ fn start_temporary_edit(backend:&PathBuf,d:&Device,helper:&PathBuf,path:&PathBuf
 }
 
 #[cfg(target_os="linux")]
-fn stop_take_control(child:&mut Option<(u64,Child)>,events:&SyncSender<Event>){
-    if let Some((generation,mut helper))=child.take(){
+fn stop_take_control(child:&mut Option<(u64,Child,PathBuf)>,events:&SyncSender<Event>){
+    if let Some((generation,mut helper,path))=child.take(){
         let tx=events.clone();drop(helper.stdin.take());
-        thread::spawn(move||{let _=helper.wait();let _=tx.send(Event::TakeControlFinished(generation));});
+        thread::spawn(move||{
+            // Exit alone is not enough. The helper returns nonzero if it
+            // could not prove its child shut down; the fresh socket must be
+            // absent. Never free an edit/firmware fence on uncertain teardown.
+            let clean=helper.wait().is_ok_and(|s|s.success())&&path.symlink_metadata().is_err_and(|e|e.kind()==std::io::ErrorKind::NotFound);
+            let _=tx.send(Event::TakeControlFinished(generation,clean));
+        });
     }
 }
 fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Event>, epoch: Arc<AtomicU64>,latest_refresh:Arc<AtomicU64>,ctx:egui::Context) {
     let mut child = None;
     let mut temporary_edit=None;
-    #[cfg(target_os="linux")] let mut take_control_child:Option<(u64,Child)>=None;
+    #[cfg(target_os="linux")] let mut take_control_child:Option<(u64,Child,PathBuf)>=None;
     loop {
         match requests.recv_timeout(Duration::from_millis(150)) {
             Ok(Request::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -701,7 +707,7 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Even
             }
             Ok(Request::Connect(generation, target)) => {
                 if epoch.load(Ordering::Acquire) != generation {
-                    #[cfg(target_os="linux")] if matches!(target,Target::TakeControl(..)){let _=events.send(Event::TakeControlFinished(generation));}
+                    #[cfg(target_os="linux")] if matches!(target,Target::TakeControl(..)){let _=events.send(Event::TakeControlFinished(generation,true));}
                     continue;
                 }
                 stop(&mut child);stop_temporary_edit(&mut temporary_edit);
@@ -710,13 +716,13 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Even
                 if let Target::TakeControl(choice,token,helper,path)=&target{
                     match take_control::acquire(&backend,helper,choice,token,path,&epoch,generation){
                         Ok((owner,session))=>{
-                            take_control_child=Some((generation,owner));
+                            take_control_child=Some((generation,owner,path.clone()));
                             if events.send(Event::TakeControlAcquired(generation,session)).is_err(){stop_take_control(&mut take_control_child,&events);continue}
                         }
                         Err((error,owner))=>{
                             let _=events.send(Event::InvalidStatus(generation,error));
-                            if let Some(owner)=owner{take_control_child=Some((generation,owner));stop_take_control(&mut take_control_child,&events);}
-                            else {let _=events.send(Event::TakeControlFinished(generation));}
+                            if let Some(owner)=owner{take_control_child=Some((generation,owner,path.clone()));stop_take_control(&mut take_control_child,&events);}
+                            else {let _=events.send(Event::TakeControlFinished(generation,true));}
                             continue
                         }
                     }
@@ -815,8 +821,8 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Even
         if child.as_ref().is_some_and(|(g,_)| epoch.load(Ordering::Acquire) != *g) { stop(&mut child); }
         if temporary_edit.as_ref().is_some_and(|(g,_)|epoch.load(Ordering::Acquire)!=*g){stop_temporary_edit(&mut temporary_edit)}
         #[cfg(target_os="linux")] {
-            if take_control_child.as_ref().is_some_and(|(g,_)|epoch.load(Ordering::Acquire)!=*g){stop_take_control(&mut take_control_child,&events);}
-            if let Some((g,c))=take_control_child.as_mut(){if !matches!(c.try_wait(),Ok(None)){let generation=*g;let _=events.send(Event::InvalidStatus(generation,"Edit connection ended. Checking the saved read-only connection.".into()));stop_take_control(&mut take_control_child,&events);}}
+            if take_control_child.as_ref().is_some_and(|(g,_,_)|epoch.load(Ordering::Acquire)!=*g){stop_take_control(&mut take_control_child,&events);}
+            if let Some((g,c,_))=take_control_child.as_mut(){if !matches!(c.try_wait(),Ok(None)){let generation=*g;let _=events.send(Event::InvalidStatus(generation,"Edit connection ended. Checking the saved read-only connection.".into()));stop_take_control(&mut take_control_child,&events);}}
         }
         if let Some((generation,c))=temporary_edit.as_mut(){if !matches!(c.try_wait(),Ok(None)){let g=*generation;stop_temporary_edit(&mut temporary_edit);let _=events.send(Event::Ended(g));}}
         if let Some((generation, c)) = child.as_mut() {
@@ -907,7 +913,9 @@ struct Desktop {
     usb_readiness:UsbReadiness,
     pending_usb_edit:Option<UsbChoice>,
     #[cfg(target_os="linux")] take_control_readiness:take_control::Readiness,
-    #[cfg(target_os="linux")] takeover_pending:Option<(u64,ProfileIdentity)>,
+    #[cfg(target_os="linux")] takeover_pending:Option<(u64,ProfileIdentity,PathBuf)>,
+    #[cfg(target_os="linux")] takeover_uncertain:bool,
+    #[cfg(target_os="linux")] takeover_recheck:bool,
     #[cfg(target_os="linux")] acquired_edit_session:Option<editor_state::Session>,
     enrollment_ble:Option<usize>,
     enrollment_confirmed:bool,
@@ -982,6 +990,8 @@ impl Desktop {
             enrollment_usb:None,serial_lease_review:None,usb_readiness:UsbReadiness::default(),pending_usb_edit:None,
              #[cfg(target_os="linux")] take_control_readiness:take_control::Readiness::default(),
              #[cfg(target_os="linux")] takeover_pending:None,
+             #[cfg(target_os="linux")] takeover_uncertain:false,
+             #[cfg(target_os="linux")] takeover_recheck:false,
              #[cfg(target_os="linux")] acquired_edit_session:None,
              enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
             status: None, layer_usage: analytics::LayerUsage::default(), wpm_history: wpm_history::History::default(), status_received: None, device_rail: false, practice_open: false, practice: practice::Practice::default(), game_open:false, game:key_course::GameView::default(), agent_cli: None, agent_schema: None,
@@ -1400,21 +1410,52 @@ impl Desktop {
         let product=choice.profile.product.clone();let serial=choice.profile.serial.clone();
         self.reset_session();self.socket=Some(path.clone());self.ephemeral_edit=Some((product.clone(),serial.clone()));
         self.selected=Some(Device{name:product,transport:"usb".into(),usb_serial:Some(serial),..Default::default()});
-        self.takeover_pending=Some((self.generation,choice.profile.clone()));
+        self.takeover_pending=Some((self.generation,choice.profile.clone(),path.clone()));self.takeover_uncertain=false;self.takeover_recheck=false;
         self.busy=true;self.monitoring=true;
         if self.tx.send(Request::Connect(self.generation,Target::TakeControl(choice,token,helper,path))).is_err(){
             self.takeover_pending=None;self.reset_session();self.errors.push("Edit worker unavailable".into());
         }
     }
     #[cfg(target_os="linux")]
-    fn take_control_finished(&mut self,generation:u64){
-        let Some((g,profile))=self.takeover_pending.as_ref()else{return};
+    fn take_control_finished(&mut self,generation:u64,clean:bool){
+        let Some((g,profile,_))=self.takeover_pending.as_ref()else{return};
         if *g!=generation{return}
-        let profile=profile.clone();self.takeover_pending=None;
-        if self.expected_profile.as_ref()==Some(&profile)&&self.selected_profile.as_deref()==Some(profile.id.as_str()){
-            let prior=self.errors.last().cloned();
-            if self.ephemeral_edit.is_some(){self.reset_session();let _=self.tx.send(Request::Stop);}
-            if self.socket.is_none(){if let Some(error)=prior{if self.errors.last()!=Some(&error){self.errors.push(error);}}self.check_owner();}
+        let profile=profile.clone();
+        let same=self.expected_profile.as_ref()==Some(&profile)&&self.selected_profile.as_deref()==Some(profile.id.as_str());
+        let prior=self.errors.last().cloned();
+        if same&&self.ephemeral_edit.is_some(){self.reset_session();let _=self.tx.send(Request::Stop);}
+        if !clean {
+            self.takeover_uncertain=true;self.takeover_recheck=false;
+            if let Some(error)=prior{if self.errors.last()!=Some(&error){self.errors.push(error);}}
+            self.errors.push("Could not verify that Edit closed. Check this keyboard before editing or flashing again.".into());
+            return
+        }
+        self.takeover_pending=None;self.takeover_uncertain=false;self.takeover_recheck=false;
+        if same&&self.socket.is_none(){
+            if let Some(error)=prior{if self.errors.last()!=Some(&error){self.errors.push(error);}}
+            self.check_owner();
+        }
+    }
+    #[cfg(target_os="linux")]
+    fn recheck_takeover(&mut self){
+        let Some((_,profile,_))=self.takeover_pending.as_ref()else{return};
+        if !self.takeover_uncertain||self.busy{return}
+        let profile=profile.clone();
+        if !self.registry.as_ref().is_some_and(|r|r.error.is_none()&&r.profiles.iter().any(|p|ProfileIdentity::from_state(p).ok().as_ref()==Some(&profile))){
+            self.errors.push("Saved keyboard changed; cannot verify previous Edit closure.".into());return;
+        }
+        self.takeover_recheck=true;self.select_board(&profile.id);
+    }
+    #[cfg(target_os="linux")]
+    fn verify_takeover_recheck(&mut self,status:&Status){
+        if !self.takeover_uncertain||!self.takeover_recheck{return}
+        let Some((_,profile,path))=self.takeover_pending.as_ref()else{return};
+        if self.expected_profile.as_ref()==Some(profile)&&self.socket.as_ref()==Some(&profile.socket)&&
+           status.connected&&status.transport.as_deref()==Some("usb")&&status.device.as_deref()==Some(profile.product.as_str())&&
+           status.owner_identity.as_deref()==Some(profile.serial.as_str())&&status.session_generation.is_some_and(|g|g>0)&&
+           status.guarded_single_hid_enabled!=Some(true)&&status.edit_session.is_none()&&status.error.is_none()&&
+           path.symlink_metadata().is_err_and(|e|e.kind()==std::io::ErrorKind::NotFound){
+            self.takeover_pending=None;self.takeover_uncertain=false;self.takeover_recheck=false;
         }
     }
     fn selected_lease_device(&self)->Option<Device>{
@@ -1632,6 +1673,7 @@ impl Desktop {
                 self.stop_mismatch("Shared status does not match the configured local enrollment; viewer stopped".into());return
             }
         }
+        #[cfg(target_os="linux")] self.verify_takeover_recheck(&status);
         if !status.connected {
             // Offline events for an enrolled owner must preserve its identity.
             // Generation may be absent offline; never render the old keymap.
@@ -1871,12 +1913,12 @@ impl Desktop {
                 Event::SerialLease(g,result) if g==self.generation=>self.apply_serial_lease(result),
                 #[cfg(target_os="linux")]
                 Event::TakeControlAcquired(g,session) if g==self.generation=>{
-                    if self.takeover_pending.as_ref().is_some_and(|(expected,profile)|*expected==g&&profile.product==session.product&&profile.serial==session.serial)&&
+                    if self.takeover_pending.as_ref().is_some_and(|(expected,profile,_)|*expected==g&&profile.product==session.product&&profile.serial==session.serial)&&
                         self.socket.as_ref().and_then(|p|p.to_str())==Some(session.socket.as_str())&&session.valid(){self.acquired_edit_session=Some(session);}
                     else{self.stop_mismatch("Take control receipt did not match selected keyboard".into());}
                 }
                 #[cfg(target_os="linux")]
-                Event::TakeControlFinished(g)=>self.take_control_finished(g),
+                Event::TakeControlFinished(g,clean)=>self.take_control_finished(g,clean),
                 Event::SharedLayout(g,id,result) if g==self.generation=>self.apply_shared_layout(id,result),
                 #[cfg(target_os="linux")]
                 Event::Edit(g,id,result) if g==self.generation=>self.receive_edit(id,result),
@@ -2429,6 +2471,7 @@ impl eframe::App for Desktop {
                     if self.takeover_pending.is_some(){
                         if bound_owner{bench::etch(ui,"Edit");if ui.button("Read only").clicked(){self.disconnect();}}
                         else if self.ephemeral_edit.is_some(){ui.label("Opening Edit…");if ui.button("Cancel Edit").clicked(){self.disconnect();}}
+                        else if self.takeover_uncertain{ui.label("Edit closure not verified");if ui.button("Check previous keyboard").clicked(){self.recheck_takeover();}}
                         else{ui.label("Returning to Read only…");}
                     } else if connected {if bound_owner {bench::etch(ui,mode);} else {bench::etch(ui,"Read only");if ui.button("Edit").clicked() { self.edit_guide_open = true; }}}
                     #[cfg(not(target_os="linux"))]
@@ -2966,7 +3009,7 @@ mod tests {
             Event::Owner(g,_)=>format!("Owner({g})"),Event::Registry(g,_)=>format!("Registry({g})"),
             Event::SerialLease(g,_)=>format!("SerialLease({g})"),
             #[cfg(target_os="linux")] Event::TakeControlAcquired(g,_)=>format!("TakeControlAcquired({g})"),
-            #[cfg(target_os="linux")] Event::TakeControlFinished(g)=>format!("TakeControlFinished({g})"),
+            #[cfg(target_os="linux")] Event::TakeControlFinished(g,clean)=>format!("TakeControlFinished({g},{clean})"),
             Event::Route(id,result)=>format!("Route({id}, {})",result.is_ok()),
             Event::AgentSchema(schema) => format!("AgentSchema({})", schema.is_some()),
         }
@@ -3004,6 +3047,8 @@ mod tests {
             enrollment_usb:None,serial_lease_review:None,usb_readiness:UsbReadiness::default(),pending_usb_edit:None,
              #[cfg(target_os="linux")] take_control_readiness:take_control::Readiness::default(),
              #[cfg(target_os="linux")] takeover_pending:None,
+             #[cfg(target_os="linux")] takeover_uncertain:false,
+             #[cfg(target_os="linux")] takeover_recheck:false,
              #[cfg(target_os="linux")] acquired_edit_session:None,
              enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
             status:None,layer_usage:analytics::LayerUsage::default(),wpm_history:wpm_history::History::default(),status_received:None,device_rail:false,practice_open:false,practice:practice::Practice::default(),game_open:false,game:key_course::GameView::default(),agent_cli:None,agent_schema:None,route_tx:_events.clone(),latest_route:Arc::new(AtomicU64::new(0)),route_seq:0,training:TrainingState::default(),maintenance:maintenance::PanelState::default(),diagnostics:maintenance_diagnostics::PanelState::default(),wiring_guide:wiring_guide::PanelState::default(),layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
@@ -3877,7 +3922,7 @@ mod tests {
     #[test]
     fn take_control_worker_requires_acquisition_receipt_and_fresh_exact_status_before_watch_and_reaps_on_eof(){
         let profile=ProfileIdentity{id:"board-aaaaaaaaaaaa".into(),product:"tmk-sam".into(),serial:"rynk:sam-fixture".into(),socket:"/tmp/tmk-rmk/board-aaaaaaaaaaaa.sock".into()};
-        for (helper_name,backend_name,allowed) in [("handoff-helper.sh","handoff-status.sh",true),("handoff-helper-mismatch.sh","handoff-status.sh",false),("handoff-helper.sh","handoff-status-mismatch.sh",false)]{
+        for (helper_name,backend_name,allowed,clean) in [("handoff-helper.sh","handoff-status.sh",true,true),("handoff-helper-mismatch.sh","handoff-status.sh",false,true),("handoff-helper.sh","handoff-status-mismatch.sh",false,true),("handoff-helper-leftover.sh","handoff-status.sh",true,false)]{
             let helper=TestBackend::new(helper_name);let backend=TestBackend::new(backend_name);
             let socket=helper.dir.join("gui-edit-1-1.sock");
             let (tx,requests)=mpsc::channel();let(events,rx)=event_channel();
@@ -3891,9 +3936,9 @@ mod tests {
                 epoch.store(2,Ordering::Release);tx.send(Request::Stop).unwrap();
             }else{assert!(matches!(event,Event::InvalidStatus(1,_)));}
             let deadline=Instant::now()+Duration::from_secs(5);let mut finished=false;
-            while Instant::now()<deadline{if let Ok(Event::TakeControlFinished(1))=rx.recv_timeout(Duration::from_millis(150)){finished=true;break;}}
+            while Instant::now()<deadline{if let Ok(Event::TakeControlFinished(1,actual))=rx.recv_timeout(Duration::from_millis(150)){assert_eq!(actual,clean);finished=true;break;}}
             assert!(finished);tx.send(Request::Shutdown).unwrap();worker_thread.join().unwrap();
-            assert!(!socket.exists());assert!(helper.path.with_extension("sh.closed").exists());
+            assert_eq!(!socket.exists(),clean);assert!(helper.path.with_extension("sh.closed").exists());
             let backend_log=std::fs::read_to_string(backend.path.with_extension("sh.log")).unwrap_or_default();
             assert_eq!(backend_log.contains("--watch"),allowed);
             assert!(!backend_log.contains("--allow-key-edits"));assert!(!backend_log.contains("--stop"));assert!(!backend_log.contains("apply"));
@@ -3910,9 +3955,26 @@ mod tests {
         assert_eq!(d.take_control_choice().unwrap().generation,4);
         d.start_take_control();assert!(requests.try_recv().is_err()); // No inspection token, no request.
         d.status.as_mut().unwrap().transport=Some("ble".into());assert!(d.take_control_choice().is_none());
-        d.takeover_pending=Some((1,profile));d.reset_session();
+        d.takeover_pending=Some((1,profile,"/tmp/tmk-rmk/gui-edit-1-1.sock".into()));d.reset_session();
         assert!(d.takeover_pending.is_some());d.owner_action(OwnerAction::Start);assert!(requests.try_recv().is_err());
-        d.take_control_finished(99);assert!(d.takeover_pending.is_some());
+        d.take_control_finished(99,true);assert!(d.takeover_pending.is_some());
+        d.take_control_finished(1,false);assert!(d.takeover_pending.is_some()&&d.takeover_uncertain);
+    }
+
+    #[cfg(target_os="linux")]
+    #[test]
+    fn uncertain_takeover_fence_requires_explicit_same_profile_fresh_usb_status_and_absent_edit_socket(){
+        let(mut d,_)=test_viewer();let fixture=TestBackend::new("handoff-helper.sh");
+        let profile=ProfileIdentity{id:"board-aaaaaaaaaaaa".into(),product:"tmk-sam".into(),serial:"rynk:sam-fixture".into(),socket:"/tmp/tmk-rmk/board-aaaaaaaaaaaa.sock".into()};
+        let path=fixture.dir.join("gui-edit-1-1.sock");
+        d.takeover_pending=Some((1,profile.clone(),path.clone()));d.takeover_uncertain=true;
+        d.expected_profile=Some(profile.clone());d.socket=Some(profile.socket.clone());
+        let status:Status=serde_json::from_value(serde_json::json!({"connected":true,"device":"tmk-sam","transport":"usb","owner_identity":"rynk:sam-fixture","session_generation":7})).unwrap();
+        d.verify_takeover_recheck(&status);assert!(d.takeover_pending.is_some());
+        d.takeover_recheck=true;std::fs::write(&path,"held").unwrap();
+        d.verify_takeover_recheck(&status);assert!(d.takeover_pending.is_some());
+        std::fs::remove_file(&path).unwrap();d.verify_takeover_recheck(&status);
+        assert!(d.takeover_pending.is_none()&&!d.takeover_uncertain&&!d.takeover_recheck);
     }
 
 }

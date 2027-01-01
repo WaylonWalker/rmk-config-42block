@@ -2,14 +2,14 @@
 # Immutable test-only backend. Symlink names select a scenario; per-test
 # sidecar logs are isolated. Never create writable executable fixtures.
 case "${0##*/}" in
-  handoff-helper.sh|handoff-helper-mismatch.sh)
+  handoff-helper.sh|handoff-helper-mismatch.sh|handoff-helper-leftover.sh)
     printf '%s\n' "$*" >> "$0.log"
     [ "$#" = 15 ] && [ "$1" = "take-control" ] && [ "$2" = "--profile" ] && [ "$3" = "board-aaaaaaaaaaaa" ] &&
       [ "$4" = "--expected-device" ] && [ "$5" = "tmk-sam" ] && [ "$6" = "--expected-serial" ] && [ "$7" = "rynk:sam-fixture" ] &&
       [ "$8" = "--expected-socket" ] && [ "${10}" = "--expected-generation" ] && [ "${11}" = "4" ] &&
       [ "${12}" = "--expected-owner-token" ] && [ "${13}" = "1:2:3:4:5" ] && [ "${14}" = "--edit-socket" ] || exit 12
     path="${15}"; test ! -e "$path" || exit 13
-    : > "$path"; trap 'rm -f "$path"; printf "%s\n" closed > "$0.closed"' EXIT
+    : > "$path"; if [ "${0##*/}" = handoff-helper-leftover.sh ]; then trap 'printf "%s\n" closed > "$0.closed"' EXIT; else trap 'rm -f "$path"; printf "%s\n" closed > "$0.closed"' EXIT; fi
     serial=rynk:sam-fixture; [ "${0##*/}" != handoff-helper-mismatch.sh ] || serial=rynk:wrong
     printf '%s\n' '{"schema":1,"state":"acquired","profile_id":"board-aaaaaaaaaaaa","product":"tmk-sam","serial":"rynk:sam-fixture","edit_socket":"'"$path"'","child_pid":123,"session":{"socket":"'"$path"'","product":"tmk-sam","serial":"'"$serial"'","vendor_id":19531,"product_id":17987,"instance":"12121212121212121212121212121212","generation":1}}'
     cat >/dev/null;;

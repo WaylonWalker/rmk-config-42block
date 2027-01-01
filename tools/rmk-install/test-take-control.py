@@ -132,8 +132,27 @@ class TakeControl(unittest.TestCase):
     def test_unclosed_guarded_child_no_restore_or_kill(self):
         self.cancel.side_effect=[False,False,False,False,True]
         self.child.wait.side_effect=subprocess.TimeoutExpired("fixture",45)
-        owner.take_control(*self.args,TOKEN,self.edit)
+        with self.assertRaisesRegex(ValueError,"still closing"):
+            owner.take_control(*self.args,TOKEN,self.edit)
         self.restore.assert_not_called()
+        self.child.kill.assert_not_called();self.child.terminate.assert_not_called()
+
+    def test_child_exit_leftover_socket_or_restore_failure_not_clean(self):
+        self.cancel.side_effect=[False,False,False,False,True]
+        def ready(*args):
+            Path(self.edit).write_text("leftover socket fixture")
+            return self.session
+        self.acquired.side_effect=ready
+        with self.assertRaisesRegex(ValueError,"socket still exists"):
+            owner.take_control(*self.args,TOKEN,self.edit)
+        self.restore.assert_not_called()
+        Path(self.edit).unlink()
+        self.acquired.side_effect=None
+        self.child.poll.side_effect=[None,None]
+        self.cancel.side_effect=[False,False,False,False,True]
+        self.restore.return_value=False
+        with self.assertRaisesRegex(ValueError,"could not be safely restored"):
+            owner.take_control(*self.args,TOKEN,self.edit)
         self.child.kill.assert_not_called();self.child.terminate.assert_not_called()
 
     def test_external_socket_peer_mismatch_no_stop(self):
