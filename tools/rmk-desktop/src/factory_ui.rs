@@ -30,7 +30,7 @@ fn need(ok:bool,msg:&str)->Result<(),String>{if ok{Ok(())}else{Err(msg.into())}}
 fn read_bounded(path:&Path,max:usize)->Result<Vec<u8>,String>{
     let meta=fs::symlink_metadata(path).map_err(|_|"Cannot read local result".to_owned())?;
     need(meta.file_type().is_file()&&!meta.file_type().is_symlink()&&meta.len()<=max as u64,"Local result is not a bounded regular file")?;
-    let mut f=File::open(path).map_err(|_|"Cannot read local result".to_owned())?;
+    let f=File::open(path).map_err(|_|"Cannot read local result".to_owned())?;
     let mut raw=Vec::new();f.take((max+1)as u64).read_to_end(&mut raw).map_err(|_|"Cannot read local result".to_owned())?;
     need(raw.len()<=max,"Local result too large")?;Ok(raw)
 }
@@ -188,7 +188,7 @@ fn run_child(work:&Path,label:&str,args:&[String],progress:bool,cancel:&AtomicBo
     let mut cmd=Command::new("python3");
     cmd.args(["-B","-E","-s"]).arg(work.join("tmk_factory_cli.py"));
     if progress{cmd.arg("--progress-file").arg(&ev);}
-    cmd.args(args).cwd(work).stdin(Stdio::null()).stdout(outfile).stderr(errfile).process_group(0);
+    cmd.args(args).current_dir(work).stdin(Stdio::null()).stdout(outfile).stderr(errfile).process_group(0);
     let mut child=cmd.spawn().map_err(|_|"Python 3 is not available; install prerequisites explicitly".to_owned())?;
     let pid=child.id() as i32;let mut parser=Progress::default();let mut seen=0;let mut stop=None;let mut error=None;
     let exit=loop{
