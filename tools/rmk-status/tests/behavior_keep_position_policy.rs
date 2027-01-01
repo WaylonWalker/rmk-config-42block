@@ -104,7 +104,7 @@ fn one_wasd_batch_rewrites_overlapping_shortcuts_once_and_exact_prefixes(){
 }
 #[test]
 fn formerly_unreachable_shortcut_requires_explicit_values_and_reports_activation(){
-    let mut s=snapshot();s.combos[0]=chord(&["Up","Q"],"Enter");s.combos[1]=Combo::empty();
+    let mut s=snapshot();s.combos[0]=chord(&["Up","Q"],"Enter");s.combos[1]=Combo::empty();s.combos[2]=Combo::empty();
     let o=batch_options(&s,&wasd());assert!(o.physical.is_none());
     let (r,_)=o.values.unwrap();assert_eq!(r.selected.len(),1);assert!(!r.selected[0].before.reachable&&r.selected[0].after.reachable);
 }
@@ -124,4 +124,10 @@ fn unrelated_protected_bootloader_shortcut_including_unlock_key_is_preserved(){
     s.combos[2]=Combo::new([hid("Escape"),hid("LCtrl"),hid("Q")],boot,Some(0));
     let o=batch_options(&s,&wasd());let (r,plan)=o.physical.unwrap();assert_eq!(r.rewritten_slots,vec![0,1]);
     let mut m=s.clone();for step in plan.steps(){execute_model(&mut m,step)}assert_eq!(json!(m.combos[2]),json!(s.combos[2]));
+}
+
+#[test]
+fn newly_reachable_overlapping_shortcut_is_explicit_hold(){
+    let mut s=snapshot();s.combos[0]=chord(&["Up","Q"],"Enter");s.combos[1]=Combo::empty();
+    let o=batch_options(&s,&wasd());assert!(o.physical.is_none()&&o.values.is_none());
 }
