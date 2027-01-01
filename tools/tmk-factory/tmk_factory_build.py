@@ -51,6 +51,8 @@ def read_pinned_stage(root):
     need(not f.is_symlink() and f.is_file() and f.read_bytes()==rendered,"generated TOML mismatch")
     expected["keyboard.toml"]=hash_bytes(rendered)
     need(receipt["files"]==expected,"source file receipt mismatch")
+    if "dependency_lock" in receipt:
+        need(receipt["dependency_lock"]==factory.dependency_lock_receipt((root/"Cargo.lock").read_bytes()),"dependency receipt mismatch")
     return root,receipt
 
 def toolchain(version,host,flip_link):
@@ -60,13 +62,14 @@ def toolchain(version,host,flip_link):
     return {"rust":version,"host":host,"flip_link":flip_link,"target":TARGET}
 
 def plan(root, version, host, flip_link):
-    _,receipt=read_pinned_stage(root)
+    root,receipt=read_pinned_stage(root)
+    dep_lock=factory.dependency_lock_receipt((root/"Cargo.lock").read_bytes())
     tc=toolchain(version,host,flip_link)
     identity={"schema":"tmk.factory-build-cache.v1","source_commit":factory.SOURCE,"rmk_commit":factory.RMK,
               "project_sha256":receipt["project_sha256"],"files":receipt["files"],"toolchain":tc,
               "profile":"release","cargo_locked":True}
     key=factory.digest(identity)
-    return {"cache_key":key,"inputs":identity,"argv":["cargo","+"+version,"build","--locked","--release","--target",TARGET],
+    return {"cache_key":key,"inputs":identity,"dependency_lock":dep_lock,"argv":["cargo","+"+version,"build","--locked","--release","--target",TARGET],
         "cache_authority":"explicit private Cargo home and compatible target; verified root rebuilt on recipe change","prebuilt_reuse":False,"flash_authority":False,
         "prerequisites":["installed exact Rust and target","llvm-tools","installed exact flip-link",
             "Nordic GCC ARM cross compiler and newlib","libclang","network or populated locked dependency cache"]}
@@ -248,7 +251,8 @@ def compile_source(root,cache,version,host,flip_link,progress=None,offline=False
         result={**p,"actual_cache_key":actual_recipe_key,"compatible_dependency_key":compatibility_key,
                 "root_rebuild_forced":not reusable,"build_status":"compiled-local-unqualified",
                 "elapsed_ms":elapsed//1_000_000,"elf_sha256":digest,"elf_bytes":len(raw),
-                "elf_path":str(artifact),"actual_tools":actual}
+                "elf_path":str(artifact),"actual_tools":actual,"offline_requested":offline,
+                "dependency_cache_scope":"private local cargo home; locked compile succeeded, not proof of portable offline cache completeness"}
         atomic_write(artifacts/(digest+".receipt.json"),factory.canonical(result)+b"\n")
         atomic_write(state,factory.canonical({"status":"complete","recipe_key":actual_recipe_key,
                      "source_path":str(root),"elf_sha256":digest})+b"\n")
