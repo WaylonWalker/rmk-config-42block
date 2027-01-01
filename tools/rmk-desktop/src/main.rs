@@ -1365,7 +1365,7 @@ impl Desktop {
             status.owner_identity!=reply.owner_identity||status.session_generation!=reply.session_generation||
             status.direct_serial!=reply.direct_serial{return None;}
         maintenance_diagnostics::Snapshot::capture(reply.layout.as_ref()?,reply.keymap.as_ref()?,
-            (self.generation,status.session_generation),layer.or(status.layer)?).ok()
+            (self.generation,status.session_generation),layer.or(status.layer)?,reply.device.as_deref()).ok()
     }
     fn reset_session(&mut self) {
         self.cancel_usb_replug();
