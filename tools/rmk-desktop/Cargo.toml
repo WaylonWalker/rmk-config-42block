@@ -13,6 +13,7 @@ default-run = "rmk-desktop"
 first-flash-beta = []
 # Explicit local source builder candidate; not enabled in default packages.
 factory-source-beta = []
+factory-preview = []
 web = ["dep:js-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys"]
 
 [dependencies]
@@ -40,6 +41,11 @@ required-features = ["web"]
 name = "tmk-first-flash-host"
 path = "src/bin/tmk-first-flash-host.rs"
 required-features = ["first-flash-beta"]
+
+[[bin]]
+name = "tmk-factory-preview"
+path = "src/factory_preview.rs"
+required-features = ["factory-preview"]
 
 [profile.release]
 strip = true
