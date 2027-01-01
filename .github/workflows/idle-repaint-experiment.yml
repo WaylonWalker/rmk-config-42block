@@ -1,0 +1,72 @@
+name: Isolated b7 repaint cadence performance experiment
+on:
+  push:
+    branches: [dot/tmk-b7-idle-repaint-research-20270101]
+permissions:
+  contents: read
+jobs:
+  qa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Native build and X11 measurement dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils mesa-utils libgl1-mesa-dri imagemagick
+          rustup toolchain install stable --profile minimal
+          rustc +stable -Vv
+      - name: Build exact b7 baseline and verify synthetic backend package
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = b7bfc341536534b39cb3c6bdeaca7bc186243cdc
+          root="$RUNNER_TEMP/tmk-repaint-study"
+          mkdir -p "$root/binaries" "$root/backend"
+          archive=tmk-workbench-beta-b7bfc3415365.tar.gz
+          curl -fsSL --max-time 120 "https://github.com/WaylonWalker/rmk-config-42block/releases/download/tmk-workbench-beta-b7bfc3415365/$archive" -o "$root/$archive"
+          printf '%s  %s\n' 59a88b084a71469bc6861f4a88ba5352875ed7935eb42f45a569cd40a78f978d "$root/$archive" | sha256sum -c -
+          tar -xzf "$root/$archive" -C "$root/backend" --no-same-owner
+          (cd "$root/backend/tmk-workbench-beta-b7bfc3415365"; sha256sum -c SHA256SUMS; grep -Fx b7bfc341536534b39cb3c6bdeaca7bc186243cdc SOURCE-COMMIT)
+          cd tools/rmk-desktop
+          cargo +stable build --locked --release --bin rmk-desktop
+          cp target/release/rmk-desktop "$root/binaries/baseline"
+          { rustc +stable -Vv; sha256sum src/main.rs "$root/binaries/baseline"; } > "$root/build-receipts.txt"
+      - name: Apply narrow empty-view experiment, test and build candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/tmk-repaint-study"
+          python3 scripts/experiment_idle_repaint.py
+          git diff --exit-code -- . ':(exclude)tools/rmk-desktop/src/main.rs'
+          git diff -- tools/rmk-desktop/src/main.rs > "$root/experiment.patch"
+          cd tools/rmk-desktop
+          cargo +stable test --locked --release --bin rmk-desktop
+          cargo +stable build --locked --release --bin rmk-desktop
+          cp target/release/rmk-desktop "$root/binaries/candidate"
+          sha256sum src/main.rs "$root/binaries/candidate" >> "$root/build-receipts.txt"
+      - name: Same-host alternating offline GUI runs
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          XDG_SESSION_TYPE: x11
+        run: |
+          root="$RUNNER_TEMP/tmk-repaint-study"
+          for label in baseline candidate; do
+            mkdir -p "$root/$label"/{home,data,config,run}
+            chmod 700 "$root/$label/run"
+          done
+          xvfb-run -a -s "-screen 0 1280x900x24" python3 scripts/measure_repaint_experiment.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: exact-b7-repaint-experiment
+          path: |
+            ${{ runner.temp }}/tmk-repaint-study/gui-performance.json
+            ${{ runner.temp }}/tmk-repaint-study/experiment.patch
+            ${{ runner.temp }}/tmk-repaint-study/build-receipts.txt
+            ${{ runner.temp }}/tmk-repaint-study/*-actual.png
+            ${{ runner.temp }}/tmk-repaint-study/*.log
+          if-no-files-found: warn
