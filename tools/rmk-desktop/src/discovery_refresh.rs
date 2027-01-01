@@ -117,7 +117,7 @@ impl Hotplug{
                     let mut len=std::mem::size_of_val(&sender) as libc::socklen_t;
                     let n=unsafe{libc::recvfrom(fd.as_raw_fd(),buf.as_mut_ptr().cast(),buf.len(),libc::MSG_TRUNC,(&mut sender as *mut libc::sockaddr_nl).cast(),&mut len)};
                     if n<0{if std::io::Error::last_os_error().raw_os_error()==Some(libc::ENOBUFS){dirty=true}break}
-                    if sender.nl_family!=libc::AF_NETLINK as _||sender.nl_pid!=0{continue}
+                    if sender.nl_family!=libc::AF_NETLINK as libc::sa_family_t||sender.nl_pid!=0{continue}
                     if n as usize>buf.len()||usb_hint(&buf[..n as usize]){dirty=true}
                 }
                 if dirty{change.fetch_add(1,Ordering::AcqRel);ctx.request_repaint();}
