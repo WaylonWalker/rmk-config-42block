@@ -138,7 +138,7 @@ def main(pkg,repo,root,out):
             click_label(win,out/"open-before.png","Open recovery recipe")
             wait_text(win,out/"package-recovered.png","Recovery recipe opened",30)
             assert not factory.exists() and not cache.exists()
-            click_label(win,out/"wiring-before.png","I checked the actual wiring")
+            click_label(win,out/"wiring-before.png","checked the actual wiring and diode direction")
             click_label(win,out/"validate-before.png","Validate project")
             wait_text(win,out/"package-validated.png","Project validated",30)
             click_label(win,out/"prepare-before.png","Prepare & build")
