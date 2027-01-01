@@ -84,6 +84,7 @@ class SkillDiscovery(unittest.TestCase):
         if factory:
             self.assertEqual(doc["optional_guides"]["factory"]["python_minimum"],"3.11")
             self.assertFalse(doc["optional_guides"]["factory"]["flash_authority"])
+            self.assertEqual(doc["optional_guides"]["factory"]["output_schemas"]["build_receipt.loadable_payload"],["tmk.factory-loadable-payload.v1"])
             self.assertIn("--offline",human)
         else:
             self.assertIn("Python 3.11+",human)

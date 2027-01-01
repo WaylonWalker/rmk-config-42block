@@ -68,7 +68,7 @@ artifacts while compatible dependencies can be reused.
 Exact component SHA-256 pins (also enforced independently at runtime):
 ```json
 {
-  "SKILL.md": "00992731aad687afaf86b79a42ba080421c0bde912402570a52e165fca2ec3c8",
+  "SKILL.md": "26ab4e03ef68930fe39d0d87185275100b05a3da61a6faeae2061bc4f94eb685",
   "template/.cargo/config.toml": "4553cf91867e69a4d3ce880acbb5557b9b3bf4ac1cf21db41fea4e14e1e8d559",
   "template/Cargo.lock": "27eeb948e43e7f0330d4dbcec6b0fe306193e6743a30d6243f1fede928e827a3",
   "template/Cargo.toml": "b6e8603960cac0267c17fffd7a204c9d2223e38663ad7144b84cbf1d772109eb",
@@ -77,11 +77,15 @@ Exact component SHA-256 pins (also enforced independently at runtime):
   "template/rust-toolchain.toml": "94a58e751bb8eb5d3b848bc81caedcdc780a00fd920d2d5dda1f5a33735a2d73",
   "template/src/main.rs": "c0a93352b44e08f05984f1078b75027515847f9a4a177b2a614ec322ac3e35c0",
   "tmk_factory.py": "576487fee09507cf05e37ee016827c96297ae7655c02f20b879cac30b8a0dd66",
-  "tmk_factory_build.py": "5b9b810fbbd598ccb95f55508af3983db8065b096f2d1189d9af6509f7e59764",
-  "tmk_factory_cli.py": "0cea3624b13298f3cb82a54827ad7716597009a069fe351800e8a410127dd803"
+  "tmk_factory_build.py": "163dadb9985f66c109e0c5947f95e5a2ad21ad80627f8be29e6d8f5745cb7a15",
+  "tmk_factory_cli.py": "8a0a3281f162c96c0a1f273e194f964c080fd156e7a7c4370d22735f140a54ec"
 }
 ```
 
 These are source-only pins, not firmware artifact hashes. The controller
 passport reader, physical device enrollment and hardware transfer remain
 separate projects. Existing Macro15/Ironhorse HARDWARE HOLD stays unchanged.
+
+## Independent local application payload identity
+
+Full ELF SHA-256 remains the exact artifact identity. `loadable_payload` is a separate independently verified application digest: file-backed PT_LOAD reconstruction, pinned llvm-objcopy byte comparison, exact bounds and segment hashes. No raw payload export, no UF2, no transfer authority. See factory skill for explicit schema and measured source-path reproducibility. The synthetic run53208336894 proved moved-path debug metadata differences only (69.458s cold, 17.955s moved-path offline, 157ms same-path exact full ELF). Later builds measure independent payload verification overhead separately.

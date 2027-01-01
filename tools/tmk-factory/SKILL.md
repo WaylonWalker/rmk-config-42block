@@ -95,6 +95,44 @@ HOLD, never auto-delete the lock. Do not trust standalone local ELF files as
 prebuilt firmware. No UF2 generation or transfer is available. Do not touch
 the user's stable keyboard/software settings or pairings.
 
+
+## Full ELF and independently verified application payload
+
+A build receipt has two distinct byte identities. `elf_sha256` remains the
+exact full local ELF content address, including debug metadata. The nested
+`loadable_payload` receipt (`tmk.factory-loadable-payload.v1`) is issued only
+after independently reconstructing file-backed ARM PT_LOAD bytes within the
+pinned application flash range and comparing them byte-for-byte to the
+pinned toolchain's `llvm-objcopy -O binary` result. It records application
+SHA-256, number of bytes, exact start/end, zero-filled gaps, segment hashes,
+verifier tool digest/version and `flash_authority: false`. Temporary raw
+verification bytes are discarded; no raw/UF2 export is added.
+
+Do not identify a full ELF by the payload digest, trust a standalone ELF,
+or treat matching application bytes as physical compatibility or permission
+to flash. Preserve the exact full ELF receipt independently. A moved source
+path can change debug metadata without changing application bytes; the root
+is conservatively rebuilt on a new path, and compatible dependencies can
+still be reused. Same-path cached reuse must keep the full ELF exact.
+
+Synthetic source experiment (exact recipe
+`ba0acea4019b11faac48a1291fcdcd42fd202bba7e668567d4e19aac1a1486c7`,
+CI run 53208336894): cold **69.458s**, moved-path offline **17.955s**,
+same-path offline **0.157s**. New path changed only `.debug_info` and
+`.debug_str` (absolute path markers); all file-backed PT_LOAD bytes,
+allocated sections and independently objcopied 398492-byte application
+payload were identical. Same-path full ELF was byte-identical. These are
+specific synthetic Linux runner results, not a guarantee for other boards.
+The actual factory GUI cold build in run53207503911 took **95.906s**;
+extracted CLI moved-path offline compile took **16.889s** with separate
+full ELF hashes. That earlier run did not preserve raw payload evidence,
+so do not retroactively assert its two binary payloads were identical.
+
+`payload_verification_ms` measures the independent post-compile check,
+separate from `elapsed_ms` compiler time. Missing llvm-tools is a clear
+prerequisite HOLD; no automatic install. `tmk factory doctor` reports the
+verified local payload inspection tool as well as the compiler tools.
+
 ## Progress protocol
 
 The optional progress path must be absent. NDJSON is separate from stdout

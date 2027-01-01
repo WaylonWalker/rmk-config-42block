@@ -228,6 +228,88 @@ def elf_memory_receipt(raw):
             "ram_margin_after_high_water":ram1-ram_high,"pt_load_count":loads,
             "scope":"ELF load segment bounds only; not runtime stack/heap or physical device qualification"}
 
+def actual_payload_tool(version,host):
+    # Caller first checks the exact installed compiler; no rustup auto-install.
+    env={**os.environ,"RUSTUP_TOOLCHAIN":version,"RUSTUP_AUTO_INSTALL":"0"}
+    sysroot=pathlib.Path(subprocess.check_output(["rustc","+"+version,"--print","sysroot"],
+                              text=True,env=env).strip()).resolve(strict=True)
+    candidate=sysroot/"lib"/"rustlib"/host/"bin"/"llvm-objcopy"
+    need(candidate.is_file(),"Missing prerequisite: installed llvm-tools component")
+    tool=candidate.resolve(strict=True)
+    need(tool.is_relative_to(sysroot) and tool.is_file(),"Unexpected llvm-objcopy location")
+    info=subprocess.check_output([str(tool),"--version"],text=True,env=env)
+    need(0<len(info)<=8192,"Unrecognized LLVM payload verifier")
+    return tool,{"tool":"llvm-objcopy","tool_sha256":hash_bytes(tool.read_bytes()),
+                 "tool_version":info.strip(),"rust_toolchain":version}
+
+def elf_flash_payload(raw):
+    """Reconstruct all file-backed ARM PT_LOAD bytes at physical flash addresses.
+
+    Zero-fill gaps, refuse overlap or unrecognized layouts, and verify entry /
+    vector bounds. This is an independent parser; llvm-objcopy must separately
+    agree byte-for-byte before any payload receipt is issued.
+    """
+    flash0,flash1=0x1000,0xA0000
+    need(len(raw)>=52 and raw[:7]==b"\x7fELF\x01\x01\x01","expected ARM ELF32 little-endian")
+    typ,machine,version,entry,off,_,_,eh,entsize,count,_,_,_=struct.unpack_from("<HHIIIIIHHHHHH",raw,16)
+    need(typ==2 and machine==40 and version==1 and eh==52
+         and entsize==32 and 0<count<=128 and off+entsize*count<=len(raw),"invalid ARM program headers")
+    segments=[]
+    for i in range(count):
+        kind,offset,va,pa,fs,ms,flags,align=struct.unpack_from("<8I",raw,off+i*entsize)
+        if kind!=1:continue
+        need(fs<=ms and offset+fs<=len(raw),"invalid ELF load size")
+        if ms:
+            need((flash0<=va and va+ms<=flash1)
+                 or (0x20000008<=va and va+ms<=0x20000008+255*1024),"ELF load memory outside pinned range")
+        if fs:
+            need(flash0<=pa and pa+fs<=flash1,"ELF physical load outside pinned app flash")
+            segments.append((pa,pa+fs,raw[offset:offset+fs]))
+    segments.sort(key=lambda x:x[0])
+    need(segments and segments[0][0]==flash0,"ELF application does not start at pinned vector address")
+    high=max(b for a,b,data in segments)
+    payload=bytearray(high-flash0);last=flash0;spans=[]
+    for a,b,data in segments:
+        need(a>=last,"Overlapping ELF physical flash segments; payload unqualified")
+        payload[a-flash0:b-flash0]=data
+        spans.append({"start":a,"end_exclusive":b,"sha256":hash_bytes(data)})
+        last=b
+    need(len(payload)>=8,"Missing ARM application vectors")
+    sp,reset=struct.unpack_from("<II",payload)
+    need(0x20000008<=sp<=0x20000008+255*1024 and sp%8==0
+         and reset&1 and flash0<=(reset&~1)<high and (entry&~1)==(reset&~1),
+         "ELF entry or application vector mismatch")
+    return bytes(payload),spans
+
+def objcopy_payload(raw,tool):
+    # Never keep or export a separate raw firmware file. Input is the exact
+    # verified ELF bytes, not an untrusted mutable path. Private scratch is
+    # discarded even on verifier failure; the full ELF remains independently
+    # content-addressed in the user's local artifact cache.
+    with tempfile.TemporaryDirectory(prefix="tmk-factory-payload-") as temp:
+        directory=pathlib.Path(temp)
+        source=directory/"input.elf";output=directory/"temporary.bin"
+        atomic_write(source,raw)
+        subprocess.run([str(tool),"-O","binary",str(source),str(output)],check=True,
+                       stdin=subprocess.DEVNULL)
+        need(output.is_file() and not output.is_symlink() and 8<=output.stat().st_size<=0xA0000-0x1000,
+             "unexpected objcopy application output")
+        return output.read_bytes()
+
+def loadable_payload_receipt(raw,tool,tool_receipt):
+    payload,segments=elf_flash_payload(raw)
+    actual=objcopy_payload(raw,tool)
+    need(actual==payload,"Independent ELF and llvm-objcopy application bytes differ; HOLD")
+    need(hash_bytes(tool.read_bytes())==tool_receipt["tool_sha256"],"Payload verifier changed during inspection")
+    return {"schema":"tmk.factory-loadable-payload.v1",
+            "sha256":hash_bytes(payload),"bytes":len(payload),
+            "flash_start":0x1000,"flash_end_exclusive":0x1000+len(payload),
+            "allowed_flash_end_exclusive":0xA0000,
+            "zero_gap_fill":True,"file_backed_segments":segments,
+            "independent_objcopy_equal":True,"verifier":tool_receipt,
+            "scope":"Exact reconstructed application bytes only; not physical or transfer qualification",
+            "flash_authority":False}
+
 def compile_source(root,cache,version,host,flip_link,progress=None,offline=False):
     emit=progress or (lambda stage,**fields: None)
     emit("validating_source")
@@ -236,6 +318,7 @@ def compile_source(root,cache,version,host,flip_link,progress=None,offline=False
     p=plan(root,version,host,flip_link)
     emit("checking_toolchain")
     actual=actual_tools(version,host,flip_link)
+    payload_tool,payload_tool_info=actual_payload_tool(version,host)
     emit("toolchain_verified")
     cache=private_dir(pathlib.Path(cache).absolute())
     actual_recipe_key=factory.digest({"plan":p["cache_key"],"actual_tools":actual})
@@ -274,6 +357,11 @@ def compile_source(root,cache,version,host,flip_link,progress=None,offline=False
         raw=path.read_bytes()
         need(raw.startswith(b"\x7fELF\x01\x01"),"expected 32-bit little-endian ELF")
         memory=elf_memory_receipt(raw)
+        need(actual_payload_tool(version,host)==(payload_tool,payload_tool_info),"Payload verifier changed during build")
+        payload_started=time.monotonic_ns()
+        loadable=loadable_payload_receipt(raw,payload_tool,payload_tool_info)
+        payload_verification_ms=(time.monotonic_ns()-payload_started)//1_000_000
+        need(loadable["flash_end_exclusive"]==memory["flash_high_water"],"Application payload extent disagrees with ELF memory receipt")
         need(plan(root,version,host,flip_link)==p,"source changed during build")
         need(actual_tools(version,host,flip_link)==actual,"toolchain changed during build")
         digest=hash_bytes(raw)
@@ -289,6 +377,7 @@ def compile_source(root,cache,version,host,flip_link,progress=None,offline=False
                 "root_rebuild_forced":not reusable,"build_status":"compiled-local-unqualified",
                 "elapsed_ms":elapsed//1_000_000,"elf_sha256":digest,"elf_bytes":len(raw),
                 "elf_path":str(artifact),"actual_tools":actual,"offline_requested":offline,"memory_map":memory,
+                "loadable_payload":loadable,"payload_verification_ms":payload_verification_ms,
                 "dependency_cache_scope":"private local cargo home; locked compile succeeded, not proof of portable offline cache completeness"}
         atomic_write(artifacts/(digest+".receipt.json"),factory.canonical(result)+b"\n")
         atomic_write(state,factory.canonical({"status":"complete","recipe_key":actual_recipe_key,

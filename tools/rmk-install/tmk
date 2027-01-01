@@ -1262,7 +1262,7 @@ def behavior_discovery():
 
 # Source-only factory plugin. It is not available unless all exact bundle
 # bytes exist in the trusted package or adjacent repository source tree.
-FACTORY_FILES={"tmk_factory.py":"576487fee09507cf05e37ee016827c96297ae7655c02f20b879cac30b8a0dd66","tmk_factory_cli.py":"0cea3624b13298f3cb82a54827ad7716597009a069fe351800e8a410127dd803","tmk_factory_build.py":"5b9b810fbbd598ccb95f55508af3983db8065b096f2d1189d9af6509f7e59764"}
+FACTORY_FILES={"tmk_factory.py":"576487fee09507cf05e37ee016827c96297ae7655c02f20b879cac30b8a0dd66","tmk_factory_cli.py":"8a0a3281f162c96c0a1f273e194f964c080fd156e7a7c4370d22735f140a54ec","tmk_factory_build.py":"163dadb9985f66c109e0c5947f95e5a2ad21ad80627f8be29e6d8f5745cb7a15"}
 def factory_bundle():
     # Installed beta's private source is not a public entrypoint. The verified
     # wrapper supplies the exact package-relative component after admission.

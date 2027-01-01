@@ -92,8 +92,9 @@ def main():
         elif a.command=="doctor":
             progress.emit("checking_toolchain")
             actual=compiler.actual_tools(a.rust_version,a.host,a.flip_link_version)
+            _,verifier=compiler.actual_payload_tool(a.rust_version,a.host)
             progress.emit("ready_source_only")
-            result={"status":"toolchain-present","actual_tools":actual,"flash_authority":False}
+            result={"status":"toolchain-present","actual_tools":actual,"payload_verifier":verifier,"flash_authority":False}
         elif a.command=="plan":
             progress.emit("validating_source")
             result=compiler.plan(a.source,a.rust_version,a.host,a.flip_link_version)
