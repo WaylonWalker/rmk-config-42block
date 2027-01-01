@@ -1,0 +1,78 @@
+name: Windows portable discovery preview (build-only)
+on:
+  push:
+    branches: [dot/tmk-windows-portable-preview-20270101]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  preview:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Verify exact native gate source and wait for its success before packaging
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin ebf947c7ea996f0a628a402a3e5f3526bd1ec902
+          test "$(git rev-parse FETCH_HEAD)" = "ebf947c7ea996f0a628a402a3e5f3526bd1ec902"
+          expected=$(printf '%s\n' tools/rmk-install/research/windows-preview/package.py tools/rmk-install/research/windows-preview/gui_probe.py tools/rmk-install/research/windows-preview/test_pe.py .github/workflows/windows-portable-preview.yml | sort)
+          test "$(git diff --name-only FETCH_HEAD HEAD | sort)" = "$expected"
+          python - <<'PY'
+          import json,os,subprocess,time
+          deadline=time.monotonic()+300
+          while time.monotonic()<deadline:
+              r=json.loads(subprocess.check_output(["gh","api",f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/53183436801"]))
+              assert r["head_sha"]=="ebf947c7ea996f0a628a402a3e5f3526bd1ec902"
+              if r["status"]=="completed":
+                  assert r["conclusion"]=="success",r["conclusion"]
+                  break
+              time.sleep(10)
+          else: raise RuntimeError("Native source gate not green; no package produced")
+          PY
+      - name: Verify artifact and exact binary bytes, audit PE DLL imports
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python tools/rmk-install/research/windows-preview/test_pe.py
+          python tools/rmk-install/research/windows-preview/package.py prepare
+          python tools/rmk-install/research/windows-preview/package.py audit
+          python tools/rmk-install/research/windows-preview/package.py smoke
+      - name: Actual native GUI startup and own-window capture (optional)
+        shell: bash
+        run: python tools/rmk-install/research/windows-preview/gui_probe.py
+      - name: Inventory locked Windows dependency notices, no DLL bundling
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          python - <<'PY'
+          import runpy,sys
+          m=runpy.run_path("tools/rmk-install/make-notices.py")
+          m["main"].__globals__["TARGET"]="x86_64-pc-windows-msvc"
+          sys.argv=["make-notices.py","portable-preview/THIRD-PARTY-NOTICES.txt"]
+          m["main"]()
+          PY
+      - name: Assemble checksummed portable archive (research only)
+        shell: bash
+        run: python tools/rmk-install/research/windows-preview/package.py finish
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-discovery-portable-preview-review-only
+          path: windows-dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-discovery-native-gui-proof
+          path: gui-proof/
+          if-no-files-found: error
