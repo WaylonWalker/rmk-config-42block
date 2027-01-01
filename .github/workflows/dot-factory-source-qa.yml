@@ -1,0 +1,39 @@
+name: Verify isolated TMK factory source
+on:
+  push:
+    branches: [dot/tmk-factory-project-v1-20270101]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Test actual portable recipe entry point
+        run: |
+          python3 -B tools/tmk-factory/test_factory.py -v
+          python3 -B tools/tmk-factory/test_factory.py --stage-fixture "$RUNNER_TEMP/factory-3-key"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabihf
+          components: llvm-tools
+      - name: Install Nordic build prerequisites
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q install --no-install-recommends -y gcc-arm-none-eabi libnewlib-arm-none-eabi libclang-dev
+          cargo install flip-link --locked
+      - name: Build isolated synthetic project (no UF2 or firmware artifact)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/factory-3-key"
+          export KEYBOARD_TOML_PATH="$PWD/keyboard.toml"
+          rustc -Vv
+          cargo build --locked --release --target thumbv7em-none-eabihf
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          objcopy="$(rustc --print sysroot)/lib/rustlib/${host}/bin/llvm-objcopy"
+          "$objcopy" -O binary target/thumbv7em-none-eabihf/release/rmk-config-42block "$RUNNER_TEMP/factory-3-key.bin"
+          python3 -c 'import pathlib,sys; data=pathlib.Path(sys.argv[1]).read_bytes(); assert b"factory-test" in data and b"42block-RMK" not in data; assert 0<len(data)<=636*1024; print("Synthetic app bytes:",len(data))' "$RUNNER_TEMP/factory-3-key.bin"
