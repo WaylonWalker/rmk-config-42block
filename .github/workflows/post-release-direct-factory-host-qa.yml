@@ -1,0 +1,27 @@
+name: Post-release direct factory source and package-local host-only tests
+on:
+  push:
+    branches: [dot/tmk-post-release-direct-factory-host-qa-20270101]
+permissions:
+  contents: read
+jobs:
+  python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Exact source parent, no native build
+        run: |
+          test "$(git rev-parse HEAD^)" = "0e126be3faaacca18772ac8b4ff36b11fe0baa0d"
+          test "$(git rev-parse HEAD^^{tree})" = "dbc41bb84dfa0147e1e8086489d8712140d6f9e8"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/post-release-direct-factory-host-qa.yml"
+      - name: Existing source factory and direct-pin local stage tests
+        run: |
+          (cd tools/tmk-factory && python3 -B -m unittest -v test_direct_pin test_layer_capacity test_template)
+          (cd tools/rmk-install && python3 -B -m unittest -v test_factory_cli)
+      - name: Exact optional package-relative component plus ordinary installed CLI regression
+        run: |
+          (cd tools/rmk-install && python3 -B -m unittest -v test_beta_factory_component test_beta_cli_package test_cli)
