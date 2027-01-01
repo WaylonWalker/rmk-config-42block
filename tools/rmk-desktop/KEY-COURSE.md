@@ -1,37 +1,46 @@
-# Key course — isolated native candidate
+# Key course and all-key challenge
 
-The **Key course** masthead button opens an in-window original platformer and
-an optional logical-output challenge, even if the Workbench management link is
-offline. Return to Workbench at any time. No firmware, binding or device changes.
+Open **Key course** from Workbench. The in-window course starts automatically
+when opened or when you switch modes. It is a focused OS logical-key test,
+not a global key logger or firmware test. No keyboard configuration is changed.
+Use the Back button to stop and return to Workbench.
 
-Controls: A/D move; W/S climb/descend the ladder; Space jumps; Ctrl crouches
-under the tunnel; Shift sprints; Move close to a numbered gate, then press its displayed 1 or 2 key. A wrong or early key gives local feedback, and both gates must open to finish. The
-course is a bounded deterministic obstacle strip, not a score-based keyboard
-measurement. Bumps are game collisions, never evidence a physical key failed.
-All eleven core control indicators (including Enter and Esc) show held, seen, observed release, and cleared without
-release. The largest observed held combination and Move+Shift/Space/Ctrl
-badges give a quick combo check; holding a key for 3s is advisory only.
+## Key course
 
-The title, pause and finish menus show real keyboard choices: W/S (or Up/Down) selects, Enter confirms; Esc pauses/resumes or backs out at title/finish. Click a menu button if desired. The game canvas holds focus only while in the view; no interception in Workbench. The course uses fixed-step acceleration, stronger gravity and a predictable ~0.55s full jump. Completion confetti is deterministic and bounded. Restart resets the run, while Reset clears the session. Click Start/Resume to focus the play surface. An already-held key is suppressed
-until released and pressed again. Esc/Enter releases remain observable during a focused menu transition; movement inputs clear immediately. Mode change, pause, focus loss, back,
-board/session/map change, or firmware transfer clear held input; no physical
-release is inferred when clearing. Tab retains UI focus navigation. Reset
-clears the session. Events are bounded, repeat keydown does not count as a
-fresh press, and clock deltas are capped. No global key hooks, physical key
-identification, textual event capture, persistent telemetry or logs.
+- A/D move; Space jumps; Ctrl crouches; Shift sprints.
+- W climbs four rungs; S descends four rungs. Complete all eight ladder steps
+  before the path opens. Jumping cannot bypass the ladder.
+- Move close to each numbered gate and press its displayed 1 or 2. A wrong or
+  early key gives feedback. Both gates must open to finish.
+- Esc pauses. W/S (or Up/Down) selects in the pause/finish menus and Enter
+  confirms. Pause/Resume/Reset are explicit; a mode change starts a fresh mode.
 
-All-key challenge shows configured readable current-layer positions and
-labels if a fresh live map exists. Only known direct Single/Tap HID actions
-and individual supported modifiers become testable logical outputs. Duplicate
-positions mapping to the same output stay visible but cannot be individually
-verified; compound tap-hold/layer/macro/unknown/reserved UI controls are
-shown as not individual. No assumed SAM switch count. Ctrl/Shift/Alt are
-aggregate OS modifier levels (cannot distinguish sides); OS shortcuts,
-focus navigation, application interception, and other devices may affect
-what reaches the window. No physical matrix, board identity, or hardware
-failure claim follows from logical coverage.
+The eleven core control indicators include Enter and Escape. They distinguish
+held, seen, real observed release and cleared without an observed release.
+Course bumps are game collisions, not evidence that a switch failed. The
+largest observed combination and Move+Shift/Space/Ctrl badges are quick
+logical input checks. Holding a key for 3s is advisory only. Finishing the
+course displays bounded confetti.
 
-Source-only native candidate based on exact shipped commit
-73cebc415a39aa73e5b9ad2527d2fb87525befb9. Game engine/input/challenge tests are
-in key_course.rs. Browser edition unchanged. Hosted native test/smoke is an
-independent QA branch; no package/install/public release by this candidate.
+## All-key challenge
+
+Switch to **All-key challenge** to start the selected readable board's direct
+logical output test. The view uses current exact selected-owner or direct
+USB identity and layout evidence. A verified CAD case outline is shown only
+when available for that board; otherwise it shows the device's key positions.
+Green means a unique configured output was observed. Cyan question marks
+identify duplicate outputs whose physical position cannot be distinguished.
+Indirect actions and unknown keys are not individually observable. The totals
+count distinct known direct logical outputs, not physical switches. There is
+no assumed SAM switch count or physical matrix qualification.
+
+The app only receives focused OS logical input. Other keyboards can produce
+the same output; Ctrl/Shift/Alt are aggregate modifier levels, not sides. OS
+shortcuts and application interception may affect what reaches the window.
+
+Focus loss clears held inputs and pauses; return to the view and explicitly
+resume. An already held key does not count until a new press. Switching mode,
+board or layout, closing the course, or starting a configuration operation
+clears held input; an unobserved release is never invented. Tab remains normal
+UI navigation. No global hook, text/event history, persisted input analytics,
+physical switch diagnosis, or firmware persistence claim is made.

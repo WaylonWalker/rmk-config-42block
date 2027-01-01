@@ -26,8 +26,19 @@ If an older stable owner cannot provide the required fresh status, close
 that keyboard's configurator yourself or use a compatible verified owner.
 No blanket process termination and no other board owner is affected.
 
-Every change still requires explicit preview, physical challenge, one
-verified write and readback/relock. Only supported edits are offered. No
-automatic write after disconnect. Stale selected reservation archiving still
-requires explicit review. All hardware operations remain beta qualification.
+Every supported change still requires explicit review, physical challenge,
+verified readback and relock. Ordinary base-key drafts can hold 1–8 keys and at
+most four affected shortcuts. Capture a binding and Enter to add it locally;
+Review changes once, inspect both map and shortcut effects, then Apply all
+changes. Choose the same physical shortcut keys or original values if the
+review offers both; no silent fallback. Ordered writes are not atomic. No
+automatic retry, rollback or reboot-persistence claim. Other actions use the
+existing individual guarded review. Macro contents remain read-only.
+
+Use Key course or All-key challenge for focused logical input tests. See
+KEY-COURSE.md for controls and the difference between a unique configured
+output and a physical switch. Automatic discovery and same-board read-only
+switching do not claim ownership. Stale selected reservation archiving still
+requires explicit review. All physical hardware operations remain beta
+qualification.
 See TAKE-CONTROL.md and DIRECT-EDIT-TEARDOWN.md in the archive.
