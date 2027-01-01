@@ -216,7 +216,19 @@ impl Progress{
 #[derive(Copy,Clone,PartialEq,Eq,Debug)]
 enum Kind{Validate,Prepare,Build,Import}
 enum Update{Stage(Event),Done{kind:Kind,digest:String,receipt:Value,project:Vec<u8>,scratch_retained:bool},Fail{message:String,details:String,uncertain:bool}}
-fn send(tx:&Sender<Update>,u:Update){let _=tx.send(u);}
+type FactoryWake=Arc<dyn Fn()+Send+Sync>;
+struct Updates{inner:Sender<Update>,wake:Option<FactoryWake>}
+fn update_channel(wake:Option<FactoryWake>)->(Updates,Receiver<Update>){
+    let (inner,rx)=mpsc::channel();(Updates{inner,wake},rx)
+}
+fn send(tx:&Updates,u:Update){
+    // Publish the typed event before requesting repaint. No wake for a
+    // disconnected receiver, and no device/background global event polling.
+    if tx.inner.send(u).is_ok(){if let Some(wake)=&tx.wake{wake();}}
+}
+fn repaint_wake(ctx:&egui::Context)->FactoryWake{
+    let ctx=ctx.clone();Arc::new(move||ctx.request_repaint())
+}
 struct Job{kind:Kind,body:Value,import:Option<Vec<u8>>,expected:Option<String>,source:PathBuf,output:PathBuf,cache:PathBuf,offline:bool}
 struct Failure{message:String,details:String,uncertain:bool}
 impl From<String> for Failure{fn from(message:String)->Self{Self{message,details:String::new(),uncertain:false}}}
@@ -229,7 +241,7 @@ fn read_log(path:&Path)->String{
     let mut raw=Vec::new();let _=f.take(MAX_LOG as u64).read_to_end(&mut raw);
     String::from_utf8_lossy(&raw).chars().map(|c|if c.is_control()&&!matches!(c,'\n'|'\t'){' '}else{c}).collect()
 }
-fn run_child(work:&Path,label:&str,args:&[String],progress:bool,cancel:&AtomicBool,tx:&Sender<Update>)
+fn run_child(work:&Path,label:&str,args:&[String],progress:bool,cancel:&AtomicBool,tx:&Updates)
     ->Result<(Value,Progress),Failure>{
     if cancel.load(Ordering::Acquire){return Err(Failure{message:"Build cancelled. No firmware transfer started.".into(),details:String::new(),uncertain:false})}
     let out=work.join(format!("{label}.out"));let err=work.join(format!("{label}.err"));let ev=work.join(format!("{label}.ndjson"));
@@ -281,7 +293,7 @@ fn run_child(work:&Path,label:&str,args:&[String],progress:bool,cancel:&AtomicBo
 fn settle_workspace(workspace:Option<&Path>,uncertain:bool)->bool{
     workspace.is_some_and(|p|uncertain||fs::remove_dir_all(p).is_err())
 }
-fn work(job:Job,cancel:Arc<AtomicBool>,tx:Sender<Update>){
+fn work(job:Job,cancel:Arc<AtomicBool>,tx:Updates){
     let mut workspace=None;
     let result=(||->Result<(String,Value,Vec<u8>),Failure>{
         let work=fresh_workspace()?;workspace=Some(work.clone());
@@ -362,7 +374,7 @@ fn display(stage:&str)->&str{
 }
 impl FactoryPanel{
     pub fn busy(&self)->bool{self.running.is_some()}
-    fn start(&mut self,kind:Kind){
+    fn start(&mut self,kind:Kind,ctx:&egui::Context){
         if self.busy()||self.blocked{return}
         let body=match self.draft.body(){Ok(b)=>b,Err(e)=>{self.notice=e;return}};
         let expected=if kind==Kind::Validate{None}else{
@@ -376,10 +388,10 @@ impl FactoryPanel{
         })();
         let (source,output,cache)=match paths{Ok(v)=>v,Err(e)=>{self.notice=e;return}};
         let job=Job{kind,body:body.clone(),import:None,expected,source,output,cache,offline:self.offline};
-        let (tx,rx)=mpsc::channel();let cancel=Arc::new(AtomicBool::new(false));let handle=cancel.clone();
+        let (tx,rx)=update_channel(Some(repaint_wake(ctx)));let cancel=Arc::new(AtomicBool::new(false));let handle=cancel.clone();
         self.running=Some(rx);self.cancel=Some(cancel);self.active_body=Some(body);self.stage="validating_project".into();self.notice="Working locally…".into();self.receipt=None;self.details.clear();
         if kind==Kind::Validate{self.validated=None;}
-        self.worker=Some(thread::spawn(move||work(job,handle,tx)));
+        self.worker=Some(thread::spawn(move||work(job,handle,tx)));ctx.request_repaint();
     }
     /// Selection is a local display label, not controller identity or automatic wiring.
     pub fn for_selected_board(label:&str)->Self{
@@ -388,13 +400,13 @@ impl FactoryPanel{
         panel.notice="Complete the physical model and wiring fields. Nothing is read from or written to your keyboard.".into();
         panel
     }
-    fn import_recovery(&mut self){
+    fn import_recovery(&mut self,ctx:&egui::Context){
         if self.busy()||self.blocked{return}
         let raw=match absolute(&self.recovery_path).and_then(|p|read_bounded(&p,MAX_JSON)){Ok(v)=>v,Err(e)=>{self.notice=e;return}};
         let job=Job{kind:Kind::Import,body:Value::Null,import:Some(raw),expected:None,source:PathBuf::new(),output:PathBuf::new(),cache:PathBuf::new(),offline:true};
-        let (tx,rx)=mpsc::channel();let cancel=Arc::new(AtomicBool::new(false));let handle=cancel.clone();
+        let (tx,rx)=update_channel(Some(repaint_wake(ctx)));let cancel=Arc::new(AtomicBool::new(false));let handle=cancel.clone();
         self.running=Some(rx);self.cancel=Some(cancel);self.active_body=None;self.stage="validating_project".into();self.notice="Checking recovery recipe locally…".into();self.details.clear();
-        self.worker=Some(thread::spawn(move||work(job,handle,tx)));
+        self.worker=Some(thread::spawn(move||work(job,handle,tx)));ctx.request_repaint();
     }
     fn save_recovery(&mut self){
         let raw=match (&self.validated,self.draft.body()){(Some((old,_,raw)),Ok(body))if old==&body=>raw,_=>{self.notice="Validate this exact project first.".into();return}};
@@ -477,11 +489,11 @@ impl FactoryPanel{
             ui.horizontal_wrapped(|ui|{
                 if ui.button("Save new draft").clicked(){self.notice=match absolute(&self.draft_path).and_then(|p|save_draft(&p,&self.draft)){Ok(())=>"Draft saved locally.".into(),Err(e)=>e};}
                 if ui.button("Load draft").clicked(){match absolute(&self.draft_path).and_then(|p|load_draft(&p)){Ok(d)=>{self.draft=d;self.validated=None;self.notice="Draft loaded.".into()},Err(e)=>self.notice=e}}
-                if ui.button(egui::RichText::new("Validate project").color(bench::LIME)).clicked(){self.start(Kind::Validate)}
+                if ui.button(egui::RichText::new("Validate project").color(bench::LIME)).clicked(){self.start(Kind::Validate,ui.ctx())}
             });
             path_field(ui,"Portable recovery recipe file",&mut self.recovery_path);
             ui.horizontal_wrapped(|ui|{let valid=self.validated.as_ref().is_some_and(|(old,_,_)|self.draft.body().as_ref().is_ok_and(|b|b==old));
-                if ui.add_enabled(valid,egui::Button::new("Save recovery recipe")).clicked(){self.save_recovery();}if ui.button("Open recovery recipe").clicked(){self.import_recovery();}});
+                if ui.add_enabled(valid,egui::Button::new("Save recovery recipe")).clicked(){self.save_recovery();}if ui.button("Open recovery recipe").clicked(){self.import_recovery(ui.ctx());}});
             ui.label(egui::RichText::new("Includes the keymap and local metadata; no Bluetooth bonds, controller ID or flashing permission.").color(bench::DIM));
         });
     }
@@ -494,8 +506,8 @@ impl FactoryPanel{
             ui.label(egui::RichText::new("First build may download pinned public dependencies. Tools must already be installed.").color(bench::DIM));
             let valid=self.validated.as_ref().is_some_and(|(old,_,_)|self.draft.body().as_ref().is_ok_and(|b|b==old));
             ui.horizontal_wrapped(|ui|{
-                if ui.add_enabled(valid,egui::Button::new(egui::RichText::new("Prepare & build").color(bench::LIME))).clicked(){self.start(Kind::Prepare)}
-                if ui.add_enabled(valid,egui::Button::new("Build staged source")).clicked(){self.start(Kind::Build)}
+                if ui.add_enabled(valid,egui::Button::new(egui::RichText::new("Prepare & build").color(bench::LIME))).clicked(){self.start(Kind::Prepare,ui.ctx())}
+                if ui.add_enabled(valid,egui::Button::new("Build staged source")).clicked(){self.start(Kind::Build,ui.ctx())}
             });
         });
     }
@@ -581,6 +593,16 @@ mod tests{
         let panel=FactoryPanel::for_selected_board("tmk-sam");
         assert_eq!(panel.selected_label,"tmk-sam");assert!(panel.draft.model_uuid.is_empty());assert!(panel.draft.body().is_err());
     }
+    #[test]fn factory_updates_wake_after_accepted_send_only(){
+        use std::sync::atomic::AtomicUsize;
+        let count=Arc::new(AtomicUsize::new(0));let hits=count.clone();
+        let (tx,rx)=update_channel(Some(Arc::new(move||{hits.fetch_add(1,Ordering::SeqCst);})));
+        send(&tx,Update::Stage(event(1,"validating_project")));
+        assert!(matches!(rx.try_recv().unwrap(),Update::Stage(_)));
+        assert_eq!(count.load(Ordering::SeqCst),1);
+        drop(rx);send(&tx,Update::Fail{message:"synthetic".into(),details:String::new(),uncertain:false});
+        assert_eq!(count.load(Ordering::SeqCst),1);
+    }
     #[test]fn built_in_template_materializes_only_seven_expected_files(){
         let dir=fresh_workspace().unwrap();let root=materialize_template(&dir).unwrap();
         for (name,data) in TEMPLATE{let p=root.join(name);assert_eq!(read_bounded(&p,131072).unwrap(),data);}
@@ -591,7 +613,7 @@ mod tests{
         let dir=fresh_workspace().unwrap();
         write_new(&dir.join("tmk_factory_cli.py"),b"print('{\"ready\":true}')\n").unwrap();
         write_new(&dir.join("private-project.json"),b"private recipe copy").unwrap();
-        let (tx,_)=mpsc::channel();let cancel=AtomicBool::new(false);
+        let (tx,_)=update_channel(None);let cancel=AtomicBool::new(false);
         let (receipt,_)=run_child(&dir,"verified",&[],false,&cancel,&tx).ok().unwrap();
         assert_eq!(receipt["ready"],true);
         assert!(!settle_workspace(Some(&dir),false));assert!(!dir.exists());
@@ -602,7 +624,7 @@ mod tests{
         // This is a real observed uncertain group closure, not a fake exit.
         write_new(&dir.join("tmk_factory_cli.py"),b"import os,time\nif os.fork()==0:\n time.sleep(1.5);os._exit(0)\nos._exit(0)\n").unwrap();
         write_new(&dir.join("private-project.json"),b"private recipe copy").unwrap();
-        let (tx,_)=mpsc::channel();let cancel=AtomicBool::new(false);
+        let (tx,_)=update_channel(None);let cancel=AtomicBool::new(false);
         let result=run_child(&dir,"uncertain",&[],false,&cancel,&tx);
         let failure=match result{Err(e)=>e,Ok(_)=>panic!("Live descendant accepted")};
         assert!(failure.uncertain);
@@ -610,7 +632,7 @@ mod tests{
         let mut panel=FactoryPanel::default();panel.draft=Draft::synthetic();
         let (tx,rx)=mpsc::channel();panel.running=Some(rx);
         tx.send(Update::Fail{message:failure.message,details:failure.details,uncertain:failure.uncertain}).unwrap_or_else(|_|panic!("Cannot send fixture outcome"));
-        panel.poll();assert!(panel.blocked);panel.start(Kind::Validate);assert!(!panel.busy());
+        panel.poll();assert!(panel.blocked);panel.start(Kind::Validate,&egui::Context::default());assert!(!panel.busy());
         // Controlled synthetic descendant has a bounded lifetime; only the
         // test workspace can be removed after this known interval.
         thread::sleep(Duration::from_secs(2));fs::remove_dir_all(dir).unwrap();
@@ -618,7 +640,7 @@ mod tests{
     #[test]fn normal_panel_drop_waits_for_scoped_worker_cancellation(){
         let dir=fresh_workspace().unwrap();write_new(&dir.join("tmk_factory_cli.py"),b"import time\ntime.sleep(20)\n").unwrap();
         let flag=Arc::new(AtomicBool::new(false));let handle=flag.clone();
-        let (tx,_)=mpsc::channel();let (done_tx,done_rx)=mpsc::channel();let p=dir.clone();
+        let (tx,_)=update_channel(None);let (done_tx,done_rx)=mpsc::channel();let p=dir.clone();
         let worker=thread::spawn(move||{
             let result=run_child(&p,"drop",&[],false,&handle,&tx);
             let closed=result.err().is_some_and(|e|!e.uncertain&&e.message.contains("cancelled"));
@@ -639,7 +661,7 @@ mod tests{
         write_new(&dir.join("tmk_factory_cli.py"),b"import time\ntime.sleep(20)\n").unwrap();
         let flag=Arc::new(AtomicBool::new(false));let setter=flag.clone();
         let t=thread::spawn(move||{thread::sleep(Duration::from_millis(150));setter.store(true,Ordering::Release)});
-        let (tx,_)=mpsc::channel();let started=Instant::now();
+        let (tx,_)=update_channel(None);let started=Instant::now();
         let result=run_child(&dir,"cancel",&[],false,&flag,&tx);
         t.join().unwrap();
         match result{Err(f)=>{assert!(!f.uncertain);assert!(f.message.contains("cancelled"));},Ok(_)=>panic!("cancelled child reported success")}
