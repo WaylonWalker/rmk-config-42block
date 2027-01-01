@@ -1,4 +1,7 @@
 mod analytics;
+#[cfg(feature="navigation-preview")]mod navigation;
+#[cfg(feature="navigation-preview")]mod navigation_ui;
+#[cfg(feature="navigation-controller-preview")]mod navigation_controller;
 mod read_recovery;
 mod discovery_refresh;
 mod connection_view;
@@ -757,6 +760,7 @@ fn stop_temporary_edit(child:&mut Option<(u64,Child,PathBuf)>,events:&UiEventSen
         });
     }
 }
+#[cfg(target_os="linux")]
 fn start_temporary_edit(backend:&PathBuf,d:&Device,helper:&PathBuf,path:&PathBuf,epoch:&AtomicU64,generation:u64)->Result<Child,(String,Option<Child>)>{
     verify_usb_unowned(helper,d,epoch,generation).map_err(|e|(e,None))?;
     if epoch.load(Ordering::Acquire)!=generation{return Err(("Edit session cancelled".into(),None))}
@@ -788,6 +792,7 @@ fn start_temporary_edit(backend:&PathBuf,d:&Device,helper:&PathBuf,path:&PathBuf
     Err(("Cannot open guarded USB session. Check the exact selected keyboard and close other configurators for it; no edit attempted.".into(),Some(owner)))
 }
 
+#[cfg(target_os="linux")]
 fn start_temporary_reader(backend:&PathBuf,d:&Device,helper:&PathBuf,path:&PathBuf,epoch:&AtomicU64,generation:u64)->Result<Child,(String,Option<Child>)>{
     verify_usb_unowned(helper,d,epoch,generation).map_err(|e|(e,None))?;
     if epoch.load(Ordering::Acquire)!=generation{return Err(("Inspection cancelled".into(),None))}
@@ -815,6 +820,17 @@ fn start_temporary_reader(backend:&PathBuf,d:&Device,helper:&PathBuf,path:&PathB
         thread::sleep(Duration::from_millis(100));
     }
     Err(("Cannot open read-only inspection. Check the exact selected keyboard and its connection.".into(),Some(owner)))
+}
+
+// Guarded owner leases use the Linux-only native transport. On other hosts
+// a dispatched request must fail closed before spawning a hardware helper.
+#[cfg(not(target_os="linux"))]
+fn start_temporary_edit(_backend:&PathBuf,_d:&Device,_helper:&PathBuf,_path:&PathBuf,_epoch:&AtomicU64,_generation:u64)->Result<Child,(String,Option<Child>)>{
+    Err(("Guarded USB editing is not supported by this native host preview.".into(),None))
+}
+#[cfg(not(target_os="linux"))]
+fn start_temporary_reader(_backend:&PathBuf,_d:&Device,_helper:&PathBuf,_path:&PathBuf,_epoch:&AtomicU64,_generation:u64)->Result<Child,(String,Option<Child>)>{
+    Err(("Temporary owner inspection is not supported by this native host preview.".into(),None))
 }
 
 #[cfg(target_os="linux")]
@@ -1177,6 +1193,7 @@ impl ConnectionFault{
 struct UsbReplug {device:Device,seen_absent:bool}
 struct Desktop {
     theme:bench::ThemeUi,
+    #[cfg(feature="navigation-preview")] navigation:navigation_ui::NavigationUi,
     tx: Sender<Request>,
     rx: Receiver<Event>,
     worker: Option<thread::JoinHandle<()>>,
@@ -1306,7 +1323,7 @@ impl Desktop {
         let auto_discovery=discovery_refresh::Refresh::new(backend.clone());
         #[cfg(target_os="linux")]let remembered=remembered_ui::Client::new(ctx.clone());
         let worker = Some(thread::spawn(move || worker(backend, requests, events, worker_epoch,worker_refresh,ctx)));
-        let mut this = Self { theme,tx, rx, worker, epoch, generation: 0, devices: Vec::new(), auto_discovery, usb_replug:None,usb_reconnecting:false,#[cfg(target_os="linux")]remembered,#[cfg(target_os="linux")]remember_intent:None,errors: Vec::new(),technical_notes:read_recovery::TechnicalNotes::default(),layout_recovery:read_recovery::ReadRecovery::default(),layout_retry_permitted:false,owner_read_ticket:Arc::new(AtomicU64::new(0)),owner_read_pending:None,owner_other_pending:0,watch_recovery:None,
+        let mut this = Self { theme,#[cfg(feature="navigation-preview")] navigation:navigation_ui::NavigationUi::new(),tx, rx, worker, epoch, generation: 0, devices: Vec::new(), auto_discovery, usb_replug:None,usb_reconnecting:false,#[cfg(target_os="linux")]remembered,#[cfg(target_os="linux")]remember_intent:None,errors: Vec::new(),technical_notes:read_recovery::TechnicalNotes::default(),layout_recovery:read_recovery::ReadRecovery::default(),layout_retry_permitted:false,owner_read_ticket:Arc::new(AtomicU64::new(0)),owner_read_pending:None,owner_other_pending:0,watch_recovery:None,
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,serial_lease_review:None,recovering_usb:None,usb_readiness:UsbReadiness::with_wake(wake.clone()),pending_usb_edit:None,
@@ -2670,10 +2687,15 @@ impl Desktop {
                 self.stop_mismatch("Read-only inspection connection ended or identity changed. Reconnect explicitly.".into());return
             }
         }
+        #[cfg(target_os="linux")]
         if let Some((product,serial))=self.ephemeral_edit.as_ref(){
             if !status.connected||status.transport.as_deref()!=Some("usb")||status.device.as_ref()!=Some(product)||status.owner_identity.as_ref()!=Some(serial)||status.guarded_single_hid_enabled!=Some(true){
                 self.stop_mismatch(status.error.unwrap_or("Guarded USB session disconnected or identity changed. Reconnect explicitly.".into()));return
             }
+        }
+        #[cfg(not(target_os="linux"))]
+        if self.ephemeral_edit.is_some(){
+            self.stop_mismatch("Guarded USB editing is not supported by this native host preview.".into());return
         }
         if let Some(serial)=status.owner_identity.as_deref(){
             let Some(product)=status.device.as_deref().filter(|p|!p.is_empty()) else{
@@ -3528,6 +3550,13 @@ fn follow_live_highlight_is_distinct_from_selected_manual_layer(){
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.theme.apply(ctx);
+        #[cfg(feature="navigation-controller-preview")] {
+            let protected=!self.navigation.open||!ctx.input(|i|i.focused)||self.game_open||self.practice_open||self.diagnostics.open||self.wiring_guide.open||self.training.overlay||self.training.pending;
+            #[cfg(target_os="linux")]let protected=protected||self.editor.active()||self.editor.quick_mode()||self.editor.has_batch()||self.combo_panel.open||self.behavior_panel.open||self.edit_guide_open||self.reader_opening;
+            #[cfg(all(target_os="linux",feature="first-flash-beta"))]let protected=protected||self.firmware_transfer.open||self.firmware_transfer.active_transfer();
+            #[cfg(all(target_os="linux",feature="factory-source-beta"))]let protected=protected||self.factory_project.is_some();
+            if protected{self.navigation.suspend_controller();}
+        }
         #[cfg(target_os="linux")] self.editor.pre_capture(ctx);
         if !ctx.input(|i|i.focused)||self.practice_open||self.game_open||self.diagnostics.open||self.wiring_guide.open{self.live_key_preview.stop();}
         #[cfg(target_os="linux")]
@@ -3541,6 +3570,7 @@ impl eframe::App for Desktop {
         {
             self.firmware_transfer.poll();
             if self.firmware_transfer.active_transfer(){
+                #[cfg(feature="navigation-controller-preview")]self.navigation.suspend_controller();
                 self.game_open=false;self.game.clear();
                 self.diagnostics=maintenance_diagnostics::PanelState::default();
                 // Critically before drain(): processing queued events can
@@ -3550,6 +3580,7 @@ impl eframe::App for Desktop {
             }
         }
         let backlog = self.drain();
+        #[cfg(feature="navigation-controller-preview")]if self.busy||self.pending_refresh.is_some()||self.pending_usb_edit.is_some()||self.pending_enrollment.is_some()||self.owner_other_pending!=0||self.owner_read_pending.is_some(){self.navigation.suspend_controller();}
         self.tick_auto_discovery(ctx);
         self.tick_usb_readiness(Instant::now());
         #[cfg(target_os="linux")] {self.remembered.poll();self.advance_usb_edit();self.tick_take_control(Instant::now());self.tick_direct_edit_recovery(Instant::now());}
@@ -3683,6 +3714,27 @@ impl eframe::App for Desktop {
             }
             return;
         }
+        #[cfg(feature="navigation-preview")]
+        let nav_safe={
+            let safe=!self.busy&&!self.practice_open&&!self.training.overlay&&!self.training.pending&&self.pending_refresh.is_none()&&self.pending_usb_edit.is_none()&&self.pending_enrollment.is_none()&&self.owner_other_pending==0&&self.owner_read_pending.is_none()&&self.maintenance.transfer_quiescent();
+            #[cfg(target_os="linux")]let safe=safe&&!self.editor.active()&&!self.editor.quick_mode()&&!self.editor.has_batch()&&!self.edit_guide_open&&!self.reader_opening&&!self.takeover_uncertain&&!self.direct_edit_uncertain&&self.takeover_pending.is_none()&&self.direct_edit_pending.is_none()&&self.acquired_edit_session.is_none()&&self.editor_reopen.is_none()&&!self.status.as_ref().is_some_and(|s|s.guarded_single_hid_enabled==Some(true)||s.edit_session.is_some());
+            #[cfg(all(target_os="linux",feature="first-flash-beta"))]let safe=safe&&!self.firmware_transfer.open;
+            safe
+        };
+        #[cfg(feature="navigation-preview")]
+        let nav_action=if nav_safe{
+            use navigation::Action;
+            let has_live_map=!self.layout_stale&&self.status.as_ref().is_some_and(|s|s.connected)&&self.layout.as_ref().is_some_and(|r|r.layout.is_some()&&r.keymap.is_some());
+            let mut allowed=vec![Action::Boards,Action::Diagnostics,Action::KeyCourse,Action::WiringGuide];
+            if has_live_map{allowed.extend([Action::FindKeys,Action::Practice,Action::WpmHistory]);}
+            else if self.expected_profile.is_some(){allowed.push(Action::WpmHistory);}
+            #[cfg(target_os="linux")]if self.behavior_read_allowed(){allowed.push(Action::Behaviors);}
+            if self.navigation.open{self.live_key_preview.stop();self.navigation.show(ctx,&allowed);if !self.navigation.open{ctx.request_repaint();}return;}
+            let guard=navigation::Context{window_focused:ctx.input(|i|i.focused),..Default::default()};
+            let action=self.navigation.take_pending().or_else(||self.navigation.workbench_shortcut(ctx,guard));
+            if action==Some(Action::OpenCommands){self.live_key_preview.stop();self.navigation.begin();ctx.request_repaint();return;}
+            action.filter(|a|allowed.contains(a))
+        }else{self.navigation.close();self.navigation.clear_pending();None};
         // ---- Instrument rail: identity · viewing/live · link lamp ---------
         let connected = self.status.as_ref().is_some_and(|s| s.connected);
         let live_layer = self.status.as_ref().filter(|s| s.connected).and_then(|s| s.layer);
@@ -3731,6 +3783,18 @@ impl eframe::App for Desktop {
         let diagnostic_available=!self.wiring_guide.open;
         #[cfg(target_os="linux")] let diagnostic_available=diagnostic_available&&!self.editor.active()&&!self.edit_guide_open;
         #[cfg(all(target_os="linux",feature="first-flash-beta"))] let diagnostic_available=diagnostic_available&&!self.firmware_transfer.open;
+        #[cfg(feature="navigation-preview")]
+        if let Some(action)=nav_action{use navigation::Action;match action{
+            Action::FindKeys=>{self.search.focus_pending=true;},
+            Action::Boards=>{self.device_rail=true;self.desktop_rail_collapsed=false;},
+            Action::Practice=>{self.practice_open=true;self.practice.begin();},
+            Action::Diagnostics=>{show_diagnostics=true;},
+            Action::KeyCourse=>{self.practice_open=false;self.practice.clear();self.game.clear();self.game_open=true;ctx.request_repaint();},
+            Action::WiringGuide=>{self.wiring_guide.open=true;ctx.request_repaint();},
+            Action::WpmHistory=>{show_wpm=true;},
+            #[cfg(target_os="linux")]Action::Behaviors=>{show_behaviors=true;},
+            _=>{}
+        }}
         let mode = if bound_owner { "Edit" } else { "Read only" };
         egui::TopBottomPanel::top("masthead")
             .frame(egui::Frame::new().fill(bench::plate_color()).inner_margin(egui::Margin::symmetric(14, 8)))
@@ -3739,6 +3803,7 @@ impl eframe::App for Desktop {
                     if wide_rail&&has_board&&bench::sidebar_toggle(ui,!self.desktop_rail_collapsed,false){self.desktop_rail_collapsed=!self.desktop_rail_collapsed;}
                     bench::workbench_identity(ui, &board);
                     self.theme.choose(ui);
+                    #[cfg(feature="navigation-preview")]if ui.add_enabled(nav_safe,egui::Button::new("Navigation")).clicked(){self.live_key_preview.stop();self.navigation.begin();ctx.request_repaint();}
                     ui.add_space(8.);
                     let live = transport.as_deref() == Some("ble");
                     bench::status_badge(ui, if live { bench::StatusIcon::Bluetooth } else { bench::StatusIcon::Usb },
@@ -4378,6 +4443,7 @@ fn frame_poll_interval(backlog: bool, focused: bool) -> Duration {
     Duration::from_millis(if backlog { 8 } else if focused { 150 } else { 350 })
 }
 fn main() -> eframe::Result<()> {
+    #[cfg(feature="navigation-preview")]if std::env::args_os().skip(1).eq([std::ffi::OsString::from("--navigation-schema")]){println!("{}",navigation::schema(cfg!(target_os="macos")));return Ok(());}
     let (backend, socket,profile) = match parse_launch(std::env::args_os().skip(1).collect()) {
         Ok(args) => args,
         Err(e) => { eprintln!("{e}\nUsage: rmk-desktop [--backend PATH] [--socket PATH | --profile ID]"); std::process::exit(2); }
@@ -4409,6 +4475,15 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(target_os="linux"))]
+    #[test]
+    fn nonlinux_temporary_owner_paths_fail_before_spawn(){
+        let path=PathBuf::from("unavailable-owner-fixture");
+        let device=Device::default();
+        let epoch=AtomicU64::new(1);
+        assert!(matches!(start_temporary_edit(&path,&device,&path,&path,&epoch,1),Err((_,None))));
+        assert!(matches!(start_temporary_reader(&path,&device,&path,&path,&epoch,1),Err((_,None))));
+    }
     #[test]
     fn native_wayland_selection_matches_winit_and_x11_launcher() {
         assert!(wayland_session(Some("wayland-0"),None));
@@ -4605,7 +4680,7 @@ mod tests {
     fn test_viewer()->(Desktop,Receiver<Request>){
         let (tx,requests)=mpsc::channel();
         let (_events,rx)=event_channel();
-        let d=Desktop{theme:bench::ThemeUi::test_default(),tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],auto_discovery:discovery_refresh::Refresh::disabled(),usb_replug:None,usb_reconnecting:false,#[cfg(target_os="linux")]remembered:remembered_ui::Client::disabled(),#[cfg(target_os="linux")]remember_intent:None,errors:vec![],technical_notes:read_recovery::TechnicalNotes::default(),layout_recovery:read_recovery::ReadRecovery::default(),layout_retry_permitted:false,owner_read_ticket:Arc::new(AtomicU64::new(0)),owner_read_pending:None,owner_other_pending:0,watch_recovery:None,
+        let d=Desktop{theme:bench::ThemeUi::test_default(),#[cfg(feature="navigation-preview")] navigation:navigation_ui::NavigationUi::default(),tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],auto_discovery:discovery_refresh::Refresh::disabled(),usb_replug:None,usb_reconnecting:false,#[cfg(target_os="linux")]remembered:remembered_ui::Client::disabled(),#[cfg(target_os="linux")]remember_intent:None,errors:vec![],technical_notes:read_recovery::TechnicalNotes::default(),layout_recovery:read_recovery::ReadRecovery::default(),layout_retry_permitted:false,owner_read_ticket:Arc::new(AtomicU64::new(0)),owner_read_pending:None,owner_other_pending:0,watch_recovery:None,
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,serial_lease_review:None,recovering_usb:None,usb_readiness:UsbReadiness::default(),pending_usb_edit:None,

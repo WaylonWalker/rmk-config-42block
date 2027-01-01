@@ -9,6 +9,10 @@ default-run = "rmk-desktop"
 [workspace]
 
 [features]
+# Native focused shortcuts preview. Not enabled in release packages.
+navigation-preview = []
+# Explicit native controller adapter; no platform input library in default builds.
+navigation-controller-preview = ["navigation-preview", "dep:gilrs"]
 # Explicit local source only; ordinary packages do not enable this.
 first-flash-beta = []
 # Explicit local source builder candidate; not enabled in default packages.
@@ -20,6 +24,9 @@ eframe = { version = "=0.31.1", default-features = false, features = ["default_f
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 image = { version = "=0.25.9", default-features = false, features = ["png"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+gilrs = { version = "=0.11.2", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = { version = "0.3", optional = true }
