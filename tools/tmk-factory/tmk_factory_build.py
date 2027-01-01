@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 import stat
+import struct
 import tempfile
 import tomllib
 from contextlib import contextmanager
@@ -51,6 +52,9 @@ def read_pinned_stage(root):
     need(not f.is_symlink() and f.is_file() and f.read_bytes()==rendered,"generated TOML mismatch")
     expected["keyboard.toml"]=hash_bytes(rendered)
     need(receipt["files"]==expected,"source file receipt mismatch")
+    if "dependency_lock" in receipt:
+        need(receipt["dependency_lock"]==factory.dependency_lock_receipt((root/"Cargo.lock").read_bytes()),"dependency receipt mismatch")
+    if "layer_allocation" in receipt:need(receipt["layer_allocation"]==factory.layer_allocation(body),"layer allocation receipt mismatch")
     return root,receipt
 
 def toolchain(version,host,flip_link):
@@ -60,13 +64,15 @@ def toolchain(version,host,flip_link):
     return {"rust":version,"host":host,"flip_link":flip_link,"target":TARGET}
 
 def plan(root, version, host, flip_link):
-    _,receipt=read_pinned_stage(root)
+    root,receipt=read_pinned_stage(root)
+    dep_lock=factory.dependency_lock_receipt((root/"Cargo.lock").read_bytes())
+    allocation=factory.layer_allocation(factory.open_project(factory.read(root/"project.json")))
     tc=toolchain(version,host,flip_link)
     identity={"schema":"tmk.factory-build-cache.v1","source_commit":factory.SOURCE,"rmk_commit":factory.RMK,
               "project_sha256":receipt["project_sha256"],"files":receipt["files"],"toolchain":tc,
               "profile":"release","cargo_locked":True}
     key=factory.digest(identity)
-    return {"cache_key":key,"inputs":identity,"argv":["cargo","+"+version,"build","--locked","--release","--target",TARGET],
+    return {"cache_key":key,"inputs":identity,"dependency_lock":dep_lock,"layer_allocation":allocation,"argv":["cargo","+"+version,"build","--locked","--release","--target",TARGET],
         "cache_authority":"explicit private Cargo home and compatible target; verified root rebuilt on recipe change","prebuilt_reuse":False,"flash_authority":False,
         "prerequisites":["installed exact Rust and target","llvm-tools","installed exact flip-link",
             "Nordic GCC ARM cross compiler and newlib","libclang","network or populated locked dependency cache"]}
@@ -189,6 +195,34 @@ def neutral_cargo_args(cwd,source):
             need(not candidate.exists() and not candidate.is_symlink(),"neutral build directory has ancestor Cargo config; refuse")
     return ["--manifest-path",str(source/"Cargo.toml"),"--config",str(source/".cargo/config.toml")]
 
+def elf_memory_receipt(raw):
+    # Independent little-endian ELF32 PT_LOAD bounds check against the exact
+    # pinned memory.x. Linker success alone does not prove physical behavior.
+    need(len(raw)>=52 and raw.startswith(b"\x7fELF\x01\x01") and struct.unpack_from("<H",raw,18)[0]==40,"expected ARM ELF32")
+    off=struct.unpack_from("<I",raw,28)[0]; entsize,count=struct.unpack_from("<HH",raw,42)
+    need(entsize==32 and 0<count<=128 and off+entsize*count<=len(raw),"invalid ELF program headers")
+    flash0,flash1=0x00001000,0x000A0000
+    ram0,ram1=0x20000008,0x20000008+255*1024
+    flash_high,ram_high=flash0,ram0;loads=0
+    for i in range(count):
+        typ,offset,vaddr,paddr,filesz,memsz,flags,alignment=struct.unpack_from("<8I",raw,off+i*entsize)
+        if typ!=1:continue
+        need(filesz<=memsz and offset+filesz<=len(raw),"invalid ELF load size")
+        if not memsz:continue
+        loads+=1
+        if flash0<=vaddr and vaddr+memsz<=flash1:flash_high=max(flash_high,vaddr+memsz)
+        elif ram0<=vaddr and vaddr+memsz<=ram1:ram_high=max(ram_high,vaddr+memsz)
+        else:raise ValueError("ELF load memory outside pinned app/RAM bounds")
+        if filesz:
+            need(flash0<=paddr and paddr+filesz<=flash1,"ELF physical load outside pinned app flash")
+            flash_high=max(flash_high,paddr+filesz)
+    need(loads>0 and flash_high>flash0,"ELF contains no app flash loads")
+    return {"schema":"tmk.factory-memory-map.v1","flash_start":flash0,"flash_end_exclusive":flash1,
+            "flash_high_water":flash_high,"flash_margin_after_high_water":flash1-flash_high,
+            "ram_start":ram0,"ram_end_exclusive":ram1,"ram_high_water":ram_high,
+            "ram_margin_after_high_water":ram1-ram_high,"pt_load_count":loads,
+            "scope":"ELF load segment bounds only; not runtime stack/heap or physical device qualification"}
+
 def compile_source(root,cache,version,host,flip_link,progress=None,offline=False):
     emit=progress or (lambda stage,**fields: None)
     emit("validating_source")
@@ -234,6 +268,7 @@ def compile_source(root,cache,version,host,flip_link,progress=None,offline=False
         need(path.is_file() and not path.is_symlink(),"expected ELF absent")
         raw=path.read_bytes()
         need(raw.startswith(b"\x7fELF\x01\x01"),"expected 32-bit little-endian ELF")
+        memory=elf_memory_receipt(raw)
         need(plan(root,version,host,flip_link)==p,"source changed during build")
         need(actual_tools(version,host,flip_link)==actual,"toolchain changed during build")
         digest=hash_bytes(raw)
@@ -248,7 +283,8 @@ def compile_source(root,cache,version,host,flip_link,progress=None,offline=False
         result={**p,"actual_cache_key":actual_recipe_key,"compatible_dependency_key":compatibility_key,
                 "root_rebuild_forced":not reusable,"build_status":"compiled-local-unqualified",
                 "elapsed_ms":elapsed//1_000_000,"elf_sha256":digest,"elf_bytes":len(raw),
-                "elf_path":str(artifact),"actual_tools":actual}
+                "elf_path":str(artifact),"actual_tools":actual,"offline_requested":offline,"memory_map":memory,
+                "dependency_cache_scope":"private local cargo home; locked compile succeeded, not proof of portable offline cache completeness"}
         atomic_write(artifacts/(digest+".receipt.json"),factory.canonical(result)+b"\n")
         atomic_write(state,factory.canonical({"status":"complete","recipe_key":actual_recipe_key,
                      "source_path":str(root),"elf_sha256":digest})+b"\n")

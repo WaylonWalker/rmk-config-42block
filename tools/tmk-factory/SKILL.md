@@ -63,7 +63,14 @@ and libclang/newlib. No automatic toolchain install. The selected cache contains
 python3 tools/tmk-factory/tmk_factory_cli.py doctor
 ```
 
-With the complete recipe, existing repository checkout and explicit new
+The built-in template includes the seven exact audited source blobs from the pinned
+commit. `tmk factory template` or the standalone `template` command verifies them
+and returns a public lock receipt (no keymap). No Git checkout selection is
+needed when the runtime reports `factory_source_template.packaged_verified`.
+An explicit `--source /path/pinned-checkout` override is still allowed, but no
+fallback is automatic if the bundled template is missing or mismatched.
+
+With the complete recipe, verified built-in template and explicit new
 local output, one command prepares source and compiles it:
 
 ```sh
@@ -71,7 +78,11 @@ python3 tools/tmk-factory/tmk_factory_cli.py --progress-file my-progress.ndjson 
 ```
 
 On success stdout is a JSON receipt for a local unqualified ELF, never flash
-authority. A failure after staging leaves a source directory; after the user
+authority. The dependency lock receipt pins the entire transitive lock inventory
+(275 entries, not all necessarily compiled for the selected target), registry
+checksums and six public git revisions. The build receipt records whether
+--offline was requested; success offline requires a populated private cache.
+No cache export, cross-machine prebuilt trust or private recipe disclosure. A failure after staging leaves a source directory; after the user
 addresses missing prerequisites, retry the explicit source compile:
 
 ```sh
@@ -114,3 +125,19 @@ failure when unknown appended keys share the storage map. No safe migration
 or independently reserved writable passport partition has been demonstrated.
 The project record is not a controller or assembled-board identity, and no
 physical test or flashing is authorized by this skill.
+
+## Compiled layer reservation (source-only)
+
+Omitting `features.layer_capacity` preserves exactly the defined keymap layer
+count. Optional integer capacity 1–8 must be at least the number of defined
+layers. For example, one defined layer plus `"layer_capacity": 4` generates
+`[keymap] layers = 4` while retaining only the single configured layer block.
+Pinned RMK pads unused compiled slots with transparent defaults. This is not
+live allocation, and existing keymap bindings are not silently edited.
+Additional slots consume flash/RAM, so the local build validates actual ARM ELF
+PT_LOAD bounds against the exact pinned application/RAM regions. The receipt
+shows defined/allocated/reserved layer counts and flash/RAM high-water bounds;
+these are not runtime stack/heap guarantees. Changing capacity on an existing
+board is a separate migration/flash procedure which may reset layout or bonds.
+Preserve current artifacts/settings and require physical reboot/readback and
+explicit review. Neither this builder nor its receipt authorizes flashing.

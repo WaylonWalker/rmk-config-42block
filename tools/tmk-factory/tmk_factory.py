@@ -102,8 +102,11 @@ def validate(body, complete=False):
         need(un[0]!=un[1] and all(p in pos for p in un),"two distinct populated unlock keys required")
         if w is not None: need(all(p[0]<len(rows) and p[1]<len(cols) for p in pos),"layout outside matrix")
     if f is not None:
-        fields(f,"ble_profiles","features")
+        need(isinstance(f,dict) and set(f) in ({"ble_profiles"},{"ble_profiles","layer_capacity"}),"invalid features fields")
         need(number(f["ble_profiles"],1,5),"supported profile capacity 1–5")
+        if "layer_capacity" in f:
+            need(number(f["layer_capacity"],1,8),"supported compiled layer capacity 1–8")
+            if k is not None: need(isinstance(k,list) and f["layer_capacity"]>=len(k),"allocated layer capacity cannot be less than defined layers")
     if k is not None:
         need(isinstance(k,list) and 1<=len(k)<=4,"supported layers 1–4")
         for layer in k:
@@ -135,6 +138,13 @@ def open_project(value):
 
 def quoted(v):
     return json.dumps(v,ensure_ascii=True)
+
+def layer_allocation(body):
+    validate(body,True)
+    defined=len(body["keymap"])
+    allocated=body["features"].get("layer_capacity",defined)
+    return {"defined_layers":defined,"allocated_layers":allocated,"reserved_transparent_layers":allocated-defined,
+            "runtime_reallocation":False,"warning":"Source rebuild only. Extra reserved layers consume flash/RAM; existing layout and Bluetooth bonds may reset on migration. No automatic flashing."}
 
 def render(body):
     validate(body,True)
@@ -201,7 +211,7 @@ debounce_time = 20
 split_central_sleep_timeout_seconds = 3600
 
 [keymap]
-layers = {len(k)}
+layers = {layer_allocation(body)["allocated_layers"]}
 '''
     for j,actions in enumerate(k):
         bypos=dict(zip(map(tuple,l["positions"]),actions))
@@ -213,18 +223,53 @@ layers = {len(k)}
 def blob(raw):
     return hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()
 
-def stage(body, source, output):
-    config=render(body)
-    source=pathlib.Path(source)
-    output=pathlib.Path(output)
-    need(not output.exists() and not output.is_symlink(),"output must not exist")
+def verified_template(source):
+    """Read only seven exact audited blobs, never arbitrary template files."""
+    source=pathlib.Path(source).resolve(strict=True)
+    need(source.is_dir(),"pinned source template is missing")
     verified={}
     for name,expected in INPUTS.items():
         p=source/name
-        need(p.is_file() and not p.is_symlink(),"missing pinned build input")
+        need(p.is_file() and not p.is_symlink() and p.resolve()==p and p.stat().st_size<=131072,"missing or unsafe pinned build input")
         raw=p.read_bytes()
         need(blob(raw)==expected,f"pinned input mismatch: {name}")
         verified[name]=raw
+    return verified
+
+def dependency_lock_receipt(raw):
+    need(blob(raw)==INPUTS["Cargo.lock"],"dependency lock differs from pinned source")
+    lock=tomllib.loads(raw.decode("utf-8"))
+    need(lock["version"]==4 and isinstance(lock["package"],list),"unsupported lock schema")
+    entries=[]; counts={"registry":0,"git":0,"local":0}; git_sources=set()
+    for p in lock["package"]:
+        source=p.get("source");checksum=p.get("checksum")
+        if source is None:
+            need(p["name"]=="rmk-config-42block" and checksum is None,"unexpected local package");kind="local"
+        elif source=="registry+https://github.com/rust-lang/crates.io-index":
+            need(sha(checksum),"registry dependency missing exact checksum");kind="registry"
+        else:
+            need(isinstance(source,str) and re.fullmatch(r"git\+https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\?rev=([0-9a-f]{40})#\1",source) is not None and checksum is None,"git dependency not exact public revision")
+            kind="git";git_sources.add(source)
+        counts[kind]+=1
+        entries.append({"name":p["name"],"version":p["version"],"source":source,"checksum":checksum,"dependencies":sorted(p.get("dependencies",[]))})
+    entries.sort(key=lambda e:(e["name"],e["version"],e["source"] or ""))
+    need(counts["local"]==1,"unexpected root package count")
+    return {"schema":"tmk.factory-dependency-lock.v1","cargo_lock_sha256":hashlib.sha256(raw).hexdigest(),
+            "package_inventory_sha256":digest(entries),"package_count":len(entries),"counts":counts,
+            "exact_public_git_sources":sorted(git_sources),"inventory_scope":"all lock entries; not an assertion each is compiled for this target"}
+
+def template_receipt(source):
+    files=verified_template(source)
+    return {"schema":"tmk.factory-template.v1","source_commit":SOURCE,"rmk_commit":RMK,
+            "files":{name:{"git_blob_sha1":INPUTS[name],"sha256":hashlib.sha256(raw).hexdigest(),"bytes":len(raw)} for name,raw in files.items()},
+            "dependency_lock":dependency_lock_receipt(files["Cargo.lock"]),"flash_authority":False}
+
+def stage(body, source, output):
+    config=render(body)
+    output=pathlib.Path(output)
+    need(not output.exists() and not output.is_symlink(),"output must not exist")
+    verified=verified_template(source)
+    dep_lock=dependency_lock_receipt(verified["Cargo.lock"])
     # No subprocess, network, firmware image, hardware enrollment or flash authority.
     output.mkdir(mode=0o700)
     for name,raw in {**verified,"keyboard.toml":config}.items():
@@ -234,6 +279,7 @@ def stage(body, source, output):
     receipt={"schema":"tmk.factory-source-receipt.v1","project_sha256":digest(body),"source_commit":SOURCE,
         "rmk_commit":RMK,"files":{n:hashlib.sha256(d).hexdigest() for n,d in {**verified,"keyboard.toml":config}.items()},
         "build_status":"not-built","device_identity":"unverified","flash_authority":False,
+        "dependency_lock":dep_lock,"layer_allocation":layer_allocation(body),
         "storage_warning":"First boot may erase existing keymaps and bonds even with clear_storage=false. Never flash this generated source to an existing board."}
     (output/"project.json").write_bytes(canonical(seal(body))+b"\n")
     (output/"source-receipt.json").write_bytes(canonical(receipt)+b"\n")
