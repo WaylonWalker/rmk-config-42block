@@ -1,6 +1,6 @@
 # Stable release qualification
 
-The normal native-release job still tests locked crates, builds the default binaries, packages exact source, and installs/upgrades/rolls back from actual previous stable artifacts. **Do not replace it with the hotplug or postrelease job.** Rynk 0.4 is a separately qualified beta, not a stable firmware target.
+The normal native-release job still tests locked crates, builds the default binaries, packages exact source, and installs/upgrades/rolls back from actual previous stable artifacts. In addition to the historical installer fixtures through v0.3.2, the reviewed immediately previous v0.3.3 receipt is a strictly-newer-candidate gate: same-version v0.3.3 main builds explicitly skip that extra gate, never attempt a same-version upgrade; actual newer local candidates verify the previous public release's numeric IDs/tag/all four assets, the installed candidate manifest, actual native viewer, exact canonical rollback to public v0.3.3 and unchanged private fixture state. **Do not replace it with the hotplug or postrelease job.** Rynk 0.4 is a separately qualified beta, not a stable firmware target.
 
 ## Deterministic, actual native UI regression
 

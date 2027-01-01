@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
+import contextlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -20,6 +22,18 @@ class PublicReleaseLocks(unittest.TestCase):
             for prior, target in (("v0.3.3", "v0.3.2"), ("v0.3.3", "v0.3.3")):
                 with self.assertRaises(ValueError):
                     locks.main(["locks", "pair", prior, target])
+            net.assert_not_called()
+
+    def test_candidate_gate_requires_pinned_prior_and_strictly_newer_version(self):
+        with patch.object(locks, "get") as net:
+            for candidate, expected in (("v0.3.2","skip"),("v0.3.3","skip"),("v0.3.4","run"),("v0.10.0","run")):
+                output=io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    locks.main(["locks","candidate-gate","v0.3.3",candidate])
+                self.assertEqual(output.getvalue().strip(),expected)
+            for prior,candidate in (("v9.9.9","v10.0.0"),("v0.3.3","v0.3.4/../"),("v0.3.3","garbage")):
+                with self.assertRaises(ValueError):
+                    locks.main(["locks","candidate-gate",prior,candidate])
             net.assert_not_called()
 
     def test_identity_metadata_drift_rejected(self):

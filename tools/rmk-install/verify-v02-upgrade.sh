@@ -5,6 +5,7 @@ set -euo pipefail
 candidate=$(realpath "$1"); version=$2; work=$3; prior=${4:-v0.2.0}
 here=$(cd "$(dirname "$0")" && pwd)
 public_cli=0
+locked_prior=0
 if (( $# == 5 )); then
     [[ "$5" == --public-cli-update ]] || { echo 'Unrecognized fixture mode' >&2; exit 2; }
     public_cli=1
@@ -19,6 +20,13 @@ case "$prior" in
   v0.3.0) installer_sha=07b37a6a4cf2e0e4d45fca30a5c2124a713c7330fa95a409099ca9b95ac94950; archive_sha=d8307fe3f5e9c04aca4c0982093e5371c410eb03272ff9a44269801adea55d8d; sidecar_sha=2b29b30adda4c2eb433cea831d90dccd216f67068fddb9110157cd832dc7b882; revision=a290fe3df957139a6b27a28471e08347326147b7; proof_dir=release-proof/v03-upgrade;;
   v0.3.1) installer_sha=4b59814ab3bed821278bf43f38acbc20fbab937a9dc6415cafa824e3d3b305a9; archive_sha=08533ca1350350d439b076b5300e5e027e7af9564356baa41342d5dd716dba2d; sidecar_sha=6330757758f5c0d07d900d423eba84b058b27355b3204b10af420188a04f7d13; revision=58328cb9d99c7648f2beafedc2e7a8a392dd0548; proof_dir=release-proof/v031-upgrade;;
   v0.3.2) installer_sha=b05abd6269cef45dc6f3b60b82b61544d19976f13eefa70f203b23aab557ecca; archive_sha=0315c600d7fd333e9dc4dcb9e739691573aa8eed6e2e7aa0fd6c21b0084fcf50; sidecar_sha=cbc3cd8d38f7aa78521907a8df5beac433129f8c06398850b508459699217468; revision=68fb97be3c9a60be42b0aad675052b1a5aaa3f57; proof_dir=release-proof/v032-upgrade-rollback;;
+  v0.3.3)
+    # This exact public previous release is tested only against an actual
+    # newer local candidate. Never upgrade a version-same main build.
+    [[ $(python3 "$here/public-release-locks.py" candidate-gate "$prior" "$version") == run ]] || { echo 'Previous public canonical CLI requires a strictly newer candidate.' >&2; exit 2; }
+    read -r installer_sha archive_sha sidecar_sha manifest_sha revision < <(python3 "$here/public-release-locks.py" fields "$prior")
+    locked_prior=1
+    proof_dir=release-proof/v033-upgrade-rollback;;
   *) echo "Unsupported old release fixture: $prior" >&2; exit 2;;
 esac
 fi
@@ -31,7 +39,7 @@ chmod +x "$work/v02-fakebin/systemctl"
 export PATH="$work/v02-fakebin:$PATH"
 archive=rmk-tools-$prior-linux-x86_64.tar.gz
 base=https://github.com/WaylonWalker/rmk-config-42block/releases/download/tmk-tools-$prior
-if (( public_cli )); then
+if (( public_cli || locked_prior )); then
     python3 "$here/public-release-locks.py" download "$prior" "$legacy"
 else
 for asset in "$archive" "$archive.sha256" install.sh; do
@@ -52,7 +60,7 @@ bash "$legacy/install.sh" --from-dir "$legacy" --version "$prior" --non-interact
 bin="$HOME/.local/bin"
 "$bin/tmk-rmk" --version-json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["version"]==sys.argv[1] and d["source_revision"]==sys.argv[2]' "$prior" "$revision"
 desktop="$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
-if (( public_cli )); then
+if (( public_cli || locked_prior )); then
     grep -Fx 'Name=TMK · Tickle My Keys' "$desktop"; test "$("$bin/tmk" --version)" = "$prior"
 else
 case "$prior" in
@@ -134,6 +142,11 @@ if (( public_cli )); then
     "$bin/tmk" update --check --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["installed"]==sys.argv[1] and d["latest_stable"]==sys.argv[1] and d["update_available"] is False,d' "$version"
 else
     bash "$here/install.sh" --from-dir "$candidate" --version "$version" --non-interactive
+    if (( locked_prior )); then
+        # The candidate is local, not yet public. Verify its installed
+        # canonical metadata against the exact package manifest itself.
+        "$bin/tmk" --version-json | python3 -c 'import json,sys; actual=json.load(sys.stdin); expected=json.load(open(sys.argv[1])); assert expected["version"]==sys.argv[2] and expected["platform"]=="linux-x86_64" and all(actual[k]==expected[k] for k in ("version","source_revision","archive_sha256","platform")), (actual,expected)' "$candidate/manifest-$version-linux-x86_64.json" "$version"
+    fi
 fi
 ! grep -Eq -- '(^| )(stop|restart|disable|enable|start)( |$)' "$TMK_V02_SERVICE_LOG"
 test "$("$bin/tmk-rmk" --version)" = "$version"
@@ -151,7 +164,7 @@ TMK_PROOF_DIR="$proof_dir" env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb
 snapshot > "$work/v02-after-viewer"
 cmp "$work/v02-before" "$work/v02-after-viewer"
 ! grep -Eq -- '(^| )(stop|restart|disable|enable|start)( |$)' "$TMK_V02_SERVICE_LOG"
-if (( public_cli )) || [[ "$prior" == v0.3.2 ]]; then
+if (( public_cli || locked_prior )) || [[ "$prior" == v0.3.2 ]]; then
   # Exact target release-local CLI must restore the immutable actual public
   # prior package, retaining both canonical launchers and all user state.
   test "$("$bin/tmk" --version)" = "$version"
