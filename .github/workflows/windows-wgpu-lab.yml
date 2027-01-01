@@ -1,7 +1,7 @@
-name: Windows WGPU DX12 WARP isolated renderer lab
+name: Windows WGPU DX12 same-run event-driven idle experiment
 on:
   push:
-    branches: [dot/tmk-windows-wgpu-lab-20270101]
+    branches: [dot/tmk-windows-wgpu-idle-lab-20270101]
 permissions:
   contents: read
   actions: read
@@ -27,6 +27,26 @@ jobs:
           grep -F 'wgpu feature "dx12"' wgpu-features.txt
           cargo +stable test --locked --release --target x86_64-pc-windows-msvc --features windows-wgpu-lab
           cargo +stable build --locked --release --target x86_64-pc-windows-msvc --features windows-wgpu-lab --bin rmk-desktop
+          # Build the original qualified WGPU source on the very same runner
+          # and dependency cache, then restore the optimized binary for A/B.
+          git fetch --depth=1 origin c6c1a750ef2c515670ad72ea37090c2a6b672efe
+          test "$(git rev-parse FETCH_HEAD)" = "c6c1a750ef2c515670ad72ea37090c2a6b672efe"
+          expected=$(printf '%s\n' .github/workflows/windows-wgpu-lab.yml tools/rmk-desktop/src/main.rs tools/rmk-desktop/tests/windows_wgpu_probe.py | sort)
+          test "$(git diff --name-only FETCH_HEAD HEAD | sort)" = "$expected"
+          python - <<'PY'
+          import pathlib,shutil,subprocess
+          p=pathlib.Path("src/main.rs"); original=p.read_bytes()
+          target=pathlib.Path("target/x86_64-pc-windows-msvc/release")
+          exe=target/"rmk-desktop.exe"; optimized=target/"optimized-wgpu.exe"
+          shutil.copy2(exe,optimized)
+          try:
+              p.write_bytes(subprocess.check_output(["git","show","FETCH_HEAD:tools/rmk-desktop/src/main.rs"]))
+              subprocess.check_call(["cargo","+stable","build","--locked","--release","--target","x86_64-pc-windows-msvc","--features","windows-wgpu-lab","--bin","rmk-desktop"])
+              shutil.copy2(exe,target/"baseline-wgpu.exe")
+          finally:
+              p.write_bytes(original)
+              shutil.copy2(optimized,exe)
+          PY
       - name: Resolve exact Windows WGPU notice closure and verify pinned legal texts
         shell: bash
         run: |
