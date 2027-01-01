@@ -135,3 +135,22 @@ integrity, forced root recompiles for changed inputs, reused one compatible
 cache, and preserved the original recipe's content-addressed output and receipt.
 No timings include toolchain installation, no UF2 was uploaded, and physical
 keyboard behavior is not qualified.
+
+## Standalone frontend / agent integration
+
+The standalone `tmk_factory_cli.py` offers one local source preparation and
+compilation command, using the already-installed exact tools. It is not
+included in the current public Workbench beta and is not a canonical
+installed `tmk factory` route yet.
+
+```sh
+python3 tools/tmk-factory/tmk_factory_cli.py doctor
+python3 tools/tmk-factory/tmk_factory_cli.py --progress-file progress.ndjson prepare my-project.json --output my-source --cache my-local-cache
+```
+
+The namespace also supports `new`, `seal`, `validate`, `stage`, `plan`,
+and `build`. Use `--help` for arguments. The optional progress file is fresh
+NDJSON separate from stdout receipt and stderr diagnostics. Compile progress is
+indeterminate and driven by actual stages; no fabricated percent or flash
+status. A build can only create a local source/ELF receipt; no transfer.
+See [the agent-facing skill](SKILL.md) for contract, safe retry and limits.
