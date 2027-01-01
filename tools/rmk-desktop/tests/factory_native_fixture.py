@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Actual synthetic X11 native factory UI fixture. No real board or UF2."""
 import csv
+import hashlib
+import stat
 import json
 import pathlib
 import subprocess
@@ -82,6 +84,14 @@ def main(binary,repo,root,out):
             assert d["schema"]=="tmk.factory-ui-draft.v1" and d["draft"]["product"]=="factory-test"
             click_label(win,out/"validate-before.png","Validate project")
             wait_text(win,out/"validated.png","Project validated",30)
+            click_label(win,out/"recovery-before.png","Save recovery recipe")
+            until=time.monotonic()+5
+            while not (root/"recovery.json").is_file() and time.monotonic()<until:time.sleep(.1)
+            raw=json.loads((root/"recovery.json").read_text()); body=raw["body"]
+            assert raw["sha256"]==hashlib.sha256(json.dumps(body,ensure_ascii=True,sort_keys=True,separators=(",",":")).encode("ascii")).hexdigest()
+            assert body["hardware_geometry"]["catalog_manifest_sha256"] is None and body["hardware_geometry"]["usb_anchor"]=={"kind":"usb-c","x_um":12000,"y_um":-1000,"z_um":None,"yaw_mdeg":90000}
+            assert stat.S_IMODE((root/"recovery.json").stat().st_mode)==0o600
+            assert not any(x in body for x in ["serial","device_id","ble_bonds","flash_authority"])
             # egui OCR may render the ampersand as a separate glyph; exact label
             # is intentionally tested rather than clicking hard-coded positions.
             click_label(win,out/"prepare-before.png","Prepare & build")
@@ -93,7 +103,9 @@ def main(binary,repo,root,out):
             assert receipt["build_status"]=="compiled-local-unqualified" and receipt["flash_authority"] is False
             assert not list(root.rglob("*.uf2"))
             assert (root/"cache"/"cargo-home"/"registry").is_dir()
-            print(json.dumps({"schema":"tmk.factory-native-ui-fixture.v1","actual_gui":True,"saved_draft":True,"validated":True,"compiled":True,"flash_authority":False,"elf_sha256":receipt["elf_sha256"]},sort_keys=True))
+            click_label(win,out/"open-before.png","Open recovery recipe")
+            wait_text(win,out/"recovered.png","Recovery recipe opened",30)
+            print(json.dumps({"schema":"tmk.factory-native-ui-fixture.v1","actual_gui":True,"saved_draft":True,"recovery_saved_opened":True,"validated":True,"compiled":True,"flash_authority":False,"elf_sha256":receipt["elf_sha256"]},sort_keys=True))
         finally:
             if proc.poll() is None:
                 proc.terminate()
