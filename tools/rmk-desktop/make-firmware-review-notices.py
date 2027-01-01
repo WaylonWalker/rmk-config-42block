@@ -56,8 +56,21 @@ def main():
     # directive for a library that contributed no code. Standard-library
     # archives live outside Cargo target/deps and are not these crates.
     link_map = Path(sys.argv[3]).read_text(errors="replace")
-    linked = set(re.findall(r"/target/x86_64-unknown-linux-gnu/release/deps/lib([A-Za-z0-9_]+)-[0-9a-f]+\.rlib\(", link_map))
-    require(bool(linked), "Could not find linked Cargo archive members")
+    # Cargo's ordinary deps directory and the observed isolated build/out
+    # cache both contain selected rlib object members. Unknown target archive
+    # layouts are a qualification failure, never silently excluded.
+    archive_members = re.findall(r"/target/x86_64-unknown-linux-gnu/release/([^\s()]+\.rlib)\(", link_map)
+    require(bool(archive_members), "Could not find linked Cargo archive members")
+    linked = set()
+    for member in archive_members:
+        ordinary = re.fullmatch(r"deps/lib([A-Za-z0-9_]+)-[0-9a-f]+\.rlib", member)
+        cached = re.fullmatch(r"build/([A-Za-z0-9_-]+)/[0-9a-f]+/out/lib([A-Za-z0-9_]+)-[0-9a-f]+\.rlib", member)
+        require(ordinary or cached, f"Unexpected linked Cargo archive path: {member}")
+        if ordinary:
+            linked.add(ordinary.group(1))
+        else:
+            require(cached.group(1).replace("-", "_") == cached.group(2), "Cached crate/member mismatch")
+            linked.add(cached.group(2))
     require(linked <= names, f"Linked crates not covered by headless source scope: {linked - names}")
     texts = {}
     inventory = []
