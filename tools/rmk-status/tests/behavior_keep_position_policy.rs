@@ -131,3 +131,10 @@ fn newly_reachable_overlapping_shortcut_is_explicit_hold(){
     let mut s=snapshot();s.combos[0]=chord(&["Up","Q"],"Enter");s.combos[1]=Combo::empty();
     let o=batch_options(&s,&wasd());assert!(o.physical.is_none()&&o.values.is_none());
 }
+
+#[test]
+fn unchanged_chord_entirely_contained_in_physical_unlock_is_refused(){
+    let mut s=snapshot();s.challenge=vec![(1,0),(1,1)]; // existing Q+E chord
+    let o=batch_options(&s,&wasd());assert!(o.physical.is_none()&&o.values.is_none());
+    assert!(o.physical_hold.unwrap().contains("unlock keys would activate"));
+}

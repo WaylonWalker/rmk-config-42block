@@ -273,6 +273,12 @@ fn batch_plan(s:&Snapshot,keys:&[BatchKey],choice:Choice)->Result<(BatchReview,P
         changes.push((k.row,k.col,old,new));new_map.actions[i]=new;
     }
     let before=batch_effects(s)?;let alt=batch_effects(&new_map)?;
+    // An otherwise unchanged chord consisting solely of challenge keys may
+    // fire while the user unlocks. The typed challenge must never itself
+    // become an activation path for any reachable existing shortcut.
+    if before.iter().filter_map(physical_keys).any(|keys|keys.iter().all(|rc|s.challenge.contains(rc))){
+        return Err("Physical unlock keys would activate an existing shortcut; stop and use another supported configuration path".into())
+    }
     let mut after=new_map.clone();let mut rewritten=Vec::new();
     if choice==Choice::PreservePhysical{
         for (i,c) in s.combos.iter().enumerate(){
