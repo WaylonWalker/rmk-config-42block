@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import sys
 import types
@@ -46,7 +47,7 @@ FACTORY_PINS={
 }
 FACTORY_OPERATIONS={"factory.template","factory.new","factory.seal","factory.validate","factory.inspect","factory.doctor","factory.stage","factory.plan","factory.prepare","factory.build"}
 FACTORY_PATHS={("factory",)}|{("factory",name.split(".",1)[1]) for name in FACTORY_OPERATIONS}
-FACTORY_NOTICE="\nOptional source-only factory component is verified. Use tmk factory doctor and template, then new NEW_FILE, seal BODY_FILE NEW_RECIPE, validate RECIPE --complete, and prepare RECIPE --output NEW_DIR --cache PRIVATE_CACHE (add --offline to forbid dependency download). The exact packaged template is the default; no adjacent executable fallback. Inspect/stage/plan/build are explicit local source operations listed in schema. Python 3.11+ and the local Rust/Nordic toolchain are required. Local private recipes/ELFs only; first dependency download requires explicit user-approved build. No owner access, flashing or package installation.\n"
+
 SKILL="""TMK beta-local read-only agent contract
 
 Use this exact per-tag executable, not a stable tmk on PATH. Start with schema --json.
@@ -169,7 +170,7 @@ REVIEW_FILES={REVIEW_BINARY:8*MAX,REVIEW_CATALOG:65536,"README.md":65536,
               "THIRD-PARTY-NOTICES.txt":2*MAX,"NOTICE-INVENTORY.json":65536}
 REVIEW_OPERATIONS={"firmware.catalog","firmware.scan","firmware.review"}
 REVIEW_PATHS={("firmware",)}|{("firmware",name.split(".",1)[1]) for name in REVIEW_OPERATIONS}
-REVIEW_NOTICE="\nOptional Rynk 0.4 firmware review is verified. Use tmk firmware catalog --json, scan --json, or review --model ID --candidate ID --uf2 ABSOLUTE_FILE --json. Only exact Macro15 and standalone central Ironhorse builds; physical compatibility is HOLD. An optional --receipt NEW_ABSOLUTE_FILE writes a new private local controller receipt only; no automatic sharing or flashing. No stable 0.3 firmware fallback.\n"
+
 REVIEW_HELP={
     ("firmware",):"Firmware review only: catalog, scan, review. No transfer or automatic approval.",
     ("firmware","catalog"):"tmk firmware catalog --json",
@@ -307,6 +308,112 @@ def read_owner(argv):
     need(exact_owner_route(argv),"Unsupported beta owner command; read-only exact selection required")
     os.execv(sys.executable,[sys.executable,"-I","-B",str(HERE/"owner-inspect-source"),*argv])
 
+def admitted_schema(cli, factory, firmware, operations):
+    """One authority for both schema and skill; only exact admitted operations."""
+    schema=cli.native_schema()
+    all_ids={x["id"] for x in schema["operations"]}
+    admitted=[]
+    for row in schema["operations"]:
+        if row["id"] in operations:
+            flags=list(row["optional_flags"])
+            if row["id"] in ("skill.show","skill.reference"):flags.append("--json")
+            admitted.append({**row,"argv":[str(HERE/"tmk"),*row["argv"][1:]],"optional_flags":flags})
+    unavailable=set(schema["unavailable"])|(all_ids-operations)|REVIEW_OPERATIONS
+    if firmware:
+        for name,args,access,scope,flags in (
+            ("firmware.catalog",["firmware","catalog","--json"],"read","exact-package",[]),
+            ("firmware.scan",["firmware","scan","--json"],"read-local-metadata","mounted-usb-bootloader",[]),
+            ("firmware.review",["firmware","review","--model","ID","--candidate","ID","--uf2","ABSOLUTE_FILE","--json"],"read-local-file-and-metadata","explicit-local-file-and-mounted-controller",["--receipt NEW_ABSOLUTE_FILE (explicit private local write)"]),
+        ):
+            admitted.append({"id":name,"argv":[str(HERE/"tmk"),*args],"access":access,"scope":scope,"optional_flags":flags})
+        unavailable-=REVIEW_OPERATIONS
+    schema["operations"]=admitted
+    schema["unavailable"]=sorted(unavailable)
+    schema["factory_component"]={"admitted":bool(factory),"source_only":True,"flash_authority":False}
+    schema["factory_runtime"]={"python_minimum":"3.11","available":sys.version_info >= (3,11)}
+    schema["firmware_review_component"]={"admitted":bool(firmware),"read_only":True,"transfer_admitted":False,"local_receipt_explicit":True}
+    schema["note"]="Optional beta-local package; exactly listed read-only owner and, when admitted, explicit local source-build operations. Stable package/service management and firmware writes are unavailable."
+    return schema
+
+
+def skill_descriptor(manifest, schema):
+    argv={row["id"]:row["argv"] for row in schema["operations"]}
+    guides={}
+    if schema["firmware_review_component"]["admitted"]:
+        guides["firmware_review"]={
+            "operations":[name for name in ("firmware.catalog","firmware.scan","firmware.review") if name in argv],
+            "steps":[
+                "Catalog: choose the exact physical model with the user; Macro15 is standalone 3x5, Ironhorse is standalone central 42 only, not a 9-key View peripheral or split pair.",
+                "Scan only when asked to inspect an already-mounted bootloader. Candidate IDs are transient metadata, not proof of keyboard model or wiring.",
+                "Review explicitly chosen candidate ID and absolute local UF2. Keep known-good recovery UF2 and recorded bindings; a first boot may reset bindings and Bluetooth bonds.",
+                "If the user explicitly requests a receipt, choose a new private local file; mode 0600, never overwrite or share automatically. Default JSON omits controller serial.",
+                "Physical compatibility is HOLD. No transfer, automatic retry, claim, firmware write or automatic approval. No public download URL is claimed.",
+            ],
+            "output_schemas":{
+                "firmware.catalog":["tmk.firmware-review.catalog.v1"],
+                "firmware.scan":["tmk.firmware-review.scan.v1"],
+                "firmware.review":["tmk.firmware-review.result.v1","tmk.firmware-review.refusal.v1"],
+                "private_receipt":["tmk.firmware-review.private-receipt.v1"],
+            },
+            "physical_qualification":"HOLD","transfer_admitted":False,"device_writes":False,
+        }
+    if schema["factory_component"]["admitted"]:
+        guides["factory"]={
+            "operations":[name for name in ("factory.doctor","factory.template","factory.new","factory.seal","factory.validate","factory.inspect","factory.stage","factory.plan","factory.prepare","factory.build") if name in argv],
+            "steps":[
+                "Use doctor to inspect the local toolchain and template to identify the exact packaged source. Python 3.11+ and the local Rust/Nordic tools are required; never install dependencies automatically.",
+                "New creates a private draft. Ask the user for exact physical wiring, controller, model/revision, positions and unlock keys; never infer wiring from a name.",
+                "Seal and validate the explicitly selected local recipe before staging or building. Recipe/ELF and physical identifiers stay local.",
+                "Prepare uses a new output directory and explicit private cache; use --offline to forbid downloads. Ask before a source build or dependency download; no package/service installation.",
+                "The result is source/build-only, not a qualified flash image. No owner access, firmware flashing or hardware write; exact packaged template by default, no adjacent fallback.",
+            ],
+            "output_schemas":{"factory.template":["tmk.factory-template.v1"],
+                              "optional_progress_file":["tmk.factory-progress.v1"]},
+            "python_minimum":"3.11","source_only":True,"flash_authority":False,
+        }
+    return {
+        "schema":"tmk.agent.skill.v1","source_commit":manifest["source_commit"],
+        "tag":manifest["tag"],"wire_protocol":manifest["wire_protocol"],
+        "entrypoint":str(HERE/"tmk"),"registry_argv":argv["schema"],
+        "registry_schema":schema["schema"],"operations":schema["operations"],
+        "unavailable":schema["unavailable"],"unimplemented":schema["unimplemented"],
+        "component_status":{"factory":schema["factory_component"],
+                            "factory_runtime":schema["factory_runtime"],
+                            "firmware_review":schema["firmware_review_component"]},
+        "optional_guides":guides,
+        "rules":[
+            "Use the exact absolute beta-local argv; never fall back to stable tmk or call private helpers directly.",
+            "Re-read the current registry before any operation; only entries in operations are callable. Unavailable/unimplemented are not commands or permissions.",
+            "Ask the user to select an exact enrolled profile or exact unowned USB product and serial when needed. Keep serials, keymaps, recipes, and receipts private.",
+            "Explicit unowned USB inspection may open a temporary read-only lease; no takeover or automatic retry when busy, unknown or teardown fails.",
+            "Local file creation/build is not hardware authorization; honor each operation's access/scope and ask for explicit user approval before private writes or build/download.",
+            "No raw action dispatch, config writes, enrollment, service changes, stable update/rollback/uninstall, firmware transfer, skill installation or bypass.",
+            "A future registry or action ID is not admitted by documentation, a schema version string, or an existing socket; only the exact currently listed operations.",
+        ],
+        "installer":{"available_from_cli":False,"verify_only_default":True,
+                     "note":"A separate source-reviewed local optional installer must match the exact pinned manifest and archive. It verifies only by default. No current installer URL, download, installation or launch is claimed by this skill."},
+    }
+
+
+def skill_text(doc):
+    p=shlex.quote(doc["entrypoint"])
+    argv={row["id"]:row["argv"] for row in doc["operations"]}
+    lines=[SKILL.rstrip(),"","Exact package: "+doc["tag"],
+           "Use: "+shlex.join(doc["registry_argv"]),
+           "Machine-readable skill: "+p+" skill show --json",
+           "Run the registry again before using any command. Never use unavailable or unimplemented IDs."]
+    if doc["component_status"]["factory"]["admitted"] is False and not doc["component_status"]["factory_runtime"]["available"]:
+        lines.append("Factory runtime needs Python 3.11+; no factory source commands are admitted on this runtime.")
+    for key,title in (("firmware_review","Optional verified Rynk 0.4 firmware review, read-only"),
+                      ("factory","Optional verified source-only factory component")):
+        guide=doc["optional_guides"].get(key)
+        if guide:
+            lines.extend(["",title]+["  "+shlex.join(argv[name]) for name in guide["operations"]])
+            lines.extend(guide["steps"])
+    lines.extend(["",doc["installer"]["note"],""])
+    return "\n".join(lines)
+
+
 def read_cli(manifest,loaded,sums,argv):
     cli=types.ModuleType("tmk_beta_source");cli.__file__=str(HERE/"tmk-agent-source")
     sys.modules[cli.__name__]=cli
@@ -338,38 +445,20 @@ def read_cli(manifest,loaded,sums,argv):
         if factory:print("Optional: factory · local source build only (Python 3.11+)")
         elif sys.version_info < (3,11) and (HERE/"FACTORY-COMPONENT.json").is_file():print("Optional factory unavailable: Python 3.11+ required.")
         if firmware:print("Optional: firmware · catalog, scan, review only")
-        print("Run tmk help <command> for the selected command.")
+        print("Run tmk help <command> for the selected command, or skill show --json for the exact installed agent guide.")
     if not argv or argv==["--help"] or argv==["-h"] or argv==["help"]:
         help_text();return 0
     if argv in (["--version"],["-V"],["version"]):
         print(manifest["version"]);return 0
     if argv in (["--version-json"],["version","--json"]):
         print(json.dumps({k:v for k,v in manifest.items() if k!="files"},separators=(",",":")));return 0
-    if argv in (["--skill"],["skill","show"]):
-        print(SKILL+(FACTORY_NOTICE if factory else "")+(REVIEW_NOTICE if firmware else ""),end="");return 0
+    if argv in (["--skill"],["skill","show"],["--skill","--json"],["skill","show","--json"]):
+        doc=skill_descriptor(manifest,admitted_schema(cli,factory,firmware,operations))
+        if argv[-1]=="--json":print(json.dumps(doc,separators=(",",":")))
+        else:print(skill_text(doc),end="")
+        return 0
     if argv==["schema"] or argv==["schema","--json"]:
-        schema=cli.native_schema()
-        all_ids={x["id"] for x in schema["operations"]}
-        admitted=[]
-        for row in schema["operations"]:
-            if row["id"] in operations:
-                admitted.append({**row,"argv":[str(HERE/"tmk"),*row["argv"][1:]]})
-        unavailable=set(schema["unavailable"])|(all_ids-operations)|REVIEW_OPERATIONS
-        if firmware:
-            for name,args,access,scope,flags in (
-                ("firmware.catalog",["firmware","catalog","--json"],"read","exact-package",[]),
-                ("firmware.scan",["firmware","scan","--json"],"read-local-metadata","mounted-usb-bootloader",[]),
-                ("firmware.review",["firmware","review","--model","ID","--candidate","ID","--uf2","ABSOLUTE_FILE","--json"],"read-local-file-and-metadata","explicit-local-file-and-mounted-controller",["--receipt NEW_ABSOLUTE_FILE (explicit private local write)"]),
-            ):
-                admitted.append({"id":name,"argv":[str(HERE/"tmk"),*args],"access":access,"scope":scope,"optional_flags":flags})
-            unavailable-=REVIEW_OPERATIONS
-        schema["operations"]=admitted
-        schema["unavailable"]=sorted(unavailable)
-        schema["factory_component"]={"admitted":bool(factory),"source_only":True,"flash_authority":False}
-        schema["factory_runtime"]={"python_minimum":"3.11","available":sys.version_info >= (3,11)}
-        schema["firmware_review_component"]={"admitted":bool(firmware),"read_only":True,"transfer_admitted":False,"local_receipt_explicit":True}
-        schema["note"]="Optional beta-local package; exactly listed read-only owner and, when admitted, explicit local source-build operations. Stable package/service management and firmware writes are unavailable."
-        print(json.dumps(schema,separators=(",",":")));return 0
+        print(json.dumps(admitted_schema(cli,factory,firmware,operations),separators=(",",":")));return 0
     if len(argv)==2 and argv[0]=="completions" and argv[1] in ("bash","fish","zsh"):
         original=cli.completion_tree
         allowed={" ".join(x) for x in paths}
@@ -377,7 +466,7 @@ def read_cli(manifest,loaded,sums,argv):
         tree={k:[t for t in values if k not in parents or t.startswith("-") or (" ".join(filter(None,(k,t))) in allowed)]
               for k,values in original(parser).items() if k in allowed or k==""}
         tree[""]=sorted(set(tree[""]+["version","schema","skill","help","completions"]))
-        tree["version"]=["--json"];tree["schema"]=["--json"];tree["skill"]=["show"];tree["completions"]=["bash","fish","zsh"]
+        tree["version"]=["--json"];tree["schema"]=["--json"];tree["skill"]=["show"];tree["skill show"]=["--json","--help","-h"];tree["completions"]=["bash","fish","zsh"]
         # Preserve actual choices (e.g. tap/hold); only strip disallowed config operations.
         tree["config"]=["--help","-h","inspect-binding","inspect-layer"]
         if firmware:
@@ -388,6 +477,10 @@ def read_cli(manifest,loaded,sums,argv):
             tree["firmware review"]=["--help","-h","--model","--candidate","--uf2","--receipt","--json"]
         cli.completion_tree=lambda *_args,**_kwargs:tree
         print(cli.shell_completions(parser,argv[1]),end="");return 0
+    if argv in (["help","skill"],["help","skill","show"],["skill","--help"],["skill","-h"],["skill","show","--help"],["skill","show","-h"]):
+        print("skill show [--json] · read-only package-specific agent guide; schema --json is authoritative.");return 0
+    if argv in (["help","schema"],["schema","--help"],["schema","-h"]):
+        print("schema --json · exact current admitted operations with absolute argv, access and scope. Unavailable IDs are not commands.");return 0
     if argv[0]=="help":
         path=tuple(argv[1:])
         need(path in paths,"Unsupported beta help topic")

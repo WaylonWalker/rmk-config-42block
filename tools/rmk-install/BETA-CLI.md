@@ -28,6 +28,8 @@ After the exact new optional installer is published and qualified:
 beta="${XDG_DATA_HOME:-$HOME/.local/share}/ticklemykeys/rmk/beta/releases/tmk-workbench-beta-<source12>"
 "$beta/tmk" --help
 "$beta/tmk" schema --json
+"$beta/tmk" skill show --json
+"$beta/tmk" skill show
 "$beta/tmk" devices --json
 "$beta/tmk" behaviors usb-devices --json
 "$beta/tmk" behaviors inspect --profile default --json
@@ -80,3 +82,36 @@ When admitted by the installed per-tag schema:
 ```
 
 Review accepts only the exact build-only Rynk 0.4 Macro15 and standalone central 42-key Ironhorse models. The 9-key View peripheral and physical wiring remain HOLD. Exact local UF2 bytes/range and selected mounted controller are rechecked; no transfer occurs. `--receipt NEW_ABSOLUTE_FILE` explicitly creates a new private mode-0600 local identity receipt, never automatically shared. Factory uses its exact package-relative source/template by default, requires a separately explicit local build/output/cache and Python 3.11+ and available Rust/Nordic toolchain; it never installs dependencies or flashes. `--offline` forbids dependency download. On Python 3.10 the factory component is deliberately unavailable, even if staged; the ordinary read-only CLI and firmware-review route remain usable. No runtime Python or toolchain is installed automatically. No owner, firmware writer, updater or stable management command is enabled by either component.
+
+## Discoverable agent contract (next source candidate)
+
+`skill show --json` (or `--skill --json`) returns `tmk.agent.skill.v1`.
+This is a package-specific, read-only discovery document, not a generic action
+executor. Its `operations`, `unavailable`, and `unimplemented` reflect the
+same fresh admission policy as `schema --json`, with absolute argv, access
+and scope. Only an operation listed in `operations` can be invoked. Agent
+software must re-query the registry before each operation: a previous skill
+response, cached command, feature marker, action ID, or documentation is
+not authority. No raw action dispatch, owner takeover, writes or firmware
+transfer. Future typed action registries need their own exact admission and
+explicit consent; they are not present merely because a schema mentions them.
+
+The human skill names the exact beta-local path, not whichever stable `tmk`
+happens to be on PATH. A missing, tampered, or Python-ineligible optional
+component has no callable guide or optional operations. When admitted,
+firmware review reports catalog/scan/result/refusal schema names; a private
+receipt is an explicit new local file only. Factory reports its exact source
+and toolchain prerequisites and local source-only build workflow; choose
+`--offline` to forbid dependency download. Source build and any private file
+creation require the appropriate explicit user approval, not a package
+capability flag.
+
+The prior d9c6 private artifact remains immutable and does **not** receive
+these next-source commands retroactively. It can already use `schema --json`
+and `skill show` in its verified beta-local CLI. The separate
+`install_optional_beta.py` reviewer/installer is exact d9c6-only and defaults
+to verify-only; see the independent OPTIONAL-INSTALL-REVIEW.md source
+candidate. It is not available as a CLI command; there is no inferred
+public installer URL. Any later combined package requires new exact source,
+archive and manifest pins and separate qualification; never widen the
+ordinary 32-file allowlist.
