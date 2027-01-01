@@ -65,8 +65,8 @@ impl Preset{
 }
 #[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Settings {pub schema:u8,pub preset:Preset,pub overrides:BTreeMap<Action,Option<Chord>>}
-impl Default for Settings{fn default()->Self{Self{schema:1,preset:Preset::Standard,overrides:BTreeMap::new()}}}
+pub struct Settings {pub schema:u8,pub preset:Preset,pub overrides:BTreeMap<Action,Option<Chord>>,#[serde(default)]pub controller_enabled:bool,#[serde(default)]pub controller_swap_accept_back:bool}
+impl Default for Settings{fn default()->Self{Self{schema:1,preset:Preset::Standard,overrides:BTreeMap::new(),controller_enabled:false,controller_swap_accept_back:false}}}
 impl Settings{
     pub fn key(&self,a:Action,mac:bool)->Option<Chord>{self.overrides.get(&a).copied().unwrap_or_else(||self.preset.default_binding(a,mac))}
     /// Explicit equivalent standard navigation remains available in the focused list
@@ -130,7 +130,7 @@ pub fn schema(mac:bool)->serde_json::Value{
         let defaults:Vec<_>=Preset::ALL.into_iter().map(|p|serde_json::json!({"preset":p,"binding":p.default_binding(a,mac)})).collect();
         serde_json::json!({"id":a,"label":a.label(),"scope":if a.scope()==Scope::Workbench{"focused_idle_workbench"}else{"focused_command_list"},"default_bindings":defaults,"unavailable_reason":a.unavailable_reason(),"device_mutation":false})
     }).collect();
-    serde_json::json!({"schema":"tmk.navigation.v1","actions":actions,"platform_primary":if mac{"cmd"}else{"ctrl"},"native_dispatch_only":true,"controller_transport":"not_implemented","fixed_list_keys":["Up","Down","Enter","Escape"],"palette_search_keys":["Up","Down","Enter","Escape"],"tab_navigation":"native"})
+    serde_json::json!({"schema":"tmk.navigation.v1","actions":actions,"platform_primary":if mac{"cmd"}else{"ctrl"},"native_dispatch_only":true,"controller_transport":if cfg!(feature="navigation-controller-preview"){"gilrs_native_focus_only_preview"}else{"not_implemented"},"controller_hardware_verified":false,"fixed_list_keys":["Up","Down","Enter","Escape"],"palette_search_keys":["Up","Down","Enter","Escape"],"tab_navigation":"native"})
 }
 /// A future focused platform gamepad adapter can emit only these standardized
 /// physical locations. This is not a controller reader and performs no OS I/O.

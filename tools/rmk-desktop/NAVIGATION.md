@@ -42,9 +42,11 @@ rmk-desktop --navigation-schema
 
 The result `tmk.navigation.v1` is a nonmutating capability description. It does not run commands. A canonical TMK CLI can expose this schema in a future qualified integration without inventing duplicate action IDs or bypassing focus gates.
 
-## Controller HOLD
+## Optional controller input preview (physical qualification HOLD)
 
-A pure six-button positional resolver and accept/back swap have synthetic tests. **There is no real controller event adapter in this prototype.** Do not present controller navigation as working. Investigate SDL3 or a maintained native gamepad adapter under Linux/Windows/macOS, with focused window gating, connect/disconnect, dead-zone/digital D-pad behavior, per-device mapping and no global keyboard capture. Test real Xbox/PlayStation/Switch-layout devices and accessibility switch inputs. Native keyboard transport remains independent of this work.
+Enable the explicit `navigation-controller-preview` Cargo feature to compile the native adapter. Default packages and the browser build do not include it. It uses [Gilrs 0.11.2](https://docs.rs/crate/gilrs/latest/source/Cargo.toml.orig), Rust 1.84 minimum, Apache-2.0 OR MIT, and a standardized gamepad mapping. Direct dependencies are vec_map, uuid, log, fnv and gilrs-core; Linux requires pkg-config and libudev development files plus ordinary gamepad permissions, Windows uses WGI by default and macOS uses its native backend. The crate download size is not the binary delta; measure the release binary and dependency tree before adopting. Do not grant broad input-group privileges.
+
+The settings checkbox explicitly enables controller navigation in the focused **command list only**. It does not change firmware or global shortcuts. The adapter is created only while the enabled list owns focus and the window is active, drops on focus/route/guard change, and never polls outside that scope. It accepts one mapped controller with all six D-pad/face locations; multiple eligible devices are refused in this initial preview. A first intentional press/release cycle arms each focus/connection epoch. D-pad moves, positional South opens and East goes back; swap is optional. Ignore repeats, simultaneous second buttons, unknown input and event bursts. No axis movement, rumble, device write, or background reader. Windows/Linux/macOS compilation and synthetic event tests are not physical qualification; test Xbox/PlayStation/Switch/Steam Deck hardware separately. Native keyboard navigation remains independent and works when the controller is absent or disabled.
 
 ## Remaining qualification
 

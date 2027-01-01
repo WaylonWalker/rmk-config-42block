@@ -62,9 +62,10 @@ fn capture(ctx:&egui::Context)->Option<Chord>{
 pub struct NavigationUi {
     pub open:bool, active:Settings,draft:Settings,file:Option<PathBuf>,tab:Tab,query:String,shortcut_query:String,
     selected:usize,focus_search:bool,record:Option<Action>,message:Option<String>,pending:Option<Action>,
+    #[cfg(feature="navigation-controller-preview")]controller:crate::navigation_controller::ControllerSource,
 }
 impl Default for NavigationUi {
-    fn default()->Self{Self{open:false,active:Settings::default(),draft:Settings::default(),file:None,tab:Tab::Commands,query:String::new(),shortcut_query:String::new(),selected:0,focus_search:false,record:None,message:None,pending:None}}
+    fn default()->Self{Self{open:false,active:Settings::default(),draft:Settings::default(),file:None,tab:Tab::Commands,query:String::new(),shortcut_query:String::new(),selected:0,focus_search:false,record:None,message:None,pending:None,#[cfg(feature="navigation-controller-preview")]controller:Default::default()}}
 }
 impl NavigationUi{
     fn mac()->bool{cfg!(target_os="macos")}
@@ -73,7 +74,8 @@ impl NavigationUi{
         Self{draft:active.clone(),active,file,..Default::default()}
     }
     pub fn begin(&mut self){self.open=true;self.draft=self.active.clone();self.tab=Tab::Commands;self.query.clear();self.shortcut_query.clear();self.selected=0;self.focus_search=true;self.record=None;self.message=None;self.pending=None;}
-    pub fn close(&mut self){self.open=false;self.record=None;self.draft=self.active.clone();}
+    pub fn close(&mut self){self.open=false;self.record=None;self.draft=self.active.clone();#[cfg(feature="navigation-controller-preview")]self.suspend_controller();}
+    #[cfg(feature="navigation-controller-preview")]pub fn suspend_controller(&mut self){self.controller.suspend();}
     pub fn clear_pending(&mut self){self.pending=None;}
     pub fn take_pending(&mut self)->Option<Action>{self.pending.take()}
     pub fn workbench_shortcut(&self,ctx:&egui::Context,guard:Context)->Option<Action>{
@@ -93,6 +95,8 @@ impl NavigationUi{
         // movement keys remain ordinary text while that field owns focus.
         let key_context=Context{window_focused:ui.input(|i|i.focused),list_focused:prior_focus,text_focused:search_focus,command_search_focused:search_focus,..Default::default()};
         let command=if (prior_focus||search_focus)&&!ui.input(|i|i.pointer.any_pressed()){consume(ui.ctx(),|c|self.active.resolve(key_context,c,Self::mac()))}else{None};
+        #[cfg(feature="navigation-controller-preview")]
+        let command={let allowed=Context{other_modal:ui.input(|i|i.pointer.any_pressed()),..key_context};let controller=self.controller.poll(ui.ctx(),self.active.controller_enabled,allowed,self.active.controller_swap_accept_back);command.or(controller)};
         ui.label("Type to find commands · ↑ / ↓ select · Enter opens");
         let before=self.query.clone();
         let response=ui.add(egui::TextEdit::singleline(&mut self.query).id(search_id).hint_text("Find a command").desired_width(320.));
@@ -115,6 +119,7 @@ impl NavigationUi{
             _=>{}
         }}
         if focused{ui.label(egui::RichText::new("Navigation focus · Tab moves to the next control").color(bench::accent()));}
+        #[cfg(feature="navigation-controller-preview")]if let Some(notice)=self.controller.notice(){ui.label(egui::RichText::new(notice).color(bench::dim()));}
         ui.separator();
         if choices.is_empty(){ui.label("No matching commands.");}
         for (i,a) in choices.into_iter().enumerate(){
@@ -135,7 +140,12 @@ impl NavigationUi{
         });
         ui.label(egui::RichText::new(self.draft.preset.describe()).color(bench::dim()));
         ui.label("Standard arrows, Enter and Esc still work in the focused list. Tab always moves focus normally.");
-        ui.label("Controller navigation: planned. D-pad and configurable accept/back; no controller is monitored by this build.");
+        #[cfg(not(feature="navigation-controller-preview"))]ui.label("Controller navigation: planned. D-pad and configurable accept/back; no controller is monitored by this build.");
+        #[cfg(feature="navigation-controller-preview")]{
+            ui.checkbox(&mut self.draft.controller_enabled,"Controller navigation in focused command list (preview)");
+            ui.add_enabled(self.draft.controller_enabled,egui::Checkbox::new(&mut self.draft.controller_swap_accept_back,"Swap South / East (open / back)"));
+            ui.label(egui::RichText::new("Only reads one mapped controller while the command list has focus. Release before starting. No background input.").color(bench::dim()));
+        }
         ui.horizontal(|ui|{
             ui.add(egui::TextEdit::singleline(&mut self.shortcut_query).hint_text("Find an action").desired_width(280.));
             if ui.button("Reset custom bindings").clicked(){self.draft.overrides.clear();self.record=None;self.message=None;}
@@ -198,7 +208,7 @@ impl NavigationUi{
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{if ui.button("Close").clicked(){self.close();}});
             });
             ui.horizontal(|ui|{if ui.selectable_label(self.tab==Tab::Commands,"Commands").clicked(){self.tab=Tab::Commands;self.record=None;self.focus_search=true;}if ui.selectable_label(self.tab==Tab::Shortcuts,"Shortcuts").clicked(){self.tab=Tab::Shortcuts;}});
-            egui::ScrollArea::vertical().show(ui,|ui|{if self.tab==Tab::Commands{self.commands(ui,enabled);}else{self.shortcuts(ui);}});
+            egui::ScrollArea::vertical().show(ui,|ui|{if self.tab==Tab::Commands{self.commands(ui,enabled);}else{#[cfg(feature="navigation-controller-preview")]self.suspend_controller();self.shortcuts(ui);}});
         });
     }
 }

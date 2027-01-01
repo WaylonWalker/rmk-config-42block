@@ -1,6 +1,7 @@
 mod analytics;
 #[cfg(feature="navigation-preview")]mod navigation;
 #[cfg(feature="navigation-preview")]mod navigation_ui;
+#[cfg(feature="navigation-controller-preview")]mod navigation_controller;
 mod read_recovery;
 mod discovery_refresh;
 mod connection_view;
@@ -3525,12 +3526,20 @@ fn follow_live_highlight_is_distinct_from_selected_manual_layer(){
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.theme.apply(ctx);
+        #[cfg(feature="navigation-controller-preview")] {
+            let protected=!self.navigation.open||!ctx.input(|i|i.focused)||self.game_open||self.practice_open||self.diagnostics.open||self.wiring_guide.open||self.training.overlay||self.training.pending;
+            #[cfg(target_os="linux")]let protected=protected||self.editor.active()||self.editor.quick_mode()||self.editor.has_batch()||self.combo_panel.open||self.behavior_panel.open||self.edit_guide_open||self.reader_opening;
+            #[cfg(all(target_os="linux",feature="first-flash-beta"))]let protected=protected||self.firmware_transfer.open||self.firmware_transfer.active_transfer();
+            #[cfg(all(target_os="linux",feature="factory-source-beta"))]let protected=protected||self.factory_project.is_some();
+            if protected{self.navigation.suspend_controller();}
+        }
         #[cfg(target_os="linux")] self.editor.pre_capture(ctx);
 
         #[cfg(all(target_os="linux",feature="first-flash-beta"))]
         {
             self.firmware_transfer.poll();
             if self.firmware_transfer.active_transfer(){
+                #[cfg(feature="navigation-controller-preview")]self.navigation.suspend_controller();
                 self.game_open=false;self.game.clear();
                 self.diagnostics=maintenance_diagnostics::PanelState::default();
                 // Critically before drain(): processing queued events can
