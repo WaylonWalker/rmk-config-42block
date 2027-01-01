@@ -81,13 +81,14 @@ fn new_uuid()->Result<String,String>{
 pub struct Draft{
     pub model_uuid:String,pub part:String,pub revision:String,pub model_name:String,pub product:String,
     pub row_pins:String,pub col_pins:String,pub row2col:Option<bool>,pub wiring_confirmed:bool,
+    pub direct_mode:bool,pub direct_grid:String,pub direct_low_active:Option<bool>,
     pub positions:String,pub unlock:String,pub layers:String,pub ble_profiles:u32,pub layer_capacity:Option<u32>,
     pub catalog_reference:String,pub diy:bool,
     pub geometry_digest:String,pub catalog_digest:String,pub connector_kind:String,pub connector_x:String,pub connector_y:String,pub connector_z:String,pub connector_yaw:String,pub connector_confirmed:bool,
 }
 impl Default for Draft{
     fn default()->Self{Self{model_uuid:String::new(),part:String::new(),revision:"1".into(),model_name:String::new(),product:String::new(),
-        row_pins:String::new(),col_pins:String::new(),row2col:None,wiring_confirmed:false,positions:String::new(),unlock:String::new(),
+        row_pins:String::new(),col_pins:String::new(),row2col:None,wiring_confirmed:false,direct_mode:false,direct_grid:String::new(),direct_low_active:None,positions:String::new(),unlock:String::new(),
         layers:String::new(),ble_profiles:3,layer_capacity:None,catalog_reference:String::new(),diy:true,geometry_digest:String::new(),catalog_digest:String::new(),connector_kind:String::new(),connector_x:String::new(),connector_y:String::new(),connector_z:String::new(),connector_yaw:String::new(),connector_confirmed:false}}
 }
 fn words(s:&str)->Vec<&str>{s.split(|c:char|c.is_whitespace()||c==',').filter(|x|!x.is_empty()).collect()}
@@ -96,6 +97,27 @@ fn coords(s:&str)->Result<Vec<[u32;2]>,String>{
         let (a,b)=v.split_once(',').ok_or("Use row,column pairs separated by spaces".to_owned())?;
         Ok([a.parse().map_err(|_|"Invalid row".to_owned())?,b.parse().map_err(|_|"Invalid column".to_owned())?])
     }).collect()
+}
+fn direct_grid(v:&str)->Result<(Vec<Vec<Option<String>>>,Vec<[u32;2]>),String>{
+    // Same reviewed nRF52840 subset as the source generator. The user must
+    // confirm their actual controller exposes these GPIOs; no pin guessing.
+    const PINS:&str="P0_10 P0_09 P1_04 P1_06 P1_11 P1_13 P1_15 P0_02 P0_29 P0_31 P0_17 P0_20 P0_22 P0_24 P1_00 P0_11";
+    let rows:Vec<Vec<&str>>=v.lines().filter(|l|!l.trim().is_empty()).map(words).collect();
+    need((1..=8).contains(&rows.len())&&rows.first().is_some_and(|r|(1..=12).contains(&r.len())),"Enter a direct GPIO grid with 1–8 rows and 1–12 columns")?;
+    let cols=rows[0].len();need(rows.iter().all(|r|r.len()==cols),"Direct GPIO grid must be rectangular; use - for holes")?;
+    let mut seen=std::collections::BTreeSet::new();let mut positions=Vec::new();let mut typed=Vec::new();
+    for (r,row) in rows.iter().enumerate(){
+        let mut result=Vec::new();
+        for (c,&pin) in row.iter().enumerate(){
+            if pin=="-"{result.push(None);continue}
+            need(PINS.split_whitespace().any(|v|v==pin)&&seen.insert(pin),"Unsupported, reserved or duplicate direct GPIO")?;
+            positions.push([r as u32,c as u32]);result.push(Some(pin.to_owned()));
+        }
+        need(result.iter().any(Option::is_some),"Every direct GPIO row needs a populated switch")?;
+        typed.push(result);
+    }
+    need(positions.len()>=2&&(0..cols).all(|c|typed.iter().any(|r|r[c].is_some())),"Every column needs a populated switch and two unlock keys are required")?;
+    Ok((typed,positions))
 }
 impl Draft{
     fn geometry(&self)->Result<Value,String>{
@@ -121,8 +143,18 @@ impl Draft{
             a.iter().map(|v|{let x=v.get(0).and_then(Value::as_u64).ok_or("Invalid position".to_owned())?;let y=v.get(1).and_then(Value::as_u64).ok_or("Invalid position".to_owned())?;Ok(format!("{x},{y}"))}).collect::<Result<Vec<_>,String>>().map(|a|a.join(" "))
         };
         let layers=b["keymap"].as_array().ok_or("Recovery keymap missing".to_owned())?.iter().enumerate().map(|(i,_)|list(&format!("/keymap/{i}"))).collect::<Result<Vec<_>,_>>()?.join("\n");
+        let direct=b.pointer("/matrix/matrix_type").and_then(Value::as_str)==Some("direct_pin");
+        let direct_text=if direct{
+            let grid=b.pointer("/matrix/direct_pins").and_then(Value::as_array).ok_or("Missing direct GPIO grid".to_owned())?;
+            grid.iter().map(|row|{
+                row.as_array().ok_or("Invalid direct row".to_owned())?.iter().map(|v|{
+                    if v.is_null(){Ok("-")}else{v.as_str().ok_or("Invalid direct GPIO".to_owned())}
+                }).collect::<Result<Vec<_>,String>>().map(|cells|cells.join(" "))
+            }).collect::<Result<Vec<_>,String>>()?.join("\n")
+        }else{String::new()};
         let d=Self{model_uuid:str_at("/model/model_uuid")?,part:str_at("/model/part_number")?,revision:number("/model/revision"),model_name:str_at("/model/name")?,product:str_at("/identity/product_name")?,
-            row_pins:list("/matrix/row_pins")?,col_pins:list("/matrix/col_pins")?,row2col:b.pointer("/matrix/row2col").and_then(Value::as_bool),wiring_confirmed:b.pointer("/controller/wiring_confirmed").and_then(Value::as_bool)==Some(true),
+            row_pins:if direct{String::new()}else{list("/matrix/row_pins")?},col_pins:if direct{String::new()}else{list("/matrix/col_pins")?},row2col:b.pointer("/matrix/row2col").and_then(Value::as_bool),wiring_confirmed:b.pointer("/controller/wiring_confirmed").and_then(Value::as_bool)==Some(true),
+            direct_mode:direct,direct_grid:direct_text,direct_low_active:b.pointer("/matrix/direct_pin_low_active").and_then(Value::as_bool),
             positions:coord("/layout/positions")?,unlock:coord("/layout/unlock_keys")?,layers,ble_profiles:b.pointer("/features/ble_profiles").and_then(Value::as_u64).and_then(|v|u32::try_from(v).ok()).ok_or("Invalid BLE capacity".to_owned())?,layer_capacity:b.pointer("/features/layer_capacity").and_then(Value::as_u64).and_then(|v|u32::try_from(v).ok()),
             geometry_digest:opt("/hardware_geometry/geometry_sha256"),catalog_digest:opt("/hardware_geometry/catalog_manifest_sha256"),connector_kind:opt("/hardware_geometry/usb_anchor/kind"),connector_x:number("/hardware_geometry/usb_anchor/x_um"),connector_y:number("/hardware_geometry/usb_anchor/y_um"),connector_z:number("/hardware_geometry/usb_anchor/z_um"),connector_yaw:number("/hardware_geometry/usb_anchor/yaw_mdeg"),connector_confirmed:b.pointer("/hardware_geometry/usb_anchor/kind").is_some(),..Self::default()};
         need(d.body()?==*b,"Recipe cannot be represented exactly; no import performed")?;Ok(d)
@@ -130,8 +162,17 @@ impl Draft{
     fn body(&self)->Result<Value,String>{
         need(self.diy,"Catalog identities are not yet registered; create a local DIY recipe or wait for catalog qualification")?;
         let rev:u32=self.revision.parse().map_err(|_|"Enter a numeric revision".to_owned())?;
-        let diode=self.row2col.ok_or("Choose the verified diode direction".to_owned())?;
         need(self.wiring_confirmed,"Confirm the physical pin wiring before generating source")?;
+        let positions=coords(&self.positions)?;
+        let matrix=if self.direct_mode{
+            let polarity=self.direct_low_active.ok_or("Choose the verified direct switch polarity".to_owned())?;
+            let (grid,expected)=direct_grid(&self.direct_grid)?;
+            need(positions==expected,"Populate exactly the non-hole direct GPIO positions; use Fill from wiring")?;
+            json!({"matrix_type":"direct_pin","direct_pins":grid,"direct_pin_low_active":polarity})
+        }else{
+            let diode=self.row2col.ok_or("Choose the verified diode direction".to_owned())?;
+            json!({"row_pins":words(&self.row_pins),"col_pins":words(&self.col_pins),"row2col":diode})
+        };
         let keys:Vec<Vec<&str>>=self.layers.lines().filter(|l|!l.trim().is_empty()).map(words).collect();
         let features=if let Some(cap)=self.layer_capacity{
             need(cap>=keys.len() as u32&&(1..=8).contains(&cap),"Reserved capacity must cover all defined layers (1–8)")?;
@@ -141,13 +182,13 @@ impl Draft{
             "model":{"model_uuid":self.model_uuid,"revision":rev,"part_number":self.part,"name":self.model_name},
             "controller":{"chip":"nrf52840","bootloader":"adafruit-compatible-uf2","wiring_confirmed":true},
             "identity":{"product_name":self.product},
-            "matrix":{"row_pins":words(&self.row_pins),"col_pins":words(&self.col_pins),"row2col":diode},
-            "layout":{"positions":coords(&self.positions)?,"unlock_keys":coords(&self.unlock)?},
+            "matrix":matrix,
+            "layout":{"positions":positions,"unlock_keys":coords(&self.unlock)?},
             "features":features,"keymap":keys,"hardware_geometry":self.geometry()?}))
     }
     pub fn synthetic()->Self{Self{model_uuid:"bf892d96-f23b-4399-bd60-1ad137ee5899".into(),part:"SYNTHETIC-3".into(),revision:"1".into(),
         model_name:"Synthetic three key".into(),product:"factory-test".into(),row_pins:"P1_06".into(),col_pins:"P1_11 P1_13 P1_15".into(),
-        row2col:Some(false),wiring_confirmed:true,positions:"0,0 0,1 0,2".into(),unlock:"0,0 0,2".into(),layers:"A B C".into(),
+        row2col:Some(false),wiring_confirmed:true,direct_mode:false,direct_grid:String::new(),direct_low_active:None,positions:"0,0 0,1 0,2".into(),unlock:"0,0 0,2".into(),layers:"A B C".into(),
         ble_profiles:3,layer_capacity:None,catalog_reference:String::new(),diy:true,geometry_digest:String::new(),catalog_digest:String::new(),connector_kind:String::new(),connector_x:String::new(),connector_y:String::new(),connector_z:String::new(),connector_yaw:String::new(),connector_confirmed:false}}
 }
 #[derive(Serialize,Deserialize)]
@@ -336,6 +377,15 @@ fn work(job:Job,cancel:Arc<AtomicBool>,tx:Updates){
             let allocated=job.body.pointer("/features/layer_capacity").and_then(Value::as_u64).unwrap_or(defined);
             need(receipt.pointer("/layer_allocation/defined_layers").and_then(Value::as_u64)==Some(defined)&&receipt.pointer("/layer_allocation/allocated_layers").and_then(Value::as_u64)==Some(allocated)&&receipt.pointer("/layer_allocation/reserved_transparent_layers").and_then(Value::as_u64)==Some(allocated-defined)&&receipt.pointer("/layer_allocation/runtime_reallocation")==Some(&Value::Bool(false)),"Layer allocation receipt mismatch")?;
             need(receipt.pointer("/memory_map/schema").and_then(Value::as_str)==Some("tmk.factory-memory-map.v1"),"Missing independent ELF memory map receipt")?;
+            if job.body.pointer("/matrix/matrix_type").and_then(Value::as_str)==Some("direct_pin"){
+                let grid=job.body.pointer("/matrix/direct_pins").and_then(Value::as_array).ok_or("Missing direct GPIO grid".to_owned())?;
+                let rows=grid.len();let cols=grid.first().and_then(Value::as_array).ok_or("Missing direct columns".to_owned())?.len();
+                let count=job.body.pointer("/layout/positions").and_then(Value::as_array).ok_or("Missing populated positions".to_owned())?.len();
+                let pol=job.body.pointer("/matrix/direct_pin_low_active").and_then(Value::as_bool).ok_or("Missing direct polarity".to_owned())?;
+                let expected=json!({"mode":"direct_pin","rows":rows,"cols":cols,"populated_switches":count,"holes":rows*cols-count,
+                    "polarity":if pol{"active_low"}else{"active_high"},"physical_wiring_verified":false,"flash_authority":false});
+                need(receipt.get("wiring_summary")==Some(&expected),"Direct GPIO build receipt mismatch")?;
+            }else{need(receipt.get("wiring_summary").is_none(),"Unexpected direct GPIO receipt")?;}
         }
         Ok((digest,receipt,read_bounded(Path::new(&project),MAX_JSON)?))
     })();
@@ -555,15 +605,36 @@ impl FactoryPanel{
     }
     fn wiring_card(&mut self,ui:&mut egui::Ui){
         card(ui,"02","Wiring · nRF52840",|ui|{
-            field(ui,"Row GPIO pins",&mut self.draft.row_pins);field(ui,"Column GPIO pins",&mut self.draft.col_pins);
-            ui.label(egui::RichText::new("Diode direction").color(bench::DIM));
-            ui.horizontal(|ui|{ui.selectable_value(&mut self.draft.row2col,Some(false),"Column to row");ui.selectable_value(&mut self.draft.row2col,Some(true),"Row to column");});
-            ui.checkbox(&mut self.draft.wiring_confirmed,"I checked the actual wiring and diode direction");
+            ui.horizontal(|ui|{
+                if ui.selectable_value(&mut self.draft.direct_mode,false,"Diode matrix").changed(){self.draft.wiring_confirmed=false;}
+                if ui.selectable_value(&mut self.draft.direct_mode,true,"Direct GPIO").changed(){self.draft.wiring_confirmed=false;}
+            });
+            if self.draft.direct_mode{
+                ui.label(egui::RichText::new("One GPIO per switch · one line per row · - for a hole").color(bench::DIM));
+                if ui.add(egui::TextEdit::multiline(&mut self.draft.direct_grid).desired_width(f32::INFINITY).desired_rows(3).font(bench::mono(13.))).changed(){self.draft.wiring_confirmed=false;}
+                ui.label(egui::RichText::new("Verified switch polarity").color(bench::DIM));
+                ui.horizontal_wrapped(|ui|{
+                    if ui.selectable_value(&mut self.draft.direct_low_active,Some(true),"Active low · GND").changed(){self.draft.wiring_confirmed=false;}
+                    if ui.selectable_value(&mut self.draft.direct_low_active,Some(false),"Active high · 3.3V").changed(){self.draft.wiring_confirmed=false;}
+                });
+                ui.label(egui::RichText::new("Actual nRF controller pins and switch connections must be confirmed; no board pinout is inferred.").color(bench::DIM));
+                ui.checkbox(&mut self.draft.wiring_confirmed,"I checked the actual GPIO wiring and polarity");
+            }else{
+                field(ui,"Row GPIO pins",&mut self.draft.row_pins);field(ui,"Column GPIO pins",&mut self.draft.col_pins);
+                ui.label(egui::RichText::new("Diode direction").color(bench::DIM));
+                ui.horizontal(|ui|{ui.selectable_value(&mut self.draft.row2col,Some(false),"Column to row");ui.selectable_value(&mut self.draft.row2col,Some(true),"Row to column");});
+                ui.checkbox(&mut self.draft.wiring_confirmed,"I checked the actual wiring and diode direction");
+            }
         });
     }
     fn layout_card(&mut self,ui:&mut egui::Ui){
         card(ui,"03","Positions & keys",|ui|{
-            if ui.button("Fill rectangular matrix").clicked(){let r=words(&self.draft.row_pins).len();let c=words(&self.draft.col_pins).len();
+            if self.draft.direct_mode{
+                if ui.button("Fill from wiring").clicked(){match direct_grid(&self.draft.direct_grid){
+                    Ok((_,pos))=>self.draft.positions=pos.iter().map(|[r,c]|format!("{r},{c}")).collect::<Vec<_>>().join(" "),
+                    Err(e)=>self.notice=e,
+                }}
+            }else if ui.button("Fill rectangular matrix").clicked(){let r=words(&self.draft.row_pins).len();let c=words(&self.draft.col_pins).len();
                 if r>0&&r<=8&&c>0&&c<=12{self.draft.positions=(0..r).flat_map(|x|(0..c).map(move|y|format!("{x},{y}"))).collect::<Vec<_>>().join(" ")}else{self.notice="Enter supported rows and columns first.".into()}}
             path_field(ui,"Populated row,column pairs",&mut self.draft.positions);
             path_field(ui,"Two unlock key positions",&mut self.draft.unlock);
@@ -646,6 +717,7 @@ impl FactoryPanel{
                 if let Some(ms)=r["elapsed_ms"].as_u64(){ui.label(format!("Compile: {:.2}s",ms as f64/1000.0));}
                 if let Some(count)=r.pointer("/dependency_lock/package_count").and_then(Value::as_u64){ui.label(format!("{count} pinned lock entries · local dependency cache"));}
                 if let (Some(n),Some(extra))=(r.pointer("/layer_allocation/allocated_layers").and_then(Value::as_u64),r.pointer("/layer_allocation/reserved_transparent_layers").and_then(Value::as_u64)){ui.label(format!("Allocated layers: {n} · reserved transparent: {extra}"));}
+                if let (Some(count),Some(holes),Some(pol))=(r.pointer("/wiring_summary/populated_switches").and_then(Value::as_u64),r.pointer("/wiring_summary/holes").and_then(Value::as_u64),r.pointer("/wiring_summary/polarity").and_then(Value::as_str)){ui.label(format!("Direct GPIO · {count} switches · {holes} holes · {}",if pol=="active_low"{"active low"}else{"active high"}));}
                 if let Some(flash)=r.pointer("/memory_map/flash_margin_after_high_water").and_then(Value::as_u64){ui.label(format!("App flash margin: {:.1} KiB · RAM load bounds checked",flash as f64/1024.));ui.label(egui::RichText::new("Runtime RAM/stack use is not measured.").color(bench::DIM));}
                 ui.label(egui::RichText::new("Source only · No flash authority").color(bench::DIM));});}
             if !self.details.is_empty(){ui.collapsing("Technical details",|ui|{ui.monospace(&self.details);});}
@@ -721,6 +793,17 @@ mod tests{
         let mut outside=ManagedPaths::derive(home,root.join("missing-external-base"),root.join("another-missing-base"),"2222").unwrap();
         assert!(outside.reserve(LocalKind::Source,true).is_err());assert!(!root.join("missing-external-base").exists());
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test]fn direct_gpio_grid_and_recovery_roundtrip(){
+        let mut d=Draft::synthetic();d.direct_mode=true;d.row_pins.clear();d.col_pins.clear();d.row2col=None;
+        d.direct_grid="P1_06 - P1_11\nP1_13 P1_15 -\n- P0_02 P0_29".into();d.direct_low_active=Some(true);
+        d.positions="0,0 0,2 1,0 1,1 2,1 2,2".into();d.unlock="0,0 2,2".into();d.layers="A B C D E F".into();
+        let b=d.body().unwrap();assert_eq!(b["matrix"]["direct_pins"][0][1],Value::Null);
+        assert_eq!(b["matrix"]["direct_pin_low_active"],true);assert_eq!(Draft::from_body(&b).unwrap(),d);
+        d.positions="0,0 0,1 1,0 1,1 2,1 2,2".into();assert!(d.body().is_err());
+        d.positions="0,0 0,2 1,0 1,1 2,1 2,2".into();d.direct_low_active=None;assert!(d.body().is_err());
+        assert!(direct_grid("P1_06 P1_06").is_err());assert!(direct_grid("P0_18 P1_06").is_err());assert!(direct_grid("P1_06 -\nP1_11").is_err());
+        let old=Draft::synthetic().body().unwrap();assert!(old["matrix"].get("matrix_type").is_none());
     }
     #[test]fn reserved_capacity_is_explicit_and_default_unchanged(){
         let mut d=Draft::synthetic();let a=d.body().unwrap();assert!(a.pointer("/features/layer_capacity").is_none());

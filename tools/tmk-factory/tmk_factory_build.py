@@ -55,6 +55,9 @@ def read_pinned_stage(root):
     if "dependency_lock" in receipt:
         need(receipt["dependency_lock"]==factory.dependency_lock_receipt((root/"Cargo.lock").read_bytes()),"dependency receipt mismatch")
     if "layer_allocation" in receipt:need(receipt["layer_allocation"]==factory.layer_allocation(body),"layer allocation receipt mismatch")
+    direct=factory.wiring_summary(body)
+    if direct is not None:need(receipt.get("wiring_summary")==direct,"direct-pin source receipt mismatch")
+    else:need("wiring_summary" not in receipt,"unexpected direct-pin metadata on diode matrix")
     return root,receipt
 
 def toolchain(version,host,flip_link):
@@ -72,10 +75,12 @@ def plan(root, version, host, flip_link):
               "project_sha256":receipt["project_sha256"],"files":receipt["files"],"toolchain":tc,
               "profile":"release","cargo_locked":True}
     key=factory.digest(identity)
-    return {"cache_key":key,"inputs":identity,"dependency_lock":dep_lock,"layer_allocation":allocation,"argv":["cargo","+"+version,"build","--locked","--release","--target",TARGET],
+    result={"cache_key":key,"inputs":identity,"dependency_lock":dep_lock,"layer_allocation":allocation,"argv":["cargo","+"+version,"build","--locked","--release","--target",TARGET],
         "cache_authority":"explicit private Cargo home and compatible target; verified root rebuilt on recipe change","prebuilt_reuse":False,"flash_authority":False,
         "prerequisites":["installed exact Rust and target","llvm-tools","installed exact flip-link",
             "Nordic GCC ARM cross compiler and newlib","libclang","network or populated locked dependency cache"]}
+    if "wiring_summary" in receipt:result["wiring_summary"]=receipt["wiring_summary"]
+    return result
 
 def actual_tools(version, host, flip_link):
     # rustup can install missing toolchains in some configurations; first require

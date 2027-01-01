@@ -141,3 +141,7 @@ these are not runtime stack/heap guarantees. Changing capacity on an existing
 board is a separate migration/flash procedure which may reset layout or bonds.
 Preserve current artifacts/settings and require physical reboot/readback and
 explicit review. Neither this builder nor its receipt authorizes flashing.
+
+## Direct GPIO wiring (source-only DIY)
+
+The original diode matrix recipe is unchanged. For individually wired switches, choose the explicit alternative matrix body with exactly these fields: `matrix_type: "direct_pin"`, `direct_pin_low_active: true/false` (confirmed actual switch polarity, not a default), and `direct_pins` rectangular rows of reviewed GPIO names or JSON null for absent positions. Each row/column must contain a populated switch. The non-null cells must exactly equal sorted `layout.positions`; unlock positions must be two distinct populated cells. Every direct GPIO must be distinct and in the reviewed supported nRF52840 subset; all other, duplicated, unconfirmed or reserved pins fail closed. Confirm the user's exact controller pin availability; no Clutch or controller-name inference. A synthetic null cell becomes RMK's `_` electrical hole and one-key-unit layout gap, not an active key. The real compile receipt reports direct wiring mode, rows/columns, populated switches, holes and polarity but never physical wiring proof, no raw device data, no flash. Legacy diode matrix recipe digests and generated source remain unchanged.
