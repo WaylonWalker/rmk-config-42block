@@ -2876,6 +2876,12 @@ impl Desktop {
         self.editor_layout_revision=self.editor_layout_revision.checked_add(1).unwrap_or(u64::MAX);
         let live=self.editor.target().map(|t|t.position).and_then(|p|self.editor_selection(p));
         self.editor.observe(live.as_ref());
+        if let Some((previous,keys))=self.editor.take_restore(){
+            let selected=self.combo_selection().filter(|s|s.session==previous.session&&s.capture_id>previous.capture_id&&s.revision>previous.revision);
+            let fresh=selected.and_then(|s|keys.iter().map(|k|self.editor_selection(editor_state::Position{layer:0,row:k.row,col:k.col}).filter(|e|e.session==s.session&&e.capture_id==s.capture_id&&e.old==k.old)).collect::<Option<Vec<_>>>());
+            if let Some(first)=fresh.and_then(|v|v.into_iter().next()){self.editor.restore_batch(first,keys);}
+            else{self.editor.enable_quick();self.editor.note("The keyboard layout changed. Start a fresh draft.".into());}
+        }
         if let Some((previous,new))=self.editor_highlight.take(){
             let fresh=self.editor_selection(previous.position);
             if fresh.as_ref().is_some_and(|s|s.session==previous.session&&s.capture_id>previous.capture_id&&s.old==new){
@@ -3521,6 +3527,7 @@ impl eframe::App for Desktop {
                 match self.combo_panel.show(ctx,geometry){
                     Some(combo_editor::Action::Send(request))=>self.send_combo_request(request),
                     Some(combo_editor::Action::Refresh)=>{self.clear_layout();self.refresh_shared();},
+                    Some(combo_editor::Action::BackKeyboard(restore))=>{self.combo_panel.reset();self.behavior_panel.reset();self.clear_layout();if let Some((old,keys))=restore{self.editor.queue_restore(old,keys);}self.refresh_shared();},
                     Some(combo_editor::Action::Back)=>{self.combo_panel.reset();self.behavior_panel.reset();self.behavior_panel.open=true;self.clear_layout();self.refresh_shared();},
                     Some(combo_editor::Action::Disconnect)=>self.disconnect(),
                     None=>{}
