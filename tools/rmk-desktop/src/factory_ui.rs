@@ -102,7 +102,7 @@ fn direct_grid(v:&str)->Result<(Vec<Vec<Option<String>>>,Vec<[u32;2]>),String>{
     // Same reviewed nRF52840 subset as the source generator. The user must
     // confirm their actual controller exposes these GPIOs; no pin guessing.
     const PINS:&str="P0_10 P0_09 P1_04 P1_06 P1_11 P1_13 P1_15 P0_02 P0_29 P0_31 P0_17 P0_20 P0_22 P0_24 P1_00 P0_11";
-    let rows:Vec<Vec<&str>>=v.lines().filter(|l|!l.trim().is_empty()).map(words).collect();
+    let rows:Vec<Vec<&str>>=v.trim().lines().map(words).collect();
     need((1..=8).contains(&rows.len())&&rows.first().is_some_and(|r|(1..=12).contains(&r.len())),"Enter a direct GPIO grid with 1–8 rows and 1–12 columns")?;
     let cols=rows[0].len();need(rows.iter().all(|r|r.len()==cols),"Direct GPIO grid must be rectangular; use - for holes")?;
     let mut seen=std::collections::BTreeSet::new();let mut positions=Vec::new();let mut typed=Vec::new();
@@ -615,9 +615,9 @@ impl FactoryPanel{
                 ui.label(egui::RichText::new("Verified switch polarity").color(bench::DIM));
                 ui.horizontal_wrapped(|ui|{
                     if ui.selectable_value(&mut self.draft.direct_low_active,Some(true),"Active low · GND").changed(){self.draft.wiring_confirmed=false;}
-                    if ui.selectable_value(&mut self.draft.direct_low_active,Some(false),"Active high · 3.3V").changed(){self.draft.wiring_confirmed=false;}
+                    if ui.selectable_value(&mut self.draft.direct_low_active,Some(false),"Active high · verified logic rail").changed(){self.draft.wiring_confirmed=false;}
                 });
-                ui.label(egui::RichText::new("Actual nRF controller pins and switch connections must be confirmed; no board pinout is inferred.").color(bench::DIM));
+                ui.label(egui::RichText::new("Confirm the actual GPIO pins, switch connections and controller logic rail. No board pinout is inferred.").color(bench::DIM));
                 ui.checkbox(&mut self.draft.wiring_confirmed,"I checked the actual GPIO wiring and polarity");
             }else{
                 field(ui,"Row GPIO pins",&mut self.draft.row_pins);field(ui,"Column GPIO pins",&mut self.draft.col_pins);
@@ -802,7 +802,7 @@ mod tests{
         assert_eq!(b["matrix"]["direct_pin_low_active"],true);assert_eq!(Draft::from_body(&b).unwrap(),d);
         d.positions="0,0 0,1 1,0 1,1 2,1 2,2".into();assert!(d.body().is_err());
         d.positions="0,0 0,2 1,0 1,1 2,1 2,2".into();d.direct_low_active=None;assert!(d.body().is_err());
-        assert!(direct_grid("P1_06 P1_06").is_err());assert!(direct_grid("P0_18 P1_06").is_err());assert!(direct_grid("P1_06 -\nP1_11").is_err());
+        assert!(direct_grid("P1_06 P1_06").is_err());assert!(direct_grid("P0_18 P1_06").is_err());assert!(direct_grid("P1_06 -\nP1_11").is_err());assert!(direct_grid("P1_06 P1_11\n\nP1_13 P1_15").is_err());
         let old=Draft::synthetic().body().unwrap();assert!(old["matrix"].get("matrix_type").is_none());
     }
     #[test]fn reserved_capacity_is_explicit_and_default_unchanged(){
