@@ -1,0 +1,40 @@
+name: Exact guided saved board rename and persistence
+on:
+  push:
+    branches: [dot/tmk-guided-recovery-integrated-rename-qa-20270101]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify immutable source parent
+        run: |
+          test "$(git rev-parse HEAD^)" = 2d1797f5842c28b0344806652adf47a726159fdf
+          test "$(git rev-parse HEAD^^{tree})" = 7648410bf72f3264d20093eff6fdad3f113f1351
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/rmk-desktop
+      - name: Build exact default native app
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr
+          (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu)
+      - name: Actual native guided rename cancel and local forget persistence
+        run: |
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1440x1000x24" bash tools/rmk-desktop/tests/fixtures/autoscan_native.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$RUNNER_TEMP/autoscan"
+          cat "$RUNNER_TEMP/autoscan/result.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: guided-rename-synthetic-evidence
+          path: ${{ runner.temp }}/autoscan/
+          if-no-files-found: warn
+          retention-days: 7
