@@ -1,0 +1,206 @@
+name: Build exact optional Workbench standalone archive (no release)
+on:
+  push:
+    branches: [dot/tmk-workbench-feedback-archive-v2-20270101]
+permissions:
+  contents: read
+jobs:
+  archive:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    env:
+      SOURCE_COMMIT: b7bfc341536534b39cb3c6bdeaca7bc186243cdc
+      SOURCE_TREE: ec2d1e633c7c7b4ea2db71eb2d5d6c2a3e35340e
+    steps:
+      - name: Fetch only reviewed public source commit
+        run: |
+          git init /tmp/tmk-workbench-src
+          git -C /tmp/tmk-workbench-src fetch --no-tags --depth=1 https://github.com/WaylonWalker/rmk-config-42block.git "$SOURCE_COMMIT"
+          git -C /tmp/tmk-workbench-src checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/tmk-workbench-src rev-parse HEAD)" = "$SOURCE_COMMIT"
+          test "$(git -C /tmp/tmk-workbench-src rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test -z "$(git -C /tmp/tmk-workbench-src status --porcelain)"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - name: Native dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev
+      - name: Build exact default native only, no experimental first-flash feature
+        working-directory: /tmp/tmk-workbench-src
+        run: |
+          cargo +stable build --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop
+          (cd tools/rmk-status && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu)
+      - name: Test exact portable wrapper boundary and managed handoff fixtures
+        working-directory: /tmp/tmk-workbench-src
+        run: |
+          bash -n tools/rmk-desktop/standalone-beta/tmk-rmk-owner
+          bash tools/rmk-desktop/standalone-beta/test-wrapper.sh
+          python3 tools/rmk-install/test-owner.py
+          python3 tools/rmk-install/test-take-control.py
+      - name: Verify ELF portable glibc floor, no firmware outputs
+        working-directory: /tmp/tmk-workbench-src
+        run: |
+          set -euo pipefail
+          for binary in tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status; do
+            floor=$(readelf --version-info "$binary" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/^GLIBC_//' | sort -Vu | tail -1)
+            test -n "$floor"
+            printf '%s requires maximum GLIBC_%s\n' "$binary" "$floor"
+            test "$(printf '%s\n%s\n' "$floor" 2.35 | sort -V | tail -1)" = 2.35
+          done
+      - name: Assemble standalone archive without installer or service mutation
+        working-directory: /tmp/tmk-workbench-src
+        run: |
+          set -euo pipefail
+          tag="tmk-workbench-beta-${SOURCE_COMMIT:0:12}"
+          mkdir -p "$RUNNER_TEMP/archive/$tag" "$RUNNER_TEMP/deliver"
+          out="$RUNNER_TEMP/archive/$tag"
+          install -m 755 tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$out/rmk-desktop"
+          install -m 755 tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status "$out/rmk-status"
+          install -m 755 tools/rmk-desktop/standalone-beta/start-workbench.sh "$out/start-workbench.sh"
+          install -m 755 tools/rmk-desktop/standalone-beta/tmk-rmk-owner "$out/tmk-rmk-owner"
+          install -m 755 tools/rmk-install/tmk-rmk-owner "$out/owner-inspect-source"
+          install -m 644 tools/rmk-install/tmk-rmk-owner.service tools/rmk-install/tmk-rmk-owner@.service "$out/"
+          printf '%s\n' "$SOURCE_COMMIT" > "$out/SOURCE-COMMIT"
+          python3 - <<'PY' > "$out/VERSION"
+          import re,pathlib
+          a=re.search(r'^version = "([^"]+)"',pathlib.Path('tools/rmk-desktop/Cargo.toml').read_text(),re.M).group(1)
+          b=re.search(r'^version = "([^"]+)"',pathlib.Path('tools/rmk-status/Cargo.toml').read_text(),re.M).group(1)
+          assert a==b
+          print(a)
+          PY
+          install -m 644 tools/rmk-desktop/KEY-COURSE.md "$out/KEY-COURSE.md"
+          install -m 644 tools/rmk-status/MATRIX-CHECK-SAM.md "$out/MATRIX-CHECK-SAM.md"
+          install -m 644 docs/SAM-GUARDED-USB-EDIT-BETA.md docs/SAM-GUARDED-EXISTING-LAYERS.md docs/GUARDED-COMBO-REFERENCE-DETAILS.md docs/SELECTED-USB-STALE-LEASE-RECOVERY.md "$out/"
+          install -m 644 tools/rmk-desktop/docs/wayland-workspace-responsiveness.md "$out/WAYLAND-RESPONSIVENESS.md"
+          install -m 644 tools/rmk-desktop/docs/assembly-guide-candidate.md "$out/ASSEMBLY-GUIDE.md"
+          install -m 644 docs/SAM-ADVANCED-PRESERVE-COMBO.md docs/SAM-MOMENTARY-UNDO.md "$out/"
+          install -m 644 tools/rmk-install/TAKE-CONTROL.md docs/DIRECT-EDIT-TEARDOWN.md "$out/"
+          install -m 644 tools/rmk-desktop/docs/AUTO-DISCOVERY.md "$out/AUTO-DISCOVERY.md"
+          cat > "$out/README.md" <<'EOF'
+          # Optional standalone Workbench beta (Linux x86_64, Rynk 0.4)
+          Built on ubuntu-22.04; both ELF binaries are checked for required glibc
+          symbols no newer than 2.35. Linux x86_64 needs glibc 2.35+ (check
+          getconf GNU_LIBC_VERSION), libdbus and a graphical runtime. Other systems
+          are not qualified. This separate folder does not install, replace the stable launcher,
+          enroll a board, enable services or flash firmware. No service changes occur by default. First-flash
+          feature is disabled and no firmware, installer, tmk CLI or skill is
+          included. Existing stable app remains available when this beta closes.
+          
+          Extract into a new folder. Verify SHA256SUMS, then run:
+          
+              sha256sum -c SHA256SUMS
+              chmod +x start-workbench.sh rmk-desktop rmk-status tmk-rmk-owner owner-inspect-source
+              ./start-workbench.sh
+          
+          The launcher verifies every file and uses the exact sibling rmk-status.
+          Behaviors is a read-only live inspector when a compatible verified
+          shared read-only owner is available. No behavior setters or keyboard
+          configuration writes are added. An ordinary direct read-only USB
+          connection may not expose this owner query; the UI explains when
+          unavailable. No behavior query during uncertain Edit teardown.
+          Use the game and manual diagnostics: only this focused window observes
+          logical key events, not hardware scan events or global input. Reports
+          are local and explicit. SAM physical population/thumb mapping remains
+          HOLD. Corrected PortaJohn guide uses reviewed CAD-derived registered key
+          centers/yaw and outline; electrical matrix/schematic remain distinct.
+          SAM/Wyatt/Shortblock geometry or physical compatibility is not certified.
+          
+          Optional guarded editing: explicitly choose your exact USB descriptor
+          and serial, preview the one allowed action, physically hold the reported
+          unlock challenge, then require acknowledged readback and relock. Existing
+          allocated-layer slots and limited momentary layer holds only; no layer
+          creation, toggles, arbitrary macros or protected edits. Supported
+          ordinary base HID edits automatically review affected existing combos
+          when needed; only the constrained verified base HID replacement, showing each affected
+          live chord and reachability transition, including gaming/profile-switch
+          warning. Confirmation and physical challenge are still required; only
+          one key write, complete exact readback and unchanged combo definitions,
+          then relock. No combo setter or automatic retry. Physical behavior HOLD.
+          See SAM-ADVANCED-PRESERVE-COMBO.md. Narrow MO reversal requires another
+          verified same-layer physical hold or exact inverse of a just-created hold
+          in the same bound owner session; no removal of the last route otherwise.
+          See SAM-MOMENTARY-UNDO.md. Legacy name-only/unbound write mode and legacy
+          edit client flags remain disabled. No firmware change or flash.
+          
+          Optional lease recovery: inspect only your selected exact USB reservation.
+          Archive a proven stale reservation only after explicit review. Never stop
+          another owner or alter its enrollment; do not archive a live reservation.
+          The wrapper permits inspection, exact selected cooperative Take control,
+          and explicitly reviewed selected-lease archive. Read only USB discovery
+          and same-board replug do not silently claim an unknown board. In Edit,
+          Take control is optional and only for our currently verified exact
+          managed read-only USB owner. It gracefully asks that owner to yield,
+          starts a matching packaged 0.4 temporary bound editor, and restores
+          only the original managed read-only service after verified closure.
+          Older owner or firmware versions may fail the fresh protocol/identity
+          check; no write then occurs. Close the selected external configurator
+          manually if needed. Never force a competing app or automatically
+          retry writes. A closure uncertainty remains fenced until explicit
+          recheck. See TAKE-CONTROL.md, DIRECT-EDIT-TEARDOWN.md, AUTO-DISCOVERY.md.
+          owner-inspect-source is an internal helper, not a user entry point. Unit
+          templates are reference bytes, not installed. Generic owner mutation
+          commands remain unavailable in this portable beta.
+          
+          Optional human-only raw firmware matrix diagnostic: see MATRIX-CHECK-SAM.md.
+          It is separate from GUI manual evidence and requires an interactive
+          terminal, exact USB selection, shared physical lease, explicit consent,
+          device-reported physical unlock, bounded sampling and verified relock.
+          No automatic GUI capture or programmable background matrix stream.
+          Firmware-reported scan evidence is not electrical continuity proof.
+          
+          Native Wayland pacing has synthetic compositor evidence, not a physical
+          Hyprland/NVIDIA qualification. All hardware operations remain beta HOLD
+          for physical qualification; current stable app/firmware are untouched.
+          The archive name is source-commit-pinned, not an installed version upgrade.
+          VERSION records the unchanged binary Cargo package version; the beta
+          channel label describes Rynk 0.4 support, not a stable version increment.
+          EOF
+          (cd "$out"; sha256sum README.md SOURCE-COMMIT VERSION rmk-desktop rmk-status start-workbench.sh tmk-rmk-owner owner-inspect-source tmk-rmk-owner.service tmk-rmk-owner@.service KEY-COURSE.md MATRIX-CHECK-SAM.md SAM-GUARDED-USB-EDIT-BETA.md SAM-GUARDED-EXISTING-LAYERS.md GUARDED-COMBO-REFERENCE-DETAILS.md SELECTED-USB-STALE-LEASE-RECOVERY.md WAYLAND-RESPONSIVENESS.md ASSEMBLY-GUIDE.md SAM-ADVANCED-PRESERVE-COMBO.md SAM-MOMENTARY-UNDO.md TAKE-CONTROL.md DIRECT-EDIT-TEARDOWN.md AUTO-DISCOVERY.md > SHA256SUMS; sha256sum -c SHA256SUMS)
+          test "$(find "$out" -type f | wc -l)" = 24
+          test -z "$(find "$out" -type l -print)"
+          file "$out/rmk-desktop" "$out/rmk-status"
+          tar --sort=name -C "$RUNNER_TEMP/archive" -czf "$RUNNER_TEMP/deliver/$tag.tar.gz" "$tag"
+          (cd "$RUNNER_TEMP/deliver"; sha256sum "$tag.tar.gz" > "$tag.tar.gz.sha256"; sha256sum -c "$tag.tar.gz.sha256")
+          mkdir "$RUNNER_TEMP/verify"
+          tar -xzf "$RUNNER_TEMP/deliver/$tag.tar.gz" --directory "$RUNNER_TEMP/verify"
+          (cd "$RUNNER_TEMP/verify/$tag"; sha256sum -c SHA256SUMS; test "$(cat SOURCE-COMMIT)" = "$SOURCE_COMMIT")
+      - name: Verify extracted package helper refusal and exact source parity
+        working-directory: /tmp/tmk-workbench-src
+        run: |
+          set -euo pipefail
+          tag="tmk-workbench-beta-${SOURCE_COMMIT:0:12}"
+          out="$RUNNER_TEMP/verify/$tag"
+          cmp tools/rmk-desktop/standalone-beta/tmk-rmk-owner "$out/tmk-rmk-owner"
+          cmp tools/rmk-install/tmk-rmk-owner "$out/owner-inspect-source"
+          fresh=$(mktemp -d)
+          trap 'rm -rf "$fresh"' EXIT
+          export HOME="$fresh/home" XDG_CONFIG_HOME="$fresh/config" XDG_RUNTIME_DIR="$fresh/run"
+          mkdir -m 700 "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"
+          mkdir "$fresh/mock"
+          cat > "$fresh/mock/systemctl" <<'MOCK'
+          #!/bin/sh
+          [ "$1" = --user ] || { printf '%s\n' "unexpected non-user systemctl" >> "$HOME/service-write-attempt"; exit 98; }
+          shift
+          case "$1" in
+            show-environment|show|is-active|is-enabled) exit 1 ;;
+            *) printf '%s\n' "$*" >> "$HOME/service-write-attempt"; exit 97 ;;
+          esac
+          MOCK
+          chmod 755 "$fresh/mock/systemctl"
+          export PATH="$fresh/mock:$PATH"
+          "$out/tmk-rmk-owner" list | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["profiles"]==[] and d["error"] is None'
+          for op in start stop restart enroll pin recover-stale service-stop run; do
+            if "$out/tmk-rmk-owner" "$op" > "$fresh/refused.json"; then exit 1; fi
+            python3 -c 'import json,sys; assert "no configuration or service change" in json.load(open(sys.argv[1]))["error"]' "$fresh/refused.json"
+          done
+          "$out/tmk-rmk-owner" inspect-take-control --profile board-aaaaaaaaaaaa --expected-device tmk-sam --expected-serial rynk:fixture --expected-socket "$XDG_RUNTIME_DIR/tmk-rmk/board-aaaaaaaaaaaa.sock" --expected-generation 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["state"]=="blocked" and d["profile_id"]=="board-aaaaaaaaaaaa" and d["serial"]=="rynk:fixture" and "owner_token" not in d'
+          test ! -e "$XDG_CONFIG_HOME/ticklemykeys"
+          test ! -e "$HOME/service-write-attempt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: exact-reviewed-standalone-workbench-build-only
+          path: ${{ runner.temp }}/deliver/
+          if-no-files-found: error
+          retention-days: 3
