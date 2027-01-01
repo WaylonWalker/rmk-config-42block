@@ -2,6 +2,11 @@
 # Immutable test-only backend. Symlink names select a scenario; per-test
 # sidecar logs are isolated. Never create writable executable fixtures.
 case "${0##*/}" in
+  handoff-review.sh)
+    printf '%s\n' "$*" >> "$0.log"
+    [ "$*" = "inspect-take-control --profile board-aaaaaaaaaaaa --expected-device tmk-sam --expected-serial rynk:sam-fixture --expected-socket /tmp/tmk-rmk/board-aaaaaaaaaaaa.sock --expected-generation 7" ] || exit 13
+    printf '%s\n' '{"schema":1,"state":"ready","profile_id":"board-aaaaaaaaaaaa","product":"tmk-sam","serial":"rynk:sam-fixture","socket":"/tmp/tmk-rmk/board-aaaaaaaaaaaa.sock","generation":7,"reason":"fixture","owner_token":"1:2:3:4:7"}';;
+
   handoff-helper.sh|handoff-helper-mismatch.sh|handoff-helper-leftover.sh)
     printf '%s\n' "$*" >> "$0.log"
     [ "$#" = 15 ] && [ "$1" = "take-control" ] && [ "$2" = "--profile" ] && [ "$3" = "board-aaaaaaaaaaaa" ] &&

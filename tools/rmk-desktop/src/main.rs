@@ -1395,8 +1395,19 @@ impl Desktop {
     }
     #[cfg(target_os="linux")]
     fn tick_take_control(&mut self,now:Instant){
-        let choice=if self.edit_guide_open{self.take_control_choice()}else{None};
+        let recovery=self.takeover_recheck_choice();
+        let choice=recovery.clone().or_else(||if self.edit_guide_open{self.take_control_choice()}else{None});
         self.take_control_readiness.tick(choice,self.helper.as_ref(),&self.epoch,self.generation,now);
+        // A fresh visual status alone is not managed-process proof. The same
+        // read-only helper must certify the exact service/peer PID, socket,
+        // USB identity and generation, after explicit recovery.
+        if let Some(c)=recovery{
+            if self.takeover_recheck_choice().as_ref()==Some(&c)&&
+                self.take_control_readiness.token(&c,self.generation,now).is_some(){
+                self.takeover_pending=None;self.takeover_uncertain=false;self.takeover_recheck=false;
+                self.take_control_readiness.clear();
+            }
+        }
     }
     #[cfg(target_os="linux")]
     fn start_take_control(&mut self){
@@ -1447,16 +1458,16 @@ impl Desktop {
         self.takeover_recheck=true;self.select_board(&profile.id);
     }
     #[cfg(target_os="linux")]
-    fn verify_takeover_recheck(&mut self,status:&Status){
-        if !self.takeover_uncertain||!self.takeover_recheck{return}
-        let Some((_,profile,path))=self.takeover_pending.as_ref()else{return};
-        if self.expected_profile.as_ref()==Some(profile)&&self.socket.as_ref()==Some(&profile.socket)&&
-           status.connected&&status.transport.as_deref()==Some("usb")&&status.device.as_deref()==Some(profile.product.as_str())&&
-           status.owner_identity.as_deref()==Some(profile.serial.as_str())&&status.session_generation.is_some_and(|g|g>0)&&
-           status.guarded_single_hid_enabled!=Some(true)&&status.edit_session.is_none()&&status.error.is_none()&&
-           path.symlink_metadata().is_err_and(|e|e.kind()==std::io::ErrorKind::NotFound){
-            self.takeover_pending=None;self.takeover_uncertain=false;self.takeover_recheck=false;
-        }
+    fn takeover_recheck_choice(&self)->Option<take_control::Choice>{
+        if !self.takeover_uncertain||!self.takeover_recheck||self.busy||self.pending_refresh.is_some()||self.ephemeral_edit.is_some(){return None}
+        let (_,profile,path)=self.takeover_pending.as_ref()?;
+        if self.expected_profile.as_ref()!=Some(profile)||self.selected_profile.as_deref()!=Some(profile.id.as_str())||
+           self.socket.as_ref()!=Some(&profile.socket)||!path.symlink_metadata().is_err_and(|e|e.kind()==std::io::ErrorKind::NotFound){return None}
+        let owner=self.owner_state.as_ref().filter(|s|s.configured&&s.active&&s.service_available&&s.error.is_none())?;
+        if ProfileIdentity::from_state(owner).ok().as_ref()!=Some(profile){return None}
+        let status=self.status.as_ref().filter(|s|s.connected&&s.transport.as_deref()==Some("usb")&&s.guarded_single_hid_enabled!=Some(true)&&s.edit_session.is_none()&&s.error.is_none())?;
+        if status.device.as_deref()!=Some(profile.product.as_str())||status.owner_identity.as_deref()!=Some(profile.serial.as_str()){return None}
+        Some(take_control::Choice{profile:profile.clone(),generation:status.session_generation.filter(|g|*g>0)?})
     }
     fn selected_lease_device(&self)->Option<Device>{
         if self.busy||self.ephemeral_usb||self.ephemeral_ble||self.ephemeral_edit.is_some()||self.socket.is_some()||self.selected_profile.is_some()||self.helper.is_none(){return None}
@@ -1673,7 +1684,6 @@ impl Desktop {
                 self.stop_mismatch("Shared status does not match the configured local enrollment; viewer stopped".into());return
             }
         }
-        #[cfg(target_os="linux")] self.verify_takeover_recheck(&status);
         if !status.connected {
             // Offline events for an enrolled owner must preserve its identity.
             // Generation may be absent offline; never render the old keymap.
@@ -2473,7 +2483,7 @@ impl eframe::App for Desktop {
                     if self.takeover_pending.is_some(){
                         if bound_owner{bench::etch(ui,"Edit");if ui.button("Read only").clicked(){leave_edit=true;}}
                         else if self.ephemeral_edit.is_some(){ui.label("Opening Edit…");if ui.button("Cancel Edit").clicked(){leave_edit=true;}}
-                        else if self.takeover_uncertain{ui.label("Edit closure not verified");if ui.button("Check previous keyboard").clicked(){recheck_edit=true;}}
+                        else if self.takeover_uncertain{ui.label(if self.takeover_recheck{"Checking previous Edit connection…"}else{"Edit closure not verified"});if ui.add_enabled(!self.busy,egui::Button::new("Check previous keyboard")).clicked(){recheck_edit=true;}}
                         else{ui.label("Returning to Read only…");}
                     } else if connected {if bound_owner {bench::etch(ui,mode);} else {bench::etch(ui,"Read only");if ui.button("Edit").clicked() { self.edit_guide_open = true; }}}
                     #[cfg(not(target_os="linux"))]
@@ -3967,18 +3977,22 @@ mod tests {
 
     #[cfg(target_os="linux")]
     #[test]
-    fn uncertain_takeover_fence_requires_explicit_same_profile_fresh_usb_status_and_absent_edit_socket(){
-        let(mut d,_)=test_viewer();let fixture=TestBackend::new("handoff-helper.sh");
-        let profile=ProfileIdentity{id:"board-aaaaaaaaaaaa".into(),product:"tmk-sam".into(),serial:"rynk:sam-fixture".into(),socket:"/tmp/tmk-rmk/board-aaaaaaaaaaaa.sock".into()};
-        let path=fixture.dir.join("gui-edit-1-1.sock");
-        d.takeover_pending=Some((1,profile.clone(),path.clone()));d.takeover_uncertain=true;
-        d.expected_profile=Some(profile.clone());d.socket=Some(profile.socket.clone());
-        let status:Status=serde_json::from_value(serde_json::json!({"connected":true,"device":"tmk-sam","transport":"usb","owner_identity":"rynk:sam-fixture","session_generation":7})).unwrap();
-        d.verify_takeover_recheck(&status);assert!(d.takeover_pending.is_some());
-        d.takeover_recheck=true;std::fs::write(&path,"held").unwrap();
-        d.verify_takeover_recheck(&status);assert!(d.takeover_pending.is_some());
-        std::fs::remove_file(&path).unwrap();d.verify_takeover_recheck(&status);
+    fn uncertain_takeover_fence_requires_explicit_exact_managed_peer_review_and_absent_edit_socket(){
+        let(mut d,_)=test_viewer();let fixture=TestBackend::new("handoff-review.sh");
+        let mut owner=other_enrolled_owner("rynk:sam-fixture");owner.device=Some("tmk-sam".into());
+        let profile=ProfileIdentity::from_state(&owner).unwrap();let path=fixture.dir.join("gui-edit-1-1.sock");
+        d.helper=Some(fixture.path.clone());d.owner_state=Some(owner);d.takeover_pending=Some((1,profile.clone(),path.clone()));d.takeover_uncertain=true;
+        d.expected_profile=Some(profile.clone());d.selected_profile=Some(profile.id.clone());d.socket=Some(profile.socket.clone());
+        d.status=Some(serde_json::from_value(serde_json::json!({"connected":true,"device":"tmk-sam","transport":"usb","owner_identity":"rynk:sam-fixture","session_generation":7})).unwrap());
+        assert!(d.takeover_recheck_choice().is_none());
+        d.takeover_recheck=true;std::fs::write(&path,"held").unwrap();assert!(d.takeover_recheck_choice().is_none());
+        std::fs::remove_file(&path).unwrap();assert!(d.takeover_recheck_choice().is_some());
+        assert!(d.takeover_pending.is_some()); // visual status is insufficient
+        let deadline=Instant::now()+Duration::from_secs(3);
+        while Instant::now()<deadline&&d.takeover_pending.is_some(){d.tick_take_control(Instant::now());thread::sleep(Duration::from_millis(20));}
         assert!(d.takeover_pending.is_none()&&!d.takeover_uncertain&&!d.takeover_recheck);
+        let log=std::fs::read_to_string(fixture.path.with_extension("sh.log")).unwrap();
+        assert_eq!(log.trim(),"inspect-take-control --profile board-aaaaaaaaaaaa --expected-device tmk-sam --expected-serial rynk:sam-fixture --expected-socket /tmp/tmk-rmk/board-aaaaaaaaaaaa.sock --expected-generation 7");
     }
 
 }
