@@ -55,10 +55,15 @@ is implemented.
 
 ## User-visible prerequisites
 
-The local builder's doctor performs actual read-only checks: pinned Rust
-1.101.0, thumbv7em-none-eabihf target, flip-link 0.1.12, ARM GCC, Nordic
-dependency prerequisites (newlib/libclang), and a private compatible Cargo
-cache. Missing prerequisites should show a single clear next step, not
+The verified factory helper requires **Python 3.11 or newer** (stdlib
+`tomllib`). The optional installed CLI must report `factory_runtime.available`
+and `factory_component.admitted` before offering it; older interpreters keep
+the ordinary/read-only and independent firmware-review routes usable. The
+native source panel also requires the installed Python runtime and compiler
+tools. The local builder's doctor performs actual read-only checks: pinned
+Rust 1.101.0, thumbv7em-none-eabihf target, flip-link 0.1.12, ARM GCC,
+Nordic dependency prerequisites (newlib/libclang), pinned toolchain
+`llvm-objcopy`, and a private compatible Cargo cache. Missing prerequisites should show a single clear next step, not
 auto-install or launch a shell. Initial dependency resolution may download
 the exact pinned public dependencies; show the explicit build action first.
 Use `--offline` for cached-only rebuilds. The package never configures
@@ -86,6 +91,154 @@ These are source-only pins, not firmware artifact hashes. The controller
 passport reader, physical device enrollment and hardware transfer remain
 separate projects. Existing Macro15/Ironhorse HARDWARE HOLD stays unchanged.
 
+## What the user can actually do
+
+This is an **optional candidate**, not an instruction to install today's
+ordinary Workbench. On a future admitted package, open the selected board's
+source-build panel. Its selected label is context only: the panel never
+discovers wiring, reads an onboard passport, or changes the board. For a
+fresh DIY project, choose a local model ID, hardware revision and part number
+based on the real build. Enter the actual controller and confirmed wiring
+rather than assuming a clone has the same pinout as its name.
+
+- For a diode matrix, enter distinct actual rows and columns, confirmed
+  diode direction and the real populated coordinates, then key values in
+  row/column order. Do not fill absent switches.
+- For individually wired switches (for example, a DIY controller), select
+  direct GPIO explicitly. Use one reviewed nRF52840 pin per switch, a
+  rectangular grid with '-' for holes in the GUI (JSON null in the recipe),
+  and confirmed active-low or active-high wiring. Both unlock coordinates
+  must be actual populated switches. This is a digital keyboard firmware
+  build, not proof of gamepad/analog/joystick support or a Clutch pinout.
+- Optionally reserve 1–8 compiled layers, never fewer than the defined
+  layers. Unused slots are transparent defaults. This consumes flash/RAM;
+  it is not runtime layer allocation or an automatic settings migration.
+
+Use **Save new draft** to retain unfinished local fields, **Validate
+project** to check a complete recipe, then **Save recovery recipe** to
+preserve a sealed copy in a new private file. On another machine, open the
+recipe and reconfirm wiring and measured connector data before building.
+The recipe contains keymap, layout and local geometry metadata; it does not
+contain Bluetooth bonds, a unique controller serial, or a board restore
+image. Do not post it or upload it as a routine support attachment.
+
+Only an explicit Build starts the compiler. The managed private cache may
+reuse dependency compilation across recipes; new outputs are not silent
+overwrites. On a failure, review the specific prerequisite and retry
+explicitly; cancellation must wait for the compiler process group to exit.
+If termination or cache lock ownership cannot be verified, HOLD and retain
+the scratch directory rather than automatically retrying. The visible
+progress stages are fact-based and indeterminate during compilation.
+
+An admitted CLI provides the same local workflow:
+
+```sh
+tmk schema --json
+tmk skill show --json
+tmk factory doctor
+tmk factory template
+tmk factory new my-draft.json
+# Edit a separate recipe body with actual reviewed settings.
+tmk factory seal my-recipe-body.json my-project.json
+tmk factory validate --complete my-project.json
+tmk factory prepare my-project.json --output my-source --cache my-local-cache
+# A subsequent compile of the exact staged project using already cached dependencies:
+tmk factory build my-source --cache my-local-cache --offline
+```
+
+If a command is absent from the runtime schema, do not bypass the wrapper
+with a different executable or adjacent checkout. No automatic dependency
+installation, keyboard ownership change, bootloader entry, UF2 generation,
+firmware transfer or physical write is available in this factory workflow.
+
+## Hardware passport, CAD lookup and connector position
+
+Keep these identities separate:
+
+| Identity | Purpose | Current authority |
+| --- | --- | --- |
+| Catalog model UUID + hardware revision + part/BOM reference | Hardware design and repair documentation | Exact registered catalog evidence only |
+| Geometry SHA-256 + catalog manifest SHA-256 | Immutable off-device outline/parts lookup | A digest selects bytes; it does not prove device registration |
+| Actual connector anchor and mechanical datum | Position an animated USB connection guide | Explicit measured/reviewed local geometry; missing means unknown |
+| Unique controller identity | Distinguish individual attached devices | Verified live protocol/physical enrollment, not model name or recipe UUID |
+| Local recovery recipe and full ELF receipt | Rebuild a specific private configuration | Local source/build proof only |
+
+For the local recipe, the connector uses integer micrometres from a known
+board-local mechanical datum (+X right, +Y away, +Z up), yaw in millidegrees
+counterclockwise from +X at the connector mating plane. A user who lacks the
+data may enter measured coordinates in the local panel, or leave everything
+unknown. A local measured anchor can exist without catalog or geometry
+digests; a catalog manifest digest requires a geometry digest. No arbitrary
+URL or onboard SVG is accepted. An editor/CAD SVG may have a different
+coordinate frame, so a product-name match or relative USB pixel position
+is insufficient for a verified physical anchor. Never invent an outline or
+connector animation: use the actual exact-key registered design when
+available, otherwise use a plain generic connection instruction. Shortblock's
+actual case remains unverified; do not substitute another 42-key case.
+
+The separate synthetic immutable TMKH v1 experiment
+(`b4bc87c0cca7dd5de391c14d852ef06501989fe5`) demonstrated a retained
+224-byte public record in existing application flash, not writable RMK
+settings. It carries public model/revision/part/name and optional exact
+lookup/BOM digests; anchor data is admitted only with a verified datum and
+geometry pair in that experimental format. Missing anchors are absent,
+not a zero coordinate. CRC32 detects accidental corruption, not
+authentication. It excludes controller serial, Bluetooth identity/bonds,
+keymap and recovery recipe. A separate read-core experiment
+(`4064ba34928af2176dd290d74ed4f7db4cc68dd0`) models capability and bounds,
+but establishes no shipped Rynk opcode, runtime reader or actual hardware
+readback. Neither is part of this factory candidate. Do not append unknown
+keys to the existing RMK storage format; rollback decoding and migration
+remain unqualified. A future passport protocol must be versioned and
+optional, with old firmware refusal, strict length/checksum, exact identity
+and separate physical qualification.
+
+## Physical flash and recovery
+
+A successful compiler receipt means a local source build, never
+"ready to flash". The separate firmware review capability uses individual
+verified artifact provenance and remains hardware HOLD until actual model,
+controller, wiring and selected-device identity are confirmed. Macro15 is
+the exact Wyatt 3×5 variant; Ironhorse is standalone central 42 only, not
+the optional 9-key View peripheral. Do not infer either from a shared VID/PID.
+Before any later separately qualified firmware transfer, retain the known
+working artifact and applicable keymap backup, confirm a tested recovery
+path, disclose that RMK schema/version changes can clear saved layout and
+Bluetooth bonds, and explicitly confirm the exact selected board. A clean
+build or matching payload digest cannot substitute for physical reboot
+and readback. No hardware transfer is authorized by this guide.
+
 ## Independent local application payload identity
 
 Full ELF SHA-256 remains the exact artifact identity. `loadable_payload` is a separate independently verified application digest: file-backed PT_LOAD reconstruction, pinned llvm-objcopy byte comparison, exact bounds and segment hashes. No raw payload export, no UF2, no transfer authority. See factory skill for explicit schema and measured source-path reproducibility. The synthetic run53208336894 proved moved-path debug metadata differences only (69.458s cold, 17.955s moved-path offline, 157ms same-path exact full ELF). Later builds measure independent payload verification overhead separately.
+
+The later exact production receipt gate
+[run 53209378070](https://github.com/WaylonWalker/rmk-config-42block/actions/runs/53209378070)
+(source `b6ff70557deaf4dfd23ef8bb5f1107abdb287d74`) tested the same synthetic
+recipe digest `ba0acea4019b11faac48a1291fcdcd42fd202bba7e668567d4e19aac1a1486c7`.
+
+| Build scenario | Compiler time | Independent verification time |
+| --- | ---: | ---: |
+| Fresh private cache | 72.251 s | 14 ms |
+| Moved source path, populated cache, offline | 18.673 s | 16 ms |
+| Same source path, populated cache, offline | 163 ms | 18 ms |
+
+All three independently reconstructed and objcopy-checked application
+payloads were 398492 bytes with SHA-256
+`0b8ae13746a67e2687adf15d81f5b1f09d023d1e0c61d1b165d1117c91a033f5`.
+The full ELF matched on same-path reuse but changed on moved-path rebuild.
+The prior separate ELF analysis established that source path differences
+were debug-info/string metadata; no application-byte change was observed.
+These are Linux x86_64 synthetic measurements, not a guarantee for real
+boards, different toolchains, or first dependency downloads (which vary
+with cache/network). Only the JSON receipt was retained; temporary raw
+payload bytes were discarded.
+
+Consolidated source `d1c11d5be9aeb7756c45d3336499f92a90319bc5` reuses the
+exact qualified factory helper/UI blobs and independently qualified the
+admitted/default/tampered CLI paths under Python 3.10/3.12:
+[run 53210450198](https://github.com/WaylonWalker/rmk-config-42block/actions/runs/53210450198),
+63 passing host tests. Python 3.10 explicitly refuses optional factory
+while ordinary/read-only and admitted firmware review remain usable.
+A fresh actual combined feature archive is still required before delivery.
+No publication or hardware change followed from these tests.
