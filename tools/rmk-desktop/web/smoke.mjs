@@ -1,6 +1,6 @@
 // Exercise the real WASM page in Chromium without an HTTP server or keyboard.
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -9,27 +9,61 @@ if (!url || !out) throw new Error('Usage: node smoke.mjs FILE_URL SCREENSHOT_PRE
 const profile = await mkdtemp(join(tmpdir(), 'tmk-browser-'));
 const chrome = spawn(process.env.TMK_CHROMIUM || 'chromium', ['--headless', '--no-sandbox', '--use-gl=angle',
   '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--allow-file-access-from-files',
-  '--remote-debugging-pipe', '--user-data-dir=' + profile, 'about:blank'],
-  { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+  '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'],
+  { stdio: ['ignore', 'ignore', 'pipe'] });
 const chromeClosed = new Promise(resolve => chrome.once('close', resolve));
-let serial = 0, data = '', sessionId;
-const requests = new Map(), errors = [];
-chrome.stdio[4].on('data', (chunk) => {
-  data += chunk;
-  let delimiter;
-  while ((delimiter = data.indexOf('\0')) >= 0) {
-    const message = JSON.parse(data.slice(0, delimiter));
-    data = data.slice(delimiter + 1);
-    if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.text);
-    requests.get(message.id)?.(message);
-  }
+let serial = 0, sessionId, socket;
+let chromeStderr = '';
+chrome.stderr.on('data', chunk => {
+  chromeStderr = (chromeStderr + chunk).slice(-4096);
 });
+const requests = new Map(), errors = [];
+async function connect() {
+  // Chrome writes this file only after its loopback DevTools server is ready.
+  // Use a unique temporary profile and ephemeral port; no shared browser.
+  const deadline = Date.now() + 15000;
+  let endpoint;
+  while (Date.now() < deadline) {
+    if (chrome.exitCode !== null || chrome.signalCode !== null) break;
+    try {
+      const [port, path] = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).trim().split('\n');
+      if (/^\d{1,5}$/.test(port) && Number(port) > 0 && Number(port) <= 65535 &&
+          /^\/devtools\/browser\/[a-f0-9-]+$/.test(path)) {
+        endpoint = 'ws://127.0.0.1:' + port + path;
+        break;
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    await wait(100);
+  }
+  if (!endpoint) throw new Error('Chrome DevTools startup failed: ' + chromeStderr);
+  socket = new WebSocket(endpoint);
+  socket.addEventListener('message', event => {
+    const message = JSON.parse(event.data);
+    if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.text);
+    requests.get(message.id)?.resolve(message);
+  });
+  socket.addEventListener('close', () => {
+    for (const request of requests.values()) request.reject(new Error('DevTools connection closed'));
+  });
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Chrome DevTools connection timed out')), 4500);
+    socket.addEventListener('open', () => { clearTimeout(timer); resolve(); }, { once: true });
+    socket.addEventListener('error', () => { clearTimeout(timer); reject(new Error('Chrome DevTools connection failed: ' + chromeStderr)); }, { once: true });
+  });
+}
 async function send(method, params = {}, browser = false) {
   const id = ++serial;
   const response = await new Promise((resolve, reject) => {
-    const deadline = setTimeout(() => reject(new Error(method + ' timed out')), 4500);
-    requests.set(id, (message) => { clearTimeout(deadline); requests.delete(id); resolve(message); });
-    chrome.stdio[3].write(JSON.stringify({ id, method, params, ...(!browser && sessionId ? { sessionId } : {}) }) + '\0');
+    const finish = (callback, value) => { clearTimeout(deadline); requests.delete(id); callback(value); };
+    const deadline = setTimeout(() => finish(reject, new Error(method + ' timed out')), 4500);
+    requests.set(id, {resolve: response => finish(resolve, response), reject: error => finish(reject, error)});
+    try {
+      socket.send(JSON.stringify({ id, method, params, ...(!browser && sessionId ? { sessionId } : {}) }));
+    } catch (error) {
+      finish(reject, error);
+    }
   });
   if (response.error) throw new Error(JSON.stringify(response.error));
   return response.result;
@@ -158,6 +192,7 @@ async function clickConnect() {
 }
 
 try {
+  await connect();
   const { targetInfos } = await send('Target.getTargets', {}, true);
   ({ sessionId } = await send('Target.attachToTarget', { targetId: targetInfos.find(t => t.type === 'page').targetId, flatten: true }, true));
   await send('Runtime.enable');
@@ -259,11 +294,14 @@ try {
 } finally {
   if (chrome.exitCode === null && chrome.signalCode === null) {
     try {
-      await send('Browser.close', {}, true);
+      if (socket?.readyState === WebSocket.OPEN) await send('Browser.close', {}, true);
+      else chrome.kill();
     } catch {
       chrome.kill();
     }
   }
-  await chromeClosed;
+  // Never leave a synthetic browser running if close stalls.
+  const exited = await Promise.race([chromeClosed.then(() => true), wait(5000).then(() => false)]);
+  if (!exited) { chrome.kill('SIGKILL'); await chromeClosed; }
   await rm(profile, { recursive: true, force: true, maxRetries: 12, retryDelay: 150 });
 }
