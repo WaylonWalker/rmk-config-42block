@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Actual synthetic X11 native factory UI fixture. No real board or UF2."""
+import csv
+import json
+import pathlib
+import subprocess
+import sys
+import time
+import os
+
+def run(*args):
+    return subprocess.check_output(args,text=True).strip()
+
+def capture(win,path):
+    subprocess.run(["import","-window",win,str(path)],check=True)
+    assert path.is_file() and path.stat().st_size>1000
+
+def ocr(path):
+    tsv=run("tesseract",str(path),"stdout","--psm","11","tsv")
+    rows=list(csv.DictReader(tsv.splitlines(),delimiter="\t"))
+    lines={}
+    for r in rows:
+        if r.get("text","").strip():
+            key=(r["block_num"],r["par_num"],r["line_num"])
+            lines.setdefault(key,[]).append(r)
+    return list(lines.values())
+
+def click_label(win,path,label,timeout=20):
+    end=time.monotonic()+timeout
+    while time.monotonic()<end:
+        capture(win,path)
+        for line in ocr(path):
+            words=" ".join(r["text"] for r in line)
+            if words==label:
+                a=min(int(r["left"]) for r in line);b=max(int(r["left"])+int(r["width"]) for r in line)
+                y=min(int(r["top"]) for r in line);z=max(int(r["top"])+int(r["height"]) for r in line)
+                subprocess.run(["xdotool","mousemove","--window",win,str((a+b)//2),str((y+z)//2),"click","1"],check=True)
+                return
+        time.sleep(.4)
+    raise RuntimeError("Could not locate exact button: "+label)
+
+def wait_text(win,path,phrase,seconds):
+    end=time.monotonic()+seconds
+    while time.monotonic()<end:
+        capture(win,path)
+        words=" ".join(r["text"] for line in ocr(path) for r in line)
+        if phrase.lower() in words.lower():
+            return
+        time.sleep(.8)
+    raise RuntimeError("Visible state not found: "+phrase)
+
+def main(binary,repo,root,out):
+    root.mkdir();out.mkdir()
+    log=out/"native.log"
+    with log.open("wb") as sink:
+        proc=subprocess.Popen([str(binary),"--fixture",str(repo),str(root)],stdout=sink,stderr=sink)
+        try:
+            deadline=time.monotonic()+25
+            while time.monotonic()<deadline:
+                q=subprocess.run(["xdotool","search","--onlyvisible","--name","TMK Factory Source Preview"],capture_output=True,text=True)
+                ids=q.stdout.split()
+                if len(ids)==1 and "IsViewable" in run("xwininfo","-id",ids[0]):
+                    win=ids[0];break
+                assert proc.poll() is None
+                time.sleep(.4)
+            else:raise RuntimeError("Native preview window not mapped")
+            subprocess.run(["xdotool","windowfocus",win],check=True)
+            click_label(win,out/"draft-before.png","Save new draft")
+            assert (root/"draft.json").is_file()
+            d=json.loads((root/"draft.json").read_text())
+            assert d["schema"]=="tmk.factory-ui-draft.v1" and d["draft"]["product"]=="factory-test"
+            click_label(win,out/"validate-before.png","Validate project")
+            wait_text(win,out/"validated.png","Project validated",30)
+            # egui OCR may render the ampersand as a separate glyph; exact label
+            # is intentionally tested rather than clicking hard-coded positions.
+            click_label(win,out/"prepare-before.png","Prepare & build")
+            wait_text(win,out/"compiling.png","Compiling firmware source",45)
+            wait_text(win,out/"complete.png","Local source compiled",250)
+            receipts=list((root/"cache"/"recipes").glob("*/*.receipt.json"))
+            assert len(receipts)==1
+            receipt=json.loads(receipts[0].read_text())
+            assert receipt["build_status"]=="compiled-local-unqualified" and receipt["flash_authority"] is False
+            assert not list(root.rglob("*.uf2"))
+            assert (root/"cache"/"cargo-home"/"registry").is_dir()
+            print(json.dumps({"schema":"tmk.factory-native-ui-fixture.v1","actual_gui":True,"saved_draft":True,"validated":True,"compiled":True,"flash_authority":False,"elf_sha256":receipt["elf_sha256"]},sort_keys=True))
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:proc.kill();proc.wait()
+
+if __name__=="__main__":
+    main(*map(pathlib.Path,sys.argv[1:]))
