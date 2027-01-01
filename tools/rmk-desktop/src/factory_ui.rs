@@ -33,6 +33,7 @@ const TEMPLATE: [(&str,&[u8]);7]=[
     ("memory.x",include_bytes!("../../tmk-factory/template/memory.x")),
 ];
 const MAX_JSON: usize=65536;
+fn trace_fixture(s:&str){if std::env::var("TMK_FACTORY_SYNTHETIC_TRACE").ok().as_deref()==Some("1"){eprintln!("FACTORY TRACE {s}");}}
 const MAX_LOG: usize=4096;
 
 fn sha(s:&str)->bool{s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f'))}
@@ -239,6 +240,7 @@ fn run_child(work:&Path,label:&str,args:&[String],progress:bool,cancel:&AtomicBo
     cmd.args(["-B","-E","-s"]).arg(work.join("tmk_factory_cli.py"));
     if progress{cmd.arg("--progress-file").arg(&ev);}
     cmd.args(args).current_dir(work).stdin(Stdio::null()).stdout(outfile).stderr(errfile).process_group(0);
+    trace_fixture(&format!("{label}: spawn"));
     let mut child=cmd.spawn().map_err(|_|"Python 3 is not available; install prerequisites explicitly".to_owned())?;
     let pid=child.id() as i32;let mut parser=Progress::default();let mut seen=0;let mut stop=None;let mut error=None;
     let exit=loop{
@@ -251,7 +253,7 @@ fn run_child(work:&Path,label:&str,args:&[String],progress:bool,cancel:&AtomicBo
                     else if error.is_none(){
                         for line in &completed[seen..]{
                             let parsed=serde_json::from_slice::<Event>(line).map_err(|_|"Invalid progress event".to_owned()).and_then(|e|{parser.accept(&e)?;Ok(e)});
-                            match parsed{Ok(e)=>{send(tx,Update::Stage(e));seen+=1},Err(e)=>{error=Some(e);break}}
+                            match parsed{Ok(e)=>{trace_fixture(&format!("{label}: stage {}",e.stage));send(tx,Update::Stage(e));seen+=1},Err(e)=>{error=Some(e);break}}
                         }
                     }
                     if done.is_some()&&raw.last()!=Some(&b'\n'){error=Some("Incomplete final progress record".into())}
@@ -270,7 +272,7 @@ fn run_child(work:&Path,label:&str,args:&[String],progress:bool,cancel:&AtomicBo
         }
         thread::sleep(Duration::from_millis(35));
     };
-    let gone=group_absent(pid);
+    let gone=group_absent(pid);trace_fixture(&format!("{label}: exit {} group closed {gone}",exit.success()));
     if !gone{return Err(Failure{message:"Compiler process group did not close; do not start another build".into(),details:read_log(&err),uncertain:true})}
     if let Some(message)=error{return Err(Failure{message,details:read_log(&err),uncertain:false})}
     if stop.is_some()||cancel.load(Ordering::Acquire){return Err(Failure{message:"Build cancelled. No firmware transfer started.".into(),details:read_log(&err),uncertain:false})}
@@ -284,8 +286,8 @@ fn settle_workspace(workspace:Option<&Path>,uncertain:bool)->bool{
 fn work(job:Job,cancel:Arc<AtomicBool>,tx:Sender<Update>){
     let mut workspace=None;
     let result=(||->Result<(String,Value,Vec<u8>),Failure>{
-        let work=fresh_workspace()?;workspace=Some(work.clone());
-        for (name,data) in SCRIPTS{write_new(&work.join(name),data)?}
+        trace_fixture("job start");let work=fresh_workspace()?;workspace=Some(work.clone());trace_fixture("private workspace ready");
+        for (name,data) in SCRIPTS{write_new(&work.join(name),data)?}trace_fixture("embedded scripts ready");
         if job.kind==Kind::Import{
             let raw=job.import.ok_or("No recovery recipe selected".to_owned())?;
             let p=work.join("import.json");write_new(&p,&raw)?;
@@ -300,7 +302,7 @@ fn work(job:Job,cancel:Arc<AtomicBool>,tx:Sender<Update>){
         let digest=sealed["project_sha256"].as_str().filter(|x|sha(x)).ok_or("Invalid sealed project receipt".to_owned())?.to_owned();
         if let Some(expected)=&job.expected{need(expected==&digest,"Recipe changed since validation")?}
         let path=|p:&Path|p.to_string_lossy().to_string();
-        let source=if job.kind==Kind::Prepare&&job.source.as_os_str().is_empty(){materialize_template(&work)?}else{job.source.clone()};
+        let source=if job.kind==Kind::Prepare&&job.source.as_os_str().is_empty(){trace_fixture("materialize built-in source");let p=materialize_template(&work)?;trace_fixture("built-in source ready");p}else{job.source.clone()};
         let args=match job.kind{
             Kind::Validate=>vec!["validate".into(),"--complete".into(),project.clone()],
             Kind::Import=>unreachable!(),
@@ -321,7 +323,7 @@ fn work(job:Job,cancel:Arc<AtomicBool>,tx:Sender<Update>){
     // Remove only after verified termination. Never delete selected staged
     // source, cache or explicitly saved recovery recipe.
     let uncertain=result.as_ref().err().is_some_and(|e|e.uncertain);
-    let scratch_retained=settle_workspace(workspace.as_deref(),uncertain);
+    let scratch_retained=settle_workspace(workspace.as_deref(),uncertain);trace_fixture(&format!("job done success {} uncertain {uncertain} scratch retained {scratch_retained}",result.is_ok()));
     match result{
         Ok((digest,receipt,project))=>send(&tx,Update::Done{kind:job.kind,digest,receipt,project,scratch_retained}),
         Err(e)=>send(&tx,Update::Fail{message:e.message,details:if scratch_retained{format!("{}\nPrivate temporary job retained for inspection.",e.details)}else{e.details},uncertain:e.uncertain})
