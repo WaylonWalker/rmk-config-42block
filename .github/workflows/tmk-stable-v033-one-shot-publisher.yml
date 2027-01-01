@@ -1,0 +1,178 @@
+name: Publish exact reviewed stable TMK v0.3.3 (one-shot)
+on:
+  push:
+    branches: [dot/activate-stable-tmk-v033-7666dedf8d0c-20270101]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: stable-tmk-v033-7666dedf8d0c
+  cancel-in-progress: false
+env:
+  SOURCE: 7666dedf8d0ca2b75bf250923edb7c28370fb383
+  PACKAGE_RUN: '53191252334'
+  ARTIFACT_ID: '18421568882'
+  ZIP_SHA256: 3dd894e2c430ff5bc3b9583a50969cd33607149ad7b054c51a2297cd13e4f860
+  ZIP_BYTES: '6225909'
+  ARCHIVE_SHA256: c92549ee3700c7c93c937f7b7df1682a6fc6b75e90de18124eb18e877d932a05
+  TAG: tmk-tools-v0.3.3
+jobs:
+  publish:
+    if: github.repository == 'WaylonWalker/rmk-config-42block' && github.event_name == 'push' && github.ref == 'refs/heads/dot/activate-stable-tmk-v033-7666dedf8d0c-20270101' && github.event.before == '7666dedf8d0ca2b75bf250923edb7c28370fb383' && github.event.after == github.sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 7666dedf8d0ca2b75bf250923edb7c28370fb383
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact merged source, original package and all gate evidence, then publish that immutable archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          python3 - <<'PY'
+          import hashlib,importlib.machinery,importlib.util,io,json,os,pathlib,re,subprocess,tarfile,zipfile
+          SOURCE=os.environ["SOURCE"]; TAG=os.environ["TAG"]; REPO=os.environ["GITHUB_REPOSITORY"]
+          assert REPO=="WaylonWalker/rmk-config-42block"
+          VERSION="v0.3.3"; ARCHIVE="rmk-tools-v0.3.3-linux-x86_64.tar.gz"
+          MANIFEST="manifest-v0.3.3-linux-x86_64.json"
+          def sha(data): return hashlib.sha256(data).hexdigest()
+          def gh(args,stdin=None):
+              return subprocess.check_output(["gh",*args],input=stdin)
+          def api(path,extra=()):
+              return gh(["api",*extra,"repos/"+REPO+"/"+path])
+          def jsonapi(path,extra=()): return json.loads(api(path,extra))
+          def mutate(method,path,data):
+              return json.loads(gh(["api","--method",method,"repos/"+REPO+"/"+path,"--input","-"],json.dumps(data).encode()))
+          def absent(path):
+              p=subprocess.run(["gh","api","--include","repos/"+REPO+"/"+path],capture_output=True)
+              assert p.returncode!=0 and re.search(rb"(?m)^HTTP/[0-9.]+ 404(?:\s|$)|^gh: .*\(HTTP 404\)$",p.stdout+p.stderr), "Refusing existing/unverified ref or release"
+          def release_list():
+              return [row for page in jsonapi("releases?per_page=100",("--paginate","--slurp")) for row in page]
+          def old_snapshot():
+              snapshots=[]
+              for version,rid,revision in (("v0.3.2",506797040,"68fb97be3c9a60be42b0aad675052b1a5aaa3f57"),("v0.3.1",501681437,"58328cb9d99c7648f2beafedc2e7a8a392dd0548")):
+                  label="tmk-tools-"+version;r=jsonapi("releases/tags/"+label);t=jsonapi("git/ref/tags/"+label)
+                  assert r["id"]==rid and not r["draft"] and not r["prerelease"] and t["object"]["sha"]==revision
+                  assets=sorted((a["id"],a["name"],a["size"],a.get("digest"),a["state"]) for a in r["assets"])
+                  assert {a[1] for a in assets}>={"rmk-tools-"+version+"-linux-x86_64.tar.gz","rmk-tools-"+version+"-linux-x86_64.tar.gz.sha256"}
+                  snapshots.append((rid,tuple(assets),revision))
+              return (506797040,tuple(snapshots))
+          def check_run(run,head,event):
+              row=jsonapi("actions/runs/"+str(run))
+              assert row["head_sha"]==head and row["status"]=="completed" and row["conclusion"]=="success" and row["event"]==event, run
+              if event=="push":assert row["head_branch"]=="main"
+          for run in (53190640097,53190640044,53190640048,53190640068,53190640053,53190640062):
+              check_run(run,"3ef93109874513416c19a950250a0c1875c1dc84","pull_request")
+          qa=jsonapi("actions/runs/53190481454")
+          assert qa["head_sha"]=="f47a08bc6a20554bf018971ac2530789cf4efefc" and qa["conclusion"]=="success"
+          for run in (53191252399,53191252289,53191252273,53191252334):
+              check_run(run,SOURCE,"push")
+          assert jsonapi("git/ref/heads/main")["object"]["sha"]==SOURCE, "Main advanced: review required"
+          artifact=jsonapi("actions/artifacts/"+os.environ["ARTIFACT_ID"])
+          assert artifact["name"]=="native-release-candidate" and not artifact["expired"]
+          assert artifact["workflow_run"]["id"]==int(os.environ["PACKAGE_RUN"]) and artifact["workflow_run"]["head_sha"]==SOURCE
+          assert artifact["digest"]=="sha256:"+os.environ["ZIP_SHA256"]
+          proof=jsonapi("actions/artifacts/18422446618")
+          assert proof["name"]=="native-install-proof" and not proof["expired"]
+          assert proof["workflow_run"]["id"]==int(os.environ["PACKAGE_RUN"]) and proof["workflow_run"]["head_sha"]==SOURCE
+          assert proof["digest"]=="sha256:5e07ac38f1e44e7eb1463ebbb927afc0f22c73bf02c1aa28692836214a31403f"
+          proof_bytes=api("actions/artifacts/18422446618/zip")
+          assert len(proof_bytes)==1450077 and sha(proof_bytes)==proof["digest"].split(":")[1]
+          with zipfile.ZipFile(io.BytesIO(proof_bytes)) as pzip:
+              assert any(n.lower().endswith(".png") for n in pzip.namelist()),"Native screenshot proof absent"
+              for filename,expected in (("rollback.txt","Verified actual candidate rollback to immutable public v0.3.2"),("upgrade.txt","Verified actual public v0.3.2 installer/archive -> v0.3.3 candidate upgrade")):
+                  proofs=[n for n in pzip.namelist() if n=="v032-upgrade-rollback/"+filename or n.endswith("/v032-upgrade-rollback/"+filename)]
+                  assert len(proofs)==1 and expected.encode() in pzip.read(proofs[0]),filename
+          raw=api("actions/artifacts/"+os.environ["ARTIFACT_ID"]+"/zip")
+          assert len(raw)==int(os.environ["ZIP_BYTES"]) and sha(raw)==os.environ["ZIP_SHA256"]
+          z=zipfile.ZipFile(io.BytesIO(raw))
+          names={ARCHIVE,ARCHIVE+".sha256",MANIFEST,"install.sh"}
+          assert len(z.infolist())==4 and set(z.namelist())==names
+          assert all(not m.is_dir() and m.file_size<=64*1024*1024 for m in z.infolist())
+          data={name:z.read(name) for name in names}
+          digest=sha(data[ARCHIVE])
+          assert digest==os.environ["ARCHIVE_SHA256"]
+          assert data[ARCHIVE+".sha256"]==(digest+"  "+ARCHIVE+"\n").encode()
+          manifest={"manifest_schema":1,"hook_schema":1,"version":VERSION,"release_tag":TAG,"platform":"linux-x86_64","source_revision":SOURCE,"archive":ARCHIVE,"archive_sha256":digest,"glibc_min":"2.35"}
+          assert json.loads(data[MANIFEST])==manifest
+          installer=pathlib.Path("tools/rmk-install/install.sh").read_bytes()
+          assert data["install.sh"]==installer and b"VERSION_DEFAULT=v0.3.3\n" in installer
+          expected="rmk-status rmk-desktop tmk-rmk tmk-rmk-owner tmk-rmk-owner.service tmk-rmk-owner@.service VERSION SOURCE_REVISION GLIBC_MIN README.md HOOKS.md THIRD_PARTY_NOTICES.txt waybar.jsonc waybar.css keymap_inventory.py KEYMAP-INVENTORY.md skill_install.py SKILL-INSTALL.md tmk install.sh UNIFIED-CLI.md tmk-firmware firmware_evidence.py catalog-source.json firmware-release-request.json FIRMWARE-PREFLIGHT.md tmk-bootloaders BOOTLOADER-DISCOVERY.md tmk-first-flash-plan FIRST-FLASH-PLAN.md".split()
+          executables={"rmk-status","rmk-desktop","tmk-rmk","tmk-rmk-owner","tmk","tmk-firmware","tmk-bootloaders","tmk-first-flash-plan"}
+          with tarfile.open(fileobj=io.BytesIO(data[ARCHIVE]),mode="r:gz") as t:
+              members=t.getmembers()
+              assert len(members)==len(expected)+1 and {m.name for m in members}==set(expected)|{"SHA256SUMS"}
+              files={}
+              for m in members:
+                  assert m.isfile() and m.size<=64*1024*1024 and (m.mode&0o777)==(0o755 if m.name in executables else 0o644)
+                  files[m.name]=t.extractfile(m).read()
+          lines=files["SHA256SUMS"].decode().splitlines()
+          sums={n:h for h,n in (l.split("  ") for l in lines)}
+          assert len(lines)==len(sums)==len(expected) and set(sums)==set(expected)
+          assert all(sha(files[n])==h for n,h in sums.items())
+          assert files["VERSION"]==(VERSION+"\n").encode() and files["SOURCE_REVISION"]==(SOURCE+"\n").encode() and files["GLIBC_MIN"]==b"2.35\n"
+          assert files["install.sh"]==installer
+          for name in ("tmk","tmk-rmk","tmk-rmk-owner","tmk-rmk-owner.service","tmk-rmk-owner@.service","keymap_inventory.py","skill_install.py","README.md","UNIFIED-CLI.md","HOOKS.md"):
+              assert files[name]==pathlib.Path("tools/rmk-install",name).read_bytes(),name
+          assert files["rmk-status"].startswith(b"\x7fELF") and files["rmk-desktop"].startswith(b"\x7fELF")
+          # Direct test of the exact reviewed release chooser, which must not depend on GitHub /latest.
+          loader=importlib.machinery.SourceFileLoader("tmk_check","tools/rmk-install/tmk")
+          spec=importlib.util.spec_from_loader(loader.name,loader);cli=importlib.util.module_from_spec(spec);loader.exec_module(cli)
+          old=old_snapshot(); latest=jsonapi("releases/latest")
+          assert latest["id"]==old[0] and latest["tag_name"]=="tmk-tools-v0.3.2"
+          release_rows=release_list()
+          assert not any(r["tag_name"]==TAG for r in release_rows), "Existing release including draft"
+          absent("git/ref/tags/"+TAG); absent("releases/tags/"+TAG)
+          synthetic={"tag_name":TAG,"draft":False,"prerelease":False,"assets":[{"name":n} for n in names]}
+          for cur,available in (("v0.3.2",True),("v0.3.3",False)):
+              state=cli.choose_update(cur,[*release_rows,synthetic])
+              assert state["latest_stable"]==VERSION and state["update_available"] is available
+          verified=pathlib.Path("verified-stable");verified.mkdir()
+          for name,blob in data.items():(verified/name).write_bytes(blob)
+          print("All original exact gates, source, ZIP, tar, manifest, inner files and stable update selection verified.")
+          print(json.dumps({name:{"size":len(blob),"sha256":sha(blob)} for name,blob in data.items()},sort_keys=True))
+          # Before any mutation, all required checks have succeeded. This unique activation
+          # branch and exact source guard replace an ordinary tag-triggered rebuild.
+          assert jsonapi("git/ref/heads/main")["object"]["sha"]==SOURCE and old_snapshot()==old
+          assert not any(r["tag_name"]==TAG for r in release_list())
+          absent("git/ref/tags/"+TAG)
+          created=mutate("POST","git/refs",{"ref":"refs/tags/"+TAG,"sha":SOURCE})
+          assert created["ref"]=="refs/tags/"+TAG and created["object"]["type"]=="commit" and created["object"]["sha"]==SOURCE
+          notes="Stable Linux x86_64 Workbench for Rynk 0.3. USB read-only open without Bluetooth enrollment, independent hotplug discovery, exact viewer switching and protocol mismatch guidance. Native and installed synthetic fixtures passed, including actual official installer upgrade from public v0.3.2 and canonical candidate rollback to v0.3.2. Enrollment, preferences and owner service state preserved. No auto firmware flash or physical USB hotplug qualification. Rynk 0.4 remains a separate optional beta."
+          gh(["release","create",TAG,*[str(verified/name) for name in sorted(names)],"--repo",REPO,"--verify-tag","--draft","--latest=false","--title","TMK RMK Tools v0.3.3","--notes",notes])
+          # Draft lookup by tag can 404. Discover exact draft once via privileged list, then use ID exclusively.
+          matches=[r for r in release_list() if r["tag_name"]==TAG]
+          assert len(matches)==1
+          rid=matches[0]["id"]; release=jsonapi("releases/"+str(rid))
+          assert release["id"]==rid and release["tag_name"]==TAG and release["draft"] and not release["prerelease"]
+          assets={a["name"]:a for a in release["assets"]}
+          assert len(assets)==len(release["assets"])==4 and set(assets)==names
+          receipt={}
+          for name in names:
+              a=assets[name]; b=data[name]
+              assert a["state"]=="uploaded" and a["size"]==len(b) and a["digest"]=="sha256:"+sha(b)
+              remote=api("releases/assets/"+str(a["id"]),("-H","Accept: application/octet-stream"))
+              assert remote==b,name
+              receipt[name]={"id":a["id"],"size":len(b),"sha256":sha(b)}
+          print("Verified draft by release ID:",json.dumps({"release_id":rid,"assets":receipt},sort_keys=True))
+          assert jsonapi("git/ref/tags/"+TAG)["object"]["sha"]==SOURCE and old_snapshot()==old
+          assert jsonapi("releases/latest")["id"]==old[0]
+          # Publish newly created exact draft as latest stable; never edit existing release assets.
+          public=mutate("PATCH","releases/"+str(rid),{"draft":False,"prerelease":False,"make_latest":"true"})
+          assert public["id"]==rid and public["tag_name"]==TAG and not public["draft"] and not public["prerelease"]
+          public=jsonapi("releases/tags/"+TAG)
+          assert public["id"]==rid and not public["draft"] and not public["prerelease"]
+          assert {a["name"]:(a["id"],a["size"],a["digest"]) for a in public["assets"]}=={n:(r["id"],r["size"],"sha256:"+r["sha256"]) for n,r in receipt.items()}
+          assert jsonapi("git/ref/tags/"+TAG)["object"]["sha"]==SOURCE and old_snapshot()==old
+          assert jsonapi("releases/latest")["id"]==rid
+          state=cli.choose_update("v0.3.3",release_list());assert state["latest_stable"]==VERSION and not state["update_available"]
+          print("Published exact stable release:",public["html_url"])
+          PY
