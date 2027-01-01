@@ -45,3 +45,17 @@ and after USB removal, without clicking Scan. It then explicitly opens the
 synthetic USB reader once, unplugs, rejects a different same-name serial,
 and verifies exactly one automatic read-only reopen of the original. No
 real device operation or authority is involved.
+
+## Remembered boards
+Linux loads the bounded local memory store in a separate worker. Only an
+explicit USB or paired BLE read/open whose accepted status proves runtime
+identity consumes the one-shot remember intent. Automatic replug, discovery,
+polls, edit sessions and saved managed owner status cannot create records.
+Bluetooth records keep verified Rynk serial/product and exact OS ID separate
+from USB, even with the same serial. Local Forget removes only the memory
+record, cancels any pending remember intent, and never changes pairing,
+firmware or managed owner/service. Remembered offline is displayed only after
+a successful transport snapshot; unavailable scans are not proof of offline.
+See remembered-boards.md for atomic storage rules. The actual native synthetic
+fixture isolates XDG_CONFIG_HOME, verifies no file from passive detection and
+one exact record after explicit read and automatic reconnect.

@@ -1,5 +1,7 @@
 mod analytics;
 mod discovery_refresh;
+#[cfg(target_os="linux")]mod remembered_boards;
+#[cfg(target_os="linux")]mod remembered_ui;
 mod bench;
 mod case_reference;
 mod maintenance;
@@ -764,6 +766,8 @@ struct Desktop {
     auto_discovery: discovery_refresh::Refresh,
     usb_replug: Option<UsbReplug>,
     usb_reconnecting: bool,
+    #[cfg(target_os="linux")]remembered: remembered_ui::Client,
+    #[cfg(target_os="linux")]remember_intent: Option<u64>,
     errors: Vec<String>,
     selected: Option<Device>,
     socket: Option<PathBuf>,
@@ -848,8 +852,9 @@ impl Desktop {
         let worker_refresh=Arc::clone(&latest_refresh);
         let latest_route=Arc::new(AtomicU64::new(0));
         let auto_discovery=discovery_refresh::Refresh::new(backend.clone());
+        #[cfg(target_os="linux")]let remembered=remembered_ui::Client::new(ctx.clone());
         let worker = Some(thread::spawn(move || worker(backend, requests, events, worker_epoch,worker_refresh,ctx)));
-        let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), auto_discovery, usb_replug:None,usb_reconnecting:false,errors: Vec::new(),
+        let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), auto_discovery, usb_replug:None,usb_reconnecting:false,#[cfg(target_os="linux")]remembered,#[cfg(target_os="linux")]remember_intent:None,errors: Vec::new(),
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,serial_lease_review:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
@@ -887,6 +892,7 @@ impl Desktop {
     }
     fn reset_session(&mut self) {
         self.cancel_usb_replug();
+        #[cfg(target_os="linux")]{self.remember_intent=None;}
         self.game_open=false;self.game.clear();
         self.latest_route.fetch_add(1,Ordering::AcqRel);
         self.training=TrainingState::default();
@@ -1133,6 +1139,43 @@ impl Desktop {
     }
     /// Reset any selection-bound permission/recovery presentation. An
     /// integration adding another readiness cache must clear it here too.
+    #[cfg(target_os="linux")]
+    fn remember_verified_open(&mut self,status:&Status){
+        if self.remember_intent!=Some(self.generation)||!(self.ephemeral_usb||self.ephemeral_ble)||self.ephemeral_edit.is_some(){return}
+        if !status.connected{return}
+        // Consume the deliberate intent once. Repeated polling, reconnect
+        // and discovery cannot re-create a board after Forget.
+        self.remember_intent=None;
+        let Some(d)=self.selected.as_ref()else{return};
+        if let Some(id)=remembered_ui::verified_identity(d,status){self.remembered.remember(id);}
+    }
+    #[cfg(target_os="linux")]
+    fn forget_local_board(&mut self,id:remembered_boards::Identity){
+        self.remember_intent=None;
+        if self.usb_replug.as_ref().is_some_and(|w|remembered_ui::matches_detected(&id,&w.device)){self.cancel_usb_replug();}
+        self.remembered.forget(id);
+    }
+    #[cfg(target_os="linux")]
+    fn draw_offline_remembered(&mut self,ui:&mut egui::Ui){
+        use remembered_boards::Link;
+        let records=self.remembered.records().to_vec();
+        let saved:Vec<_>=self.registry.as_ref().map(|r|r.profiles.iter().filter_map(|p|ProfileIdentity::from_state(p).ok()).collect()).unwrap_or_default();
+        let detected=self.detected_board_rows();
+        for record in records.iter(){
+            let id=&record.identity;
+            let represented=detected.iter().any(|(_,d,_)|remembered_ui::unique_memory(&records,d).is_some_and(|r|r.identity==*id));
+            let managed=matches!(&id.link,Link::Usb{serial} if saved.iter().any(|p|p.product==id.product&&p.serial==*serial));
+            if represented||managed{continue}
+            let(serial,transport,kind)=match &id.link{Link::Usb{serial}=>(serial,"USB",discovery_refresh::Transport::Usb),Link::Ble{serial,..}=>(serial,"Bluetooth",discovery_refresh::Transport::Ble)};
+            let detail=if self.auto_discovery.transport_known(kind){"remembered offline"}else{"remembered · not verified"};
+            egui::Frame::new().fill(bench::PLATE_RAISE).stroke(Stroke::new(1.,bench::ETCH_SOFT)).corner_radius(4).inner_margin(7).show(ui,|ui|{
+                ui.set_min_width(162.);ui.label(record.label.as_deref().unwrap_or(&id.product));
+                ui.small(format!("{transport} · {detail}"));ui.small(serial);
+                if ui.add_enabled(!self.remembered.busy(),egui::Button::new("Forget").small()).on_hover_text("Remove only this local remembered record; no device, pairing or owner changes.").clicked(){self.forget_local_board(id.clone());}
+            });
+        }
+        if let Some(e)=self.remembered.error.as_ref(){ui.small(e);}
+    }
     fn cancel_usb_replug(&mut self){self.usb_replug=None;self.usb_reconnecting=false;}
     /// Only a previously explicitly opened *and verified* ephemeral USB
     /// reader may be remembered for a one-shot read-only reconnect.
@@ -1164,7 +1207,9 @@ impl Desktop {
         // Existing inspector repeats exact current registry/physical-serial
         // claims checks in its worker. A returned descriptor never grants edit.
         if self.can_inspect_usb(&d){
-            self.inspect_usb(d);self.usb_reconnecting=self.ephemeral_usb;
+            self.inspect_usb(d);
+            #[cfg(target_os="linux")]{self.remember_intent=None;}
+            self.usb_reconnecting=self.ephemeral_usb;
         }else{
             self.cancel_usb_replug();self.errors.push("Keyboard returned, but read-only access is not available. Choose it again.".into());
         }
@@ -1278,7 +1323,9 @@ impl Desktop {
             self.devices.iter().filter(|other|other.ble_id==d.ble_id).count()!=1 {return}
         self.reset_session();self.selected=Some(d.clone());self.ephemeral_ble=true;
         self.busy=true;self.monitoring=true;
-        let _=self.tx.send(Request::Connect(self.generation,Target::PairedBle(d,self.helper.as_ref().unwrap().clone())));
+        let sent=self.tx.send(Request::Connect(self.generation,Target::PairedBle(d,self.helper.as_ref().unwrap().clone()))).is_ok();
+        #[cfg(target_os="linux")]if sent{self.remember_intent=Some(self.generation);}
+        let _=sent;
     }
     fn can_inspect_usb(&self,d:&Device)->bool{
         let Some(serial)=d.usb_serial.as_deref().filter(|s|valid_owner_serial(s)) else{return false};
@@ -1293,7 +1340,9 @@ impl Desktop {
         let serial=d.usb_serial.clone();
         self.reset_session();self.selected=Some(d.clone());self.ephemeral_usb=true;self.ephemeral_serial=serial;
         self.busy=true;self.monitoring=true;
-        let _=self.tx.send(Request::Connect(self.generation,Target::SelectedUsb(d,self.helper.as_ref().unwrap().clone())));
+        let sent=self.tx.send(Request::Connect(self.generation,Target::SelectedUsb(d,self.helper.as_ref().unwrap().clone()))).is_ok();
+        #[cfg(target_os="linux")]if sent{self.remember_intent=Some(self.generation);}
+        let _=sent;
     }
     #[cfg(target_os="linux")]
     fn can_start_guarded_usb(&self)->bool{
@@ -1764,6 +1813,7 @@ impl Desktop {
                     } else {
                         if !status.connected && self.layout.is_some() { self.layout_stale = true; }
                         if self.ephemeral_usb&&status.connected{self.usb_reconnecting=false;}
+                        #[cfg(target_os="linux")]self.remember_verified_open(&status);
                         self.status = Some(status);
                     }
                 }
@@ -2180,6 +2230,7 @@ impl eframe::App for Desktop {
         }
         let backlog = self.drain();
         self.tick_auto_discovery(ctx);
+        #[cfg(target_os="linux")]self.remembered.poll();
         if self.diagnostics.open {
             let snapshot=self.diagnostic_snapshot(self.diagnostics.tested_layer());
             let layer=self.status.as_ref().filter(|s|s.connected).and_then(|s|s.layer);
@@ -2360,6 +2411,7 @@ impl eframe::App for Desktop {
                     if !registry.service_available{ui.label(RichText::new("User service unavailable").font(FontId::proportional(11.)).color(ERR));}
                     if bench::ghost(ui,"Add another board",!self.busy&&registry.service_available&&has_profiles){self.add_board();}
                 }
+                #[cfg(target_os="linux")]let memory=self.remembered.records().to_vec();
                 for (index,d,live) in self.detected_board_rows(){
                     let selected=live||index.is_some_and(|i|self.enrollment_usb==Some(i)||self.enrollment_ble==Some(i));
                     let detail=if live{
@@ -2367,7 +2419,10 @@ impl eframe::App for Desktop {
                     }else if d.transport=="usb"{"USB · detected"}else if d.eligible_ble(){"Bluetooth · paired + connected"}else{"Bluetooth · detected only"};
                     // Distinct identities remain visible even when labels match.
                     let identity=d.usb_serial.as_deref().or(d.ble_id.as_deref()).unwrap_or("Identity unavailable");
-                    let label=format!("{}\n{detail}\n{identity}",d.name);
+                    #[cfg(target_os="linux")]let remembered=remembered_ui::unique_memory(&memory,&d);
+                    #[cfg(target_os="linux")]let display=remembered.and_then(|r|r.label.as_deref()).unwrap_or(&d.name);
+                    #[cfg(not(target_os="linux"))]let display=&d.name;
+                    let label=format!("{}\n{detail}\n{identity}",display);
                     let can_select=self.needs_onboarding()&&!self.busy&&!live&&index.is_some()&&
                         discovery_refresh::unique_index(&self.devices,&d).is_some()&&(d.eligible_usb()||d.eligible_ble());
                     if can_select{
@@ -2382,7 +2437,12 @@ impl eframe::App for Desktop {
                             ui.set_min_width(162.);ui.label(RichText::new(label).font(FontId::proportional(11.)).color(if selected{ACCENT}else{MUTED}));
                         });
                     }
+                    #[cfg(target_os="linux")]
+                    if let Some(record)=remembered{
+                        if ui.add_enabled(!self.remembered.busy(),egui::Button::new("Forget").small()).on_hover_text("Forget only this local remembered record.").clicked(){self.forget_local_board(record.identity.clone());}
+                    }
                 }
+                #[cfg(target_os="linux")]self.draw_offline_remembered(ui);
                 if let Some(warning)=self.auto_discovery.scan_warning(){ui.label(RichText::new(warning).small().color(MUTED));}
                 if bench::ghost(ui,"Refresh boards",!self.busy&&!self.ephemeral_ble&&!self.ephemeral_usb&&self.ephemeral_edit.is_none()){self.owner_action(OwnerAction::List);}
                 ui.add_space(8.);ui.separator();ui.add_space(8.);
@@ -2881,7 +2941,7 @@ mod tests {
     fn test_viewer()->(Desktop,Receiver<Request>){
         let (tx,requests)=mpsc::channel();
         let (_events,rx)=event_channel();
-        let d=Desktop{tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],auto_discovery:discovery_refresh::Refresh::disabled(),usb_replug:None,usb_reconnecting:false,errors:vec![],
+        let d=Desktop{tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],auto_discovery:discovery_refresh::Refresh::disabled(),usb_replug:None,usb_reconnecting:false,#[cfg(target_os="linux")]remembered:remembered_ui::Client::disabled(),#[cfg(target_os="linux")]remember_intent:None,errors:vec![],
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,serial_lease_review:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
@@ -3652,8 +3712,22 @@ mod tests {
         d.apply_auto_discovery(scan(g,vec![a.clone()]));
         assert!(matches!(requests.try_recv(),Ok(Request::Connect(_,Target::SelectedUsb(ref exact,_))) if exact==&a));
         assert!(d.ephemeral_usb&&d.usb_replug.is_none()&&d.usb_reconnecting);
+        #[cfg(target_os="linux")]assert!(d.remember_intent.is_none());
         assert!(d.ephemeral_edit.is_none()&&d.layout.is_none());
         assert!(requests.try_recv().is_err());
+    }
+    #[cfg(target_os="linux")]
+    #[test]
+    fn remembered_intent_is_consumed_once_and_forget_cancels_pending_creation(){
+        let (mut d,_requests,a)=replug_reader_fixture();
+        d.remember_intent=Some(d.generation);
+        let status=Status{connected:true,device:Some(a.name.clone()),transport:Some("usb".into()),direct_serial:a.usb_serial.clone(),..Status::default()};
+        d.remember_verified_open(&status);assert!(d.remember_intent.is_none());
+        d.remember_verified_open(&status);assert!(d.remember_intent.is_none());
+        d.remember_intent=Some(d.generation);
+        let id=remembered_boards::Identity::usb(&a.name,a.usb_serial.as_deref().unwrap()).unwrap();
+        d.forget_local_board(id);assert!(d.remember_intent.is_none());
+        d.remember_verified_open(&status);assert!(d.remember_intent.is_none());
     }
     #[test]
     fn replug_ambiguous_or_cancelled_never_opens_even_same_name(){

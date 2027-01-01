@@ -12,8 +12,8 @@ impl Transport {
     fn timeout(self)->Duration {Duration::from_secs(match self{Self::Usb=>8,Self::Ble=>12})}
 }
 pub(super) struct Scan {pub generation:u64,pub transport:Transport,pub result:Result<Vec<Device>,String>}
-struct Lane {next:Instant,pending:Option<Receiver<Scan>>,pub error:bool}
-impl Lane {fn new()->Self{Self{next:Instant::now(),pending:None,error:false}}}
+struct Lane {next:Instant,pending:Option<Receiver<Scan>>,error:bool,seen:bool}
+impl Lane {fn new()->Self{Self{next:Instant::now(),pending:None,error:false,seen:false}}}
 pub(super)struct Refresh { backend:Option<PathBuf>,usb:Lane,ble:Lane }
 impl Refresh{
     pub(super) fn new(backend:PathBuf)->Self{Self{backend:Some(backend),usb:Lane::new(),ble:Lane::new()}}
@@ -21,7 +21,8 @@ impl Refresh{
     pub(super) fn scan_warning(&self)->Option<&'static str>{
         match(self.usb.error,self.ble.error){(true,true)=>Some("USB and Bluetooth discovery unavailable; retrying"),(true,false)=>Some("USB discovery unavailable; retrying"),(false,true)=>Some("Bluetooth discovery unavailable; retrying"),_=>None}
     }
-    pub(super) fn set_error(&mut self,t:Transport,error:bool){match t{Transport::Usb=>self.usb.error=error,Transport::Ble=>self.ble.error=error}}
+    pub(super) fn set_error(&mut self,t:Transport,error:bool){let l=match t{Transport::Usb=>&mut self.usb,Transport::Ble=>&mut self.ble};l.error=error;if !error{l.seen=true;}}
+    pub(super) fn transport_known(&self,t:Transport)->bool{let l=match t{Transport::Usb=>&self.usb,Transport::Ble=>&self.ble};l.seen&&!l.error}
     pub(super) fn poll(&mut self)->Vec<Scan>{
         let mut out=Vec::new();
         for lane in [&mut self.usb,&mut self.ble]{

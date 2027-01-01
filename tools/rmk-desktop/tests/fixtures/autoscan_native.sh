@@ -8,8 +8,8 @@ tmp=$(mktemp -d)
 pid=
 cleanup(){ if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; rm -rf "$tmp"; }
 trap cleanup EXIT
-export AUTOSCAN_FIXTURE="$tmp" XDG_RUNTIME_DIR="$tmp/runtime"
-mkdir -m700 "$XDG_RUNTIME_DIR"
+export AUTOSCAN_FIXTURE="$tmp" XDG_RUNTIME_DIR="$tmp/runtime" XDG_CONFIG_HOME="$tmp/config"
+mkdir -m700 "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME"
 printf on > "$tmp/present"
 cat > "$tmp/rmk-status" <<'EOF'
 #!/bin/sh
@@ -55,6 +55,7 @@ grep -qi 'shortblock' "$out/current.txt"
 grep -qi 'fixture.ble' "$out/current.txt"
 cp "$out/current.png" "$out/plugged.png"
 cp "$out/current.txt" "$out/plugged.txt"
+test ! -e "$XDG_CONFIG_HOME/ticklemykeys/rmk/remembered/boards-v1.json"
 # No click, no scan button, no reconnect. Simulate removal at the backend.
 printf off > "$tmp/present"
 for i in $(seq 1 20); do
@@ -77,8 +78,8 @@ click_text(){
   local needle="$1"
   for i in $(seq 1 20); do
     import -window root "$out/current-full.png"
-    convert "$out/current-full.png" -crop 1076x844+204+56 +repage -resize 200% -colorspace Gray -negate -contrast-stretch 5%x5% "$out/main-ocr.png"
-    tesseract "$out/main-ocr.png" stdout --psm 11 tsv 2>/dev/null >"$out/main.tsv"
+    convert "$out/current-full.png" -crop 610x750+210+60 +repage -resize 300% -colorspace Gray -negate -level 10%,90% -threshold 65% "$out/main-ocr.png"
+    tesseract "$out/main-ocr.png" stdout --psm 6 tsv 2>/dev/null >"$out/main.tsv"
     coords=$(python3 - "$needle" "$out/main.tsv" <<'PY'
 import csv,re,sys,collections
 lines=collections.defaultdict(list)
@@ -91,7 +92,7 @@ for group in lines.values():
  if re.search(sys.argv[1], text,re.I):
   l=min(int(r['left']) for r in group);r=max(int(x['left'])+int(x['width']) for x in group)
   top=min(int(x['top']) for x in group);bot=max(int(x['top'])+int(x['height']) for x in group)
-  print(204+(l+r)//4,56+(top+bot)//4);break
+  print(210+(l+r)//6,60+(top+bot)//6);break
 PY
 )
     if [[ -n "$coords" ]]; then read -r x y <<< "$coords"; xdotool mousemove "$x" "$y" click 1; return 0; fi
@@ -108,6 +109,17 @@ done
 test "$(grep -c ' --selected-usb-serial rynk:fixture-one --watch$' "$tmp/argv.log")" = 1
 sleep 1
 import -window root "$out/explicit-read-only.png"
+memory="$XDG_CONFIG_HOME/ticklemykeys/rmk/remembered/boards-v1.json"
+verify_memory(){
+  python3 - "$memory" <<'PY'
+import json,sys
+v=json.load(open(sys.argv[1]))
+assert v['schema_version']==1 and len(v['boards'])==1
+r=v['boards'][0];assert r['identity']['product']=='autoscan-sam' and r['identity']['link']=={'transport':'usb','serial':'rynk:fixture-one'}
+PY
+}
+for i in $(seq 1 20); do if [[ -f "$memory" ]]; then break; fi; sleep .2; done
+verify_memory
 printf off > "$tmp/present"
 sleep 3
 import -window root "$out/waiting-replug.png"
@@ -124,6 +136,8 @@ test "$(grep -c ' --selected-usb-serial rynk:fixture-one --watch$' "$tmp/argv.lo
 test "$(grep -c ' --selected-usb-serial rynk:fixture-one --layout$' "$tmp/argv.log")" = 2
 sleep 1
 import -window root "$out/reconnected-read-only.png"
+verify_memory
+cp "$memory" "$out/synthetic-remembered.json"
 cp "$tmp/argv.log" "$out/argv.log"
 grep -q '^status --list --transport usb$' "$out/argv.log"
 grep -q '^status --list --transport ble$' "$out/argv.log"
