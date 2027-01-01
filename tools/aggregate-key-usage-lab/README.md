@@ -40,7 +40,7 @@ git clone https://github.com/rmk-rs/rmk /tmp/rmk-aggregate-host
 git -C /tmp/rmk-aggregate-host checkout --detach c803cdf737f6f0b3395a7a0021434176a7009082
 python3 tools/aggregate-key-usage-lab/patch_queue_host.py /tmp/rmk-aggregate-host
 cd /tmp/rmk-aggregate-host
-cargo +stable nextest run --manifest-path rmk/Cargo.toml --no-default-features --release --lib -E 'test(aggregate_queue_)' --success-output immediate --test-threads 1
+cargo +stable nextest run --manifest-path rmk/Cargo.toml --target x86_64-unknown-linux-gnu --no-default-features --release --lib -E 'test(aggregate_queue_)' --success-output immediate --test-threads 1
 ```
 
 The test uses the upstream mock clock to exercise actual queue layer reread,
