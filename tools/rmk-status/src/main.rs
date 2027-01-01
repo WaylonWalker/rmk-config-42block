@@ -7,6 +7,8 @@ mod shared;
 mod edit;
 mod follow;
 mod edit_identity;
+#[cfg(feature="profile-switch-lab")]
+mod profile_control;
 
 use rynk::{Client, RynkDevice, RynkHostError};
 use rynk::rmk_types::{
@@ -44,6 +46,7 @@ struct Options {
     serve: bool,
     stop: bool,
     allow_key_edits: bool,
+    #[cfg(feature="profile-switch-lab")] allow_profile_switch:bool,
     key_edit: Option<EditCli>,
     follow: Option<follow::Enrollment>,
     bound_edit: Option<shared::bound::BoundSelection>,
@@ -54,6 +57,12 @@ struct Options {
 }
 #[derive(Debug)]
 enum EditCli { Preview(edit::Position,String), Apply(String) }
+impl Options{
+    fn profile_switch_enabled(&self)->bool{
+        #[cfg(feature="profile-switch-lab")] {self.allow_profile_switch}
+        #[cfg(not(feature="profile-switch-lab"))] {false}
+    }
+}
 
 const HELP: &str = "\
 rmk-status [--transport auto|usb|ble] [--device NAME] [--watch] [--waybar] [--list] [--layout] [--exact-device] [--socket PATH] [--serve|--stop] [--allow-key-edits] [--follow-serial SERIAL --ble-id JSON]\n\
@@ -78,7 +87,7 @@ Default is one JSON snapshot. No device is a valid disconnected status.\n";
 
 fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String> {
     let mut args = args.into_iter();
-    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, exact_device: false, socket: None, serve: false, stop: false, allow_key_edits: false, key_edit: None, follow: None, bound_edit:None,paired_ble_id:None,selected_usb_serial:None,expected_serial:None,expected_product:None };
+    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, exact_device: false, socket: None, serve: false, stop: false, allow_key_edits: false, #[cfg(feature="profile-switch-lab")]allow_profile_switch:false,key_edit: None, follow: None, bound_edit:None,paired_ble_id:None,selected_usb_serial:None,expected_serial:None,expected_product:None };
     let mut follow_serial=None;
     let mut ble_id=None;
     let mut bound_serial=None;
@@ -140,6 +149,8 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
             "--serve" => opt.serve = true,
             "--stop" => opt.stop = true,
             "--allow-key-edits" => opt.allow_key_edits = true,
+            #[cfg(feature="profile-switch-lab")]
+            "--allow-profile-switch" => opt.allow_profile_switch=true,
             "--edit-preview" => {
                 if opt.key_edit.is_some() {return Err("Choose one edit command".into())}
                 let mut number=||args.next().ok_or("--edit-preview needs L R C HID")?.parse::<u8>().map_err(|_|"Invalid key coordinate");
@@ -199,6 +210,9 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
             return Err("Socket clients inherit owner identity; use only --socket with --watch, --waybar, --layout or --stop".into());
         }
     } else if opt.stop || opt.key_edit.is_some() || opt.allow_key_edits { return Err("Owner/edit commands require --socket PATH".into()); }
+    if opt.profile_switch_enabled()&&(!opt.serve||opt.follow.is_none()||opt.bound_edit.is_some()||opt.allow_key_edits){
+        return Err("Experimental profile switch requires explicit enrolled auto-follow owner opt-in; never direct or bound edit mode".into())
+    }
     Ok(Some(opt))
 }
 
@@ -669,7 +683,7 @@ fn main() {
 async fn run_main() {
     let opt = match parse(std::env::args().skip(1)) {
         Ok(Some(opt)) => opt,
-        Ok(None) => { print!("{HELP}"); return; }
+        Ok(None) => { print!("{HELP}"); #[cfg(feature="profile-switch-lab")]println!("--allow-profile-switch  Experimental explicit enrolled owner opt-in; bonded host switch only"); return; }
         Err(err) => { eprintln!("{err}\n{HELP}"); std::process::exit(2); }
     };
     if opt.socket.is_some() {
@@ -906,6 +920,20 @@ mod tests {
         assert!(parse(["--transport","bogus"].map(str::to_string)).is_err());
     }
 
+    #[cfg(feature="profile-switch-lab")]
+    #[test]
+    fn optional_profile_control_requires_explicit_enrolled_owner_only(){
+        let parse_args=|a:&[&str]|parse(a.iter().map(|v|(*v).to_owned()));
+        let args=["--serve","--socket","/run/user/1000/tmk-rmk/test.sock","--device","tmk-sam","--follow-serial","rynk:fixture","--ble-id","\"D0:D1:5B:9C:BD:DB\""];
+        let existing=parse_args(&args).unwrap().unwrap();assert!(!existing.profile_switch_enabled());
+        let mut enabled=args.to_vec();enabled.push("--allow-profile-switch");
+        assert!(parse_args(&enabled).unwrap().unwrap().profile_switch_enabled());
+        enabled.push("--allow-key-edits");assert!(parse_args(&enabled).is_err());
+        for forbidden in [&["--allow-profile-switch","--list"][..],&["--socket","/tmp/test.sock","--allow-profile-switch"][..],
+            &["--serve","--socket","/tmp/test.sock","--device","tmk-sam","--transport","usb","--exact-device","--allow-profile-switch"][..]]{
+            assert!(parse_args(forbidden).is_err());
+        }
+    }
     #[test]
     fn bound_edits_require_manual_opt_in_exact_identity_and_transport() {
         let parse_owner=|extra:&[&str]|{
