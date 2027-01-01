@@ -196,7 +196,7 @@ impl Progress{
 
 #[derive(Copy,Clone,PartialEq,Eq,Debug)]
 enum Kind{Validate,Prepare,Build,Import}
-enum Update{Stage(Event),Done{kind:Kind,digest:String,receipt:Value,project:Vec<u8>},Fail{message:String,details:String,uncertain:bool}}
+enum Update{Stage(Event),Done{kind:Kind,digest:String,receipt:Value,project:Vec<u8>,scratch_retained:bool},Fail{message:String,details:String,uncertain:bool}}
 fn send(tx:&Sender<Update>,u:Update){let _=tx.send(u);}
 struct Job{kind:Kind,body:Value,import:Option<Vec<u8>>,expected:Option<String>,source:PathBuf,output:PathBuf,cache:PathBuf,offline:bool}
 struct Failure{message:String,details:String,uncertain:bool}
@@ -259,9 +259,13 @@ fn run_child(work:&Path,label:&str,args:&[String],progress:bool,cancel:&AtomicBo
     let v=serde_json::from_slice(&read_bounded(&out,MAX_JSON)?).map_err(|_|"Invalid final source receipt".to_owned())?;
     Ok((v,parser))
 }
+fn settle_workspace(workspace:Option<&Path>,uncertain:bool)->bool{
+    workspace.is_some_and(|p|uncertain||fs::remove_dir_all(p).is_err())
+}
 fn work(job:Job,cancel:Arc<AtomicBool>,tx:Sender<Update>){
+    let mut workspace=None;
     let result=(||->Result<(String,Value,Vec<u8>),Failure>{
-        let work=fresh_workspace()?;
+        let work=fresh_workspace()?;workspace=Some(work.clone());
         for (name,data) in SCRIPTS{write_new(&work.join(name),data)?}
         if job.kind==Kind::Import{
             let raw=job.import.ok_or("No recovery recipe selected".to_owned())?;
@@ -293,7 +297,15 @@ fn work(job:Job,cancel:Arc<AtomicBool>,tx:Sender<Update>){
         need(got==digest,"Final receipt belongs to another recipe")?;
         Ok((digest,receipt,read_bounded(Path::new(&project),MAX_JSON)?))
     })();
-    match result{Ok((digest,receipt,project))=>send(&tx,Update::Done{kind:job.kind,digest,receipt,project}),Err(e)=>send(&tx,Update::Fail{message:e.message,details:e.details,uncertain:e.uncertain})}
+    // This private temporary job contains a copy of the user's keymap.
+    // Remove only after verified termination. Never delete selected staged
+    // source, cache or explicitly saved recovery recipe.
+    let uncertain=result.as_ref().err().is_some_and(|e|e.uncertain);
+    let scratch_retained=settle_workspace(workspace.as_deref(),uncertain);
+    match result{
+        Ok((digest,receipt,project))=>send(&tx,Update::Done{kind:job.kind,digest,receipt,project,scratch_retained}),
+        Err(e)=>send(&tx,Update::Fail{message:e.message,details:if scratch_retained{format!("{}\nPrivate temporary job retained for inspection.",e.details)}else{e.details},uncertain:e.uncertain})
+    }
 }
 
 pub struct FactoryPanel{
@@ -362,10 +374,11 @@ impl FactoryPanel{
         if let Some(rx)=&self.running{loop{
             match rx.try_recv(){
                 Ok(Update::Stage(e))=>self.stage=e.stage,
-                Ok(Update::Done{kind,digest,receipt,project})=>{
+                Ok(Update::Done{kind,digest,receipt,project,scratch_retained})=>{
                     if kind==Kind::Import{match Draft::from_body(&receipt["body"]){Ok(d)=>{self.draft=d;self.validated=Some((receipt["body"].clone(),digest,project));self.notice="Recovery recipe opened. Recheck the actual board wiring before building.".into();self.draft.wiring_confirmed=false;self.draft.connector_confirmed=false;self.validated=None;self.receipt=None},Err(e)=>self.notice=e}}
                     else{if kind==Kind::Validate{if let Some(body)=self.active_body.take(){self.validated=Some((body,digest,project));}}
                         self.notice=if kind==Kind::Validate{"Project validated. Build source when ready.".into()}else{"Local source compiled. No firmware was flashed.".into()};self.receipt=Some(receipt);}
+                    if scratch_retained{self.details="Private temporary job could not be removed.".into();}
                     end=true;break},
                 Ok(Update::Fail{message,details,uncertain})=>{self.notice=message;self.details=details;self.blocked=uncertain;end=true;break},
                 Err(mpsc::TryRecvError::Empty)=>break,
@@ -531,6 +544,34 @@ mod tests{
         assert_eq!(Draft::from_body(&b).unwrap(),d);
         let panel=FactoryPanel::for_selected_board("tmk-sam");
         assert_eq!(panel.selected_label,"tmk-sam");assert!(panel.draft.model_uuid.is_empty());assert!(panel.draft.body().is_err());
+    }
+    #[test]fn verified_child_exit_removes_private_job_scratch(){
+        let dir=fresh_workspace().unwrap();
+        write_new(&dir.join("tmk_factory_cli.py"),b"print('{\"ready\":true}')\n").unwrap();
+        write_new(&dir.join("private-project.json"),b"private recipe copy").unwrap();
+        let (tx,_)=mpsc::channel();let cancel=AtomicBool::new(false);
+        let (receipt,_)=run_child(&dir,"verified",&[],false,&cancel,&tx).ok().unwrap();
+        assert_eq!(receipt["ready"],true);
+        assert!(!settle_workspace(Some(&dir),false));assert!(!dir.exists());
+    }
+    #[test]fn uncertain_child_group_retains_scratch_and_blocks_retry(){
+        let dir=fresh_workspace().unwrap();
+        // Parent exits, synthetic descendant briefly remains in same group.
+        // This is a real observed uncertain group closure, not a fake exit.
+        write_new(&dir.join("tmk_factory_cli.py"),b"import os,time\nif os.fork()==0:\n time.sleep(1.5);os._exit(0)\nos._exit(0)\n").unwrap();
+        write_new(&dir.join("private-project.json"),b"private recipe copy").unwrap();
+        let (tx,_)=mpsc::channel();let cancel=AtomicBool::new(false);
+        let result=run_child(&dir,"uncertain",&[],false,&cancel,&tx);
+        let failure=match result{Err(e)=>e,Ok(_)=>panic!("Live descendant accepted")};
+        assert!(failure.uncertain);
+        assert!(settle_workspace(Some(&dir),true));assert!(dir.join("private-project.json").is_file());
+        let mut panel=FactoryPanel::default();panel.draft=Draft::synthetic();
+        let (tx,rx)=mpsc::channel();panel.running=Some(rx);
+        tx.send(Update::Fail{message:failure.message,details:failure.details,uncertain:failure.uncertain}).unwrap_or_else(|_|panic!("Cannot send fixture outcome"));
+        panel.poll();assert!(panel.blocked);panel.start(Kind::Validate);assert!(!panel.busy());
+        // Controlled synthetic descendant has a bounded lifetime; only the
+        // test workspace can be removed after this known interval.
+        thread::sleep(Duration::from_secs(2));fs::remove_dir_all(dir).unwrap();
     }
     #[test]fn scoped_child_cancel_reaps(){
         let dir=fresh_workspace().unwrap();
