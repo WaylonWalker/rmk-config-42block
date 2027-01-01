@@ -15,8 +15,8 @@ def capture(win,path):
     subprocess.run(["import","-window",win,str(path)],check=True)
     assert path.is_file() and path.stat().st_size>1000
 
-def ocr(path):
-    tsv=run("tesseract",str(path),"stdout","--psm","11","tsv")
+def ocr(path,psm="11"):
+    tsv=run("tesseract",str(path),"stdout","--psm",psm,"tsv")
     rows=list(csv.DictReader(tsv.splitlines(),delimiter="\t"))
     lines={}
     for r in rows:
@@ -29,21 +29,22 @@ def click_label(win,path,label,timeout=20):
     end=time.monotonic()+timeout
     while time.monotonic()<end:
         capture(win,path)
-        matches=[]
         wanted=label.split()
-        for line in ocr(path):
-            # Match the exact contiguous words inside an OCR line; adjacent
-            # buttons sometimes share a TSV line. Never click a label twice.
-            for i in range(len(line)-len(wanted)+1):
-                selected=line[i:i+len(wanted)]
-                if [r["text"].strip("‘’'\"") for r in selected]==wanted:
-                    matches.append(selected)
-        if len(matches)==1:
-            selected=matches[0]
-            a=min(int(r["left"]) for r in selected);b=max(int(r["left"])+int(r["width"]) for r in selected)
-            y=min(int(r["top"]) for r in selected);z=max(int(r["top"])+int(r["height"]) for r in selected)
-            subprocess.run(["xdotool","mousemove","--window",win,str((a+b)//2),str((y+z)//2),"click","1"],check=True)
-            return
+        # Use exact text under two OCR layout modes. PSM6 independently read
+        # the lime Validate button as a decorative dash/underscore + label.
+        for mode in ("11","6"):
+            matches=[]
+            for line in ocr(path,mode):
+                for i in range(len(line)-len(wanted)+1):
+                    selected=line[i:i+len(wanted)]
+                    if [r["text"].strip("‘’'\"—–_|") for r in selected]==wanted:
+                        matches.append(selected)
+            if len(matches)==1:
+                selected=matches[0]
+                a=min(int(r["left"]) for r in selected);b=max(int(r["left"])+int(r["width"]) for r in selected)
+                y=min(int(r["top"]) for r in selected);z=max(int(r["top"])+int(r["height"]) for r in selected)
+                subprocess.run(["xdotool","mousemove","--window",win,str((a+b)//2),str((y+z)//2),"click","1"],check=True)
+                return
         time.sleep(.4)
     raise RuntimeError("Could not locate exact button: "+label)
 
@@ -51,9 +52,9 @@ def wait_text(win,path,phrase,seconds):
     end=time.monotonic()+seconds
     while time.monotonic()<end:
         capture(win,path)
-        words=" ".join(r["text"] for line in ocr(path) for r in line)
-        if phrase.lower() in words.lower():
-            return
+        for mode in ("11","6"):
+            words=" ".join(r["text"] for line in ocr(path,mode) for r in line)
+            if phrase.lower() in words.lower():return
         time.sleep(.8)
     raise RuntimeError("Visible state not found: "+phrase)
 
