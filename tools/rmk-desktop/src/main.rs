@@ -9,6 +9,7 @@ mod maintenance;
 mod portable;
 mod practice;
 mod training_view;
+mod update_retry;
 mod wpm_history;
 #[cfg(target_os="linux")]
 mod editor_state;
@@ -662,7 +663,7 @@ struct ToolsUpdate {
     check_status: Option<String>,
 }
 
-// The separate CLI owns all release-index policy and the daily cache.
+// The separate CLI owns all release-index policy and the bounded cache.
 // No package installation, hardware writes or owner restart on startup.
 fn tools_update_check(cli: PathBuf, cached: bool, ctx:egui::Context) -> Receiver<Result<ToolsUpdate,String>> {
     let (tx,rx)=mpsc::channel();
@@ -685,6 +686,7 @@ struct Desktop {
     update_cli:Option<PathBuf>,
     update_rx:Option<Receiver<Result<ToolsUpdate,String>>>,
     update_result:Option<Result<ToolsUpdate,String>>,
+    update_retry:update_retry::Retry,
     tx: Sender<Request>,
     rx: Receiver<Event>,
     worker: Option<thread::JoinHandle<()>>,
@@ -771,7 +773,7 @@ impl Desktop {
         let latest_route=Arc::new(AtomicU64::new(0));
         let auto_discovery=discovery_refresh::Refresh::new(backend.clone(),ctx.clone());
         let worker = Some(thread::spawn(move || worker(backend, requests, events, worker_epoch,worker_refresh,ctx)));
-        let mut this = Self { update_cli,update_rx,update_result:None,tx, rx, worker, epoch, generation: 0, devices: Vec::new(), auto_discovery, errors: Vec::new(),
+        let mut this = Self { update_cli,update_rx,update_result:None,update_retry:update_retry::Retry::default(),tx, rx, worker, epoch, generation: 0, devices: Vec::new(), auto_discovery, errors: Vec::new(),
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
@@ -1895,12 +1897,24 @@ impl eframe::App for Desktop {
         #[cfg(all(feature="native-fixture-proof",not(feature="web")))] fixture_proof::begin();
         let backlog = self.drain();
         self.tick_auto_discovery(ctx);
-        if let Some(rx)=self.update_rx.as_ref(){
-            match rx.try_recv(){
-                Ok(result)=>{self.update_result=Some(result);self.update_rx=None;}
-                Err(mpsc::TryRecvError::Disconnected)=>{self.update_result=Some(Err("Update check unavailable".into()));self.update_rx=None;}
-                Err(mpsc::TryRecvError::Empty)=>{}
-            }
+        let completed=self.update_rx.as_ref().and_then(|rx|match rx.try_recv(){
+            Ok(result)=>Some(result),
+            Err(mpsc::TryRecvError::Disconnected)=>Some(Err("Update check unavailable".into())),
+            Err(mpsc::TryRecvError::Empty)=>None,
+        });
+        if let Some(result)=completed {
+            let outcome=update_retry::outcome(
+                result.as_ref().ok().and_then(|v|v.check_status.as_deref()),
+                result.is_err(),
+                std::env::var("TMK_NO_UPDATE_CHECK").ok().as_deref()==Some("1"),
+            );
+            self.update_retry.completed(outcome,Instant::now());
+            self.update_result=Some(result);
+            self.update_rx=None;
+        }
+        if self.update_rx.is_none()&&self.update_cli.is_some()&&
+            self.update_retry.take_due(Instant::now(),ctx.input(|i|i.focused)){
+            if let Some(cli)=self.update_cli.clone(){self.update_rx=Some(tools_update_check(cli,true,ctx.clone()));}
         }
         let usage_key = self.status.as_ref().filter(|status| status.connected).map(|status| format!(
             "{}|{}|{}|{}", self.generation, status.device.as_deref().unwrap_or(""),
@@ -2014,14 +2028,26 @@ impl eframe::App for Desktop {
                         Some(Ok(result))=>{
                             ui.label(format!("Installed {}",result.installed));
                             if let Some(latest)=result.latest_stable.as_ref(){ui.label(format!("Latest stable {latest}"));}
-                            else {ui.label(result.check_status.as_deref().unwrap_or("Update check unavailable"));}
+                            else {
+                                let message=match result.check_status.as_deref(){
+                                    Some("disabled")=>"Automatic checks off",
+                                    Some("in_progress")=>"Checking in another window.",
+                                    _=>"Couldn’t check. We’ll try again.",
+                                };
+                                ui.label(RichText::new(message).small().color(MUTED));
+                            }
                         }
-                        Some(Err(_))=>{ui.label(RichText::new("Update check unavailable").small().color(MUTED));}
+                        Some(Err(_))=>{
+                            let message=if std::env::var("TMK_NO_UPDATE_CHECK").ok().as_deref()==Some("1"){
+                                "Couldn’t check. Try again when ready."
+                            }else{"Couldn’t check. We’ll try again."};
+                            ui.label(RichText::new(message).small().color(MUTED));
+                        }
                         None=>{}
                     }
                     if self.update_rx.is_some(){ui.label("Checking…");}
                     if ui.add_enabled(self.update_rx.is_none(),egui::Button::new("Check for updates")).clicked(){
-                        if let Some(cli)=self.update_cli.clone(){self.update_rx=Some(tools_update_check(cli,false,ctx.clone()));}
+                        if let Some(cli)=self.update_cli.clone(){self.update_retry.clear();self.update_rx=Some(tools_update_check(cli,false,ctx.clone()));}
                     }
                     ui.label(RichText::new("Nothing installs automatically.").small().color(MUTED));
                 });
@@ -2472,7 +2498,7 @@ mod tests {
     fn test_viewer()->(Desktop,Receiver<Request>){
         let (tx,requests)=mpsc::channel();
         let (_events,rx)=event_channel();
-        let d=Desktop{update_cli:None,update_rx:None,update_result:None,tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],auto_discovery:discovery_refresh::Refresh::disabled(),errors:vec![],
+        let d=Desktop{update_cli:None,update_rx:None,update_result:None,update_retry:update_retry::Retry::default(),tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],auto_discovery:discovery_refresh::Refresh::disabled(),errors:vec![],
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,

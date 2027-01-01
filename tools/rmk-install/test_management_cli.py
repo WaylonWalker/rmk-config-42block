@@ -73,10 +73,32 @@ class Tests(unittest.TestCase):
     def test_failed_auto_check_backoff(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);(root/"VERSION").write_text("v0.3.2\n")
-            with patch.object(cli,"HERE",root),patch.object(cli,"checked_local_installer"),patch.dict(os.environ,{"XDG_CACHE_HOME":d,"TMK_NO_UPDATE_CHECK":"0"}),patch.object(cli,"update_check",side_effect=OSError("offline")) as check:
+            state={"schema":1,"installed":"v0.3.2","latest_stable":"v0.3.3","update_available":True}
+            with patch.object(cli,"HERE",root),patch.object(cli,"checked_local_installer"),patch.dict(os.environ,{"XDG_CACHE_HOME":d,"TMK_NO_UPDATE_CHECK":"0"}),patch.object(cli,"update_check",side_effect=[OSError("offline"),state,state]) as check,patch.object(cli.time,"time",return_value=1000) as clock:
                 self.assertEqual(cli.cached_update_check()["check_status"],"unavailable")
+                self.assertEqual(cli.cached_update_check()["check_status"],"unavailable")
+                clock.return_value=1299
                 self.assertEqual(cli.cached_update_check()["check_status"],"unavailable")
                 check.assert_called_once()
+                clock.return_value=1300
+                recovered=cli.cached_update_check()
+                self.assertEqual(recovered["check_status"],"fresh")
+                self.assertTrue(recovered["update_available"])
+                self.assertEqual(check.call_count,2)
+                clock.return_value=1300+86400-1
+                self.assertEqual(cli.cached_update_check()["check_status"],"cached")
+                self.assertEqual(check.call_count,2)
+                clock.return_value=1300+86400
+                self.assertEqual(cli.cached_update_check()["check_status"],"fresh")
+                self.assertEqual(check.call_count,3)
+    def test_update_cache_clock_and_version_refusal(self):
+        success={"checked_unix":1000,"installed":"v0.3.2","latest_stable":"v0.3.3"}
+        for now,current in ((999,"v0.3.2"),(1000,"v0.3.3")):
+            with self.assertRaises(ValueError):
+                cli.cached_update_result(success,current,now)
+        for bad in ({**success,"checked_unix":True},{**success,"latest_stable":"unknown"}):
+            with self.assertRaises(ValueError):
+                cli.cached_update_result(bad,"v0.3.2",1000)
     def test_doctor_checks_executable_bytes_and_refuses_tamper(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d)
