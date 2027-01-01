@@ -116,8 +116,10 @@ fn tmk_macro_lab_partial_save_repair() {
             keyboard.rynk::<command::SetMacro>(&new_set,RynkReply::Err(RynkError::StorageFault))
                 .rynk::<command::GetMacro>("0",RynkReply::Ok(&new_reply)).run().await;
             assert!(flash.writes()>before,"fault must follow a real simulated flash write");
+            eprintln!("TMK_LAB_PARTIAL_RAM_CONFIRMED");
             flash.fail_writes_after(None);
             keyboard.rynk::<command::SetMacro>(later_set,RynkReply::Ok("null")).run().await;
+            eprintln!("TMK_LAB_EXPLICIT_SECOND_SAVE_ACK");
         }
         let mut keyboard = SimKeyboard::builder([[[rmk::macros!(0),rmk::macros!(1)]]])
             .build_with_flash(flash).await;
