@@ -9,6 +9,8 @@ default-run = "rmk-desktop"
 [workspace]
 
 [features]
+# Hosted fixture only: record actual widget rectangles, no actions.
+native-fixture-proof = []
 web = ["dep:js-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys"]
 
 [dependencies]
