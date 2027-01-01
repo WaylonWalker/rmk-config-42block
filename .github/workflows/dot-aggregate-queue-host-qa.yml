@@ -1,0 +1,42 @@
+name: Pinned RMK host-only aggregate queue proof
+on:
+  push:
+    branches: [dot/tmk-aggregate-queue-host-v2-20270101]
+permissions:
+  contents: read
+jobs:
+  host-queue:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '4ef29683f825a08703f27bfd6120311e22ba2369'
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = '4ef29683f825a08703f27bfd6120311e22ba2369'
+      - uses: actions/checkout@v4
+        with:
+          repository: rmk-rs/rmk
+          ref: c803cdf737f6f0b3395a7a0021434176a7009082
+          path: upstream
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9
+      - name: Apply tests-only instrumentation
+        run: |
+          git -C upstream checkout --detach c803cdf737f6f0b3395a7a0021434176a7009082
+          python3 tools/aggregate-key-usage-lab/patch_queue_host.py upstream
+          git -C upstream diff --check
+      - name: Actual pinned queue, synthetic input only
+        run: |
+          set -o pipefail
+          cd upstream
+          cargo +stable nextest run --manifest-path rmk/Cargo.toml --target x86_64-unknown-linux-gnu --no-default-features --release --lib -E 'test(aggregate_queue_)' --success-output immediate --test-threads 1 2>&1 | tee ../aggregate-host-results.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: aggregate-host-results
+          path: aggregate-host-results.txt
+          if-no-files-found: warn
