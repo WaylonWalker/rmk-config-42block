@@ -54,12 +54,14 @@ case "${0##*/}" in
     elif [ "$#" = 12 ] && [ "$8" = "--expected-serial" ] && [ "$9" = "rynk:fixture" ] && [ "${10}" = "--expected-product" ] && [ "${11}" = "fixture" ] && [ "${12}" = "--watch" ]; then
       printf '%s\n' '{"connected":true,"device":"fixture","transport":"ble","direct_serial":"rynk:fixture"}'; cat >/dev/null
     else exit 13; fi;;
-  temp-edit.sh|temp-edit-mismatch.sh)
+  temp-edit.sh|temp-edit-mismatch.sh|temp-edit-delayed.sh|temp-edit-leftover.sh|temp-edit-exitfail.sh)
     printf '%s\n' "$*" >> "$0.log"
     if [ "$#" = 12 ] && [ "$1" = "--serve" ] && [ "$2" = "--socket" ] && [ "$4" = "--allow-key-edits" ] && [ "$5" = "--exact-device" ] && [ "$6" = "--transport" ] && [ "$7" = "usb" ] && [ "$8" = "--device" ] && [ "$9" = "tmk-sam" ] && [ "${10}" = "--bound-edit-serial" ] && [ "${11}" = "rynk:sam-fixture" ] && [ "${12}" = "--temporary-bound-edit" ]; then
       : > "$3"
-      trap 'rm -f "$3"; printf "%s\n" closed > "$0.closed"' EXIT
+      if [ "${0##*/}" = temp-edit-leftover.sh ]; then trap 'printf "%s\n" closed > "$0.closed"' EXIT; else trap 'rm -f "$3"; printf "%s\n" closed > "$0.closed"' EXIT; fi
       cat >/dev/null
+      if [ "${0##*/}" = temp-edit-delayed.sh ]; then printf "%s\n" waiting > "$0.waiting"; n=0; while [ ! -e "$0.release" ] && [ "$n" -lt 400 ]; do sleep .025; n=$((n+1)); done; fi
+      [ "${0##*/}" != temp-edit-exitfail.sh ] || exit 9
       exit 0
     fi
     [ "$1" = "--socket" ] && [ -f "$2" ] || exit 12

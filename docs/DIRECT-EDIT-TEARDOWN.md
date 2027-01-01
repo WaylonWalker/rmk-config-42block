@@ -1,0 +1,9 @@
+# Direct USB Edit owner teardown fence
+
+A temporary guarded USB owner may finish physical confirmation, one write, readback, and relock after the GUI watcher or edit exchange is cancelled. Therefore neither a stale request completion, a disconnected UI, nor closing the parent pipe is proof the owner has exited.
+
+The worker retains the exact owner child and temporary socket and closes only its parent stdin pipe. An asynchronous wait reports actual process exit success plus exact socket absence; no signal or forced process kill. Startup mismatch, failed acquisition, cancellation, watcher EOF, manual scan, selection change and shutdown follow the same cleanup proof. A request cancelled before spawn never opens a device. The GUI tracks the exact product/serial/generation/path until the matching result arrives, independent of the existing request mutation fence. New direct USB sessions, guarded edits, managed takeover, owner mutations, background replug/discovery and future firmware transfer remain blocked during pending or uncertain cleanup.
+
+If closure cannot be proven, explicit Check previous keyboard performs the existing passive exact serial lease inspection. It only resolves uncertainty when the prior exact temporary edit path is absent and the helper independently verifies the exact USB product/serial and no local serial reservation. A live, stale, unknown, malformed, other-board or unplugged response does not clear the fence. No auto retry of writes, no owner stop or archive. The existing physical challenge and write/readback/relock checks remain unchanged.
+
+The approved firmware spare allowlist remains untouched/empty. This change does not authorize firmware transfer. Synthetic tests cover asynchronous wait, mismatches, leftover socket and nonzero exit, stale mutation completion, and exact explicit read-only recovery.
