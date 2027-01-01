@@ -1,0 +1,36 @@
+name: Read-only Shortblock preflight QA
+on:
+  push:
+    branches: [codex/dot-shortblock-update-preflight-qa-20270101]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/rmk-desktop
+      - name: Install native prerequisites
+        run: sudo apt-get -o Acquire::Retries=2 update && sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev
+      - name: Verify exact source-only candidate parent and test scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "36706926bf459b054a9ea99fcc33e70bfbb8ffc8"
+          test "$(git diff-tree --no-commit-id --name-only -r HEAD)" = .github/workflows/shortblock-preflight-qa.yml
+          grep -F 'const APPROVED_SPARES:&[ApprovedSpare]=&[];' tools/rmk-desktop/src/first_flash_transfer.rs
+          ! grep -E 'execute_mounted|MountedSink::|copy_once\(' tools/rmk-desktop/src/shortblock_update_preview.rs
+      - name: Default native regression (no new feature)
+        run: cargo test --locked --manifest-path tools/rmk-desktop/Cargo.toml --bin rmk-desktop
+      - name: Read-only preflight plus shared transfer and native fixtures
+        run: cargo test --locked --manifest-path tools/rmk-desktop/Cargo.toml --features shortblock-update-preview --bin rmk-desktop
+      - name: Compile native feature binary only
+        run: cargo build --locked --manifest-path tools/rmk-desktop/Cargo.toml --features shortblock-update-preview --bin rmk-desktop
