@@ -1,0 +1,24 @@
+name: Native platform lease lab (synthetic, no HID)
+on:
+  push:
+    branches: [dot/tmk-native-platform-lease-lab-20270101]
+permissions:
+  contents: read
+jobs:
+  lock:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test OS reservation and identity with synthetic processes
+        working-directory: tools/rmk-status/research/native-lease
+        run: python -m unittest -v test_lease_lab
