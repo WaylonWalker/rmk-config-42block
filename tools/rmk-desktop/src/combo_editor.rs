@@ -130,7 +130,7 @@ fn pair_review_valid(r:&PairReview,i:&PairIntent,c:PairChoice,slots:&[u8],physic
     match c{PairChoice::PreserveValues=>r.step_count==1&&r.selected.iter().all(|x|x.before_definition==x.after_definition),
         PairChoice::PreservePhysical=>r.step_count==slots.len()+1&&slots.len()<=4&&ids==slots&&r.selected.iter().all(|x|x.before_definition!=x.after_definition)}
 }
-enum Phase{PairWaiting(PairIntent),PairReview(PairConfirm),PairApplying(PairIntent,PairChoice,u64,usize,Vec<(u8,u8)>),Idle,Reading(u64),Ready,Draft(DraftUi),Previewing(Intent),Review(Confirm),Applying(Confirm,u64),Complete,
+enum Phase{PairWaiting(PairIntent),PairReview(PairConfirm),PairApplying(PairIntent,PairChoice,u64,usize,Vec<(u8,u8)>),PairComplete(PairChoice,usize),Idle,Reading(u64),Ready,Draft(DraftUi),Previewing(Intent),Review(Confirm),Applying(Confirm,u64),Complete,
     Refused(String),Uncertain(String),Stale(String),AwaitFresh(Selection)}
 pub(crate) enum Action{Send(Request),Back,Refresh,Disconnect}
 pub(crate) struct Panel{pub open:bool,selection:Option<Selection>,seq:u64,phase:Phase,table:Option<Inspect>,inflight_apply:Option<u64>}
@@ -174,7 +174,7 @@ impl Panel{
                 self.selection=Some(s.clone());return self.read()
             }
             if live.is_some_and(|s|s.session!=previous.session){self.phase=Phase::Stale("Owner changed. Reopen the editor.".into())}
-        }else if self.selection.as_ref()!=live&&!matches!(self.phase,Phase::Stale(_)|Phase::Uncertain(_)|Phase::Complete){
+        }else if self.selection.as_ref()!=live&&!matches!(self.phase,Phase::Stale(_)|Phase::Uncertain(_)|Phase::Complete|Phase::PairComplete(..)){
             self.phase=if self.applying(){Phase::Uncertain("Owner or capture changed during confirmation. Reconnect and inspect; do not retry.".into())}
             else{Phase::Stale("Owner or layout changed. Read a fresh layout.".into())};self.table=None;
         }
@@ -246,7 +246,7 @@ impl Panel{
                     if v["stage"]!="key_combo_apply"||v["row"]!=row||v["col"]!=col||v["choice"]!=json!(choice){return}
                     if v["ok"]==true&&a["status"]=="verified"&&a["write_attempted"]==true&&a["lock_verified"]==true&&a["reconnect"]==false&&a["reason"].is_null()&&
                         ["planned_steps","attempted_steps","acknowledged_steps","verified_prefix_steps","observed_exact_prefix"].iter().all(|k|a[*k].as_u64()==Some(planned as u64)){
-                        self.phase=Phase::Complete;
+                        self.phase=Phase::PairComplete(choice,planned);
                     }else if v["ok"]==false&&a["status"]=="not_attempted"&&a["write_attempted"]==false&&a["lock_verified"]==true&&a["reconnect"]==false{
                         self.phase=Phase::Refused("No change attempted. Re-read the keyboard before another choice.".into());
                     }else if a["status"]=="indeterminate"{
@@ -328,6 +328,10 @@ impl Panel{
             if let Some(s)=&self.selection{ui.label(RichText::new(format!("{} · {} · Guarded USB",s.session.product,s.session.serial)).color(MUTED));}
             ui.separator();
             match &mut self.phase{
+                Phase::PairComplete(choice,steps)=>{ui.heading(RichText::new("Key change verified").color(ACCENT));
+                    ui.label(format!("{steps} reviewed steps verified. Full resulting keymap and combo table read back; lock verified."));
+                    ui.label(match choice{PairChoice::PreservePhysical=>"Shortcut remains on the reviewed physical keys.",PairChoice::PreserveValues=>"Combo definitions retain the original key values."});
+                    ui.label("Reboot persistence not tested.");if ui.button("Read fresh combo table").clicked(){refresh=true;}},
                 Phase::PairWaiting(_)=>{ui.spinner();ui.label("Checking both combo choices. No write requested.");},
                 Phase::PairApplying(_,_,_,_,challenge)=>{ui.spinner();ui.label("Waiting for physical unlock and exact readback. Do not disconnect or repeat.");ui.label(format!("Hold challenge keys: {challenge:?}"));},
                 Phase::PairReview(c)=>{
