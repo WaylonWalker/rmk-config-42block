@@ -1,0 +1,40 @@
+name: Resolve isolated WGPU experiment Cargo lock (no build or publish)
+on:
+  push:
+    branches: [dot/tmk-windows-wgpu-lock-resolution-20270101]
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Resolve only the changed Windows optional feature
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p lock-proof
+          cp tools/rmk-desktop/Cargo.lock lock-proof/old.lock
+          cd tools/rmk-desktop
+          cargo +stable metadata --format-version 1 --filter-platform x86_64-pc-windows-msvc --features windows-wgpu-lab > /dev/null
+          cp Cargo.lock ../../lock-proof/Cargo.lock
+          cd ../..
+          python3 - <<'PY'
+          import tomllib,pathlib
+          def pkgs(path): return {(p['name'],p['version'],p.get('source','')) for p in tomllib.loads(pathlib.Path(path).read_text())['package']}
+          old=pkgs('lock-proof/old.lock');new=pkgs('lock-proof/Cargo.lock')
+          print('Added:', sorted(new-old));print('Removed:',sorted(old-new))
+          assert not old-new, 'Existing package identities changed; review required'
+          PY
+          git diff -- tools/rmk-desktop/Cargo.lock > lock-proof/change.diff
+          cat lock-proof/change.diff
+          sha256sum lock-proof/Cargo.lock
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: wgpu-lock-resolution-review
+          path: lock-proof/
+          if-no-files-found: error
