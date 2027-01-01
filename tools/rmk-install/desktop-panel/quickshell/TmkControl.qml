@@ -8,6 +8,10 @@ Rectangle {
     property color surface: palette.window
     property color ink: palette.windowText
     property color accent: palette.highlight
+    property string editBoard: ""
+    property int editSlot: -1
+    readonly property var activeBoard: model.snapshot.boards.find(b => b.id === model.snapshot.selected)
+    readonly property bool sameTarget: activeBoard && activeBoard.connected && activeBoard.id === editBoard && activeBoard.profile === editSlot
     color: surface
     radius: 16
     implicitWidth: 350
@@ -17,7 +21,7 @@ Rectangle {
     function label(b) {
         if (!b.connected) return "Offline"
         return (b.layer_name || "L" + value(b.layer)) + " · " + value(b.wpm, " WPM") +
-               " · " + (b.profile === null ? "BT —" : "BT " + b.profile)
+               " · " + (b.profile === null ? "BT —" : "BT " + b.profile + (b.bt_name ? " " + b.bt_name : ""))
     }
     ScrollView {
         anchors.fill: parent
@@ -89,6 +93,50 @@ Rectangle {
                             root.model.action(["fields"].concat(fields))
                         }
                     }
+                }
+            }
+            Button {
+                Layout.fillWidth: true
+                text: "Name current Bluetooth slot locally"
+                enabled: root.activeBoard && root.activeBoard.connected && root.activeBoard.profile !== null && root.activeBoard.profile !== undefined
+                onClicked: {
+                    root.editBoard = root.activeBoard.id
+                    root.editSlot = root.activeBoard.profile
+                    aliasField.text = root.activeBoard.bt_name || ""
+                }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: root.editBoard !== ""
+                Label {
+                    Layout.fillWidth: true
+                    text: "Local name for BT " + root.editSlot + " · " + root.editBoard
+                    textFormat: Text.PlainText; elide: Text.ElideRight
+                }
+                TextField { id: aliasField; Layout.fillWidth: true; maximumLength: 24; placeholderText: "e.g. Steam Deck" }
+                Label {
+                    visible: !root.sameTarget
+                    text: "Target changed. Cancel and select the intended keyboard."
+                    wrapMode: Text.WordWrap; Layout.fillWidth: true
+                }
+                RowLayout {
+                    Button {
+                        text: "Save"
+                        enabled: root.sameTarget && aliasField.text.trim() !== ""
+                        onClicked: {
+                            root.model.action(["bt-name","--profile",root.editBoard,String(root.editSlot),"--name",aliasField.text])
+                            root.editBoard = ""
+                        }
+                    }
+                    Button {
+                        text: "Clear"
+                        enabled: root.sameTarget
+                        onClicked: {
+                            root.model.action(["bt-name","--profile",root.editBoard,String(root.editSlot),"--clear"])
+                            root.editBoard = ""
+                        }
+                    }
+                    Button { text: "Cancel"; onClicked: root.editBoard = "" }
                 }
             }
             Label {
