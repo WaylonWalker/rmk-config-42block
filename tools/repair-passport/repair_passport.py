@@ -185,14 +185,15 @@ def stage(packet, root, rollback_uf2):
     (outdir / "passport.json").write_bytes(canonical(packet)+b"\n")
     # No command is run. Source checkout must be exact and clean; generated TOML is
     # outside repo, target dir isolated. Existing build.sh deliberately not bypassed.
-    command = ["cargo","build","--locked","--release","--target","thumbv7em-none-eabihf","--target-dir",str(outdir/"target")]
+    command = ["cargo","build","--offline","--locked","--release","--target","thumbv7em-none-eabihf","--target-dir",str(outdir/"target")]
     receipt = {"schema":"tmk.repair-stage.v1","passport_sha256":packet["sha256"],
                "source_commit":BASE,"source_file_sha256":inputs,
                "config_sha256":hashlib.sha256(output.encode()).hexdigest(),
                "rollback_uf2_sha256":hashlib.sha256(raw).hexdigest(),
                "rollback_settings":body["rollback"]["settings_backup"],"correction":d,
                "build_plan":{"required_clean_checkout_commit":BASE,"cwd":str(root.resolve()),
-                             "environment":{"KEYBOARD_TOML_PATH":str(config)},"argv":command,
+                             "environment":{"KEYBOARD_TOML_PATH":str(config),"CARGO_NET_OFFLINE":"true"},"argv":command,
+                             "admission":"HOLD-original-overlay-validator-rejects-repair",
                              "execution":"not-authorized-not-executed"},
                "qualification":"HOLD","build_executed":False,"flash_authorized":False,
                "physical_verification":"owner-asserted-not-measured-by-tool",
