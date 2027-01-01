@@ -43,5 +43,10 @@ name = "tmk-first-flash-host"
 path = "src/bin/tmk-first-flash-host.rs"
 required-features = ["first-flash-beta"]
 
+[[bin]]
+name = "tmk-firmware-review"
+path = "src/bin/tmk-firmware-review.rs"
+required-features = ["first-flash-review-beta"]
+
 [profile.release]
 strip = true
