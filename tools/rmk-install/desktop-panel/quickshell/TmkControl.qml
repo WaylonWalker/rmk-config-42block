@@ -11,7 +11,7 @@ Rectangle {
     property string editBoard: ""
     property int editSlot: -1
     readonly property var activeBoard: model.snapshot.boards.find(b => b.id === model.snapshot.selected)
-    readonly property bool sameTarget: activeBoard && activeBoard.connected && activeBoard.id === editBoard && activeBoard.profile === editSlot
+    readonly property bool sameTarget: !!activeBoard && activeBoard.connected && activeBoard.id === editBoard && activeBoard.profile === editSlot
     color: surface
     radius: 16
     implicitWidth: 350
@@ -97,8 +97,9 @@ Rectangle {
             }
             Button {
                 Layout.fillWidth: true
+                objectName: "editBtName"
                 text: "Name current Bluetooth slot locally"
-                enabled: root.activeBoard && root.activeBoard.connected && root.activeBoard.profile !== null && root.activeBoard.profile !== undefined
+                enabled: !!root.activeBoard && root.activeBoard.connected && root.activeBoard.profile !== null && root.activeBoard.profile !== undefined
                 onClicked: {
                     root.editBoard = root.activeBoard.id
                     root.editSlot = root.activeBoard.profile
@@ -113,7 +114,7 @@ Rectangle {
                     text: "Local name for BT " + root.editSlot + " · " + root.editBoard
                     textFormat: Text.PlainText; elide: Text.ElideRight
                 }
-                TextField { id: aliasField; Layout.fillWidth: true; maximumLength: 24; placeholderText: "e.g. Steam Deck" }
+                TextField { id: aliasField; objectName: "btAliasField"; Layout.fillWidth: true; maximumLength: 24; placeholderText: "e.g. Steam Deck" }
                 Label {
                     visible: !root.sameTarget
                     text: "Target changed. Cancel and select the intended keyboard."
@@ -121,16 +122,18 @@ Rectangle {
                 }
                 RowLayout {
                     Button {
+                        objectName: "saveBtName"
                         text: "Save"
-                        enabled: root.sameTarget && aliasField.text.trim() !== ""
+                        enabled: root.model.busy !== true && root.sameTarget && aliasField.text.trim() !== ""
                         onClicked: {
                             root.model.action(["bt-name","--profile",root.editBoard,String(root.editSlot),"--name",aliasField.text])
                             root.editBoard = ""
                         }
                     }
                     Button {
+                        objectName: "clearBtName"
                         text: "Clear"
-                        enabled: root.sameTarget
+                        enabled: root.model.busy !== true && root.sameTarget
                         onClicked: {
                             root.model.action(["bt-name","--profile",root.editBoard,String(root.editSlot),"--clear"])
                             root.editBoard = ""
