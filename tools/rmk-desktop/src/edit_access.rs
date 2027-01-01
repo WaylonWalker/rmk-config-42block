@@ -53,8 +53,8 @@ pub(crate) fn guide(
         let width = (ctx.screen_rect().width() - 80.).clamp(260., 580.);
         ui.set_width(width);
         ui.set_max_width(width);
-        ui.label(RichText::new("Edit access").font(bench::display(24.)).color(bench::INK));
-        ui.label(RichText::new(access.message()).color(bench::LIME));
+        ui.label(RichText::new("Edit access").font(bench::display(24.)).color(bench::ink()));
+        ui.label(RichText::new(access.message()).color(bench::accent()));
         ui.add_space(6.);
         egui::ScrollArea::vertical()
             .max_height((ctx.screen_rect().height() - 155.).max(105.))
@@ -110,9 +110,9 @@ fn step(ui: &mut egui::Ui, label: &str, description: &str) {
     ui.label(
         RichText::new(label)
             .font(bench::display(14.))
-            .color(bench::INK),
+            .color(bench::ink()),
     );
-    ui.label(RichText::new(description).color(bench::DIM));
+    ui.label(RichText::new(description).color(bench::dim()));
     ui.add_space(4.);
 }
 
