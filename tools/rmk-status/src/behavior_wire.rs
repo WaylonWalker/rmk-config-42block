@@ -30,14 +30,21 @@ pub(crate) struct PreviewCombo {pub identity:Identity,pub slot:u8,pub expected_o
 pub(crate) struct ApplyCombo {pub identity:Identity,pub slot:u8,pub expected_old:Value,pub expected_new:Value,
     pub preview_request_id:u64,pub token:String}
 #[derive(Debug,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PreviewKeyCombo {pub identity:Identity,pub row:u8,pub col:u8,pub expected_old:Value,pub candidate_name:String}
+#[derive(Debug,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ApplyKeyCombo {pub identity:Identity,pub row:u8,pub col:u8,pub expected_old:Value,pub expected_new:Value,
+    pub preview_request_id:u64,pub token:String,pub choice:crate::behavior_keep_position_policy::Choice,pub rewritten_slots:Vec<u8>}
+#[derive(Debug,Deserialize)]
 #[serde(tag="op",content="data",rename_all="snake_case",deny_unknown_fields)]
-pub(crate) enum Request {InspectCombos(Identity),PreviewCombo(PreviewCombo),ApplyCombo(ApplyCombo)}
+pub(crate) enum Request {InspectCombos(Identity),PreviewCombo(PreviewCombo),ApplyCombo(ApplyCombo),PreviewKeyCombo(PreviewKeyCombo),ApplyKeyCombo(ApplyKeyCombo)}
 #[derive(Debug,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WireRequest {pub version:u8,pub request:Request}
 impl Request{
-    pub(crate) fn identity(&self)->&Identity{match self{Self::InspectCombos(i)=>i,Self::PreviewCombo(p)=>&p.identity,Self::ApplyCombo(a)=>&a.identity}}
-    pub(crate) fn is_apply(&self)->bool{matches!(self,Self::ApplyCombo(_))}
+    pub(crate) fn identity(&self)->&Identity{match self{Self::InspectCombos(i)=>i,Self::PreviewCombo(p)=>&p.identity,Self::ApplyCombo(a)=>&a.identity,Self::PreviewKeyCombo(p)=>&p.identity,Self::ApplyKeyCombo(a)=>&a.identity}}
+    pub(crate) fn is_apply(&self)->bool{matches!(self,Self::ApplyCombo(_)|Self::ApplyKeyCombo(_))}
 }
 pub(crate) fn decode(frame:&[u8])->Result<WireRequest,String>{
     if frame.is_empty()||frame.len()>crate::edit_identity::MAX_REQUEST_BYTES||frame.contains(&b'\n')||frame.contains(&b'\r'){

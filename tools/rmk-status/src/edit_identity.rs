@@ -109,7 +109,7 @@ struct Pending {ticket:Ticket,token:String,expires_at:u64}
 #[derive(Clone,Debug)]
 enum Phase {Ready,Previewing(Ticket),Pending(Pending),Applying(Ticket),BehaviorPreviewing(BehaviorTicket),BehaviorPending(BehaviorPending),BehaviorApplying(BehaviorTicket),NeedsCapture}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub(crate) enum BehaviorKind {Combo}
+pub(crate) enum BehaviorKind {Combo,KeyCombo}
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub(crate) struct BehaviorTicket {pub session:Session,pub capture_id:u64,pub request_id:u64,pub kind:BehaviorKind,pub slot:u8,pub expected_old:Value,pub expected_new:Option<Value>,started_at:u64}
 #[derive(Clone,Debug)]
@@ -174,6 +174,12 @@ impl OwnerGate {
         self.authorize(uid,socket,session)?;
         if !matches!(self.phase,Phase::Ready)||request_id==0||self.capture.as_ref().is_none_or(|c|c.id!=capture_id){return Err("Fresh current owner layout capture required".into())}
         Ok(())
+    }
+    pub(crate) fn begin_key_combo_preview(&mut self,uid:u32,socket:&SocketBinding,session:&Session,capture_id:u64,request_id:u64,row:u8,col:u8,old:Value,now:u64)->Result<BehaviorTicket,String>{
+        self.behavior_inspect(uid,socket,session,capture_id,request_id)?;
+        let captured=self.capture.as_ref().and_then(|c|c.keys.get(&Position{layer:0,row,col}));
+        if captured!=Some(&old){return Err("Captured exact base key mismatch".into())}
+        self.begin_behavior_preview(uid,socket,session,capture_id,request_id,BehaviorKind::KeyCombo,row,json!({"col":col,"key":old}),now)
     }
     pub(crate) fn begin_behavior_preview(&mut self,uid:u32,socket:&SocketBinding,session:&Session,capture_id:u64,request_id:u64,kind:BehaviorKind,slot:u8,old:Value,now:u64)->Result<BehaviorTicket,String>{
         self.behavior_inspect(uid,socket,session,capture_id,request_id)?;

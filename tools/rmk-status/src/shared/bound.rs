@@ -81,17 +81,17 @@ fn capture_keys(value:&Value,expected:&gate::Identity)->Result<(BTreeMap<gate::P
         lock.get("unlocking").and_then(Value::as_bool).ok_or("Missing unlocking")?))
 }
 
-pub(crate) struct BoundState {gate:gate::OwnerGate,pending:Option<edit::Preview>,session:Option<gate::Session>,undo:Option<edit::UndoReceipt>,combo:behavior_combo_transaction::Coordinator}
+pub(crate) struct BoundState {gate:gate::OwnerGate,pending:Option<edit::Preview>,session:Option<gate::Session>,undo:Option<edit::UndoReceipt>,combo:behavior_combo_transaction::Coordinator,paired:crate::behavior_key_combo_transaction::Coordinator}
 impl BoundState {
     pub(crate) fn new(socket:gate::SocketBinding,nonce:[u8;16])->Result<Self,String>{
-        Ok(Self{gate:gate::OwnerGate::new(socket,nonce,true,false)?,pending:None,session:None,undo:None,combo:behavior_combo_transaction::Coordinator::default()})
+        Ok(Self{gate:gate::OwnerGate::new(socket,nonce,true,false)?,pending:None,session:None,undo:None,combo:behavior_combo_transaction::Coordinator::default(),paired:crate::behavior_key_combo_transaction::Coordinator::default()})
     }
     pub(crate) fn start(&mut self,independent:&gate::Identity,reported:&gate::Identity)->Result<gate::Session,String>{
         self.clear();
         let s=self.gate.start_session(independent,reported)?;self.session=Some(s.clone());Ok(s)
     }
-    fn clear(&mut self){self.pending=None;self.session=None;self.undo=None;self.combo=behavior_combo_transaction::Coordinator::default();self.gate.revoke();}
-    fn invalidate(&mut self){self.pending=None;self.combo.invalidate();self.gate.invalidate_capture();}
+    fn clear(&mut self){self.pending=None;self.session=None;self.undo=None;self.combo=behavior_combo_transaction::Coordinator::default();self.paired=crate::behavior_key_combo_transaction::Coordinator::default();self.gate.revoke();}
+    fn invalidate(&mut self){self.pending=None;self.combo.invalidate();self.paired.invalidate();self.gate.invalidate_capture();}
     pub(crate) fn capture(&mut self,value:&Value,expected:&gate::Identity)->Result<u64,String>{
         self.invalidate();
         let (keys,locked,unlocking)=capture_keys(value,expected)?;
@@ -159,7 +159,7 @@ impl BoundState {
             }
         }
     }
-    pub(crate) async fn process_behavior<L:behavior_combo_transaction::Link>(&mut self,link:&L,req:behavior_wire::Request,uid:u32,socket:&gate::SocketBinding,
+    pub(crate) async fn process_behavior<L:crate::behavior_key_combo_transaction::Link>(&mut self,link:&L,req:behavior_wire::Request,uid:u32,socket:&gate::SocketBinding,
         editing:&AtomicBool,clock:&Instant,cancelled:impl Fn()->bool)->(Value,bool){
         use behavior_wire::Request;
         let now=||u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -181,7 +181,7 @@ impl BoundState {
                 let ticket=match self.gate.begin_behavior_preview(uid,socket,&id.session,id.capture_id,id.request_id,gate::BehaviorKind::Combo,req.slot,req.expected_old.clone(),now()){
                     Ok(t)=>t,Err(e)=>{self.invalidate();return (edit::rejected(e),false)}
                 };
-                self.pending=None;self.undo=None;
+                self.pending=None;self.undo=None;self.paired.invalidate();
                 let preview=self.combo.preview(link,&binding,id.request_id,req.slot,&req.expected_old,&draft,&cancelled).await;
                 match preview{
                     Ok(p) if !cancelled()=>{
@@ -193,6 +193,36 @@ impl BoundState {
                     Ok(_)=>{self.invalidate();(envelope(edit::rejected("Combo preview cancelled")),false)},
                     Err(e)=>{self.invalidate();(envelope(edit::rejected(e)),false)}
                 }
+            },
+            Request::PreviewKeyCombo(req)=>{
+                let Some(new)=edit::replacement(&req.candidate_name) else{self.invalidate();return (edit::rejected("Replacement is not allowed"),false)};
+                let ticket=match self.gate.begin_key_combo_preview(uid,socket,&id.session,id.capture_id,id.request_id,req.row,req.col,req.expected_old.clone(),now()){
+                    Ok(t)=>t,Err(e)=>{self.invalidate();return (edit::rejected(e),false)}
+                };
+                self.pending=None;self.undo=None;self.combo.invalidate();
+                match self.paired.preview(link,&binding,id.request_id,req.row,req.col,req.expected_old,new,&cancelled).await{
+                    Ok(p) if !cancelled()=>{
+                        if let Err(e)=self.gate.finish_behavior_preview(&ticket,json!({"col":p.col,"key":p.new_key}),&p.token,&p.challenge,p.expires_in_seconds,now()){
+                            self.invalidate();return (envelope(edit::rejected(e)),false)
+                        }
+                        (envelope(json!({"ok":true,"stage":"key_combo_preview","receipt":p})),false)
+                    },
+                    Ok(_)=>{self.invalidate();(envelope(edit::rejected("Paired preview cancelled")),false)},
+                    Err(e)=>{self.invalidate();(envelope(edit::rejected(e)),false)}
+                }
+            },
+            Request::ApplyKeyCombo(req)=>{
+                let Some(_active)=ActiveEdit::acquire(editing)else{self.invalidate();return (edit::rejected("Owner stopping or edit active"),false)};
+                let old=json!({"col":req.col,"key":req.expected_old});
+                let new=json!({"col":req.col,"key":req.expected_new});
+                let ticket=match self.gate.begin_behavior_apply(uid,socket,&id.session,id.capture_id,id.request_id,req.preview_request_id,gate::BehaviorKind::KeyCombo,req.row,&old,&new,&req.token,now()){
+                    Ok(t)=>t,Err(e)=>{self.invalidate();return (edit::rejected(e),false)}
+                };
+                let receipt=self.paired.confirm(link,&binding,id.request_id,req.preview_request_id,&req.token,req.choice,&req.rewritten_slots,cancelled).await;
+                let reconnect=receipt.reconnect;
+                if self.gate.finish_behavior_apply(&ticket).is_err(){self.invalidate();return (interrupted_edit(),true)}
+                self.invalidate();self.undo=None;
+                (envelope(json!({"ok":receipt.status==behavior_combo_transaction::Outcome::Verified,"stage":"key_combo_apply","row":req.row,"col":req.col,"choice":req.choice,"receipt":receipt})),reconnect)
             },
             Request::ApplyCombo(req)=>{
                 let Some(_active)=ActiveEdit::acquire(editing)else{self.invalidate();return (edit::rejected("Owner stopping or edit active"),false)};
@@ -578,6 +608,12 @@ mod tests {
                 assert!(!self.capture.borrow().map.locked);self.writes.set(self.writes.get()+1);self.capture.borrow_mut().map.combos[slot as usize]=new;Ok(())
             }
         }
+        impl crate::behavior_key_combo_transaction::Link for Fake{
+            async fn write_base_key_once(&self,row:u8,col:u8,new:KeyAction)->Result<(),String>{
+                assert_eq!(row,0);assert!(!self.capture.borrow().map.locked);
+                self.writes.set(self.writes.get()+1);self.capture.borrow_mut().map.actions[col as usize]=new;Ok(())
+            }
+        }
         let socket=gate::SocketBinding{path:"/tmp/test.sock".into(),uid:1000,dev:1,ino:2};
         let mut owner=BoundState::new(socket.clone(),[9;16]).unwrap();
         let identity=gate::Identity{product:"fixture".into(),serial:"rynk:fixture".into(),vendor_id:0x4c4b,product_id:0x4643};
@@ -590,7 +626,7 @@ mod tests {
             actions:["A","B","C","D"].into_iter().map(hid).collect(),current_layer:0,default_layer:0,indirect_empty:true,
             combos:vec![Combo::empty(),Combo::empty()]},evidence:json!({"fixture":true})}),
             writes:Cell::new(0),polls:Cell::new(0),locks:Cell::new(0)};
-        let clock=Instant::now();let editing=AtomicBool::new(false);let mut capture=first;
+        let clock=Instant::now();let editing=AtomicBool::new(false);let mut capture=first;let mut initial_combo=None;
         for (i,(triggers,output,layer)) in [(vec!["A","B"],hid("Enter"),Some(0)),(vec!["A","C"],hid("Space"),Some(0)),(vec![],KeyAction::No,None)].into_iter().enumerate(){
             if i>0{capture=owner.gate.capture(keys(),true,false).unwrap();fake.capture.borrow_mut().map.binding.capture_id=capture;}
             let ident=|request_id|json!({"session":session,"capture_id":capture,"request_id":request_id});
@@ -608,9 +644,28 @@ mod tests {
             let (a,reconnect)=owner.process_behavior(&fake,behavior_wire::decode(apply.to_string().as_bytes()).unwrap().request,1000,&socket,&editing,&clock,||false).await;
             assert!(!reconnect);assert_eq!(a["result"]["ok"],true,"{a}");assert_eq!(fake.writes.get(),i+1);
             assert_eq!(fake.polls.get(),i+1);assert_eq!(fake.locks.get(),i+1);assert!(fake.capture.borrow().map.locked);
+            if i==0{initial_combo=Some(fake.capture.borrow().map.combos[0].clone());}
         }
         assert_eq!(json!(fake.capture.borrow().map.combos[0]),json!(Combo::empty()));
         assert_eq!(json!(fake.capture.borrow().map.combos[1]),json!(Combo::empty()));
+        // Seed only synthetic fixture; no device writes are involved in setup.
+        fake.capture.borrow_mut().map.combos[0]=initial_combo.unwrap();
+        for (i,(old,new,choice,slots,expected_writes)) in [("A","E","preserve_physical",vec![0u8],5usize),("E","F","preserve_values",vec![],6usize)].into_iter().enumerate(){
+            let current=(0..4).map(|c|(gate::Position{layer:0,row:0,col:c},json!(fake.capture.borrow().map.actions[c as usize]))).collect();
+            let capture=owner.gate.capture(current,true,false).unwrap();fake.capture.borrow_mut().map.binding.capture_id=capture;
+            let ident=|request_id|json!({"session":session,"capture_id":capture,"request_id":request_id});
+            let preview=json!({"version":2,"request":{"op":"preview_key_combo","data":{"identity":ident(10+i as u64*2),"row":0,"col":0,"expected_old":hid(old),"candidate_name":new}}});
+            let (p,reconnect)=owner.process_behavior(&fake,behavior_wire::decode(preview.to_string().as_bytes()).unwrap().request,1000,&socket,&editing,&clock,||false).await;
+            assert!(!reconnect);assert_eq!(p["result"]["ok"],true,"{p}");
+            let receipt=&p["result"]["receipt"];
+            let apply=json!({"version":2,"request":{"op":"apply_key_combo","data":{"identity":ident(11+i as u64*2),"row":0,"col":0,
+                "expected_old":receipt["old_key"],"expected_new":receipt["new_key"],"preview_request_id":receipt["request_id"],"token":receipt["token"],"choice":choice,"rewritten_slots":slots}}});
+            let (a,reconnect)=owner.process_behavior(&fake,behavior_wire::decode(apply.to_string().as_bytes()).unwrap().request,1000,&socket,&editing,&clock,||false).await;
+            assert!(!reconnect);assert_eq!(a["result"]["ok"],true,"{a}");assert_eq!(fake.writes.get(),expected_writes);
+            assert_eq!(fake.capture.borrow().map.actions[0],hid(new));
+            assert!(fake.capture.borrow().map.combos[0].actions.iter().any(|a|*a==hid("E")));
+            assert!(fake.capture.borrow().map.locked);
+        }
     }
 
 }
