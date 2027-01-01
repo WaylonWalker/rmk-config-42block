@@ -64,11 +64,12 @@ pub struct Draft{
     pub row_pins:String,pub col_pins:String,pub row2col:Option<bool>,pub wiring_confirmed:bool,
     pub positions:String,pub unlock:String,pub layers:String,pub ble_profiles:u32,
     pub catalog_reference:String,pub diy:bool,
+    pub geometry_digest:String,pub catalog_digest:String,pub connector_kind:String,pub connector_x:String,pub connector_y:String,pub connector_z:String,pub connector_yaw:String,pub connector_confirmed:bool,
 }
 impl Default for Draft{
     fn default()->Self{Self{model_uuid:String::new(),part:String::new(),revision:"1".into(),model_name:String::new(),product:String::new(),
         row_pins:String::new(),col_pins:String::new(),row2col:None,wiring_confirmed:false,positions:String::new(),unlock:String::new(),
-        layers:String::new(),ble_profiles:3,catalog_reference:String::new(),diy:true}}
+        layers:String::new(),ble_profiles:3,catalog_reference:String::new(),diy:true,geometry_digest:String::new(),catalog_digest:String::new(),connector_kind:String::new(),connector_x:String::new(),connector_y:String::new(),connector_z:String::new(),connector_yaw:String::new(),connector_confirmed:false}}
 }
 fn words(s:&str)->Vec<&str>{s.split(|c:char|c.is_whitespace()||c==',').filter(|x|!x.is_empty()).collect()}
 fn coords(s:&str)->Result<Vec<[u32;2]>,String>{
@@ -78,6 +79,35 @@ fn coords(s:&str)->Result<Vec<[u32;2]>,String>{
     }).collect()
 }
 impl Draft{
+    fn geometry(&self)->Result<Value,String>{
+        let text_opt=|v:&str|if v.is_empty(){Value::Null}else{json!(v)};
+        let anchor=if self.connector_kind.is_empty(){need(!self.connector_confirmed&&[&self.connector_x,&self.connector_y,&self.connector_z,&self.connector_yaw].iter().all(|v|v.is_empty()),"Choose a connector type or clear the coordinate fields")?;Value::Null}else{
+            need(self.connector_confirmed,"Confirm the measured connector position")?;
+            let num=|v:&str|v.parse::<i32>().map_err(|_|"Enter whole micrometres and millidegrees".to_owned());
+            json!({"kind":self.connector_kind,"x_um":num(&self.connector_x)?,"y_um":num(&self.connector_y)?,"z_um":if self.connector_z.is_empty(){Value::Null}else{json!(num(&self.connector_z)?)},"yaw_mdeg":num(&self.connector_yaw)?})
+        };
+        if self.geometry_digest.is_empty()&&self.catalog_digest.is_empty()&&anchor.is_null(){return Ok(Value::Null)}
+        Ok(json!({"frame":"board-local-mechanical-mm-v1","catalog_manifest_sha256":text_opt(&self.catalog_digest),"geometry_sha256":text_opt(&self.geometry_digest),"usb_anchor":anchor}))
+    }
+    fn from_body(b:&Value)->Result<Self,String>{
+        let str_at=|p:&str|b.pointer(p).and_then(Value::as_str).map(str::to_owned).ok_or("Recovery recipe field missing".to_owned());
+        let opt=|p:&str|b.pointer(p).and_then(Value::as_str).unwrap_or("").to_owned();
+        let number=|p:&str|b.pointer(p).and_then(Value::as_i64).map(|n|n.to_string()).unwrap_or_default();
+        let list=|p:&str|->Result<String,String>{
+            let a=b.pointer(p).and_then(Value::as_array).ok_or("Recovery recipe array missing".to_owned())?;
+            a.iter().map(|v|v.as_str().ok_or("Invalid recipe string".to_owned())).collect::<Result<Vec<_>,_>>().map(|a|a.join(" "))
+        };
+        let coord=|p:&str|->Result<String,String>{
+            let a=b.pointer(p).and_then(Value::as_array).ok_or("Recovery positions missing".to_owned())?;
+            a.iter().map(|v|{let x=v.get(0).and_then(Value::as_u64).ok_or("Invalid position".to_owned())?;let y=v.get(1).and_then(Value::as_u64).ok_or("Invalid position".to_owned())?;Ok(format!("{x},{y}"))}).collect::<Result<Vec<_>,String>>().map(|a|a.join(" "))
+        };
+        let layers=b["keymap"].as_array().ok_or("Recovery keymap missing".to_owned())?.iter().enumerate().map(|(i,_)|list(&format!("/keymap/{i}"))).collect::<Result<Vec<_>,_>>()?.join("\n");
+        let d=Self{model_uuid:str_at("/model/model_uuid")?,part:str_at("/model/part_number")?,revision:number("/model/revision"),model_name:str_at("/model/name")?,product:str_at("/identity/product_name")?,
+            row_pins:list("/matrix/row_pins")?,col_pins:list("/matrix/col_pins")?,row2col:b.pointer("/matrix/row2col").and_then(Value::as_bool),wiring_confirmed:b.pointer("/controller/wiring_confirmed").and_then(Value::as_bool)==Some(true),
+            positions:coord("/layout/positions")?,unlock:coord("/layout/unlock_keys")?,layers,ble_profiles:b.pointer("/features/ble_profiles").and_then(Value::as_u64).and_then(|v|u32::try_from(v).ok()).ok_or("Invalid BLE capacity".to_owned())?,
+            geometry_digest:opt("/hardware_geometry/geometry_sha256"),catalog_digest:opt("/hardware_geometry/catalog_manifest_sha256"),connector_kind:opt("/hardware_geometry/usb_anchor/kind"),connector_x:number("/hardware_geometry/usb_anchor/x_um"),connector_y:number("/hardware_geometry/usb_anchor/y_um"),connector_z:number("/hardware_geometry/usb_anchor/z_um"),connector_yaw:number("/hardware_geometry/usb_anchor/yaw_mdeg"),connector_confirmed:b.pointer("/hardware_geometry/usb_anchor/kind").is_some(),..Self::default()};
+        need(d.body()?==*b,"Recipe cannot be represented exactly; no import performed")?;Ok(d)
+    }
     fn body(&self)->Result<Value,String>{
         need(self.diy,"Catalog identities are not yet registered; create a local DIY recipe or wait for catalog qualification")?;
         let rev:u32=self.revision.parse().map_err(|_|"Enter a numeric revision".to_owned())?;
@@ -90,12 +120,12 @@ impl Draft{
             "identity":{"product_name":self.product},
             "matrix":{"row_pins":words(&self.row_pins),"col_pins":words(&self.col_pins),"row2col":diode},
             "layout":{"positions":coords(&self.positions)?,"unlock_keys":coords(&self.unlock)?},
-            "features":{"ble_profiles":self.ble_profiles},"keymap":keys,"hardware_geometry":null}))
+            "features":{"ble_profiles":self.ble_profiles},"keymap":keys,"hardware_geometry":self.geometry()?}))
     }
     pub fn synthetic()->Self{Self{model_uuid:"bf892d96-f23b-4399-bd60-1ad137ee5899".into(),part:"SYNTHETIC-3".into(),revision:"1".into(),
         model_name:"Synthetic three key".into(),product:"factory-test".into(),row_pins:"P1_06".into(),col_pins:"P1_11 P1_13 P1_15".into(),
         row2col:Some(false),wiring_confirmed:true,positions:"0,0 0,1 0,2".into(),unlock:"0,0 0,2".into(),layers:"A B C".into(),
-        ble_profiles:3,catalog_reference:String::new(),diy:true}}
+        ble_profiles:3,catalog_reference:String::new(),diy:true,geometry_digest:String::new(),catalog_digest:String::new(),connector_kind:String::new(),connector_x:String::new(),connector_y:String::new(),connector_z:String::new(),connector_yaw:String::new(),connector_confirmed:false}}
 }
 #[derive(Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -152,10 +182,10 @@ impl Progress{
         self.last=e.sequence;self.last_stage=Some(e.stage.clone());Ok(())
     }
     fn receipt(&self,r:&Value,kind:Kind)->Result<String,String>{
-        let digest=match kind{Kind::Validate=>r.get("project_sha256"),_=>r.pointer("/inputs/project_sha256")}.and_then(Value::as_str).ok_or("Missing build recipe receipt".to_owned())?;
+        let digest=match kind{Kind::Validate|Kind::Import=>r.get("project_sha256"),_=>r.pointer("/inputs/project_sha256")}.and_then(Value::as_str).ok_or("Missing build recipe receipt".to_owned())?;
         need(self.recipe.as_deref()==Some(digest)&&sha(digest)&&r["flash_authority"]==false,"Receipt identity or authority mismatch")?;
         match kind{
-            Kind::Validate=>need(self.terminal.as_deref()==Some("ready_project_only")&&r["status"]=="validated"&&r["complete_requested"]==true,"Project validation not proven")?,
+            Kind::Validate|Kind::Import=>need(self.terminal.as_deref()==Some("ready_project_only")&&r["status"]=="validated"&&r["complete_requested"]==true,"Project validation not proven")?,
             _=>need(self.terminal.as_deref()==Some("ready_source_only")&&r["build_status"]=="compiled-local-unqualified"&&r["prebuilt_reuse"]==false
                 &&r.pointer("/inputs/source_commit").and_then(Value::as_str)==Some(SOURCE)
                 &&r["elf_sha256"].as_str().is_some_and(sha)&&r["elf_bytes"].as_u64().is_some_and(|n|n>0)&&r["elf_path"].is_string(),"Local build receipt incomplete")?,
@@ -165,10 +195,10 @@ impl Progress{
 }
 
 #[derive(Copy,Clone,PartialEq,Eq,Debug)]
-enum Kind{Validate,Prepare,Build}
-enum Update{Stage(Event),Done{kind:Kind,digest:String,receipt:Value},Fail{message:String,details:String,uncertain:bool}}
+enum Kind{Validate,Prepare,Build,Import}
+enum Update{Stage(Event),Done{kind:Kind,digest:String,receipt:Value,project:Vec<u8>},Fail{message:String,details:String,uncertain:bool}}
 fn send(tx:&Sender<Update>,u:Update){let _=tx.send(u);}
-struct Job{kind:Kind,body:Value,expected:Option<String>,source:PathBuf,output:PathBuf,cache:PathBuf,offline:bool}
+struct Job{kind:Kind,body:Value,import:Option<Vec<u8>>,expected:Option<String>,source:PathBuf,output:PathBuf,cache:PathBuf,offline:bool}
 struct Failure{message:String,details:String,uncertain:bool}
 impl From<String> for Failure{fn from(message:String)->Self{Self{message,details:String::new(),uncertain:false}}}
 fn group_absent(pid:i32)->bool{unsafe{if libc::kill(-pid,0)==0{false}else{std::io::Error::last_os_error().raw_os_error()==Some(libc::ESRCH)}}}
@@ -230,9 +260,15 @@ fn run_child(work:&Path,label:&str,args:&[String],progress:bool,cancel:&AtomicBo
     Ok((v,parser))
 }
 fn work(job:Job,cancel:Arc<AtomicBool>,tx:Sender<Update>){
-    let result=(||->Result<(String,Value),Failure>{
+    let result=(||->Result<(String,Value,Vec<u8>),Failure>{
         let work=fresh_workspace()?;
         for (name,data) in SCRIPTS{write_new(&work.join(name),data)?}
+        if job.kind==Kind::Import{
+            let raw=job.import.ok_or("No recovery recipe selected".to_owned())?;
+            let p=work.join("import.json");write_new(&p,&raw)?;
+            let (receipt,parser)=run_child(&work,"inspect",&["inspect".into(),p.to_string_lossy().into_owned()],true,&cancel,&tx)?;
+            let got=parser.receipt(&receipt,job.kind)?;return Ok((got,receipt,raw))
+        }
         let body=serde_json::to_vec(&job.body).map_err(|_|"Cannot encode project".to_owned())?;
         write_new(&work.join("body.json"),&body)?;
         let body_path=work.join("body.json").to_string_lossy().to_string();
@@ -242,8 +278,9 @@ fn work(job:Job,cancel:Arc<AtomicBool>,tx:Sender<Update>){
         if let Some(expected)=&job.expected{need(expected==&digest,"Recipe changed since validation")?}
         let path=|p:&Path|p.to_string_lossy().to_string();
         let args=match job.kind{
-            Kind::Validate=>vec!["validate".into(),"--complete".into(),project],
-            Kind::Prepare=>{let mut a=vec!["prepare".into(),project,"--source".into(),path(&job.source),"--output".into(),path(&job.output),"--cache".into(),path(&job.cache)];if job.offline{a.push("--offline".into())}a},
+            Kind::Validate=>vec!["validate".into(),"--complete".into(),project.clone()],
+            Kind::Import=>unreachable!(),
+            Kind::Prepare=>{let mut a=vec!["prepare".into(),project.clone(),"--source".into(),path(&job.source),"--output".into(),path(&job.output),"--cache".into(),path(&job.cache)];if job.offline{a.push("--offline".into())}a},
             Kind::Build=>{
                 // Verify selected staged project's digest using the same CLI before compiling.
                 let (existing,_)=run_child(&work,"existing",&["validate".into(),"--complete".into(),path(&job.output.join("project.json"))],false,&cancel,&tx)?;
@@ -254,18 +291,18 @@ fn work(job:Job,cancel:Arc<AtomicBool>,tx:Sender<Update>){
         let (receipt,parser)=run_child(&work,"primary",&args,true,&cancel,&tx)?;
         let got=parser.receipt(&receipt,job.kind)?;
         need(got==digest,"Final receipt belongs to another recipe")?;
-        Ok((digest,receipt))
+        Ok((digest,receipt,read_bounded(Path::new(&project),MAX_JSON)?))
     })();
-    match result{Ok((digest,receipt))=>send(&tx,Update::Done{kind:job.kind,digest,receipt}),Err(e)=>send(&tx,Update::Fail{message:e.message,details:e.details,uncertain:e.uncertain})}
+    match result{Ok((digest,receipt,project))=>send(&tx,Update::Done{kind:job.kind,digest,receipt,project}),Err(e)=>send(&tx,Update::Fail{message:e.message,details:e.details,uncertain:e.uncertain})}
 }
 
 pub struct FactoryPanel{
-    pub draft:Draft,pub draft_path:String,pub source_path:String,pub output_path:String,pub cache_path:String,pub offline:bool,
-    validated:Option<(Value,String)>,running:Option<Receiver<Update>>,cancel:Option<Arc<AtomicBool>>,
+    pub draft:Draft,pub draft_path:String,pub recovery_path:String,pub selected_label:String,pub source_path:String,pub output_path:String,pub cache_path:String,pub offline:bool,
+    validated:Option<(Value,String,Vec<u8>)>,running:Option<Receiver<Update>>,cancel:Option<Arc<AtomicBool>>,
     active_body:Option<Value>,stage:String,notice:String,details:String,receipt:Option<Value>,blocked:bool,
 }
 impl Default for FactoryPanel{
-    fn default()->Self{Self{draft:Draft::default(),draft_path:String::new(),source_path:String::new(),output_path:String::new(),cache_path:String::new(),offline:false,
+    fn default()->Self{Self{draft:Draft::default(),draft_path:String::new(),recovery_path:String::new(),selected_label:String::new(),source_path:String::new(),output_path:String::new(),cache_path:String::new(),offline:false,
         validated:None,running:None,cancel:None,active_body:None,stage:String::new(),notice:"Create a DIY project or select a saved draft.".into(),details:String::new(),receipt:None,blocked:false}}
 }
 impl Drop for FactoryPanel{fn drop(&mut self){if let Some(c)=&self.cancel{c.store(true,Ordering::Release)}}}
@@ -286,7 +323,7 @@ impl FactoryPanel{
         if self.busy()||self.blocked{return}
         let body=match self.draft.body(){Ok(b)=>b,Err(e)=>{self.notice=e;return}};
         let expected=if kind==Kind::Validate{None}else{
-            match &self.validated{Some((old,d))if *old==body=>Some(d.clone()),_=>{self.notice="Validate the current project first.".into();return}}
+            match &self.validated{Some((old,d,_))if *old==body=>Some(d.clone()),_=>{self.notice="Validate the current project first.".into();return}}
         };
         let paths=(||->Result<_,String>{
             if kind==Kind::Validate{return Ok((PathBuf::new(),PathBuf::new(),PathBuf::new()))}
@@ -295,19 +332,41 @@ impl FactoryPanel{
             Ok((source,output,cache))
         })();
         let (source,output,cache)=match paths{Ok(v)=>v,Err(e)=>{self.notice=e;return}};
-        let job=Job{kind,body:body.clone(),expected,source,output,cache,offline:self.offline};
+        let job=Job{kind,body:body.clone(),import:None,expected,source,output,cache,offline:self.offline};
         let (tx,rx)=mpsc::channel();let cancel=Arc::new(AtomicBool::new(false));let handle=cancel.clone();
         self.running=Some(rx);self.cancel=Some(cancel);self.active_body=Some(body);self.stage="validating_project".into();self.notice="Working locally…".into();self.receipt=None;self.details.clear();
         if kind==Kind::Validate{self.validated=None;}
         thread::spawn(move||work(job,handle,tx));
+    }
+    /// Selection is a local display label, not controller identity or automatic wiring.
+    pub fn for_selected_board(label:&str)->Self{
+        let mut panel=Self::default();
+        panel.selected_label=label.chars().filter(|c|!c.is_control()).take(80).collect();
+        panel.notice="Complete the physical model and wiring fields. Nothing is read from or written to your keyboard.".into();
+        panel
+    }
+    fn import_recovery(&mut self){
+        if self.busy()||self.blocked{return}
+        let raw=match absolute(&self.recovery_path).and_then(|p|read_bounded(&p,MAX_JSON)){Ok(v)=>v,Err(e)=>{self.notice=e;return}};
+        let job=Job{kind:Kind::Import,body:Value::Null,import:Some(raw),expected:None,source:PathBuf::new(),output:PathBuf::new(),cache:PathBuf::new(),offline:true};
+        let (tx,rx)=mpsc::channel();let cancel=Arc::new(AtomicBool::new(false));let handle=cancel.clone();
+        self.running=Some(rx);self.cancel=Some(cancel);self.active_body=None;self.stage="validating_project".into();self.notice="Checking recovery recipe locally…".into();self.details.clear();
+        thread::spawn(move||work(job,handle,tx));
+    }
+    fn save_recovery(&mut self){
+        let raw=match (&self.validated,self.draft.body()){(Some((old,_,raw)),Ok(body))if old==&body=>raw,_=>{self.notice="Validate this exact project first.".into();return}};
+        self.notice=match absolute(&self.recovery_path).and_then(|p|write_new(&p,raw)){Ok(())=>"Recovery recipe saved locally. You can open it on another computer.".into(),Err(e)=>e};
     }
     fn poll(&mut self){
         let mut end=false;
         if let Some(rx)=&self.running{loop{
             match rx.try_recv(){
                 Ok(Update::Stage(e))=>self.stage=e.stage,
-                Ok(Update::Done{kind,digest,receipt})=>{if kind==Kind::Validate{if let Some(body)=self.active_body.take(){self.validated=Some((body,digest));}}
-                    self.notice=if kind==Kind::Validate{"Project validated. Build source when ready.".into()}else{"Local source compiled. No firmware was flashed.".into()};self.receipt=Some(receipt);end=true;break},
+                Ok(Update::Done{kind,digest,receipt,project})=>{
+                    if kind==Kind::Import{match Draft::from_body(&receipt["body"]){Ok(d)=>{self.draft=d;self.validated=Some((receipt["body"].clone(),digest,project));self.notice="Recovery recipe opened. Recheck the actual board wiring before building.".into();self.draft.wiring_confirmed=false;self.draft.connector_confirmed=false;self.validated=None;self.receipt=None},Err(e)=>self.notice=e}}
+                    else{if kind==Kind::Validate{if let Some(body)=self.active_body.take(){self.validated=Some((body,digest,project));}}
+                        self.notice=if kind==Kind::Validate{"Project validated. Build source when ready.".into()}else{"Local source compiled. No firmware was flashed.".into()};self.receipt=Some(receipt);}
+                    end=true;break},
                 Ok(Update::Fail{message,details,uncertain})=>{self.notice=message;self.details=details;self.blocked=uncertain;end=true;break},
                 Err(mpsc::TryRecvError::Empty)=>break,
                 Err(mpsc::TryRecvError::Disconnected)=>{self.notice="Worker ended without verified result. Stop and inspect local process.".into();self.blocked=true;end=true;break}
@@ -328,6 +387,23 @@ impl FactoryPanel{
                     .show_ui(ui,|ui|{for n in ["PortaJohn","Shortblock","SAM Rev 1","Wyatt Macro15"]{ui.selectable_value(&mut self.draft.catalog_reference,n.into(),n);}});
                 ui.label(egui::RichText::new("Reference only. Catalog identity not registered for automatic firmware generation.").color(bench::DIM));
             }
+        });
+    }
+    fn geometry_card(&mut self,ui:&mut egui::Ui){
+        card(ui,"06","USB connector · optional",|ui|{
+            ui.label(egui::RichText::new("Local metadata, not a verified catalog entry. +X right, +Y away, +Z up from the board's mechanical datum.").color(bench::DIM));
+            egui::ComboBox::from_id_salt("factory_connector").selected_text(if self.draft.connector_kind.is_empty(){"Not measured"}else{&self.draft.connector_kind}).show_ui(ui,|ui|{
+                for (kind,label) in [("","Not measured"),("usb-c","USB-C"),("micro-usb","Micro USB"),("mini-usb","Mini USB"),("usb-a","USB-A")]{ui.selectable_value(&mut self.draft.connector_kind,kind.into(),label);}
+            });
+            if !self.draft.connector_kind.is_empty(){
+                field(ui,"X (µm)",&mut self.draft.connector_x);field(ui,"Y (µm)",&mut self.draft.connector_y);field(ui,"Z (optional µm)",&mut self.draft.connector_z);field(ui,"Yaw (mdeg CCW)",&mut self.draft.connector_yaw);
+                ui.checkbox(&mut self.draft.connector_confirmed,"I measured this connector at its mating plane");
+            }else if ui.button("Clear connector fields").clicked(){self.draft.connector_x.clear();self.draft.connector_y.clear();self.draft.connector_z.clear();self.draft.connector_yaw.clear();self.draft.connector_confirmed=false;}
+            ui.collapsing("Geometry reference (optional)",|ui|{
+                path_field(ui,"Local geometry SHA-256",&mut self.draft.geometry_digest);
+                if !self.draft.catalog_digest.is_empty(){ui.label("Imported catalog digest, unverified locally.");path_field(ui,"Catalog manifest SHA-256",&mut self.draft.catalog_digest);}
+                ui.label("SVG stays off device; a digest is not proof of CAD alignment.");
+            });
         });
     }
     fn wiring_card(&mut self,ui:&mut egui::Ui){
@@ -357,6 +433,10 @@ impl FactoryPanel{
                 if ui.button("Load draft").clicked(){match absolute(&self.draft_path).and_then(|p|load_draft(&p)){Ok(d)=>{self.draft=d;self.validated=None;self.notice="Draft loaded.".into()},Err(e)=>self.notice=e}}
                 if ui.button(egui::RichText::new("Validate project").color(bench::LIME)).clicked(){self.start(Kind::Validate)}
             });
+            path_field(ui,"Portable recovery recipe file",&mut self.recovery_path);
+            ui.horizontal_wrapped(|ui|{let valid=self.validated.as_ref().is_some_and(|(old,_,_)|self.draft.body().as_ref().is_ok_and(|b|b==old));
+                if ui.add_enabled(valid,egui::Button::new("Save recovery recipe")).clicked(){self.save_recovery();}if ui.button("Open recovery recipe").clicked(){self.import_recovery();}});
+            ui.label(egui::RichText::new("Includes the keymap and local metadata; no Bluetooth bonds, controller ID or flashing permission.").color(bench::DIM));
         });
     }
     fn build_card(&mut self,ui:&mut egui::Ui){
@@ -364,7 +444,7 @@ impl FactoryPanel{
             path_field(ui,"Pinned repository checkout",&mut self.source_path);path_field(ui,"New source directory",&mut self.output_path);path_field(ui,"Private build cache",&mut self.cache_path);
             ui.checkbox(&mut self.offline,"Offline mode (cached dependencies only)");
             ui.label(egui::RichText::new("First build may download pinned public dependencies. Tools must already be installed.").color(bench::DIM));
-            let valid=self.validated.as_ref().is_some_and(|(old,_)|self.draft.body().as_ref().is_ok_and(|b|b==old));
+            let valid=self.validated.as_ref().is_some_and(|(old,_,_)|self.draft.body().as_ref().is_ok_and(|b|b==old));
             ui.horizontal_wrapped(|ui|{
                 if ui.add_enabled(valid,egui::Button::new(egui::RichText::new("Prepare & build").color(bench::LIME))).clicked(){self.start(Kind::Prepare)}
                 if ui.add_enabled(valid,egui::Button::new("Build staged source")).clicked(){self.start(Kind::Build)}
@@ -378,6 +458,7 @@ impl FactoryPanel{
             ui.label(egui::RichText::new("SOURCE ONLY").font(bench::mono_bold(11.)).color(bench::LIME));
         });
         ui.label(egui::RichText::new("Create a portable project and local build. No keyboard connection or flashing.").color(bench::DIM).size(14.));
+        if !self.selected_label.is_empty(){ui.label(format!("Selected board: {} · local context only",self.selected_label));}
         ui.add_space(8.);
         egui::Frame::new().fill(bench::PLATE_RAISE).stroke(egui::Stroke::new(1.,bench::ETCH_SOFT)).corner_radius(10).inner_margin(12).show(ui,|ui|{
             ui.set_min_width((ui.available_width()-12.).max(1.));
@@ -398,10 +479,10 @@ impl FactoryPanel{
                 if ui.available_width()>=880.{
                     ui.columns(2,|cols|{
                         self.identity_card(&mut cols[0]);self.wiring_card(&mut cols[0]);self.draft_card(&mut cols[0]);
-                        self.layout_card(&mut cols[1]);self.build_card(&mut cols[1]);
+                        self.layout_card(&mut cols[1]);self.build_card(&mut cols[1]);self.geometry_card(&mut cols[1]);
                     });
                 }else{
-                    self.identity_card(ui);self.wiring_card(ui);self.layout_card(ui);self.draft_card(ui);self.build_card(ui);
+                    self.identity_card(ui);self.wiring_card(ui);self.layout_card(ui);self.draft_card(ui);self.build_card(ui);self.geometry_card(ui);
                 }
             });
             if let Some(r)=&self.receipt{card(ui,"✓","Result",|ui|{ui.label(egui::RichText::new(if r["build_status"]=="compiled-local-unqualified"{"Verified local build receipt"}else{"Validated project receipt"}).color(bench::LIME));
@@ -440,6 +521,17 @@ mod tests{
         assert!(p.receipt(&json!({"project_sha256":"1".repeat(64),"flash_authority":false,"status":"validated","complete_requested":true}),Kind::Validate).is_ok());assert!(p.accept(&event(3,"checking_cache")).is_err());}
     #[test]fn incomplete_draft_roundtrips_and_catalog_stays_hold(){let draft=Draft::default();let dir=fresh_workspace().unwrap();let path=dir.join("draft.json");save_draft(&path,&draft).unwrap();assert_eq!(load_draft(&path).unwrap(),draft);
         assert!(save_draft(&path,&draft).is_err());assert!(draft.body().is_err());let mut d=Draft::synthetic();d.diy=false;assert!(d.body().is_err());fs::remove_dir_all(dir).unwrap();}
+    #[test]fn recovery_geometry_roundtrip_and_selection_are_local(){
+        let mut d=Draft::synthetic();
+        d.connector_kind="usb-c".into();d.connector_x="1000".into();d.connector_y="-2000".into();d.connector_yaw="90000".into();
+        assert!(d.body().is_err());
+        d.connector_confirmed=true;
+        let b=d.body().unwrap();assert_eq!(b["hardware_geometry"]["catalog_manifest_sha256"],Value::Null);
+        assert_eq!(b["hardware_geometry"]["usb_anchor"]["x_um"],1000);
+        assert_eq!(Draft::from_body(&b).unwrap(),d);
+        let panel=FactoryPanel::for_selected_board("tmk-sam");
+        assert_eq!(panel.selected_label,"tmk-sam");assert!(panel.draft.model_uuid.is_empty());assert!(panel.draft.body().is_err());
+    }
     #[test]fn scoped_child_cancel_reaps(){
         let dir=fresh_workspace().unwrap();
         write_new(&dir.join("tmk_factory_cli.py"),b"import time\ntime.sleep(20)\n").unwrap();
