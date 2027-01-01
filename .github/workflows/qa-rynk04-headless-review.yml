@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-gnu
@@ -112,6 +112,15 @@ jobs:
           test "$(git rev-parse "$source^{commit}")" = "$source"
           test "$(git diff --name-only "$source" HEAD)" = '.github/workflows/qa-rynk04-headless-review.yml'
           mkdir -p uf2-review-proof/package
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          path=Path(os.environ["RUNNER_TEMP"])/"tmk-firmware-review.map"
+          lines=path.read_text(errors="replace").splitlines()
+          hits=[line for line in lines if ".rlib" in line]
+          print("Link map lines:",len(lines),"rlib lines:",len(hits))
+          print("\\n".join(hits[:30]))
+          PY
           python3 -B tools/rmk-desktop/make-firmware-review-notices.py "$RUNNER_TEMP/THIRD-PARTY-NOTICES.txt" uf2-review-proof/notices-receipt.json "$RUNNER_TEMP/tmk-firmware-review.map"
           python3 - "$source" <<'PY'
           import gzip,hashlib,io,sys,tarfile
