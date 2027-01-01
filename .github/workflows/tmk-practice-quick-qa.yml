@@ -1,0 +1,88 @@
+name: Exact integrated guided, paired, Morse sticky fork and beta CLI QA
+on:
+  push:
+    branches: [dot/tmk-practice-quick-binding-qa-20270101]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify immutable source parent
+        run: |
+          test "$(git rev-parse HEAD^)" = e6c871501e5601df84c0d1b749cec1af8ed50d4d
+          test "$(git rev-parse HEAD^^{tree})" = 5c7eb74c0110424ef83fd3453b4159d86a99db3a
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            tools/rmk-desktop -> target
+            tools/rmk-status -> target
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr
+      - name: Exact native default, feature and status tests
+        id: native_tests
+        run: |
+          (cd tools/rmk-status && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu)
+          (cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu)
+          (cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --features first-flash-beta --bin rmk-desktop)
+          (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu)
+      - name: Actual native practice pause and repeated typing after draft capture
+        run: |
+          set -euo pipefail
+          mkdir -p practice-proof
+          temp=$(mktemp -d)
+          export HOME="$temp/home" XDG_STATE_HOME="$temp/state" XDG_CONFIG_HOME="$temp/config" XDG_RUNTIME_DIR="$temp/run"
+          mkdir -p "$HOME" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR";chmod 700 "$XDG_RUNTIME_DIR"
+          socket="$XDG_RUNTIME_DIR/tmk-rmk/editor.sock"
+          bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+          backend="$PWD/tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status"
+          fixtures="$PWD/tools/rmk-desktop/tests/fixtures"
+          proof="$PWD/practice-proof";log="$proof/events.txt"
+          TMK_BATCH_FIXTURE=physical python3 "$fixtures/behavior_fake_practice_owner.py" "$socket" "$log" >"$proof/owner.log" 2>&1 &
+          owner=$!;trap 'kill "$owner" 2>/dev/null || true;wait "$owner" 2>/dev/null || true;rm -rf "$temp"' EXIT
+          for _ in $(seq 1 50);do test -S "$socket"&&break;sleep .1;done;test -S "$socket"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1440x1000x24" bash -ec '
+            "$1" --backend "$2" --socket "$3" >"$5/native.log" 2>&1 & app=$!
+            trap "kill $app 2>/dev/null || true;wait $app 2>/dev/null || true" EXIT
+            fixtures="$4";proof="$5";log="$proof/events.txt"
+            sleep 6;win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}");test -n "$win"
+            xdotool windowsize --sync "$win" 1340 920;xdotool windowfocus --sync "$win"
+            click(){ python3 "$fixtures/click_practice_text.py" "$win" "$proof/$1.png" "$2" "${@:3}";sleep .6; }
+            check(){ convert "$proof/$1.png" -resize 220% -colorspace Gray png:-|tesseract stdin stdout --psm 11 2>/dev/null >"$proof/$1.ocr";grep -Eqi "$2" "$proof/$1.ocr" || { cat "$proof/$1.ocr";return 1; }; }
+            click practice "Practice"
+            sleep .6;xdotool type --clearmodifiers "map";sleep .6
+            import -window "$win" "$proof/typed-before.png";check typed-before "100% accuracy";check typed-before "^map$"
+            click enable "Edit keys"
+            click select-key W --exact-case
+            sleep .5;import -window "$win" "$proof/paused.png";check paused "practice paused"
+            xdotool key Up;sleep .4;xdotool key Return;sleep .7
+            import -window "$win" "$proof/resumed.png";check resumed "1 of 8 keys";check resumed "100% accuracy";check resumed "^map$"
+            ! grep -q "^preview:\|^apply:" "$log"
+            xdotool type --clearmodifiers " the";sleep .7
+            import -window "$win" "$proof/typed-after.png";check typed-after "100% accuracy";check typed-after "^map the$"
+            click select-second A --exact-case;sleep .3;xdotool key Left;sleep .3;xdotool key Escape;sleep .5
+            import -window "$win" "$proof/cancel-capture.png";check cancel-capture "1 of 8 keys";check cancel-capture "^map the$"
+            ! grep -q "^preview:\|^apply:" "$log"
+            kill -0 "$app"
+          ' _ "$bin" "$backend" "$socket" "$fixtures" "$proof"
+      - name: Exact source and artifact receipt
+        if: always()
+        run: |
+          mkdir -p practice-proof
+          git rev-parse HEAD^ >practice-proof/SOURCE-COMMIT
+          find practice-proof -type f -name '*.png' -print0 | sort -z | xargs -0 -r sha256sum >practice-proof/SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: exact-native-practice-edit-proof
+          path: practice-proof/
