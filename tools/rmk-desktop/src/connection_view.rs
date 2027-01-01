@@ -133,7 +133,7 @@ pub fn illustration(ui:&mut egui::Ui,kind:Kind,signal:Signal,id:&str,height:f32)
     }
 }
 pub fn connection_card(ui:&mut egui::Ui,kind:Kind,signal:Signal,id:&str,title:&str,description:&str,contents:impl FnOnce(&mut egui::Ui)){
-    frame().show(ui,|ui|{
+    ui.push_id(id,|ui|{frame().show(ui,|ui|{
         ui.set_min_width(ui.available_width());
         illustration(ui,kind,signal,id,146.);
         ui.add_space(7.);
@@ -142,15 +142,15 @@ pub fn connection_card(ui:&mut egui::Ui,kind:Kind,signal:Signal,id:&str,title:&s
         label_status(ui,signal);
         ui.add_space(8.);
         contents(ui);
-    });
+    });});
 }
 pub fn warning(ui:&mut egui::Ui,title:&str,description:&str,details:&[String]){
-    egui::Frame::new().fill(WARM_BG).stroke(Stroke::new(1.,WARM.gamma_multiply(0.5))).inner_margin(12).corner_radius(10).show(ui,|ui|{
+    ui.push_id(("setup-notice",title),|ui|{egui::Frame::new().fill(WARM_BG).stroke(Stroke::new(1.,WARM.gamma_multiply(0.5))).inner_margin(12).corner_radius(10).show(ui,|ui|{
         ui.set_min_width(ui.available_width());
         ui.label(RichText::new(title).font(bench::display(16.)).color(WARM));
         ui.label(RichText::new(description).size(13.).color(bench::INK));
         if !details.is_empty(){ui.collapsing("Technical details",|ui|{for d in details{ui.label(RichText::new(d).font(bench::mono(11.)).color(bench::DIM));}});}
-    });
+    });});
 }
 pub fn issue_copy(raw:&str)->(&'static str,&'static str){
     let v=raw.to_ascii_lowercase();
@@ -169,11 +169,11 @@ pub fn issue_copy(raw:&str)->(&'static str,&'static str){
 pub fn errors(ui:&mut egui::Ui,details:&[String]){
     if let Some(last)=details.iter().rev().find(|e|issue_copy(e).0=="Previous edit needs verification").or_else(||details.last()){let (title,desc)=issue_copy(last);ui.add_space(8.);warning(ui,title,desc,details);}
 }
-pub fn board_panel(ui:&mut egui::Ui,selected:bool,contents:impl FnOnce(&mut egui::Ui)){
-    egui::Frame::new().fill(if selected{bench::LIME_DEEP}else{bench::PLATE_RAISE})
+pub fn board_panel(ui:&mut egui::Ui,selected:bool,id:impl std::hash::Hash,contents:impl FnOnce(&mut egui::Ui)){
+    ui.push_id(id,|ui|{egui::Frame::new().fill(if selected{bench::LIME_DEEP}else{bench::PLATE_RAISE})
         .stroke(Stroke::new(1.,if selected{bench::LIME}else{bench::ETCH_SOFT})).corner_radius(8).inner_margin(9).show(ui,|ui|{
             ui.set_min_width(ui.available_width());contents(ui);
-        });
+        });});
 }
 pub fn board_identity(ui:&mut egui::Ui,name:&str,detail:&str,identity:&str,selected:bool,saved:bool){
     ui.label(RichText::new(name).font(bench::display(14.)).color(if selected{bench::LIME}else{bench::INK}));

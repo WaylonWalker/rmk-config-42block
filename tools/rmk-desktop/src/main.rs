@@ -1374,7 +1374,7 @@ impl Desktop {
             if represented||managed{continue}
             let(serial,transport,kind)=match &id.link{Link::Usb{serial}=>(serial,"USB",discovery_refresh::Transport::Usb),Link::Ble{serial,..}=>(serial,"Bluetooth",discovery_refresh::Transport::Ble)};
             let detail=if self.auto_discovery.transport_known(kind){"remembered offline"}else{"remembered · not verified"};
-            connection_view::board_panel(ui,false,|ui|{
+            connection_view::board_panel(ui,false,("offline-board",id),|ui|{
                 connection_view::board_identity(ui,record.label.as_deref().unwrap_or(&id.product),&format!("{transport} · {detail}"),serial,false,true);
                 if self.remembered.draw_actions(ui,record,false){self.forget_local_board(id.clone());}
             });
@@ -1803,13 +1803,13 @@ impl Desktop {
         connection_view::connection_card(ui,Kind::Usb,signal,"setup-usb","USB data cable","Open your keyboard or start a protected editing session.",|ui|{
             if found==0 {ui.label(RichText::new("Plug in a USB data cable.").size(14.).color(INK));}
             else{
-                ui.label(RichText::new(format!("{found} keyboard(s) detected")).font(bench::display(14.)).color(INK));
+                ui.label(RichText::new(format!("{found} keyboard{} detected",if found==1{""}else{"s"})).font(bench::display(14.)).color(INK));
                 for (i,d) in self.devices.iter().enumerate().filter(|(_,d)|d.eligible_usb()){
                     let label=d.name.as_str();
                     #[cfg(target_os="linux")]let local=remembered_ui::unique_memory(self.remembered.records(),d);
                     #[cfg(target_os="linux")]let label=local.and_then(|r|r.label.as_deref()).unwrap_or(label);
                     let selected=self.enrollment_usb==Some(i);
-                    connection_view::board_panel(ui,selected,|ui|{
+                    connection_view::board_panel(ui,selected,("setup-usb",d.name.as_str(),d.usb_serial.as_deref(),i),|ui|{
                         if ui.add_enabled(!self.busy,egui::Button::new(RichText::new(label).font(bench::display(14.))).selected(selected).min_size(Vec2::new(ui.available_width(),32.))).clicked(){
                             self.usb_replug=None;self.enrollment_usb=Some(i);self.enrollment_confirmed=false;self.serial_lease_review=None;self.usb_readiness.clear();self.pending_usb_edit=None;
                         }
@@ -1856,13 +1856,13 @@ impl Desktop {
                 ui.label(RichText::new("Pair in system Bluetooth settings.").size(14.).color(INK));
                 ui.label(RichText::new("Connect the keyboard there, then scan again.").size(12.).color(MUTED));
             }else{
-                ui.label(RichText::new(format!("{count} paired keyboard(s)")).font(bench::display(14.)).color(INK));
+                ui.label(RichText::new(format!("{count} paired keyboard{}",if count==1{""}else{"s"})).font(bench::display(14.)).color(INK));
                 for (i,d) in self.devices.iter().enumerate().filter(|(_,d)|d.eligible_ble()){
                     let label=d.name.as_str();
                     #[cfg(target_os="linux")]let local=remembered_ui::unique_memory(self.remembered.records(),d);
                     #[cfg(target_os="linux")]let label=local.and_then(|r|r.label.as_deref()).unwrap_or(label);
                     let selected=self.enrollment_ble==Some(i);
-                    connection_view::board_panel(ui,selected,|ui|{
+                    connection_view::board_panel(ui,selected,("setup-ble",d.name.as_str(),d.ble_id.as_deref(),i),|ui|{
                         if ui.add_enabled(!self.busy,egui::Button::new(RichText::new(label).font(bench::display(14.))).selected(selected).min_size(Vec2::new(ui.available_width(),32.))).clicked(){
                             self.usb_replug=None;self.enrollment_ble=Some(i);self.enrollment_confirmed=false;
                         }
@@ -1905,6 +1905,7 @@ impl Desktop {
     }
     fn show_onboarding(&mut self,ui:&mut egui::Ui){
         connection_view::heading(ui,"Connect your keyboard","Choose USB or Bluetooth. Read first; edit only when you choose.");
+        connection_view::errors(ui,&self.errors);
         let recovery=self.owner_state.as_ref().and_then(|s|s.socket_recovery.clone());
         let blocked=self.owner_state.as_ref().and_then(|s|s.error.as_deref()).is_some_and(|e|e.contains("Selected owner socket already exists"));
         if self.first_run_recovery()&&(blocked||recovery.is_some()){
@@ -1940,7 +1941,6 @@ impl Desktop {
                     if bench::ghost(ui,"Retry owner check",!self.busy){self.check_owner();}
                 });
         }
-        connection_view::errors(ui,&self.errors);
     }
     fn connect_shared(&mut self) {
         let Some(path) = self.socket.clone() else { return; };
@@ -2970,7 +2970,7 @@ impl eframe::App for Desktop {
                         } else {
                             "owner stopped"
                         });
-                        connection_view::board_panel(ui,selected,|ui|{
+                        connection_view::board_panel(ui,selected,("managed-board",id),|ui|{
                             let label=format!("{}{}",if pinned{"• "}else{""},name);
                             if ui.add_enabled(!self.busy,egui::Button::new(RichText::new(label).font(bench::display(14.)).color(if selected{ACCENT}else{INK})).selected(selected).min_size(Vec2::new(ui.available_width(),32.))).clicked(){self.select_board(id);}
                             ui.label(RichText::new(if selected&&reported_offline{"Keyboard offline"}else if live.is_some(){"Verified live connection"}else if service_active{"Owner running · board not verified"}else{"Owner stopped"}).size(11.).color(MUTED));
@@ -3005,7 +3005,7 @@ impl eframe::App for Desktop {
                     // The guided main panel owns unsaved discovery choices;
                     // keep the rail focused on saved/managed/live boards.
                     if self.needs_onboarding()&&!saved&&!live{continue}
-                    connection_view::board_panel(ui,selected,|ui|{
+                    connection_view::board_panel(ui,selected,("detected-board",d.transport.as_str(),identity,d.name.as_str(),index),|ui|{
                         if can_select{
                             if ui.add(egui::Button::new(RichText::new(display).font(bench::display(14.)).color(if selected{ACCENT}else{INK})).selected(selected).min_size(Vec2::new(ui.available_width(),32.))).clicked(){
                                 self.cancel_usb_replug();
