@@ -1880,6 +1880,17 @@ impl Desktop {
         d.matches_product(Some(&profile.product),Some("ble"))&&
             !self.devices.iter().any(|other|other.transport=="ble"&&other.ble_id.as_deref().and_then(known_ble_identity).as_ref()==Some(&id)&&!other.matches_product(Some(&profile.product),Some("ble")))
     }
+    fn managed_link_summary(&self,p:&OwnerState)->Vec<&'static str>{
+        let Ok(profile)=ProfileIdentity::from_state(p)else{return vec![]};
+        if !p.configured{return vec![]}
+        let mut links=vec![];
+        if self.devices.iter().any(|d|d.transport=="usb"&&d.name==profile.product&&d.usb_serial.as_deref()==Some(profile.serial.as_str())&&
+            !self.devices.iter().any(|other|other.transport=="usb"&&other.usb_serial==d.usb_serial&&other.name!=d.name)){links.push("USB detected");}
+        if let Some(id)=p.enrolled_ble_id.as_deref().and_then(known_ble_identity){
+            if self.devices.iter().any(|d|d.eligible_ble()&&d.ble_id.as_deref().and_then(known_ble_identity).as_ref()==Some(&id)&&self.enrolled_ble_match(d)){links.push("Bluetooth paired");}
+        }
+        links
+    }
     fn detected_board_rows(&self)->Vec<(Option<usize>,Device,bool)>{
         let saved:Vec<_>=self.registry.as_ref().filter(|r|r.error.is_none()).map(|r|r.profiles.iter().filter_map(|p|ProfileIdentity::from_state(p).ok()).collect()).unwrap_or_default();
         let is_saved=|d:&Device|self.enrolled_ble_match(d)||d.transport=="usb"&&d.usb_serial.as_ref().is_some_and(|serial|saved.iter().any(|p|p.product==d.name&&p.serial==*serial)&&!self.devices.iter().any(|other|other.transport=="usb"&&other.usb_serial.as_ref()==Some(serial)&&other.name!=d.name));
@@ -2369,7 +2380,8 @@ impl Desktop {
     }
     fn show_setup_ble(&mut self,ui:&mut egui::Ui){
         use connection_view::{Kind,Signal};
-        let count=self.devices.iter().filter(|d|d.eligible_ble()).count();
+        let paired:Vec<_>=self.devices.iter().enumerate().filter(|(_,d)|d.eligible_ble()&&!self.enrolled_ble_match(d)).map(|(i,d)|(i,d.clone())).collect();
+        let count=paired.len();
         let signal=if count>0{Signal::Detected}else if self.busy{Signal::Scanning}else{Signal::Waiting};
         connection_view::connection_card(ui,Kind::Bluetooth,signal,"setup-ble","Bluetooth","Read a paired keyboard without the cable.",|ui|{
             if count==0{
@@ -2377,7 +2389,8 @@ impl Desktop {
                 ui.label(RichText::new("Connect the keyboard there, then scan again.").size(12.).color(MUTED));
             }else{
                 ui.label(RichText::new(format!("{count} paired keyboard{}",if count==1{""}else{"s"})).font(bench::display(14.)).color(INK));
-                for (i,d) in self.devices.iter().enumerate().filter(|(_,d)|d.eligible_ble()){
+                for (i,d) in &paired{
+                    let i=*i;
                     let label=d.name.as_str();
                     #[cfg(target_os="linux")]let local=remembered_ui::unique_memory(self.remembered.records(),d);
                     #[cfg(target_os="linux")]let label=local.and_then(|r|r.label.as_deref()).unwrap_or(label);
@@ -3428,6 +3441,7 @@ impl Desktop {
                         ui.end_row();
                     };
                     row("Active layer", live.and_then(|s| s.layer_name.clone().or_else(|| s.layer.map(|n| format!("L{n}")))).unwrap_or_else(|| "not reported".into()), true);
+                    row("Last changed status",self.status_received.map(|t|format!("{}s ago (unchanged reports may be deduplicated)",t.elapsed().as_secs())).unwrap_or_else(||"not reported".into()),false);
                     row("Typing WPM", live.and_then(|s| s.wpm).map(|n| n.to_string()).unwrap_or_else(|| "not reported".into()), false);
                     row("Battery", live.and_then(|s| s.battery_percent).map(|n| format!("{n}%")).unwrap_or_else(|| "not reported".into()), false);
                     row("Charge", reported(live.and_then(|s| s.charge_state.clone())), false);
@@ -3637,6 +3651,10 @@ impl eframe::App for Desktop {
             }
         };
         let has_board = connected && self.layout.as_ref().is_some_and(|reply| reply.layout.is_some());
+        let wide_rail=ctx.screen_rect().width()>=940.;
+        // Responsive desktop rail is persistent. Narrow main views retain a
+        // visible active-board strip and a deliberate expand/collapse control.
+        if wide_rail{self.device_rail=false;}
         if !has_board && self.practice_open {
             self.practice_open = false;
             self.practice.clear();
@@ -3662,13 +3680,15 @@ impl eframe::App for Desktop {
                     let live = transport.as_deref() == Some("ble");
                     bench::status_badge(ui, if live { bench::StatusIcon::Bluetooth } else { bench::StatusIcon::Usb },
                         if connected && live { "BLE live" } else if connected && transport.as_deref() == Some("usb") { "USB live" } else { "Management" },
-                        connected, "Management connection. The keyboard can send keystrokes to a different host.");
+                        connected, &format!("Management connection. The keyboard can send keystrokes elsewhere. Last changed status: {freshness}."));
                     bench::status_badge(ui, bench::StatusIcon::Layer, active_layer_label.as_deref().unwrap_or("Layer —"),
                         connected && live_layer.is_some(), "Active layer reported by the keyboard.");
                     bench::status_badge(ui, bench::StatusIcon::Battery, battery.as_deref().unwrap_or("Battery —"),
                         false, "Battery percentage reported by the keyboard.");
-                    bench::status_badge(ui, bench::StatusIcon::Freshness, &freshness,
-                        false, "Time since the last owner status report.");
+                    if !connected||self.layout_stale||self.watch_recovery.is_some(){
+                        bench::status_badge(ui,bench::StatusIcon::Freshness,if connected{"Connection needs attention"}else{freshness.as_str()},false,
+                            "Last reported connection is offline or its snapshot is no longer current.");
+                    }
                     #[cfg(target_os="linux")]
                     if self.takeover_pending.is_some(){
                         if bound_owner{bench::etch(ui,"Edit");if ui.button("Read only").clicked(){leave_edit=true;}}
@@ -3709,9 +3729,6 @@ impl eframe::App for Desktop {
                         self.practice.clear();
                         show_wpm = true;
                     }
-                    if has_board && ui.selectable_label(self.device_rail, "Devices").clicked() {
-                        self.device_rail = !self.device_rail;
-                    }
                 });
             });
         #[cfg(target_os="linux")] if leave_edit{self.disconnect();ctx.request_repaint();return;}
@@ -3729,7 +3746,15 @@ impl eframe::App for Desktop {
             ctx.request_repaint();return;
         }
         // ---- Bench rail: boards + management link controls ----------------
-        if self.device_rail || !has_board {
+        if !wide_rail&&has_board{
+            egui::TopBottomPanel::top("compact-board-rail").frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14,5))).show(ctx,|ui|{
+                ui.horizontal_wrapped(|ui|{
+                    ui.label(RichText::new(format!("Active board · {board}")).font(bench::display(13.)).color(ACCENT));
+                    if bench::ghost(ui,if self.device_rail{"Collapse boards"}else{"Show boards"},true){self.device_rail=!self.device_rail;}
+                });
+            });
+        }
+        if wide_rail || self.device_rail || !has_board {
         egui::SidePanel::left("devices").resizable(false).default_width(204.).frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32, bench::ETCH_SOFT)).inner_margin(egui::Margin::same(13))).show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui,|ui|{
             if self.helper.is_some(){
@@ -3750,6 +3775,7 @@ impl eframe::App for Desktop {
                         #[cfg(target_os="linux")]local.sort_by_key(|r|!matches!(&r.identity.link,remembered_boards::Link::Usb{..}));
                         #[cfg(target_os="linux")]let name=local.iter().find_map(|r|r.label.as_deref()).unwrap_or(name);
                         let live=if selected{self.status.as_ref().filter(|s|s.connected).and_then(|s|s.transport.as_deref()).map(str::to_uppercase)}else{None};
+                        let links=self.managed_link_summary(&p);
                         let service_active=if selected{self.owner_state.as_ref().map(|s|s.active).unwrap_or(p.active)}else{p.active};
                         let detail = live.as_deref().unwrap_or(if selected && reported_offline {
                             "keyboard offline"
@@ -3763,7 +3789,8 @@ impl eframe::App for Desktop {
                             if ui.add_enabled(self.board_switch_quiescent(),egui::Button::new(RichText::new(label).font(bench::display(14.)).color(if selected{ACCENT}else{INK})).selected(selected).min_size(Vec2::new(ui.available_width(),32.))).clicked(){self.select_board_from_rail(id);}
                             ui.label(RichText::new(if selected&&reported_offline{"Keyboard offline"}else if live.is_some(){"Verified live connection"}else if service_active{"Owner running · board not verified"}else{"Owner stopped"}).size(11.).color(MUTED));
                             ui.label(RichText::new("Managed owner").size(11.).color(INK));
-                            if let Some(link)=live.as_ref(){ui.label(RichText::new(link).font(bench::mono(10.)).color(ACCENT));}
+                            if let Some(link)=live.as_ref(){ui.label(RichText::new(format!("{link} live")).font(bench::mono(10.)).color(ACCENT));}
+                            for link in &links{ui.label(RichText::new(*link).size(10.).color(MUTED));}
                             if selected&&!pinned&&bench::ghost(ui,"Pin in Waybar",!self.busy){self.owner_action(OwnerAction::Pin(id.clone()));}
                             #[cfg(target_os="linux")]
                             for record in local.iter().filter(|r|rendered_nicknames.insert(r.identity.clone())){
@@ -3781,7 +3808,7 @@ impl eframe::App for Desktop {
                     let selected=live||index.is_some_and(|i|self.enrollment_usb==Some(i)||self.enrollment_ble==Some(i));
                     let detail=if live{
                         if self.ephemeral_edit.is_some(){"USB · editing"}else if d.transport=="usb"{"USB · read-only"}else{"Bluetooth · read-only"}
-                    }else if d.transport=="usb"{"USB · detected"}else if d.eligible_ble(){"Bluetooth · paired · separate identity"}else{"Bluetooth · detected only"};
+                    }else if d.transport=="usb"{"USB · detected"}else if d.eligible_ble()&&d.ble_id.as_deref().and_then(known_ble_identity).is_some(){"Bluetooth · paired · separate identity"}else{"Bluetooth · identity unconfirmed"};
                     // Distinct identities remain visible even when labels match.
                     let identity=d.usb_serial.as_deref().or(d.ble_id.as_deref()).unwrap_or("Identity unavailable");
                     #[cfg(target_os="linux")]let remembered=remembered_ui::unique_memory(&memory,&d);
@@ -5711,6 +5738,8 @@ esac
         let other=Device{ble_id:Some(r#""different-peer""#.into()),..ble.clone()};
         d.devices=vec![usb.clone(),ble.clone(),other.clone()];
         let rows=d.detected_board_rows();
+        assert_eq!(d.managed_link_summary(&d.registry.as_ref().unwrap().profiles[0]),vec!["Bluetooth paired"]);
+        d.devices[1].paired=Some(false);assert!(d.managed_link_summary(&d.registry.as_ref().unwrap().profiles[0]).is_empty());d.devices[1].paired=Some(true);
         assert_eq!(rows.len(),2);assert!(rows.iter().any(|(_,x,_)|x==&usb)&&rows.iter().any(|(_,x,_)|x==&other));
         assert!(!rows.iter().any(|(_,x,_)|x==&ble||x.name=="shortblock"));
         d.devices.push(Device{name:"unrelated".into(),..ble.clone()});
