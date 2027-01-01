@@ -4,11 +4,12 @@ import Quickshell.Io
 
 ShellRoot {
     id: root
-    property bool expanded: false
+    property bool expanded: Quickshell.env("TMK_PANEL_SHOW") === "1"
     TmkModel { id: tmkModel }
     IpcHandler {
         target: "tmk"
         function toggle(): void { root.expanded = !root.expanded }
+        function show(): void { root.expanded = true }
         function close(): void { root.expanded = false }
     }
     PanelWindow {
