@@ -140,36 +140,90 @@ wait_memory(){
   for i in $(seq 1 20); do if verify_memory "${1:-}" 2>/dev/null; then return; fi; sleep .2; done
   verify_memory "${1:-}"
 }
-click_sidebar_word(){
-  local word="$1"
-  for i in $(seq 1 20); do
-    import -window root "$out/sidebar-current.png"
-    convert "$out/sidebar-current.png" -crop 204x850+0+45 +repage -resize 300% -colorspace Gray -negate -contrast-stretch 5%x5% "$out/sidebar-action-ocr.png"
-    tesseract "$out/sidebar-action-ocr.png" stdout --psm 6 tsv 2>/dev/null >"$out/sidebar-action.tsv"
-    coords=$(python3 - "$word" "$out/sidebar-action.tsv" <<'PY'
+# Sidebar action locator; require an actual rendered unique word. Alternate
+# OCR pass handles normal/dark text on controls without guessing coordinates.
+sidebar_ocr(){
+  local evidence="$1" mode="${2:-6}" invert="${3:-yes}"
+  import -window root "$out/$evidence.png"
+  local -a adjustment=()
+  [[ "$invert" == yes ]] && adjustment=(-negate)
+  convert "$out/$evidence.png" -crop 204x850+0+45 +repage -resize 300% -colorspace Gray "${adjustment[@]}" -contrast-stretch 5%x5% "$out/sidebar-action-ocr.png"
+  OMP_THREAD_LIMIT=1 tesseract "$out/sidebar-action-ocr.png" stdout --psm "$mode" tsv 2>/dev/null > "$out/sidebar-action.tsv"
+}
+sidebar_check(){
+  python3 - "$out/sidebar-action.tsv" "$@" <<'PY'
 import csv,sys
-for r in csv.DictReader(open(sys.argv[2]),delimiter='\t'):
- if r.get('level')=='5' and r.get('text','').strip().casefold()==sys.argv[1].casefold():
-  print((int(r['left'])+int(r['width'])//2)//3,45+(int(r['top'])+int(r['height'])//2)//3);break
+rows=[r for r in csv.DictReader(open(sys.argv[1]),delimiter='\t') if r.get('level')=='5' and r.get('text','').strip()]
+words=[r['text'].strip().casefold() for r in rows]
+for required in sys.argv[2:]:
+    wanted=required.casefold().split()
+    if not any(words[i:i+len(wanted)]==wanted for i in range(len(words)-len(wanted)+1)):sys.exit(1)
+PY
+}
+wait_sidebar(){
+  local evidence="$1" mode invert; shift
+  for i in $(seq 1 "${SIDEBAR_WAIT_TRIES:-12}"); do
+    for variant in '6 yes' '11 no' '11 yes'; do
+      read -r mode invert <<< "$variant"
+      sidebar_ocr "$evidence" "$mode" "$invert"
+      if sidebar_check "$@"; then cp "$out/sidebar-action.tsv" "$out/$evidence.tsv"; return 0; fi
+    done
+    sleep .2
+  done
+  echo "Required rendered sidebar controls/text missing: $*" >&2
+  return 1
+}
+click_sidebar_word(){
+  local word="$1" mode invert coords x y
+  for i in $(seq 1 12); do
+    for variant in '6 yes' '11 no' '11 yes'; do
+      read -r mode invert <<< "$variant"
+      sidebar_ocr "$stage-click-$word" "$mode" "$invert"
+      coords=$(python3 - "$word" "$out/sidebar-action.tsv" <<'PY'
+import csv,sys
+rows=[r for r in csv.DictReader(open(sys.argv[2]),delimiter='\t') if r.get('level')=='5' and r.get('text','').strip().casefold()==sys.argv[1].casefold()]
+if len(rows)==1:
+    r=rows[0]; print((int(r['left'])+int(r['width'])//2)//3,45+(int(r['top'])+int(r['height'])//2)//3)
 PY
 )
-    if [[ -n "$coords" ]]; then read -r x y <<< "$coords"; last_sidebar_y="$y"; xdotool mousemove "$x" "$y" click 1; return; fi
-    sleep .5
+      if [[ -n "$coords" ]]; then
+        read -r x y <<< "$coords"
+        printf '%s: click rendered %s at %s,%s\n' "$stage" "$word" "$x" "$y"
+        xdotool mousemove "$x" "$y" click 1
+        return 0
+      fi
+    done
+    sleep .2
+  done
+  echo "Could not locate unique rendered sidebar control $word" >&2
+  return 1
+}
+begin_rename(){
+  local old="$1"
+  # Auto-discovery can reorder the sidebar between OCR and click. Retry only
+  # if a fresh screenshot still proves the inactive Rename/Forget state.
+  for attempt in 1 2 3; do
+    click_sidebar_word Rename
+    if SIDEBAR_WAIT_TRIES=3 wait_sidebar "$stage-draft-open" Save Cancel "$old"; then return 0; fi
+    SIDEBAR_WAIT_TRIES=3 wait_sidebar "$stage-still-inactive" Rename Forget "$old" || return 1
   done
   return 1
 }
 type_nickname(){
-  sleep .4
-  local window
+  local replacement="$1" old="$2" window
+  # The source explicitly requests TextEdit focus on opening Rename.
+  # Confirm actual active draft and old value BEFORE typing. Do not click
+  # the prior button's stale coordinate: its row can move on auto-discovery.
+  wait_sidebar "$stage-draft-open" Save Cancel "$old"
   window=$(xdotool search --onlyvisible --name 'TMK.*Device Workbench' | head -1)
   xdotool windowfocus --sync "$window"
-  xdotool mousemove 84 "$last_sidebar_y" click 1
-  sleep .2
+  test "$(xdotool getwindowfocus)" = "$window"
   xdotool getwindowfocus getwindowname > "$out/focus.txt"
   xdotool key --clearmodifiers ctrl+a
-  xdotool type --clearmodifiers --delay 20 "$1"
-  sleep .4
-  import -window root "$out/typed-nickname.png"
+  xdotool type --clearmodifiers --delay 20 "$replacement"
+  # This proves the requested text actually appears while editing; a focused
+  # but wrong widget or silently lost draft fails before Save/Cancel.
+  wait_sidebar "$stage-draft-typed" Save Cancel "$replacement"
 }
 for i in $(seq 1 20); do if [[ -f "$memory" ]]; then break; fi; sleep .2; done
 verify_memory
@@ -183,18 +237,20 @@ if ! grep -qi '^BOARDS' "$out/current.txt"; then
 fi
 sleep .4
 stage=rename-cancel
-click_sidebar_word Rename
-type_nickname "Draft only"
+begin_rename "autoscan-sam"
+type_nickname "Draft only" "autoscan-sam"
 verify_memory
 click_sidebar_word Cancel
+wait_sidebar "$stage-cancelled" Rename Forget
 verify_memory
 # Save the nickname through the actual UI, not by editing the file.
 stage=rename-save-live
-click_sidebar_word Rename
-type_nickname "Workshop Sam"
+begin_rename "autoscan-sam"
+type_nickname "Workshop Sam" "autoscan-sam"
 verify_memory
 click_sidebar_word Save
 wait_memory "Workshop Sam" || { cp "$memory" "$out/memory-at-failure.json"; exit 1; }
+wait_sidebar "$stage-saved" Rename Forget "Workshop Sam"
 import -window root "$out/renamed-online.png"
 stage=disconnect-read-only
 printf off > "$tmp/present"
@@ -202,11 +258,12 @@ sleep 3
 import -window root "$out/waiting-replug.png"
 # Offline record offers exactly the same explicit local editor.
 stage=rename-offline
-click_sidebar_word Rename
-type_nickname "Workshop Sam Offline"
+begin_rename "Workshop Sam"
+type_nickname "Workshop Sam Offline" "Workshop Sam"
 verify_memory "Workshop Sam"
 click_sidebar_word Save
 wait_memory "Workshop Sam Offline" || { cp "$memory" "$out/memory-at-failure.json"; exit 1; }
+wait_sidebar "$stage-saved" Rename Forget "Workshop Sam Offline"
 import -window root "$out/renamed-offline.png"
 stage=wrong-serial
 printf other > "$tmp/present"
