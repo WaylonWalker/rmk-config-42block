@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import fcntl
+import hashlib
 import html
 import json
 import os
@@ -20,7 +21,7 @@ ID = re.compile(r"default|board-[0-9a-f]{12}")
 DENSITIES = ("small", "medium", "large")
 FIELDS = ("layer", "wpm", "bt", "battery", "transport")
 DEFAULT = {"selected": None, "density": "small", "follow": False,
-           "fields": ["layer", "wpm", "bt"]}
+           "fields": ["layer", "wpm", "bt"], "bt_names": {}}
 REGISTRY_INTERVAL = 15
 RETRY = 3
 
@@ -45,6 +46,29 @@ def preference_path():
         raise ValueError("XDG_CONFIG_HOME must be absolute")
     return root/"ticklemykeys"/"desktop-panel"/"settings.json"
 
+def bt_label(value):
+    return (isinstance(value, str) and 0 < len(value.encode("utf-8")) <= 24
+            and value.isprintable() and value == value.strip())
+
+def binding_fingerprint(row):
+    # Internal private preference binding only. Never put this digest or the
+    # short protocol serial into any public snapshot, status or diagnostic.
+    return hashlib.sha256(json.dumps([row["device"],row["_identity"]],ensure_ascii=False).encode("utf-8")).hexdigest()
+
+def names_valid(names):
+    return (isinstance(names, dict) and len(names) <= 8
+            and all(valid_id(pid) and isinstance(record, dict)
+                    and set(record) == {"binding","slots"}
+                    and isinstance(record["binding"],str)
+                    and re.fullmatch(r"[0-9a-f]{64}",record["binding"])
+                    and isinstance(record["slots"],dict) and record["slots"]
+                    and all(isinstance(slot, str) and slot.isascii() and slot.isdecimal()
+                            and len(slot) <= 3 and 0 <= int(slot) <= 255
+                            and str(int(slot)) == slot and bt_label(label)
+                            for slot,label in record["slots"].items())
+                    for pid,record in names.items())
+            and sum(len(record["slots"]) for record in names.values()) <= 64)
+
 def read_preferences(path):
     if not path.exists() and not path.is_symlink():
         return dict(DEFAULT)
@@ -55,11 +79,14 @@ def read_preferences(path):
         if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077 or st.st_size > 4096:
             raise ValueError("Unsafe panel preferences")
         p = json.load(f)
+    # Migrate the original local preference shape in memory only; no automatic write.
+    if isinstance(p, dict) and set(p) == set(DEFAULT) - {"bt_names"}:
+        p["bt_names"] = {}
     if (not isinstance(p, dict) or set(p) != set(DEFAULT)
         or not (p["selected"] is None or valid_id(p["selected"]))
         or p["density"] not in DENSITIES or type(p["follow"]) is not bool
         or not isinstance(p["fields"], list) or any(x not in FIELDS for x in p["fields"])
-        or len(set(p["fields"])) != len(p["fields"])):
+        or len(set(p["fields"])) != len(p["fields"]) or not names_valid(p["bt_names"])):
         raise ValueError("Invalid panel preferences; refusing to overwrite")
     return p
 
@@ -73,11 +100,13 @@ def change_preferences(path, edit):
         fcntl.flock(fd, fcntl.LOCK_EX)
         p = read_preferences(path)
         edit(p)
+        if not names_valid(p["bt_names"]) or len(json.dumps(p, ensure_ascii=False).encode("utf-8")) + 1 > 4096:
+            raise ValueError("Too many Bluetooth profile names")
         tmp = None
         try:
             with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as f:
                 tmp = Path(f.name)
-                json.dump(p, f); f.write("\n"); f.flush(); os.fsync(f.fileno())
+                json.dump(p, f, ensure_ascii=False); f.write("\n"); f.flush(); os.fsync(f.fileno())
             os.replace(tmp, path)
         finally:
             if tmp is not None: tmp.unlink(missing_ok=True)
@@ -221,7 +250,7 @@ def activity(previous, current):
 def summary(s, fields, compact=False):
     vals = {"layer": s.get("layer_name") or (f'L{s["layer"]}' if s.get("layer") is not None else "L—"),
             "wpm": f'{s["wpm"]}{"W" if compact else " WPM"}' if s.get("wpm") is not None else "—W",
-            "bt": f'BT{s["profile"]}' if s.get("profile") is not None else "BT—",
+            "bt": (f'BT{s["profile"]}' + (" " + s["bt_name"] if s.get("bt_name") else "")) if s.get("profile") is not None else "BT—",
             "battery": f'{s["battery_percent"]}%' if s.get("battery_percent") is not None else "—%",
             "transport": (s.get("active_transport") or s.get("transport") or "—").upper()}
     return " · ".join(vals[x] for x in fields)
@@ -233,6 +262,12 @@ def public_row(row):
 def snapshot(rows, pin, prefs, live, inferred, available, mode="structured"):
     pid = selected(rows, pin, prefs, live, inferred)
     boards = [{**public_row(row), **live.get(k, {"connected": False})} for k,row in sorted(rows.items())]
+    if mode == "structured":
+        for board in boards:
+            if board["connected"] and board.get("profile") is not None:
+                record=prefs["bt_names"].get(board["id"],{})
+                if record.get("binding")==binding_fingerprint(rows[board["id"]]):
+                    board["bt_name"]=record["slots"].get(str(board["profile"]))
     return {"schema": 1, "available": available, "mode": mode, "selected": pid, "density": prefs["density"],
             "follow": prefs["follow"] and mode == "structured", "fields": prefs["fields"], "boards": boards,
             "controls": {"select_device": True, "set_layer": False, "switch_bt": False,
@@ -380,6 +415,12 @@ def main():
     d = sub.add_parser("density"); d.add_argument("value", choices=(*DENSITIES,"cycle"))
     f = sub.add_parser("follow"); f.add_argument("value", choices=("on","off"))
     f = sub.add_parser("fields"); f.add_argument("values", nargs="*", choices=FIELDS)
+    bt = sub.add_parser("bt-name", help="Name a Bluetooth slot locally, without writing firmware")
+    bt.add_argument("--profile", required=True, help="Exact enrolled board profile ID")
+    bt.add_argument("slot", type=int, choices=range(256), metavar="SLOT")
+    choice = bt.add_mutually_exclusive_group(required=True)
+    choice.add_argument("--name", metavar="NAME")
+    choice.add_argument("--clear", action="store_true")
     a = p.parse_args(); owner = owner_path()
     try:
         path = preference_path()
@@ -401,6 +442,35 @@ def main():
                 else: prefs["fields"] = list(dict.fromkeys(a.values))
             change_preferences(path,edit); return 0
         rows,pin = asyncio.run(read_registry(owner))
+        if a.command == "bt-name":
+            if a.profile not in rows:
+                raise ValueError("Select an exact enrolled profile ID")
+            if probe_mode(owner) != "structured":
+                raise ValueError("Bluetooth slot naming requires structured owner telemetry; update TMK")
+            if not a.clear and not bt_label(a.name):
+                raise ValueError("Name must be printable, 1–24 UTF-8 bytes, with no edge whitespace")
+            binding=binding_fingerprint(rows[a.profile])
+            def rename(prefs):
+                names=dict(prefs["bt_names"])
+                record=names.get(a.profile,{})
+                if record.get("binding")==binding:
+                    labels=dict(record["slots"])
+                elif a.clear:
+                    # Do not alter the previous board's now-inapplicable names.
+                    return
+                else:
+                    labels={}
+                if a.clear:
+                    labels.pop(str(a.slot),None)
+                else:
+                    labels[str(a.slot)]=a.name
+                if labels:
+                    names[a.profile]={"binding":binding,"slots":labels}
+                else:
+                    names.pop(a.profile,None)
+                prefs["bt_names"]=names
+            change_preferences(path, rename)
+            return 0
         if a.command == "doctor":
             mode = probe_mode(owner)
             report={"schema":1,"telemetry_supported":mode == "structured","mode":mode,"pinned":pin,
