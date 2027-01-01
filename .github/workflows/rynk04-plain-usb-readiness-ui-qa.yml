@@ -1,0 +1,66 @@
+name: Native USB readiness actual UI fixture
+on:
+  push:
+    branches: [dot/rynk04-plain-usb-readiness-ui-qa-20261231]
+permissions:
+  contents: read
+jobs:
+  ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+      - run: sudo apt-get -o Acquire::Retries=2 update && sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr
+      - run: cargo +stable build --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu
+      - name: Real UI, synthetic exact local helper only
+        shell: bash
+        run: |
+          set -euo pipefail
+          temp=$(mktemp -d)
+          trap 'cat "$temp/events" 2>/dev/null || true; cat "$temp/native.log" 2>/dev/null | tail -30 || true; rm -rf "$temp"' EXIT
+          install -m 755 tools/rmk-desktop/tests/fixtures/usb_readiness_backend.py "$temp/rmk-status"
+          ln -s rmk-status "$temp/tmk-rmk-owner"
+          mkdir -m 700 "$temp/runtime"
+          bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+          locator="$PWD/tools/rmk-desktop/tests/fixtures/usb_readiness_locator.py"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 XDG_RUNTIME_DIR="$temp/runtime" xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+            "$1" --backend "$2/rmk-status" >"$2/native.log" 2>&1 &
+            app=$!
+            trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+            sleep 5
+            win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}")
+            test -n "$win"
+            xdotool windowsize --sync "$win" 1250 880
+            xdotool windowfocus --sync "$win"
+            click() { python3 "$3" "$win" "$2/$1.png" "$4" --body; sleep 1; }
+            check() {
+              import -window "$win" "$2/status.png"
+              convert "$2/status.png" -resize 200% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null | tee "$2/ocr"
+              tr "\n" " " <"$2/ocr" | grep -qi "$1"
+            }
+            python3 "$3" "$win" "$2/shortblock.png" shortblock --body
+            sleep 3
+            check "Busy"
+            grep -qx "inspect:shortblock:live" "$2/events"
+            ! grep -q "^read:" "$2/events"
+            python3 "$3" "$win" "$2/ironhorse.png" ironhorse --body
+            sleep 3
+            check "Availability unknown"
+            grep -qx "inspect:ironhorse:blocked" "$2/events"
+            ! grep -q "^read:" "$2/events"
+            python3 "$3" "$win" "$2/sam.png" tmk-sam --body
+            sleep 3
+            check "Ready to open"
+            grep -qx "inspect:tmk-sam:absent" "$2/events"
+            ! grep -q "^read:" "$2/events"
+            python3 "$3" "$win" "$2/read.png" "Read only" --body
+            for _ in $(seq 1 50); do grep -qx "read:watch:tmk-sam" "$2/events" && break; sleep .2; done
+            grep -qx "read:layout:tmk-sam" "$2/events"
+            grep -qx "read:watch:tmk-sam" "$2/events"
+            ! grep -q "^unexpected-" "$2/events"
+            kill -0 "$app"
+          ' _ "$bin" "$temp" "$locator"
+# Test only; no hardware, releases, artifacts or uploads.
