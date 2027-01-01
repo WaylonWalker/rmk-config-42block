@@ -74,6 +74,32 @@ def wait_text(win,path,phrase,seconds):
         time.sleep(.4)
     raise RuntimeError("Visible state not found: "+phrase)
 
+def wait_rendered(win,path,phrase,seconds,log,require_visual=False):
+    end=time.monotonic()+seconds
+    while time.monotonic()<end:
+        if any(phrase in line for line in log.read_text(errors="replace").splitlines() if line.startswith("FACTORY RENDERED: ")):
+            print("Actual native rendered status:",phrase)
+            # The actual native paint already happened without any user input.
+            # A pointer-only X11 capture synchronization is allowed solely to
+            # refresh stale GL pixmaps; it is never a button click or proof of
+            # progress. Raw root screenshot retains the real frame.
+            capture(win,path)
+            if not require_visual:
+                subprocess.run(["xdotool","mousemove","--window",win,"12","12"],check=True)
+                time.sleep(.3);capture(win,path)
+                return
+            for attempt in range(4):
+                for words in header_words(path,win):
+                    if phrase.lower() in words.lower():return
+                for mode in ("11","6"):
+                    words=" ".join(r["text"] for line in ocr(path,mode) for r in line)
+                    if phrase.lower() in words.lower():return
+                subprocess.run(["xdotool","mousemove","--window",win,str(12+attempt),str(12+attempt)],check=True)
+                time.sleep(.3);capture(win,path)
+            raise RuntimeError("Native semantic status rendered but screenshot capture did not show: "+phrase)
+        time.sleep(.1)
+    raise RuntimeError("Actual native status label not rendered: "+phrase)
+
 def main(binary,repo,root,out):
     root.mkdir();out.mkdir()
     log=out/"native.log"
@@ -99,7 +125,7 @@ def main(binary,repo,root,out):
             d=json.loads((root/"draft.json").read_text())
             assert d["schema"]=="tmk.factory-ui-draft.v1" and d["draft"]["product"]=="factory-test"
             click_label(win,out/"validate-before.png","Validate project")
-            wait_text(win,out/"validated.png","Project validated",30)
+            wait_rendered(win,out/"validated.png","Project validated",30,log,True)
             click_label(win,out/"recovery-before.png","Save recovery recipe")
             until=time.monotonic()+5
             while not (root/"recovery.json").is_file() and time.monotonic()<until:time.sleep(.1)
@@ -111,8 +137,8 @@ def main(binary,repo,root,out):
             # egui OCR may render the ampersand as a separate glyph; exact label
             # is intentionally tested rather than clicking hard-coded positions.
             click_label(win,out/"prepare-before.png","Prepare & build")
-            wait_text(win,out/"compiling.png","Compiling firmware source",90)
-            wait_text(win,out/"complete.png","Local source compiled",250)
+            wait_rendered(win,out/"compiling.png","Compiling firmware source",90,log)
+            wait_rendered(win,out/"complete.png","Local source compiled",250,log,True)
             receipts=list((root/"cache"/"recipes").glob("*/*.receipt.json"))
             assert len(receipts)==1
             receipt=json.loads(receipts[0].read_text())
@@ -120,9 +146,10 @@ def main(binary,repo,root,out):
             assert receipt["dependency_lock"]["package_count"]==275 and receipt["offline_requested"] is False
             assert not list(root.rglob("*.uf2"))
             assert (root/"cache"/"cargo-home"/"registry").is_dir()
+            assert not list(scratch.glob("tmk-factory-*")), "verified worker scratch must be removed"
             click_label(win,out/"open-before.png","Open recovery recipe")
-            wait_text(win,out/"recovered.png","Recovery recipe opened",30)
-            print(json.dumps({"schema":"tmk.factory-native-ui-fixture.v1","actual_gui":True,"saved_draft":True,"recovery_saved_opened":True,"validated":True,"compiled":True,"flash_authority":False,"elf_sha256":receipt["elf_sha256"]},sort_keys=True))
+            wait_rendered(win,out/"recovered.png","Recovery recipe opened",30,log,True)
+            print(json.dumps({"schema":"tmk.factory-native-ui-fixture.v1","actual_gui":True,"saved_draft":True,"recovery_saved_opened":True,"actual_rendered_compile_and_complete":True,"verified_worker_scratch_deleted":True,"validated":True,"compiled":True,"flash_authority":False,"elf_sha256":receipt["elf_sha256"]},sort_keys=True))
         except Exception:
             print("Synthetic native trace:",log.read_text(errors="replace")[-12000:],file=sys.stderr)
             for job in sorted(scratch.glob("tmk-factory-*")):
