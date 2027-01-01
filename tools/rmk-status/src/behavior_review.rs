@@ -526,6 +526,14 @@ pub fn review_fork(s:&Snapshot,index:u8,expected:&Fork,next:&Fork)->Result<Proof
             // precedence. Existing chain outputs into changed trigger or
             // a changed output feeding another trigger need complete proof.
             let other_mask=fork_mask(other.layers,c.num_layers)?;
+            // The pinned implementation aggregates suppression/keep across
+            // active forks from different source keys. Even disjoint layer
+            // masks may coexist in held bindings, so overlapping modifier
+            // states require independent multi-fork lifetime review.
+            if ((candidate.match_any.modifiers|candidate.kept_modifiers)&
+                (other.match_any.modifiers|other.kept_modifiers)).into_bits()!=0{
+                holds.push("Peer fork shares active modifier suppression/keep state; HOLD".into())
+            }
             if mask&other_mask==0{continue}
             if other.trigger==candidate.trigger||
                (other.bindable&&(other.positive_output==candidate.trigger||other.negative_output==candidate.trigger))||

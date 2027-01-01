@@ -473,7 +473,7 @@ mod tests{
             let r=c.preview(&f,&f.binding(),"review-invalid",&Draft::Fork{index:0,expected,next:n},||false).await;
             assert!(r.is_err(),"{mode}");assert_eq!(f.writes(),0);
         }
-        for mode in ["protected","combo","encoder","mouse","bindable","peer","chain","nonphysical"]{
+        for mode in ["protected","combo","encoder","mouse","bindable","peer","chain","nonphysical","shared_mods"]{
             let f=fork_fixture();let mut n=fork_value();let mut c=Coordinator::default();
             {
                 let mut b=f.state.borrow_mut();let s=&mut b.snapshot;
@@ -485,6 +485,7 @@ mod tests{
                     "bindable"=>n.bindable=true,
                     "peer"=>{s.capabilities.max_forks=2;s.forks.push(n);},
                     "chain"=>{s.capabilities.max_forks=2;let mut peer=n;peer.trigger=KeyAction::Single(hid(HidKeyCode::C));peer.positive_output=n.trigger;peer.bindable=true;s.forks.push(peer);},
+                    "shared_mods"=>{s.capabilities.max_forks=2;let mut peer=n;peer.layers=2;s.forks.push(peer);},
                     "nonphysical"=>s.physical.retain(|p|*p!=KeyPos{row:1,col:0}),
                     _=>unreachable!(),
                 }
@@ -497,7 +498,7 @@ mod tests{
     async fn fork_layer_scope_disjoint_peer_and_post_table_drift(){
         for mode in ["post_map","post_fork"]{
             let f=fork_fixture();let mut c=Coordinator::default();let n=fork_value();
-            {let mut b=f.state.borrow_mut();let s=&mut b.snapshot;s.capabilities.max_forks=2;let mut peer=n;peer.layers=2;s.forks.push(peer);s.keymap[6]=n.trigger;}
+            {let mut b=f.state.borrow_mut();let s=&mut b.snapshot;s.capabilities.max_forks=2;let mut peer=n;peer.layers=2;peer.match_any.modifiers=ModifierCombination::LALT;s.forks.push(peer);s.keymap[6]=n.trigger;}
             let p=c.preview(&f,&f.binding(),"preview-1",&fork_draft(&f),||false).await.unwrap();
             assert_eq!(p.review.references.len(),1);let token=p.token.unwrap();
             f.fault.set(mode);let r=apply(&mut c,&f,&token).await;
