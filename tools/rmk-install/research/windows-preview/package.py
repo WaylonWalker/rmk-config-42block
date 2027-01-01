@@ -137,6 +137,8 @@ Native gate: {RUN}
 Not a release, installer, or configurator. Windows ARM, macOS, Bluetooth,
 owner service, tray, editing and flashing are NOT supported/qualified here.
 The two native EXEs are unsigned and no DLLs are bundled.
+THIRD-PARTY-NOTICES.txt inventories locked Windows dependencies and notes
+missing license texts. This research artifact is not a distribution clearance.
 Windows system DLLs and API-set contracts are provided by Windows.
 {'A Microsoft Visual C++ x64 Redistributable runtime appears in the PE dependency audit; an installed compatible runtime may be required. Obtain it only from Microsoft.' if vc else 'No separate Microsoft VC++ runtime DLL appeared in the direct import tables; a clean Windows installation was not tested.'}
 Microsoft runtime documentation:
