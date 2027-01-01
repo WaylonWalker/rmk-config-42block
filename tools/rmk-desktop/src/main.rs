@@ -926,6 +926,7 @@ struct Desktop {
     errors: Vec<String>,
     technical_notes: read_recovery::TechnicalNotes,
     layout_recovery: read_recovery::ReadRecovery<(u64,SharedIdentity,PathBuf)>,
+    layout_retry_permitted: bool,
     selected: Option<Device>,
     socket: Option<PathBuf>,
     shared_identity: Option<SharedIdentity>,
@@ -1024,7 +1025,7 @@ impl Desktop {
         let auto_discovery=discovery_refresh::Refresh::new(backend.clone());
         #[cfg(target_os="linux")]let remembered=remembered_ui::Client::new(ctx.clone());
         let worker = Some(thread::spawn(move || worker(backend, requests, events, worker_epoch,worker_refresh,ctx)));
-        let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), auto_discovery, usb_replug:None,usb_reconnecting:false,#[cfg(target_os="linux")]remembered,#[cfg(target_os="linux")]remember_intent:None,errors: Vec::new(),technical_notes:read_recovery::TechnicalNotes::default(),layout_recovery:read_recovery::ReadRecovery::default(),
+        let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), auto_discovery, usb_replug:None,usb_reconnecting:false,#[cfg(target_os="linux")]remembered,#[cfg(target_os="linux")]remember_intent:None,errors: Vec::new(),technical_notes:read_recovery::TechnicalNotes::default(),layout_recovery:read_recovery::ReadRecovery::default(),layout_retry_permitted:false,
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,serial_lease_review:None,usb_readiness:UsbReadiness::default(),pending_usb_edit:None,
@@ -1094,7 +1095,7 @@ impl Desktop {
         self.latest_refresh.store(0,Ordering::Release);
         self.layout = None;
         self.layout_error = None;
-        self.layout_recovery.reset();self.technical_notes.clear();
+        self.layout_recovery.reset();self.layout_retry_permitted=false;self.technical_notes.clear();
         self.layout_stale = false;
         self.errors.clear();
         self.preview_layer = None;
@@ -1140,7 +1141,7 @@ impl Desktop {
         let Some(helper)=self.helper.clone() else{return};
         // An explicit owner operation supersedes any queued quiet GET retry;
         // a later status report must not replay it after an owner mutation.
-        self.layout_recovery.cancel_pending();
+        self.layout_recovery.cancel_pending();self.layout_retry_permitted=false;
         self.busy=true;
         let sent=self.tx.send(Request::Owner(self.generation,helper,action));
         #[cfg(all(target_os="linux",feature="first-flash-beta"))]
@@ -1913,7 +1914,7 @@ impl Desktop {
         // Invalidate raw actions, search index and selected key together.
         self.layout=None;
         self.layout_error=None;
-        self.layout_recovery.reset();
+        self.layout_recovery.reset();self.layout_retry_permitted=false;
         self.layout_stale=false;
         self.preview_layer=None;
         self.search=SearchState::default();
@@ -1955,7 +1956,13 @@ impl Desktop {
         Some((self.generation,identity.clone(),path.clone()))
     }
     fn managed_layout_failed(&mut self,error:String,allow_retry:bool){
-        let Some(key)=allow_retry.then(||self.read_only_layout_key()).flatten()else{self.layout_recovery.reset();self.layout_error=Some(error);return};
+        let key=self.read_only_layout_key();
+        if !allow_retry{
+            self.layout_recovery.reset();
+            if key.is_some(){self.technical_notes.push(&error);self.layout_error=Some("Layout read interrupted. Re-read when the keyboard is ready.".into());}else{self.layout_error=Some(error);}
+            return
+        }
+        let Some(key)=key else{self.layout_recovery.reset();self.layout_error=Some(error);return};
         self.technical_notes.push(&error);
         // Never keep an old geometry/action snapshot while recovering.
         self.layout=None;self.search=SearchState::default();self.selected_key=None;self.preview_layer=None;self.variant=0;self.layout_stale=false;
@@ -1983,12 +1990,13 @@ impl Desktop {
         self.refresh_seq=self.refresh_seq.wrapping_add(1);
         let id=self.refresh_seq;
         self.pending_refresh=Some(id);
+        self.layout_retry_permitted=true;
         self.latest_refresh.store(id,Ordering::Release);
         self.busy=true;
         self.layout_error=None;
         if self.tx.send(Request::RefreshShared(self.generation,id,path)).is_err(){
             self.pending_refresh=None;self.latest_refresh.store(0,Ordering::Release);self.busy=false;
-            self.layout_recovery.reset();self.layout_error=Some("Couldn’t read the keyboard layout. Reconnect the selected board and re-read.".into());
+            self.layout_recovery.reset();self.layout_retry_permitted=false;self.layout_error=Some("Couldn’t read the keyboard layout. Reconnect the selected board and re-read.".into());
         }
     }
     fn apply_shared_status(&mut self,status:Status){
@@ -2050,9 +2058,10 @@ impl Desktop {
     fn apply_shared_layout(&mut self,id:u64,result:Result<LayoutReply,String>){
         if self.pending_refresh!=Some(id) {return}
         self.pending_refresh=None;self.latest_refresh.store(0,Ordering::Release);self.busy=false;
+        let permitted=std::mem::take(&mut self.layout_retry_permitted);
         #[cfg(target_os="linux")] let reopen=self.editor_reopen.take();
-        #[cfg(target_os="linux")] let allow_retry=reopen.is_none();
-        #[cfg(not(target_os="linux"))] let allow_retry=true;
+        #[cfg(target_os="linux")] let allow_retry=permitted&&reopen.is_none();
+        #[cfg(not(target_os="linux"))] let allow_retry=permitted;
         if !self.status.as_ref().is_some_and(|s|s.connected) {self.layout_recovery.reset();return}
         match result{
             Ok(r) if r.connected=>{
@@ -3506,7 +3515,7 @@ mod tests {
     fn test_viewer()->(Desktop,Receiver<Request>){
         let (tx,requests)=mpsc::channel();
         let (_events,rx)=event_channel();
-        let d=Desktop{tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],auto_discovery:discovery_refresh::Refresh::disabled(),usb_replug:None,usb_reconnecting:false,#[cfg(target_os="linux")]remembered:remembered_ui::Client::disabled(),#[cfg(target_os="linux")]remember_intent:None,errors:vec![],technical_notes:read_recovery::TechnicalNotes::default(),layout_recovery:read_recovery::ReadRecovery::default(),
+        let d=Desktop{tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],auto_discovery:discovery_refresh::Refresh::disabled(),usb_replug:None,usb_reconnecting:false,#[cfg(target_os="linux")]remembered:remembered_ui::Client::disabled(),#[cfg(target_os="linux")]remember_intent:None,errors:vec![],technical_notes:read_recovery::TechnicalNotes::default(),layout_recovery:read_recovery::ReadRecovery::default(),layout_retry_permitted:false,
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,serial_lease_review:None,usb_readiness:UsbReadiness::default(),pending_usb_edit:None,
@@ -3588,6 +3597,19 @@ mod tests {
         let (mut mismatched,requests)=managed_read_recovery_fixture();let _=requests.try_recv();
         let wrong=serde_json::from_value(serde_json::json!({"connected":true,"device":"shortblock","transport":"usb","owner_identity":"rynk:wrong","session_generation":1})).unwrap();
         mismatched.apply_shared_layout(1,Ok(wrong));assert!(!mismatched.layout_recovery.pending());assert!(matches!(requests.try_recv(),Ok(Request::Stop)));
+    }
+    #[test]
+    fn explicit_owner_action_cancels_inflight_get_retry_permission(){
+        let (mut d,requests)=managed_read_recovery_fixture();
+        assert!(matches!(requests.try_recv(),Ok(Request::RefreshShared(1,1,_))));
+        assert!(d.layout_retry_permitted);
+        d.owner_action(OwnerAction::List);
+        assert!(!d.layout_retry_permitted);
+        assert!(matches!(requests.try_recv(),Ok(Request::Owner(1,_,OwnerAction::List))));
+        d.apply_shared_layout(1,Err("late failure after explicit owner action".into()));
+        assert!(!d.layout_recovery.pending());
+        d.tick_layout_recovery(Instant::now()+Duration::from_secs(20),false);
+        assert!(requests.try_recv().is_err());
     }
     #[test]
     fn backend_stderr_does_not_complete_busy_or_add_red_error(){
@@ -4003,7 +4025,10 @@ mod tests {
         d.selected_profile=p.profile_id.clone();d.socket=p.socket.clone();
         d.apply_shared_status(enrolled_status("rynk:two",1,"usb"));
         let _=requests.try_recv();
-        d.apply_shared_layout(1,Ok(enrolled_layout("rynk:two",1,"usb")));
+        let mut complete=enrolled_layout("rynk:two",1,"usb");
+        complete.layout=Some(serde_json::from_value(serde_json::json!({"default_variant":0,"variants":[{"name":"fixture","keys":[{"row":0,"col":0,"rect":{"x":0,"y":0,"w":1,"h":1}}]}]})).unwrap());
+        complete.keymap=Some(serde_json::from_value(serde_json::json!({"rows":1,"cols":1,"layers":1,"labels":["A"],"actions":[],"layer_names":["Base"]})).unwrap());
+        d.apply_shared_layout(1,Ok(complete));
         assert!(d.layout.is_some());
         d.restart_owner();
         assert!(d.layout.is_none()&&d.status.is_none()&&!d.monitoring);

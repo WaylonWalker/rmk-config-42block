@@ -53,7 +53,10 @@ product+serial+session+socket, GUI generation, and no active unsafe fence.
 Incomplete and same-owner generation-stale layout replies are discarded;
 different product/owner or contradictory same-generation transport stop the
 viewer. A successful matching complete reply clears the retry budget. The
-caller explicitly resets it on new session/explicit Re-read.
+caller explicitly resets it on new session/explicit Re-read. Each queued GET
+has a retry permit which any explicit owner action clears, including while
+that GET is still in flight; a late failure cannot schedule a retry after
+an operator action. A dedicated regression covers the late failure.
 
 Diagnostic stderr is separated from operation errors, capped/rate-limited
 and never clears busy. Normal offline status uses existing waiting and
