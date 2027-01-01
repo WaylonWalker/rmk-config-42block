@@ -226,3 +226,13 @@ fn strict_versioned_bounded_wire_and_reply() {
     assert_eq!(serde_json::from_value::<BoundReply>(value.clone()).unwrap(),envelope);
     value["extra"]=json!(true);assert!(serde_json::from_value::<BoundReply>(value).is_err());
 }
+
+#[test]
+fn explicit_combo_preserve_token_binds_exact_ordinary_hid_not_arbitrary_raw_action(){
+    let (mut g,s,c)=gate();let mut r=request(&s,c);r.candidate_name="ComboPreserve:B".into();
+    assert!(g.begin_preview(1000,&socket(),&r,Some(hid("C")),1000).is_err());
+    let (mut g,s,c)=gate();let mut r=request(&s,c);r.candidate_name="ComboPreserve:B".into();
+    assert!(g.begin_preview(1000,&socket(),&r,Some(hid("B")),1000).is_ok());
+    let (mut g,s,c)=gate();let mut r=request(&s,c);r.candidate_name="ComboPreserve:B".into();
+    assert!(g.begin_preview(1000,&socket(),&r,Some(json!({"Single":{"LayerToggle":2}})),1000).is_err());
+}

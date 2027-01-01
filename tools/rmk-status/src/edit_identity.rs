@@ -173,7 +173,8 @@ impl OwnerGate {
         let c=self.capture.as_ref().filter(|c|c.id==req.capture_id).ok_or("Stale capture")?;
         let old=c.keys.get(&req.position).ok_or("Not a captured physical key")?;
         if old!=&req.expected_old {return Err("Captured exact action mismatch".into())}
-        let expected_shape=json!({"Single":{"Key":{"Hid":&req.candidate_name}}});
+        let name=req.candidate_name.strip_prefix("ComboPreserve:").unwrap_or(&req.candidate_name);
+        let expected_shape=json!({"Single":{"Key":{"Hid":name}}});
         let new=allowed_new.filter(|v|v!=old&&v==&expected_shape).ok_or("Unsupported, mismatched or unchanged action")?;
         let ticket=Ticket{session:req.session.clone(),capture_id:c.id,request_id:req.request_id,position:req.position,
             old:old.clone(),new,started_at:now_ms};

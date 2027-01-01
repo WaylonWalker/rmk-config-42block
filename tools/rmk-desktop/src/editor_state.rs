@@ -78,12 +78,14 @@ impl Selection {
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct PreviewIntent {
     pub request_id:u64, pub target:Selection, pub candidate:Value,
+    pub combo_preserve:bool,
     pub requested_at_ms:u64,
 }
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct Confirmation {
     pub intent:PreviewIntent, pub token:String, pub challenge:Vec<(u8,u8)>,
     pub expires_at_ms:u64,
+    pub combo_review:Option<String>,
 }
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct ApplyIntent {pub request_id:u64,pub confirmation:Confirmation}
@@ -117,7 +119,7 @@ impl PreviewIntent {
     pub fn wire(&self)->Option<PreviewRequest>{
         Some(PreviewRequest{session:self.target.session.clone(),capture_id:self.target.capture_id,
             request_id:self.request_id,position:self.target.position,expected_old:self.target.old.clone(),
-            candidate_name:exact_hid(&self.candidate)?.into()})
+            candidate_name:if self.combo_preserve{format!("ComboPreserve:{}",exact_hid(&self.candidate)?)}else{exact_hid(&self.candidate)?.into()}})
     }
 }
 impl ApplyIntent {
@@ -174,6 +176,13 @@ impl Editor {
     }
     /// Explicit action to request owner validation, not an edit.
     pub fn request_preview(&mut self,target:Selection,name:&str,now_ms:u64)->Result<PreviewIntent,&'static str>{
+        self.request_preview_mode(target,name,now_ms,false)
+    }
+    pub fn request_combo_preview(&mut self,target:Selection,name:&str,now_ms:u64)->Result<PreviewIntent,&'static str>{
+        self.request_preview_mode(target,name,now_ms,true)
+    }
+    fn request_preview_mode(&mut self,target:Selection,name:&str,now_ms:u64,combo_preserve:bool)->Result<PreviewIntent,&'static str>{
+        if combo_preserve&&target.position.layer!=0{return Err("Combo effect review requires base layer")}
         if self.phase!=Phase::Idle{return Err("Start from a fresh read-only selection")}
         if !target.editable(){return Err("Selected board/key is not eligible for guarded editing")}
         if target.layout_revision<self.min_capture_revision || self.last_target.as_ref().is_some_and(|old|target.layout_revision<=old.layout_revision)||
@@ -182,7 +191,7 @@ impl Editor {
         }
         let candidate=hid(name).ok_or("Only an ordinary HID key can be selected")?;
         if candidate==target.old{return Err("No change to preview")}
-        let intent=PreviewIntent{request_id:self.id()?,target,candidate,requested_at_ms:now_ms};
+        let intent=PreviewIntent{request_id:self.id()?,target,candidate,requested_at_ms:now_ms,combo_preserve};
         self.min_capture_revision=intent.target.layout_revision;
         self.min_owner_capture=Some((intent.target.session.instance.clone(),intent.target.capture_id));
         self.last_target=Some(intent.target.clone());
@@ -223,7 +232,12 @@ impl Editor {
                 !intent.target.physical_positions.contains(&(r,c))||
                 (r,c)==(intent.target.position.row,intent.target.position.col)
             }){return None}
-            Some(Confirmation{intent:intent.clone(),token:token.into(),challenge,expires_at_ms:expires})
+            let combo_review=if intent.combo_preserve{
+                let text=value.get("instruction")?.as_str()?;
+                if !text.starts_with("Review affected live combos.")||text.len()>4096{return None}
+                Some(text.to_owned())
+            }else{None};
+            Some(Confirmation{intent:intent.clone(),token:token.into(),challenge,expires_at_ms:expires,combo_review})
         })();
         self.phase=match valid {Some(v)=>Phase::Ready(v),None=>Phase::Stale("Malformed or expired preview; no write requested".into())};
     }
