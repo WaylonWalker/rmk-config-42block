@@ -38,10 +38,10 @@ impl Mapping{
 #[derive(Debug)]
 struct Lit{key:Key,pos:Position,held:bool,until:Instant}
 #[derive(Default)]
-pub(super) struct Preview {active:bool,map:Option<Mapping>,lit:Vec<Lit>}
+pub(super) struct Preview {active:bool,focus_pending:bool,map:Option<Mapping>,lit:Vec<Lit>}
 impl Preview {
-    pub(super) fn stop(&mut self){self.active=false;self.lit.clear();self.map=None}
-    fn pause(&mut self){self.active=false;self.lit.clear();}
+    pub(super) fn stop(&mut self){self.pause();self.map=None}
+    fn pause(&mut self){self.active=false;self.focus_pending=false;self.lit.clear();}
     fn replace(&mut self,map:Option<Mapping>){if self.map!=map{self.pause();self.map=map;}}
     fn consume(&mut self,focused:bool,events:&[egui::Event],now:Instant)->Vec<Position>{
         if !focused||!self.active{self.pause();return vec![]}
@@ -72,22 +72,36 @@ impl Preview {
         self.replace(map);
         let Some(map)=self.map.as_ref()else{ui.label(RichText::new("Live key preview · follow a verified live layer").small().color(bench::DIM));return vec![]};
         let mapped=map.keys.len();
-        let (rect,_)=ui.allocate_exact_size(Vec2::new(ui.available_width().min(364.),34.),egui::Sense::hover());
-        let response=ui.interact(rect,ui.make_persistent_id("live-key-preview-focus"),egui::Sense::click());
-        let focused=ui.input(|i|i.focused);
-        let now=Instant::now();
-        let lit=if response.clicked_by(egui::PointerButton::Primary){
-            if self.active{self.pause();response.surrender_focus();}
-            else if focused{response.request_focus();self.active=true;self.lit.clear();}
-            vec![]
-        }else{ui.input(|i|self.consume(focused&&response.has_focus(),&i.events,now))};
-        let label=if self.active{"Live key preview · focused (click to stop)"}else{"Live key preview · click to start"};
-        let color=if self.active{bench::LIME}else{bench::INK};
-        ui.painter().rect_filled(rect,6.,bench::PLATE_RAISE);
-        ui.painter().rect_stroke(rect,6.,egui::Stroke::new(1.4_f32,color),egui::StrokeKind::Inside);
-        ui.painter().text(Pos2::new(rect.left()+10.,rect.center().y),egui::Align2::LEFT_CENTER,label,bench::display(13.),color);
+        // Use a standard explicit action, separate from the focused input
+        // area. Starting or stopping cannot be accidentally triggered by a
+        // matching key event or double activation of one toggle.
+        ui.horizontal_wrapped(|ui|{
+            if self.active{
+                if ui.button("Stop live preview").clicked(){self.pause();}
+            }else if ui.add(egui::Button::new("Start live key preview").min_size(Vec2::new(180.,34.))).clicked(){
+                self.active=true;self.focus_pending=true;self.lit.clear();
+            }
+        });
+        let mut lit=vec![];
+        if self.active{
+            let (rect,_)=ui.allocate_exact_size(Vec2::new(ui.available_width().min(364.),34.),egui::Sense::hover());
+            let response=ui.interact(rect,ui.make_persistent_id("live-key-preview-focus"),egui::Sense::click());
+            let focused=ui.input(|i|i.focused);
+            let now=Instant::now();
+            if (self.focus_pending||response.clicked_by(egui::PointerButton::Primary))&&focused{
+                response.request_focus();self.focus_pending=false;self.lit.clear();
+                ui.ctx().request_repaint();
+            }else{
+                lit=ui.input(|i|self.consume(focused&&response.has_focus(),&i.events,now));
+            }
+            let color=if self.active{bench::LIME}else{bench::DIM};
+            ui.painter().rect_filled(rect,6.,bench::PLATE_RAISE);
+            ui.painter().rect_stroke(rect,6.,egui::Stroke::new(1.4_f32,color),egui::StrokeKind::Inside);
+            ui.painter().text(Pos2::new(rect.left()+10.,rect.center().y),egui::Align2::LEFT_CENTER,
+                if self.active{"Focused · press a key"}else{"Focus lost · preview paused"},bench::display(13.),color);
+            if let Some(until)=self.lit.iter().map(|l|l.until).min(){ui.ctx().request_repaint_after(until.saturating_duration_since(now));}
+        }
         ui.label(RichText::new(format!("{mapped} unique ordinary keys · focused OS input from any keyboard, not device-confirmed. No history.")).small().color(bench::DIM));
-        if let Some(until)=self.lit.iter().map(|l|l.until).min(){ui.ctx().request_repaint_after(until.saturating_duration_since(now));}
         lit
     }
 }
@@ -97,7 +111,7 @@ mod tests{
     fn key_event(key:Key,pressed:bool,repeat:bool)->egui::Event{egui::Event::Key{key,physical_key:None,pressed,repeat,modifiers:egui::Modifiers::NONE}}
     fn map()->Mapping{Mapping{generation:1,session:Some(1),layer:0,variant:0,keys:vec![(Key::W,(0,1)),(Key::A,(1,0))]}}
     #[test]fn held_release_timeout_and_focus_loss(){
-        let mut p=Preview{active:true,map:Some(map()),lit:vec![]};let now=Instant::now();
+        let mut p=Preview{active:true,map:Some(map()),..Default::default()};let now=Instant::now();
         assert_eq!(p.consume(true,&[key_event(Key::W,true,false)],now),vec![(0,1)]);
         assert_eq!(p.consume(true,&[key_event(Key::W,false,false)],now),vec![(0,1)]);
         assert!(p.consume(true,&[],now+Duration::from_millis(121)).is_empty());
@@ -109,7 +123,7 @@ mod tests{
         assert!(p.consume(true,&[],now+Duration::from_secs(3)).is_empty());
     }
     #[test]fn layer_or_mapping_change_clears_and_disarms(){
-        let mut p=Preview{active:true,map:Some(map()),lit:vec![]};let now=Instant::now();
+        let mut p=Preview{active:true,map:Some(map()),..Default::default()};let now=Instant::now();
         p.consume(true,&[key_event(Key::W,true,false)],now);
         let mut m=map();m.layer=1;p.replace(Some(m));
         assert!(!p.active&&p.lit.is_empty());
