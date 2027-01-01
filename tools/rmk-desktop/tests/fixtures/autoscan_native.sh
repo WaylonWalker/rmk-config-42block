@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Actual native Workbench with only synthetic descriptors. Run inside Xvfb.
-set -euo pipefail
+set -Eeuo pipefail
+stage=setup
+trap 'echo "Failed stage $stage, line $LINENO: $BASH_COMMAND" >&2' ERR
 bin=$(realpath "$1")
 out=$(realpath -m "$2")
 mkdir -p "$out"
 tmp=$(mktemp -d)
 pid=
-cleanup(){ local rc=$?; if ((rc)); then echo "Synthetic autoscan fixture failed ($rc)" >&2; for f in "$tmp/argv.log" "$out/current.txt" "$out/main.tsv" "$out/native.log"; do if [[ -f "$f" ]]; then echo "--- $(basename "$f")" >&2; tail -80 "$f" >&2; fi; done; fi; if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; rm -rf "$tmp"; return "$rc"; }
+cleanup(){ local rc=$?; if ((rc)); then echo "Synthetic autoscan fixture failed ($rc) at $stage" >&2; for f in "$tmp/argv.log" "$out/current.txt" "$out/main.tsv" "$out/sidebar-action.tsv" "$out/native.log" "$tmp/config/ticklemykeys/rmk/remembered/boards-v1.json"; do if [[ -f "$f" ]]; then echo "--- $(basename "$f")" >&2; tail -80 "$f" >&2; fi; done; fi; if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; rm -rf "$tmp"; return "$rc"; }
 trap cleanup EXIT
 export AUTOSCAN_FIXTURE="$tmp" XDG_RUNTIME_DIR="$tmp/runtime" XDG_CONFIG_HOME="$tmp/config"
 mkdir -m700 "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME"
@@ -77,7 +79,10 @@ cp "$out/current.txt" "$out/unplugged.txt"
 printf on > "$tmp/present"
 for i in $(seq 1 20); do snapshot; if grep -qi 'autoscan' "$out/current.txt"; then break; fi; sleep .5; done
 grep -qi 'autoscan' "$out/current.txt"
-xdotool mousemove 80 160 click 1
+stage=choose-board
+window=$(xdotool search --onlyvisible --name 'TMK.*Device Workbench' | head -1)
+xdotool windowfocus --sync "$window"
+python3 "$(dirname "$0")/click_fixture_text.py" "$window" "$out/add-board.png" "Add another board" --left-rail
 click_text(){
   local needle="$1"
   for i in $(seq 1 20); do
@@ -110,7 +115,9 @@ PY
   done
   return 1
 }
+stage=select-usb
 click_text 'autoscan.?sam.*fixture.one'
+stage=open-read-only
 click_text '^Read.only$'
 for i in $(seq 1 30); do
   if grep -q ' --selected-usb-serial rynk:fixture-one --watch$' "$tmp/argv.log"; then break; fi
@@ -167,34 +174,46 @@ type_nickname(){
 for i in $(seq 1 20); do if [[ -f "$memory" ]]; then break; fi; sleep .2; done
 verify_memory
 # Live remembered row: explicit draft/cancel must not persist anything.
-xdotool mousemove 155 78 click 1
+stage=open-device-rail
+snapshot
+if ! grep -qi '^BOARDS' "$out/current.txt"; then
+  window=$(xdotool search --onlyvisible --name 'TMK.*Device Workbench' | head -1)
+  xdotool windowfocus --sync "$window"
+  python3 "$(dirname "$0")/click_fixture_text.py" "$window" "$out/device-rail.png" "Devices"
+fi
 sleep .4
+stage=rename-cancel
 click_sidebar_word Rename
 type_nickname "Draft only"
 verify_memory
 click_sidebar_word Cancel
 verify_memory
 # Save the nickname through the actual UI, not by editing the file.
+stage=rename-save-live
 click_sidebar_word Rename
 type_nickname "Workshop Sam"
 verify_memory
 click_sidebar_word Save
 wait_memory "Workshop Sam" || { cp "$memory" "$out/memory-at-failure.json"; exit 1; }
 import -window root "$out/renamed-online.png"
+stage=disconnect-read-only
 printf off > "$tmp/present"
 sleep 3
 import -window root "$out/waiting-replug.png"
 # Offline record offers exactly the same explicit local editor.
+stage=rename-offline
 click_sidebar_word Rename
 type_nickname "Workshop Sam Offline"
 verify_memory "Workshop Sam"
 click_sidebar_word Save
 wait_memory "Workshop Sam Offline" || { cp "$memory" "$out/memory-at-failure.json"; exit 1; }
 import -window root "$out/renamed-offline.png"
+stage=wrong-serial
 printf other > "$tmp/present"
 sleep 3
 test "$(grep -c ' --selected-usb-serial rynk:fixture-one --watch$' "$tmp/argv.log")" = 1
 ! grep -q ' --selected-usb-serial rynk:fixture-other ' "$tmp/argv.log"
+stage=replug-exact
 printf on > "$tmp/present"
 for i in $(seq 1 30); do
   if [[ "$(grep -c ' --selected-usb-serial rynk:fixture-one --watch$' "$tmp/argv.log")" = 2 ]]; then break; fi
@@ -207,6 +226,7 @@ import -window root "$out/reconnected-read-only.png"
 verify_memory "Workshop Sam Offline"
 cp "$memory" "$out/synthetic-remembered.json"
 # Reopen the real GUI while disconnected: local nickname must persist
+stage=reopen-memory
 # without a fresh read or any selection/claim.
 printf off > "$tmp/present"
 sleep 2

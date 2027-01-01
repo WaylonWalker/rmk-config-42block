@@ -23,6 +23,7 @@ const EDIT_REPLY_TIMEOUT:Duration=Duration::from_secs(90);
 enum PlanMode { Ordinary,ExistingLayer }
 enum OwnerRequest {
     Layout(oneshot::Sender<Value>),
+    Behaviors(oneshot::Sender<Value>),
     Plan(edit::Position,rynk::rmk_types::action::KeyAction,rynk::rmk_types::action::KeyAction,PlanMode,oneshot::Sender<Value>),
     Preview(edit::Position,rynk::rmk_types::action::KeyAction,oneshot::Sender<Value>),
     Apply(String,oneshot::Sender<Value>),
@@ -32,6 +33,7 @@ impl OwnerRequest {
     fn disconnected(self,device:Option<String>,reason:String) {
         match self {
             Self::Layout(reply)=>{let _=reply.send(layout_error(device,reason));},
+            Self::Behaviors(reply)=>{let _=reply.send(behavior_inspection::unavailable("Selected owner disconnected"));},
             Self::Plan(_,_,_,_,reply)=>{let _=reply.send(edit::plan_rejected("OWNER_UNAVAILABLE"));},
             Self::Preview(_,_,reply)|Self::Apply(_,reply)=>{let _=reply.send(edit::rejected(reason));}
             Self::Bound(req,_,reply)=>{let _=reply.send(match req.request{edit_identity::Request::Apply(_)=>interrupted_edit(),_=>edit::rejected(reason)});}
@@ -214,6 +216,17 @@ async fn serve_peer_command(mut stream:UnixStream,mut state:watch::Receiver<Stat
                 }
             }
         }
+        "behaviors" => {
+            let snapshot=state.borrow().clone();
+            let answer=if !snapshot.connected||snapshot.owner_identity.is_none()||snapshot.session_generation.is_none()||editing.load(Ordering::Acquire){
+                behavior_inspection::unavailable("An exact connected owner and idle editor are required")
+            }else{
+                let (tx,rx)=oneshot::channel();
+                if layouts.try_send(OwnerRequest::Behaviors(tx)).is_err(){behavior_inspection::unavailable("The selected owner is busy")}
+                else{match tokio::time::timeout(LAYOUT_REPLY_TIMEOUT,rx).await{Ok(Ok(v))=>v,_=>behavior_inspection::unavailable("Behavior read interrupted")}}
+            };
+            write_json(&mut stream,answer).await
+        }
         "layout" => {
             let snapshot=state.borrow().clone();
             let answer=if !snapshot.connected {
@@ -368,6 +381,13 @@ async fn broker_session<D:RynkDevice>(device:D,transport:&'static str,labels:&[S
                             let _=reply.send(answer);
                         },
 
+                        Some(OwnerRequest::Behaviors(reply))=>{
+                            if reply.is_closed(){continue}
+                            if enrollment.is_none()||editing.load(Ordering::Acquire){let _=reply.send(behavior_inspection::unavailable("An exact enrolled owner and idle editor are required"));continue}
+                            let snapshot=status.clone();
+                            let answer=during_topics(&client,labels,state,&mut status,behavior_inspection::inspect(&client,&snapshot)).await;
+                            let _=reply.send(answer);
+                        },
                         Some(OwnerRequest::Plan(p,old,new,mode,reply))=>{
                             if reply.is_closed(){continue}
                             let Some(e)=enrollment.filter(|_|!allow_edits&&transport=="usb") else {
@@ -526,7 +546,7 @@ pub(super) async fn client(opt:&Options)->Result<(),String> {
             EditCli::Preview(p,name)=>format!("edit-preview {} {} {} {name}",p.layer,p.row,p.col),
             EditCli::Apply(token)=>{eprintln!("Confirming preview. Hold all challenge keys shown in the preview; the owner will check physical presence after revalidation.");format!("edit-apply {token}")}
         }
-    } else { (if opt.stop {"stop"} else if opt.layout {"layout"} else if opt.watch {
+    } else { (if opt.stop {"stop"} else if opt.layout {"layout"} else if opt.behaviors {"behaviors"} else if opt.watch {
         if opt.waybar {"watch-waybar"} else {"watch"}
     } else if opt.waybar {"waybar"} else {"status"}).to_owned() };
     let applying=matches!(&opt.key_edit,Some(EditCli::Apply(_)));

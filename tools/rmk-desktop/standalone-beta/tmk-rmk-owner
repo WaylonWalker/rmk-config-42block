@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Beta GUI can inspect real existing owner state and archive an explicitly
-# reviewed stale selected serial reservation, but cannot enroll, restart,
-# recover default owner, pin, or start any service. Exact helper/status siblings.
+# Beta GUI permits inspected exact selected handoff and reviewed stale archive.
+# No arbitrary enrollment, restart, default recovery, pin, start or stop.
+# Exact matching helper/status siblings; unit templates are reference only.
 dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 if [[ $# == 1 && ( "$1" == list || "$1" == status || "$1" == inspect-stale ) ]]; then
   exec "$dir/owner-inspect-source" "$@"
@@ -17,5 +17,24 @@ fi
 if [[ $# == 7 && "$1" == archive-serial-lease && "$2" == --device && "$4" == --serial && "$6" == --expected-inode && "$7" =~ ^[0-9]+:[0-9]+:[0-9]+$ ]]; then
   exec "$dir/owner-inspect-source" "$@"
 fi
-printf '%s\n' '{"error":"This standalone SAM beta permits owner inspection and explicitly reviewed selected stale reservation archive only; no configuration or service change was attempted."}'
+# Cooperatively yield only the exact selected managed read-only USB owner.
+# The matching sibling helper revalidates MainPID, socket, live identity,
+# generation and token, and restores only the original managed service.
+if [[ $# == 11 || $# == 15 ]]; then
+  if [[ "$2" == --profile && "$3" =~ ^(default|board-[0-9a-f]{12})$ &&
+        "$4" == --expected-device && -n "$5" &&
+        "$6" == --expected-serial && -n "$7" &&
+        "$8" == --expected-socket && "$9" == /* &&
+        "${10}" == --expected-generation && "${11}" =~ ^[1-9][0-9]{0,19}$ ]]; then
+    if [[ $# == 11 && "$1" == inspect-take-control ]]; then
+      exec "$dir/owner-inspect-source" "$@"
+    fi
+    if [[ $# == 15 && "$1" == take-control &&
+          "${12}" == --expected-owner-token && "${13}" =~ ^[0-9]+:[0-9]+:[0-9]+:[0-9]+:[0-9]+$ &&
+          "${14}" == --edit-socket && "${15}" == /*/gui-edit-*.sock ]]; then
+      exec "$dir/owner-inspect-source" "$@"
+    fi
+  fi
+fi
+printf '%s\n' '{"error":"This standalone Workbench beta permits owner inspection, exact selected cooperative Take control, and explicitly reviewed selected stale reservation archive only; no configuration or service change was attempted."}'
 exit 2
