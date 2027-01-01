@@ -2,7 +2,7 @@
 use eframe::egui::{self, RichText};
 use serde::Deserialize;
 use std::collections::HashSet;
-use crate::{bench,guide_viewport::{Reference,Viewport}};
+use crate::{bench,guide_viewport::{Reference,Viewport,physical_layout}};
 
 const LICENSE: &str = include_str!("../assets/wiring/LICENSE");
 const GUIDE: &str = include_str!("../assets/wiring/setup-guide-proposal-v1.json");
@@ -138,12 +138,14 @@ fn page_label(page:Page,guide:&Guide,board:Option<&Board>)->String {
 }
 fn bounded_step(step:usize,delta:isize,total:usize)->usize { step.saturating_add_signed(delta).min(total.saturating_sub(1)) }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum WireView { #[default] Physical, Matrix, Schematic }
 #[derive(Default)]
 pub struct PanelState {
     pub open: bool,
     model: Option<usize>, step: usize, underside: bool,
     data: Option<Result<Data,&'static str>>,
-    viewport: Viewport, schematic: bool,
+    viewport: Viewport, wire_view: WireView, selected_cell: Option<(usize,usize)>,
 }
 impl PanelState {
     pub fn show(&mut self, ctx: &egui::Context,
@@ -173,7 +175,7 @@ impl PanelState {
                 });
                 ui.small("Offline reference · no connection or flash · isolate USB and battery before continuity checks.");
             });
-        if previous!=self.model {self.step=0;self.underside=false;self.schematic=false;self.viewport.fit();}
+        if previous!=self.model {self.step=0;self.underside=false;self.wire_view=WireView::Physical;self.selected_cell=None;self.viewport.fit();}
         if ctx.input(|i|i.key_pressed(egui::Key::Escape))&&!ctx.wants_keyboard_input(){self.open=false;}
         let Some(Ok(data))=&self.data else {
             egui::CentralPanel::default().show(ctx,|ui|self.viewport.hold(ui,"Reference unavailable","No model guidance or flash."));
@@ -187,6 +189,8 @@ impl PanelState {
             return None;
         };
         let board=model.wiring_reference_id.as_ref().and_then(|id|data.matrix.boards.iter().find(|b|&b.id==id));
+        let cells:Vec<_>=board.map(|b|b.positions.iter().map(|p|(p.row,p.col)).collect()).unwrap_or_default();
+        let physical=board.and_then(|b|physical_layout(&model.id,&b.id,&b.source_blob,&cells));
         let order=pages(model,board);
         let old=self.step;
         self.step=self.step.min(order.len()-1);
@@ -212,7 +216,8 @@ impl PanelState {
                 ui.add(egui::ProgressBar::new((self.step+1)as f32/order.len()as f32).desired_width(ui.available_width()));
                 ui.small("Step position, not completion · ← → navigate · Home/End jump · Esc close");
             });
-        if old!=self.step{self.viewport.fit();self.schematic=false;}
+        if old!=self.step{self.viewport.fit();self.wire_view=WireView::Physical;self.selected_cell=None;}
+        if physical.is_none() && self.wire_view==WireView::Physical {self.wire_view=WireView::Matrix;}
         let current=order[self.step];
         let held=model.wiring_status!="source_matched_physical_unverified";
         let mut details=|ui:&mut egui::Ui|{
@@ -240,8 +245,16 @@ impl PanelState {
                             if ui.selectable_value(&mut self.underside,false,"Typing side").changed(){self.viewport.fit();}
                             if ui.selectable_value(&mut self.underside,true,"Underside").changed(){self.viewport.fit();}
                         });
-                        ui.small("Rear edge up · underside mirrors columns.");
-                        if ui.checkbox(&mut self.schematic,"Full electrical schematic").changed(){self.viewport.fit();}
+                        ui.small("Rear edge up · underside mirrors geometry, preserving R/C identity.");
+                        ui.horizontal_wrapped(|ui|{
+                            if physical.is_some() && ui.selectable_value(&mut self.wire_view,WireView::Physical,"CAD view").changed(){self.viewport.fit();}
+                            if ui.selectable_value(&mut self.wire_view,WireView::Matrix,"Matrix").changed(){self.viewport.fit();}
+                            if ui.selectable_value(&mut self.wire_view,WireView::Schematic,"Schematic").changed(){self.viewport.fit();}
+                        });
+                        if physical.is_none(){ui.colored_label(bench::DIM,"CAD key positions HOLD · electrical reference only.");}
+                        if let Some((row,col))=self.selected_cell {
+                            ui.label(format!("Selected R{row}/C{col} · {}",if matches(w,Cell{row,col}){"on this net"}else{"not on this net"}));
+                        }else if physical.is_some(){ui.small("Select a key to inspect its matrix coordinate.");}
                     }
                 }
                 Page::Check(i)=>{ui.label(&data.guide.steps[i].required);}
@@ -274,7 +287,9 @@ impl PanelState {
         egui::CentralPanel::default().frame(egui::Frame::new().fill(bench::CASE).inner_margin(egui::Margin::same(12))).show(ctx,|ui|{
             match current {
                 Page::Mechanical=>{
-                    if !held && let Some(reference)=Reference::mechanical(&model.id) {
+                    if !held && let Some(layout)=physical {
+                        if let Some(cell)=self.viewport.physical(ui,layout,false,true,|_,_|false,self.selected_cell){self.selected_cell=Some(cell);}
+                    } else if !held && let Some(reference)=Reference::mechanical(&model.id) {
                         self.viewport.reference(ui,reference);
                     } else {
                         self.viewport.hold(ui,"Assembly / repair media HOLD","No exact model and revision-matched CAD assembly asset is available. No substitute geometry.");
@@ -282,10 +297,13 @@ impl PanelState {
                 }
                 Page::Wire(i) if !held=>{
                     if let Some(b)=board && let Some(w)=b.wire_order.get(i) {
-                        if self.schematic {
+                        if self.wire_view==WireView::Schematic {
                             if let Some(reference)=Reference::matrix(&b.id){self.viewport.reference(ui,reference);}
                             else{self.viewport.hold(ui,"Schematic unavailable","No model-specific reviewed schematic.");}
-                        } else {
+                        } else if self.wire_view==WireView::Physical && let Some(layout)=physical {
+                            if let Some(cell)=self.viewport.physical(ui,layout,self.underside,wire_index(w).is_some_and(|(row,_)|row),
+                                |row,col|matches(w,Cell{row,col}),self.selected_cell){self.selected_cell=Some(cell);}
+                        }else {
                             self.viewport.matrix(ui,b.matrix_rows,b.matrix_columns,self.underside,
                                 |row,col|b.positions.contains(&Cell{row,col}),
                                 |row,col|matches(w,Cell{row,col}));
@@ -360,6 +378,17 @@ mod tests {
                 assert!(p.show(ctx,false).is_none());
             });
             assert!(!out.shapes.is_empty());
+        }
+    }
+    #[test] fn registered_physical_model_only_and_all_wire_members(){
+        let d=load(GUIDE,MATRIX,CATALOG).unwrap();
+        for model in &d.guide.boards {
+            let b=model.wiring_reference_id.as_ref().and_then(|id|d.matrix.boards.iter().find(|b|&b.id==id));
+            let layout=b.and_then(|b|physical_layout(&model.id,&b.id,&b.source_blob,&b.positions.iter().map(|c|(c.row,c.col)).collect::<Vec<_>>()));
+            assert_eq!(layout.is_some(),model.id=="portajohn");
+            if let Some(b)=b{for w in &b.wire_order{
+                assert_eq!(b.positions.iter().filter(|c|matches(w,**c)).count(),w.positions);
+            }}
         }
     }
     #[test] fn fail_closed_on_mismatch() {
