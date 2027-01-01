@@ -125,3 +125,19 @@ failure when unknown appended keys share the storage map. No safe migration
 or independently reserved writable passport partition has been demonstrated.
 The project record is not a controller or assembled-board identity, and no
 physical test or flashing is authorized by this skill.
+
+## Compiled layer reservation (source-only)
+
+Omitting `features.layer_capacity` preserves exactly the defined keymap layer
+count. Optional integer capacity 1–8 must be at least the number of defined
+layers. For example, one defined layer plus `"layer_capacity": 4` generates
+`[keymap] layers = 4` while retaining only the single configured layer block.
+Pinned RMK pads unused compiled slots with transparent defaults. This is not
+live allocation, and existing keymap bindings are not silently edited.
+Additional slots consume flash/RAM, so the local build validates actual ARM ELF
+PT_LOAD bounds against the exact pinned application/RAM regions. The receipt
+shows defined/allocated/reserved layer counts and flash/RAM high-water bounds;
+these are not runtime stack/heap guarantees. Changing capacity on an existing
+board is a separate migration/flash procedure which may reset layout or bonds.
+Preserve current artifacts/settings and require physical reboot/readback and
+explicit review. Neither this builder nor its receipt authorizes flashing.
