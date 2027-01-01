@@ -3188,8 +3188,7 @@ impl Desktop {
                             });
                     }
                 });
-                if total >= Duration::from_millis(500) {
-                    if let Some(keymap) = self.layout.as_ref().and_then(|reply| reply.keymap.as_ref()) {
+                if let Some(keymap) = self.layout.as_ref().and_then(|reply| reply.keymap.as_ref()) {
                         let column_names=["LAYER","TYPING","IDLE","UNKNOWN"];
                         let column_colors=[bench::DIM,ACCENT,bench::CYAN,bench::DIM];
                         let available=ui.available_width();
@@ -3205,10 +3204,14 @@ impl Desktop {
                         });
                         for layer in 0..keymap.layers.min(256) {
                             let elapsed=self.layer_usage.layer(layer);
-                            if elapsed.total().is_zero(){continue;}
+                            let rarity=self.layer_usage.rarity(layer);
                             let name=keymap.layer_names.get(layer).filter(|name|!name.is_empty()).map(String::as_str).unwrap_or("unnamed");
                             ui.horizontal(|ui| {
-                                ui.add_sized(Vec2::new(label_width,24.),egui::Label::new(RichText::new(format!("L{layer} · {name}")).font(bench::mono(10.5)).color(INK)).truncate());
+                                ui.allocate_ui_with_layout(Vec2::new(label_width,40.),egui::Layout::top_down(egui::Align::Min),|ui|{
+                                    ui.set_max_width(label_width);
+                                    ui.add_sized(Vec2::new(label_width,16.),egui::Label::new(RichText::new(format!("L{layer} · {name}")).font(bench::mono(10.5)).color(INK)).truncate());
+                                    ui.label(RichText::new(rarity.label()).font(bench::mono(9.)).color(if rarity==analytics::LayerRarity::Rare{bench::CYAN}else{MUTED})).on_hover_text("Active-layer telemetry only, not keypress counts or lifetime usage.");
+                                });
                                 for (duration,denominator,color) in [
                                     (elapsed.typing,typing,ACCENT),
                                     (elapsed.idle,idle,bench::CYAN),
@@ -3218,13 +3221,12 @@ impl Desktop {
                                 }
                             });
                         }
-                    }
                 }
                 if self.layer_usage.missed_intervals() > 0 {
                     ui.label(RichText::new(format!("{} long sample gaps excluded", self.layer_usage.missed_intervals()))
                         .font(bench::mono(10.)).color(bench::FAINT));
                 }
-                ui.label(RichText::new("Layer time uses reported WPM and sleep state. Unclassified samples stay separate and long gaps are dropped.")
+                ui.label(RichText::new("Layer time uses reported WPM and sleep state. All configured layers are listed; not observed here does not mean unused. A rarity estimate needs 10s of sampled time. Per-key counts are not reported by this firmware. Unclassified samples and long gaps remain separate.")
                     .font(FontId::proportional(12.)).color(MUTED));
             });
     }

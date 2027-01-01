@@ -1,6 +1,6 @@
 //! Local, session-only summaries derived from status the selected owner
 //! already reports. This module never observes keypresses or matrix state.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap,BTreeSet};
 use std::time::{Duration, Instant};
 
 const MAX_SAMPLE_GAP: Duration = Duration::from_millis(600);
@@ -45,6 +45,17 @@ impl Activity {
     }
 }
 
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum LayerRarity {NotObserved,ReportedOnly,Insufficient, Rare,Observed}
+impl LayerRarity{
+    pub(crate) fn label(self)->&'static str{match self{
+        Self::NotObserved=>"Not observed in this sampled window",
+        Self::ReportedOnly=>"Reported, no timed sample",
+        Self::Insufficient=>"Short sample · no rarity estimate",
+        Self::Rare=>"Rarely active · ≤5% sampled time",
+        Self::Observed=>"Observed active layer",
+    }}
+}
 #[derive(Default)]
 pub(crate) struct LayerUsage {
     session: Option<String>,
@@ -52,6 +63,7 @@ pub(crate) struct LayerUsage {
     last_layer: Option<usize>,
     last_activity: Option<Activity>,
     by_layer: BTreeMap<usize, ActivityTime>,
+    reported_layers:BTreeSet<usize>,
     total: ActivityTime,
     missed_intervals: u64,
 }
@@ -85,6 +97,7 @@ impl LayerUsage {
             self.session = Some(session.to_owned());
             self.last_sample = Some(now);
             self.last_layer = layer;
+            if let Some(layer)=layer{self.reported_layers.insert(layer);}
             self.last_activity = Some(Activity::from_status(wpm, sleeping));
             return;
         }
@@ -102,6 +115,7 @@ impl LayerUsage {
         }
         self.last_sample = Some(now);
         self.last_layer = layer;
+        if let Some(layer)=layer{self.reported_layers.insert(layer);}
         self.last_activity = Some(Activity::from_status(wpm, sleeping));
     }
 
@@ -111,6 +125,17 @@ impl LayerUsage {
 
     pub(crate) fn layer(&self, index: usize) -> ActivityTime {
         self.by_layer.get(&index).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn rarity(&self,index:usize)->LayerRarity{
+        let elapsed=self.layer(index).total();
+        if !self.reported_layers.contains(&index){return LayerRarity::NotObserved}
+        if elapsed.is_zero(){return LayerRarity::ReportedOnly}
+        let total=self.observed();
+        // Rarity is active-layer time, not presses. Never infer a low-use
+        // percentage from a very short sampled window.
+        if total<Duration::from_secs(10){return LayerRarity::Insufficient}
+        if elapsed.as_secs_f64()/total.as_secs_f64()<=0.05{LayerRarity::Rare}else{LayerRarity::Observed}
     }
 
     pub(crate) fn typing(&self) -> Duration {
@@ -183,6 +208,25 @@ mod tests {
         assert_eq!(usage.layer(3).typing, Duration::from_millis(200));
     }
 
+    #[test]
+    fn rarity_distinguishes_absent_reports_short_samples_and_low_share(){
+        let start=Instant::now();let mut usage=LayerUsage::default();
+        usage.observe(Some("board:1"),Some(0),Some(3),Some(false),start);
+        assert_eq!(usage.rarity(0),LayerRarity::ReportedOnly);
+        assert_eq!(usage.rarity(1),LayerRarity::NotObserved);
+        usage.observe(Some("board:1"),Some(0),Some(3),Some(false),start+Duration::from_millis(100));
+        assert_eq!(usage.rarity(0),LayerRarity::Insufficient);
+        for i in 1..=100{
+            usage.observe(Some("board:1"),Some(if i==1{1}else{0}),Some(3),Some(false),start+Duration::from_millis(100+i*150));
+        }
+        assert_eq!(usage.rarity(1),LayerRarity::Rare);
+        assert_eq!(usage.rarity(0),LayerRarity::Observed);
+        assert_eq!(usage.rarity(2),LayerRarity::NotObserved);
+        usage.observe(Some("board:1"),Some(2),None,None,start+Duration::from_secs(18));
+        assert_eq!(usage.rarity(2),LayerRarity::ReportedOnly);
+        usage.observe(Some("board:2"),Some(4),None,None,start+Duration::from_secs(20));
+        assert_eq!(usage.rarity(0),LayerRarity::NotObserved);
+    }
     #[test]
     fn missing_layer_and_disconnect_are_not_counted() {
         let start = Instant::now();
