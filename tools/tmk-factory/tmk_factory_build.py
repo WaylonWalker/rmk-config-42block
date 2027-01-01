@@ -75,21 +75,22 @@ def actual_tools(version, host, flip_link):
     # the exact requested host toolchain to be in the existing installed list.
     for exe in ("rustup","rustc","cargo","flip-link","arm-none-eabi-gcc"):
         need(shutil.which(exe) is not None,f"Missing prerequisite: {exe}")
-    installed=subprocess.check_output(["rustup","toolchain","list"],text=True)
+    exact_env={**os.environ,"RUSTUP_TOOLCHAIN":version,"RUSTUP_AUTO_INSTALL":"0"}
+    installed=subprocess.check_output(["rustup","toolchain","list"],text=True,env=exact_env)
     need(any(line.split()[0] in (version,version+"-"+host) for line in installed.splitlines() if line.strip()),"exact Rust version is not installed")
-    info=subprocess.check_output(["rustc","+"+version,"-Vv"],text=True)
+    info=subprocess.check_output(["rustc","+"+version,"-Vv"],text=True,env=exact_env)
     need("release: "+version in info.splitlines() and "host: "+host in info.splitlines(),"installed compiler identity mismatch")
-    targets=subprocess.check_output(["rustup","target","list","--installed","--toolchain",version],text=True)
+    targets=subprocess.check_output(["rustup","target","list","--installed","--toolchain",version],text=True,env=exact_env)
     need(TARGET in targets.splitlines(),"missing exact ARM target")
     # flip-link is a linker wrapper; --version is forwarded to the native
     # linker, not its package version. Verify the installed Cargo record and
     # hash the actual executable selected on PATH instead.
-    listing=subprocess.check_output(["cargo","+"+version,"install","--list"],text=True)
+    listing=subprocess.check_output(["cargo","+"+version,"install","--list"],text=True,env=exact_env)
     need("flip-link v"+flip_link+":" in listing.splitlines(),"flip-link installed package version mismatch")
     cargo_home=pathlib.Path(os.environ.get("CARGO_HOME",str(pathlib.Path.home()/".cargo"))).resolve()
     flip_path=pathlib.Path(shutil.which("flip-link")).resolve(strict=True)
     need(flip_path==(cargo_home/"bin"/"flip-link").resolve(strict=True),"flip-link PATH does not match Cargo installation")
-    rust_path=pathlib.Path(subprocess.check_output(["rustup","which","--toolchain",version,"rustc"],text=True).strip()).resolve(strict=True)
+    rust_path=pathlib.Path(subprocess.check_output(["rustup","which","--toolchain",version,"rustc"],text=True,env=exact_env).strip()).resolve(strict=True)
     gcc_info=subprocess.check_output(["arm-none-eabi-gcc","--version"],text=True)
     return {"rustc_verbose":info,"rustc_sha256":hash_bytes(rust_path.read_bytes()),"flip_link":flip_link,
             "flip_link_sha256":hash_bytes(flip_path.read_bytes()),"gcc_version":gcc_info.splitlines()[0]}
@@ -160,10 +161,14 @@ def compile_source(root,cache,version,host,flip_link):
     actual_recipe_key=factory.digest({"plan":p["cache_key"],"actual_tools":actual})
     compatibility_key=compatible_key(p,actual)
     pool=private_dir(private_dir(cache/"compatible")/compatibility_key)
-    target=private_dir(pool/"target")
+    target=pool/"target"
     state=pool/"state.json"
     path=target/TARGET/"release"/"rmk-config-42block"
     with cache_lock(pool/"build.lock"):
+        # Let Cargo create its target directory and CACHEDIR.TAG. Never add a
+        # tag ourselves to make a pre-existing unrelated directory cleanable.
+        need(not target.is_symlink(),"cache target cannot be a symlink")
+        if target.exists(): private_dir(target)
         # All reads and writes of shared target/state are serialized.
         reusable=can_reuse_root(state,path,actual_recipe_key,root)
         atomic_write(state,factory.canonical({"status":"building","recipe_key":actual_recipe_key})+b"\n")
@@ -171,8 +176,12 @@ def compile_source(root,cache,version,host,flip_link):
         for k in ("RUSTFLAGS","CARGO_ENCODED_RUSTFLAGS","RUSTC_WRAPPER","RUSTC_WORKSPACE_WRAPPER","RUSTC","RUSTDOC"):
             env.pop(k,None)
         env["KEYBOARD_TOML_PATH"]=str(root/"keyboard.toml")
+        env["RUSTUP_TOOLCHAIN"]=version
+        env["RUSTUP_AUTO_INSTALL"]="0"
         start=time.monotonic_ns()
-        if not reusable:
+        # A newly-created empty target has no CACHEDIR.TAG yet; Cargo
+        # correctly refuses to clean it. It cannot contain stale outputs.
+        if not reusable and target.exists() and any(target.iterdir()):
             subprocess.run(["cargo","+"+version,"clean","-p","rmk-config-42block","--release",
                             "--target",TARGET,"--target-dir",str(target)],cwd=root,env=env,check=True)
         subprocess.run(p["argv"]+["--target-dir",str(target)],cwd=root,env=env,check=True)
