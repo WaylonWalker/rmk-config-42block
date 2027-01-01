@@ -67,7 +67,7 @@ pub struct Review {
 #[derive(Clone,Debug)]
 pub struct Proof {
     pub review:Review,
-    before_binding:Binding,before_context:Value,before_table:Value,after_table:Value,
+    before_binding:Binding,before_context:Value,before_table:Value,after_table:Value,candidate:Combo,
 }
 fn exact(a:&KeyAction,b:&KeyAction)->bool {json!(a)==json!(b)}
 fn ordinary(action:&KeyAction)->bool {
@@ -174,14 +174,21 @@ pub fn review_slot(s:&Snapshot,slot:u8,expected_old:&Value,draft:&Draft)->Result
             return Err("Overlapping combo trigger needs a multi-chord review".into())
         }
     }
-    let mut table=s.combos.clone();table[usize::from(slot)]=new;
+    let mut table=s.combos.clone();table[usize::from(slot)]=new.clone();
     Ok(Proof{
         review:Review{slot,before,after,preserves_other_slots:true,definitions_are_action_based:true,
             warning:"Action-based chords can activate while typing or gaming. Reachable means each trigger has one physical key, not a timing guarantee. Confirm exact keys and output before any write."},
-        before_binding:s.binding.clone(),before_context:context(s),before_table:json!(s.combos),after_table:json!(table)
+        before_binding:s.binding.clone(),before_context:context(s),before_table:json!(s.combos),after_table:json!(table),candidate:new
     })
 }
 impl Proof{
+    /// Owner-only candidate from the exact validated draft, never raw client data.
+    pub(crate) fn candidate(&self)->Combo{self.candidate.clone()}
+    pub(crate) fn unlocked_precondition_matches(&self,s:&Snapshot)->bool{
+        if s.locked||s.unlocking{return false}
+        let mut locked=s.clone();locked.locked=true;
+        self.precondition_matches(&locked)
+    }
     pub fn precondition_matches(&self,s:&Snapshot)->bool{
         validate_snapshot(s).is_ok()&&self.before_binding==s.binding&&self.before_context==context(s)&&self.before_table==json!(s.combos)
     }
