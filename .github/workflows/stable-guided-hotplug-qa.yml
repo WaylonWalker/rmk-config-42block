@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: f38759b3a06e07606f7dce30737fdc34ff5974e4
+          ref: 15c81647e9dccc687ed2358f8cc2e4271632f585
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -24,8 +24,8 @@ jobs:
             tools/rmk-status -> target
       - name: Verify exact independent stable protocol source
         run: |
-          test "$(git rev-parse HEAD)" = "f38759b3a06e07606f7dce30737fdc34ff5974e4"
-          test "$(git rev-parse HEAD^{tree})" = "294d35ba7aa3e7c5aba1c1cc0396893ec5cf83a8"
+          test "$(git rev-parse HEAD)" = "15c81647e9dccc687ed2358f8cc2e4271632f585"
+          test "$(git rev-parse HEAD^{tree})" = "aefa04456413bc5bed6c0ba2df822c4512b18081"
           grep -F '357ec559547a709292ce95663c8834aefffebd3c' tools/rmk-status/Cargo.toml
       - name: Native dependencies
         timeout-minutes: 8
