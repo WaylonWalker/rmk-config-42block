@@ -122,7 +122,7 @@ fn read_small(path:&Path, max:u64)->io::Result<String>{
     let mut file=fs::File::open(path)?;
     let opened=file.metadata()?;
     if !opened.is_file()||opened.len()>max{return Err(io::ErrorKind::InvalidData.into());}
-    let mut out=String::new();file.by_ref().take(max+1).read_to_string(&mut out)?;
+    let mut out=String::new();Read::by_ref(&mut file).take(max+1).read_to_string(&mut out)?;
     if out.len() as u64>max{return Err(io::ErrorKind::InvalidData.into());} Ok(out)
 }
 #[derive(Clone, Copy, Debug, Eq,PartialEq)]
