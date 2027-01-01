@@ -7,7 +7,7 @@ ordinary Workbench without factory or first-flash feature.
 
 ## Scope
 
-The newer independently qualified direct-GPIO factory module is ported from
+The newer independently qualified direct-GPIO factory module is ported (only the 32 obsolete palette constant references are converted to the active Workbench theme accessors) from
 ae27c37dffa5c5bd6e895c06a6d018918ec9a55b. Its public Rust panel interface is
 unchanged; preserve the exact current `main.rs` and behavior/live-preview
 gates. The existing `factory-source-beta` feature is explicit Linux source
