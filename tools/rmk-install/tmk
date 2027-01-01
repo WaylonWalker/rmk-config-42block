@@ -364,12 +364,16 @@ def doctor():
             check(name,True,"Executable matches installed checksum manifest")
         except (OSError,ValueError,TypeError):
             check(name,False,"Executable missing, unsafe or does not match manifest; reinstall")
-    try:
-        d=small_json([OWNER,"list"],timeout=15)
-        check("registry",not d.get("error") and isinstance(d.get("profiles"),list),"Local enrollment registry")
-        check("user_service",d.get("service_available") is True,"systemd user service; use Workbench for enrollment/recovery")
-    except (OSError,ValueError,subprocess.SubprocessError,TypeError):
-        check("registry",False,"Cannot read owner registry; open tmk gui")
+    owner_verified=any(c["name"]=="tmk-rmk-owner" and c["ok"] for c in checks)
+    if not owner_verified:
+        check("registry",False,"Skipped: owner executable checksum not verified; reinstall TMK")
+    else:
+        try:
+            d=small_json([OWNER,"list"],timeout=15)
+            check("registry",not d.get("error") and isinstance(d.get("profiles"),list),"Local enrollment registry")
+            check("user_service",d.get("service_available") is True,"systemd user service; use Workbench for enrollment/recovery")
+        except (OSError,ValueError,subprocess.SubprocessError,TypeError):
+            check("registry",False,"Cannot read owner registry; open tmk gui")
     return {"schema":1,"ok":all(c["ok"] for c in checks),"checks":checks}
 
 def restart_selected(a):
