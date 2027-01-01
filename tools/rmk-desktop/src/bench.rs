@@ -352,8 +352,25 @@ impl ThemeUi {
     }
     pub fn choose(&mut self,ui:&mut egui::Ui){
         let old=self.preference;
+        let system_dark=ui.ctx().system_theme().map_or(true,|t|t==egui::Theme::Dark);
         egui::ComboBox::from_id_salt("workbench-theme").selected_text(old.label()).show_ui(ui,|ui|{
-            for p in theme::Preference::ALL {ui.selectable_value(&mut self.preference,p,p.label());}
+            ui.set_min_width(177.);
+            for p in theme::Preference::ALL {
+                let preview=theme::resolve(p,system_dark,self.omarchy);
+                ui.horizontal(|ui|{
+                    ui.spacing_mut().item_spacing.x=6.;
+                    let (r,_)=ui.allocate_exact_size(Vec2::new(40.,20.),egui::Sense::hover());
+                    for (i,c) in [preview.case,preview.ink,preview.accent].into_iter().enumerate(){
+                        let rect=Rect::from_min_size(r.left_top()+Vec2::new(i as f32*12.5,3.),Vec2::new(12.,14.));
+                        ui.painter().rect_filled(rect,3.,rgb(c));
+                        ui.painter().rect_stroke(rect,3.,Stroke::new(1.0,etch_color()),egui::StrokeKind::Inside);
+                    }
+                    // Swatches are decorative. Accessible choice is always the
+                    // labeled, keyboard-focusable selectable value and check.
+                    let text=format!("{}  {}",if self.preference==p{"✓"}else{" "},p.label());
+                    if ui.selectable_value(&mut self.preference,p,text).changed(){ui.close_menu();}
+                });
+            }
         });
         if old!=self.preference{
             let saved=self.path.as_deref().map(|p|theme::save_preference(p,self.preference));
