@@ -65,7 +65,10 @@ class SkillDiscovery(unittest.TestCase):
         for shell in ("bash","fish","zsh"):
             text=self.call("completions",shell).stdout
             self.assertNotIn("firmware",text);self.assertNotIn("factory",text)
-            self.assertIn("skill",text);self.assertIn("--json",text)
+            self.assertIn("skill",text)
+            if shell=="fish":self.assertIn("__fish_seen_subcommand_from show' -l json",text)
+            elif shell=="bash":self.assertIn('"skill show") COMPREPLY=( $(compgen -W "--json --help -h"',text)
+            else:self.assertIn('"skill show") suggestions=(--json --help -h)',text)
 
     def test_combined_exact_admission_and_output_contract(self):
         self.stage("--factory-desktop-sha256",fixtures.sha(self.install/"rmk-desktop"),*self.flags())

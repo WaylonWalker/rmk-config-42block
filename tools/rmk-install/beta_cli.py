@@ -346,7 +346,7 @@ def skill_descriptor(manifest, schema):
                 "Catalog: choose the exact physical model with the user; Macro15 is standalone 3x5, Ironhorse is standalone central 42 only, not a 9-key View peripheral or split pair.",
                 "Scan only when asked to inspect an already-mounted bootloader. Candidate IDs are transient metadata, not proof of keyboard model or wiring.",
                 "Review explicitly chosen candidate ID and absolute local UF2. Keep known-good recovery UF2 and recorded bindings; a first boot may reset bindings and Bluetooth bonds.",
-                "If the user explicitly requests a receipt, choose a new private local file; mode 0600, never overwrite or share automatically. Default JSON omits controller serial.",
+                "If the user explicitly requests a receipt, add --receipt NEW_ABSOLUTE_FILE for a new private local file; mode 0600, never overwrite or share automatically. Default JSON omits controller serial.",
                 "Physical compatibility is HOLD. No transfer, automatic retry, claim, firmware write or automatic approval. No public download URL is claimed.",
             ],
             "output_schemas":{
