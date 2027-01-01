@@ -29,13 +29,21 @@ def click_label(win,path,label,timeout=20):
     end=time.monotonic()+timeout
     while time.monotonic()<end:
         capture(win,path)
+        matches=[]
+        wanted=label.split()
         for line in ocr(path):
-            words=" ".join(r["text"] for r in line)
-            if words==label:
-                a=min(int(r["left"]) for r in line);b=max(int(r["left"])+int(r["width"]) for r in line)
-                y=min(int(r["top"]) for r in line);z=max(int(r["top"])+int(r["height"]) for r in line)
-                subprocess.run(["xdotool","mousemove","--window",win,str((a+b)//2),str((y+z)//2),"click","1"],check=True)
-                return
+            # Match the exact contiguous words inside an OCR line; adjacent
+            # buttons sometimes share a TSV line. Never click a label twice.
+            for i in range(len(line)-len(wanted)+1):
+                selected=line[i:i+len(wanted)]
+                if [r["text"] for r in selected]==wanted:
+                    matches.append(selected)
+        if len(matches)==1:
+            selected=matches[0]
+            a=min(int(r["left"]) for r in selected);b=max(int(r["left"])+int(r["width"]) for r in selected)
+            y=min(int(r["top"]) for r in selected);z=max(int(r["top"])+int(r["height"]) for r in selected)
+            subprocess.run(["xdotool","mousemove","--window",win,str((a+b)//2),str((y+z)//2),"click","1"],check=True)
+            return
         time.sleep(.4)
     raise RuntimeError("Could not locate exact button: "+label)
 
@@ -66,6 +74,8 @@ def main(binary,repo,root,out):
             else:raise RuntimeError("Native preview window not mapped")
             subprocess.run(["xdotool","windowfocus",win],check=True)
             click_label(win,out/"draft-before.png","Save new draft")
+            until=time.monotonic()+5
+            while not (root/"draft.json").is_file() and time.monotonic()<until:time.sleep(.1)
             assert (root/"draft.json").is_file()
             d=json.loads((root/"draft.json").read_text())
             assert d["schema"]=="tmk.factory-ui-draft.v1" and d["draft"]["product"]=="factory-test"
