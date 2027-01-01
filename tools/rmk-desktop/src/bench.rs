@@ -181,14 +181,18 @@ pub fn etch(ui: &mut egui::Ui, text: &str) {
 
 /// Primary lime action button.
 pub fn primary(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
-    ui.add_enabled(enabled, egui::Button::new(RichText::new(label).font(display(14.)).color(if enabled { LIME_INK } else { DIM }))
-        .fill(if enabled { LIME } else { PLATE_RAISE }).min_size(Vec2::new(0., 36.))).clicked()
+    let response=ui.add_enabled(enabled, egui::Button::new(RichText::new(label).font(display(14.)).color(if enabled { LIME_INK } else { DIM }))
+        .fill(if enabled { LIME } else { PLATE_RAISE }).min_size(Vec2::new(0., 36.)));
+    #[cfg(all(feature="native-fixture-proof",not(feature="web")))] crate::fixture_proof::record(ui,"button",label,&response,enabled);
+    response.clicked()
 }
 
 /// Secondary ghost button.
 pub fn ghost(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
-    ui.add_enabled(enabled, egui::Button::new(RichText::new(label).font(FontId::proportional(13.)).color(INK))
-        .fill(PLATE_RAISE).stroke(Stroke::new(1.0_f32, ETCH_SOFT)).min_size(Vec2::new(0., 32.))).clicked()
+    let response=ui.add_enabled(enabled, egui::Button::new(RichText::new(label).font(FontId::proportional(13.)).color(INK))
+        .fill(PLATE_RAISE).stroke(Stroke::new(1.0_f32, ETCH_SOFT)).min_size(Vec2::new(0., 32.)));
+    #[cfg(all(feature="native-fixture-proof",not(feature="web")))] crate::fixture_proof::record(ui,"button",label,&response,enabled);
+    response.clicked()
 }
 
 pub const CASE_EDGE: Color32 = Color32::from_rgb(101, 111, 117);
@@ -245,7 +249,8 @@ pub fn status_badge(ui: &mut egui::Ui, icon: StatusIcon, label: &str, live: bool
                     p.add(Shape::line(vec![point(0., -3.), center, point(2.5, 1.5)], stroke));
                 }
             }
-            ui.label(RichText::new(label).font(mono(11.)).color(if live { LIME } else { INK }));
+            let _response=ui.label(RichText::new(label).font(mono(11.)).color(if live { LIME } else { INK }));
+            #[cfg(all(feature="native-fixture-proof",not(feature="web")))] crate::fixture_proof::record(ui,"badge",label,&_response,true);
         });
     }).response.on_hover_text(description);
 }
@@ -256,7 +261,8 @@ pub fn workbench_identity(ui: &mut egui::Ui, board: &str) {
         ui.add_space(4.);
         ui.vertical(|ui| {
             etch(ui, "WORKBENCH");
-            ui.label(RichText::new(board).font(display(17.)).color(INK));
+            let _response=ui.label(RichText::new(board).font(display(17.)).color(INK));
+            #[cfg(all(feature="native-fixture-proof",not(feature="web")))] crate::fixture_proof::record(ui,"header",board,&_response,true);
         });
     });
 }
