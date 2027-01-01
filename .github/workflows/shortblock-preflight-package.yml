@@ -1,0 +1,132 @@
+name: Private Shortblock preflight standalone package
+on:
+  push:
+    branches: [codex/dot-shortblock-update-preflight-package2-20270101]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    env:
+      SOURCE: 51fcb78de9aab93144979c71bd51ac01ebb75f9e
+      BASE_SOURCE: a267a8b494271860d2db66259da64d267a7bc3db
+      BASE_ARTIFACT: "18371027836"
+      BASE_ZIP_SHA: 84f2f66c35451d9b46831ee0f199d9c53b565ffdb3059e1692586df742069ec9
+      BASE_TAR_SHA: 06702aede9cbc9a91ca943e57c257ef7be8a7c3433f1f1b436627813d44b6463
+      BASE_NAME: tmk-workbench-beta-a267a8b49427
+      PACKAGE_NAME: tmk-shortblock-update-preflight-51fcb78de9aa
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/rmk-desktop
+      - name: Install portable native prerequisites
+        run: sudo apt-get -o Acquire::Retries=2 update && sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev xvfb xauth
+      - name: Verify exact source, build native preflight only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$SOURCE"
+          test "$(git diff-tree --no-commit-id --name-only -r HEAD)" = .github/workflows/shortblock-preflight-package.yml
+          grep -F 'const APPROVED_SPARES:&[ApprovedSpare]=&[];' tools/rmk-desktop/src/first_flash_transfer.rs
+          ! grep -E 'execute_mounted|MountedSink::|copy_once\(' tools/rmk-desktop/src/shortblock_update_preview.rs
+          cargo build --target x86_64-unknown-linux-gnu --locked --release --manifest-path tools/rmk-desktop/Cargo.toml --features shortblock-update-preview --bin rmk-desktop
+      - name: Materialize exact existing portable backend only
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          test "$GITHUB_REPOSITORY" = "WaylonWalker/rmk-config-42block"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$BASE_ARTIFACT/zip" > base.zip
+          python3 - <<'PY'
+          import os,zipfile,tarfile,hashlib,pathlib
+          e=os.environ; name=e['BASE_NAME']; dest=pathlib.Path(e['PACKAGE_NAME']); dest.mkdir()
+          assert hashlib.sha256(pathlib.Path('base.zip').read_bytes()).hexdigest()==e['BASE_ZIP_SHA']
+          with zipfile.ZipFile('base.zip') as z:
+            assert sorted(z.namelist())==sorted([name+'.tar.gz',name+'.tar.gz.sha256'])
+            data=z.read(name+'.tar.gz');assert hashlib.sha256(data).hexdigest()==e['BASE_TAR_SHA']
+            pathlib.Path('base.tar.gz').write_bytes(data)
+          with tarfile.open('base.tar.gz','r:gz') as t:
+            assert t.extractfile(name+'/SOURCE-COMMIT').read().decode().strip()==e['BASE_SOURCE']
+            hashes=dict((fn,h) for h,fn in (l.split('  ',1) for l in t.extractfile(name+'/SHA256SUMS').read().decode().splitlines()))
+            for n in ('rmk-status','tmk-rmk-owner','owner-inspect-source','start-workbench.sh'):
+              m=t.getmember(name+'/'+n);assert m.isfile() and m.mode&0o111
+              data=t.extractfile(m).read();assert hashlib.sha256(data).hexdigest()==hashes[n]
+              p=dest/n;p.write_bytes(data);p.chmod(0o755)
+          PY
+      - name: Stage exact preflight package, verify portable loader
+        shell: bash
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/$PACKAGE_NAME"
+          install -m755 tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$d/rmk-desktop"
+          install -m644 tools/rmk-desktop/docs/SHORTBLOCK-UPDATE-PREFLIGHT.md "$d/PREFLIGHT.md"
+          printf '%s\n' "$SOURCE" > "$d/SOURCE-COMMIT"
+          printf '%s\n' "$BASE_SOURCE" > "$d/BACKEND-SOURCE-COMMIT"
+          cat > "$d/README.md" <<'EOF'
+          # Private Shortblock update preflight (not a flash)
+          Linux x86_64; requires glibc 2.35+, libdbus, graphical session.
+          Extract this folder separately. Verify `sha256sum -c SHA256SUMS`, then
+          execute `./start-workbench.sh`, and choose Shortblock update preflight.
+          Existing stable launcher and service are untouched. This package uses
+          the exact previously verified portable Rynk 0.4 backend and the
+          new read-only Shortblock preflight GUI. No firmware file included,
+          no transfer control, no installer or service units, no new agent CLI.
+          See PREFLIGHT.md for saving your existing stable layout and verified
+          rollback, choosing the private update file, physical bootloader
+          selection, and explicitly copying the private receipt for review.
+          No keymap contents leave the machine through the receipt. Review
+          is not authorization, no automatic retry or flash.
+          EOF
+          for f in "$d/rmk-desktop" "$d/rmk-status"; do
+            v="$(readelf -W --version-info "$f" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)"
+            test -n "$v"
+            test "$(printf '%s\n' "$v" GLIBC_2.35 | sort -Vu | tail -1)" = GLIBC_2.35
+            ! ldd "$f" | grep 'not found'
+            printf '%s required %s\n' "$(basename "$f")" "$v"
+          done
+          smoke="$RUNNER_TEMP/preflight-smoke"
+          mkdir "$smoke"
+          install -m755 "$d/rmk-desktop" "$smoke/rmk-desktop"
+          cat > "$smoke/fake-status" <<'EOF'
+          #!/usr/bin/env bash
+          printf '%s\n' '{"devices":[],"errors":[]}'
+          EOF
+          chmod 755 "$smoke/fake-status"
+          set +e
+          xvfb-run -a timeout 5s "$smoke/rmk-desktop" --backend "$smoke/fake-status" > "$smoke/launch.log" 2>&1
+          gui_rc=$?
+          set -e
+          test "$gui_rc" = 124
+          ! grep -Ei "panicked|GLIBC_.*not found" "$smoke/launch.log"
+          cd "$d"
+          sha256sum README.md PREFLIGHT.md SOURCE-COMMIT BACKEND-SOURCE-COMMIT rmk-desktop rmk-status tmk-rmk-owner owner-inspect-source start-workbench.sh > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          # Native executable accepts no automatic provisioning switches.
+          set +e
+          ./rmk-status --transport usb --device shortblock --exact-device --allow-key-edits --serve --socket "$RUNNER_TEMP/preflight-should-not-create.sock" >/dev/null 2>&1
+          rc=$?
+          set -e
+          test "$rc" = 2
+          test ! -e "$RUNNER_TEMP/preflight-should-not-create.sock"
+          cd "$RUNNER_TEMP"
+          tar -czf "$PACKAGE_NAME.tar.gz" "$PACKAGE_NAME"
+          sha256sum "$PACKAGE_NAME.tar.gz" > "$PACKAGE_NAME.tar.gz.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: private-read-only-shortblock-preflight
+          path: |
+            ${{ runner.temp }}/tmk-shortblock-update-preflight-51fcb78de9aa.tar.gz
+            ${{ runner.temp }}/tmk-shortblock-update-preflight-51fcb78de9aa.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
