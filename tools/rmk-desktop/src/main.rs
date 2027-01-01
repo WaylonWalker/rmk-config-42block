@@ -2003,6 +2003,16 @@ impl Desktop {
         if !self.can_inspect_usb(&d){return}
         self.begin_exact_usb_read(d);
     }
+    /// Centralize protected route checks before any optional navigation input,
+    /// including deferred commands and controller initialization.
+    #[cfg(feature="navigation-preview")]
+    fn navigation_safe(&self)->bool{
+        let safe=!self.busy&&!self.game_open&&!self.diagnostics.open&&!self.wiring_guide.open&&!self.practice_open&&!self.training.overlay&&!self.training.pending&&self.pending_refresh.is_none()&&self.pending_usb_edit.is_none()&&self.pending_enrollment.is_none()&&self.owner_other_pending==0&&self.owner_read_pending.is_none()&&self.maintenance.transfer_quiescent();
+        #[cfg(target_os="linux")]let safe=safe&&!self.editor.active()&&!self.editor.quick_mode()&&!self.editor.has_batch()&&!self.combo_panel.open&&!self.behavior_panel.open&&!self.edit_guide_open&&!self.reader_opening&&!self.takeover_uncertain&&!self.direct_edit_uncertain&&self.takeover_pending.is_none()&&self.direct_edit_pending.is_none()&&self.acquired_edit_session.is_none()&&self.editor_reopen.is_none()&&!self.status.as_ref().is_some_and(|s|s.guarded_single_hid_enabled==Some(true)||s.edit_session.is_some());
+        #[cfg(all(target_os="linux",feature="first-flash-beta"))]let safe=safe&&!self.firmware_transfer.open&&!self.firmware_transfer.active_transfer();
+        #[cfg(all(target_os="linux",feature="factory-source-beta"))]let safe=safe&&self.factory_project.is_none();
+        safe
+    }
     /// A different exact USB board may be opened from the existing read-only
     /// viewer. Do not clear an ownership or mutation fence to switch views.
     fn board_switch_quiescent(&self)->bool{
@@ -3550,12 +3560,12 @@ fn follow_live_highlight_is_distinct_from_selected_manual_layer(){
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.theme.apply(ctx);
-        #[cfg(feature="navigation-controller-preview")] {
-            let protected=!self.navigation.open||!ctx.input(|i|i.focused)||self.game_open||self.practice_open||self.diagnostics.open||self.wiring_guide.open||self.training.overlay||self.training.pending;
-            #[cfg(target_os="linux")]let protected=protected||self.editor.active()||self.editor.quick_mode()||self.editor.has_batch()||self.combo_panel.open||self.behavior_panel.open||self.edit_guide_open||self.reader_opening;
-            #[cfg(all(target_os="linux",feature="first-flash-beta"))]let protected=protected||self.firmware_transfer.open||self.firmware_transfer.active_transfer();
-            #[cfg(all(target_os="linux",feature="factory-source-beta"))]let protected=protected||self.factory_project.is_some();
-            if protected{self.navigation.suspend_controller();}
+        #[cfg(feature="navigation-preview")]
+        if !self.navigation_safe(){
+            self.navigation.close();self.navigation.clear_pending();
+        }else{
+            #[cfg(feature="navigation-controller-preview")]
+            if !self.navigation.open||!ctx.input(|i|i.focused){self.navigation.suspend_controller();}
         }
         #[cfg(target_os="linux")] self.editor.pre_capture(ctx);
         if !ctx.input(|i|i.focused)||self.practice_open||self.game_open||self.diagnostics.open||self.wiring_guide.open{self.live_key_preview.stop();}
@@ -3580,13 +3590,14 @@ impl eframe::App for Desktop {
             }
         }
         let backlog = self.drain();
-        #[cfg(feature="navigation-controller-preview")]if self.busy||self.pending_refresh.is_some()||self.pending_usb_edit.is_some()||self.pending_enrollment.is_some()||self.owner_other_pending!=0||self.owner_read_pending.is_some(){self.navigation.suspend_controller();}
         self.tick_auto_discovery(ctx);
         self.tick_usb_readiness(Instant::now());
         #[cfg(target_os="linux")] {self.remembered.poll();self.advance_usb_edit();self.tick_take_control(Instant::now());self.tick_direct_edit_recovery(Instant::now());}
         self.tick_watch_recovery(Instant::now(),backlog);
         self.tick_layout_recovery(Instant::now(),backlog);
         if !backlog{self.schedule_recovery_repaint(ctx,Instant::now());}
+        #[cfg(feature="navigation-preview")]
+        if !self.navigation_safe(){self.navigation.close();self.navigation.clear_pending();}
         #[cfg(target_os="linux")]
         {
             if self.reader_opening{
@@ -3715,12 +3726,7 @@ impl eframe::App for Desktop {
             return;
         }
         #[cfg(feature="navigation-preview")]
-        let nav_safe={
-            let safe=!self.busy&&!self.practice_open&&!self.training.overlay&&!self.training.pending&&self.pending_refresh.is_none()&&self.pending_usb_edit.is_none()&&self.pending_enrollment.is_none()&&self.owner_other_pending==0&&self.owner_read_pending.is_none()&&self.maintenance.transfer_quiescent();
-            #[cfg(target_os="linux")]let safe=safe&&!self.editor.active()&&!self.editor.quick_mode()&&!self.editor.has_batch()&&!self.edit_guide_open&&!self.reader_opening&&!self.takeover_uncertain&&!self.direct_edit_uncertain&&self.takeover_pending.is_none()&&self.direct_edit_pending.is_none()&&self.acquired_edit_session.is_none()&&self.editor_reopen.is_none()&&!self.status.as_ref().is_some_and(|s|s.guarded_single_hid_enabled==Some(true)||s.edit_session.is_some());
-            #[cfg(all(target_os="linux",feature="first-flash-beta"))]let safe=safe&&!self.firmware_transfer.open;
-            safe
-        };
+        let nav_safe=self.navigation_safe();
         #[cfg(feature="navigation-preview")]
         let nav_action=if nav_safe{
             use navigation::Action;
@@ -3731,7 +3737,7 @@ impl eframe::App for Desktop {
             #[cfg(target_os="linux")]if self.behavior_read_allowed(){allowed.push(Action::Behaviors);}
             if self.navigation.open{self.live_key_preview.stop();self.navigation.show(ctx,&allowed);if !self.navigation.open{ctx.request_repaint();}return;}
             let guard=navigation::Context{window_focused:ctx.input(|i|i.focused),..Default::default()};
-            let action=self.navigation.take_pending().or_else(||self.navigation.workbench_shortcut(ctx,guard));
+            let action=self.navigation.take_pending(guard).or_else(||self.navigation.workbench_shortcut(ctx,guard));
             if action==Some(Action::OpenCommands){self.live_key_preview.stop();self.navigation.begin();ctx.request_repaint();return;}
             action.filter(|a|allowed.contains(a))
         }else{self.navigation.close();self.navigation.clear_pending();None};
@@ -4720,6 +4726,24 @@ mod tests {
             combo_panel:combo_editor::Panel::default(),
         };
         (d,requests)
+    }
+    #[cfg(feature="navigation-preview")]
+    #[test]fn navigation_protected_routes_and_pending_owner_work_are_inert(){
+        let (mut d,requests)=test_viewer();assert!(d.navigation_safe());
+        d.practice_open=true;assert!(!d.navigation_safe());d.practice_open=false;
+        d.game_open=true;assert!(!d.navigation_safe());d.game_open=false;
+        d.diagnostics.open=true;assert!(!d.navigation_safe());d.diagnostics.open=false;
+        d.wiring_guide.open=true;assert!(!d.navigation_safe());d.wiring_guide.open=false;
+        d.training.overlay=true;assert!(!d.navigation_safe());d.training.overlay=false;
+        d.owner_other_pending=1;assert!(!d.navigation_safe());d.owner_other_pending=0;
+        #[cfg(target_os="linux")]{
+            d.edit_guide_open=true;assert!(!d.navigation_safe());d.edit_guide_open=false;
+            d.behavior_panel.open=true;assert!(!d.navigation_safe());d.behavior_panel.open=false;
+            d.combo_panel.open=true;assert!(!d.navigation_safe());d.combo_panel.open=false;
+            d.direct_edit_uncertain=true;assert!(!d.navigation_safe());d.direct_edit_uncertain=false;
+            d.takeover_uncertain=true;assert!(!d.navigation_safe());d.takeover_uncertain=false;
+        }
+        assert!(d.navigation_safe());assert!(requests.try_recv().is_err());
     }
     #[test]
     fn explicit_scan_permission_is_actionable_and_raw_text_stays_in_details(){

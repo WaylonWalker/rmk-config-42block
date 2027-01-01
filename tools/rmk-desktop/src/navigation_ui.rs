@@ -77,7 +77,9 @@ impl NavigationUi{
     pub fn close(&mut self){self.open=false;self.record=None;self.draft=self.active.clone();#[cfg(feature="navigation-controller-preview")]self.suspend_controller();}
     #[cfg(feature="navigation-controller-preview")]pub fn suspend_controller(&mut self){self.controller.suspend();}
     pub fn clear_pending(&mut self){self.pending=None;}
-    pub fn take_pending(&mut self)->Option<Action>{self.pending.take()}
+    /// Pending commands are one-shot across frames. A focus loss or protected
+    /// route discards the action; it never replays after the user returns.
+    pub fn take_pending(&mut self,guard:Context)->Option<Action>{let action=self.pending.take();if guard.scope()==Some(crate::navigation::Scope::Workbench){action}else{None}}
     pub fn workbench_shortcut(&self,ctx:&egui::Context,guard:Context)->Option<Action>{
         if self.open||guard.scope()!=Some(crate::navigation::Scope::Workbench){return None;}
         // Egui knows if a widget owns keyboard focus. Requiring no focused
@@ -219,6 +221,15 @@ impl NavigationUi{
         assert_eq!(chord,Chord::primary(Key::P,true,false));
         let chord=from_egui(egui::Key::P,egui::Modifiers{mac_cmd:true,command:true,shift:true,..Default::default()}).unwrap();
         assert_eq!(chord,Chord::primary(Key::P,true,true));
+    }
+    #[test] fn queued_command_discarded_on_focus_loss_or_protected_frame(){
+        let mut ui=NavigationUi::default();
+        for guard in [Context::default(),Context{window_focused:true,guarded:true,..Default::default()},Context{window_focused:true,practice:true,..Default::default()}]{
+            ui.pending=Some(Action::Boards);assert_eq!(ui.take_pending(guard),None);
+            assert_eq!(ui.take_pending(Context{window_focused:true,..Default::default()}),None);
+        }
+        ui.pending=Some(Action::Boards);assert_eq!(ui.take_pending(Context{window_focused:true,..Default::default()}),Some(Action::Boards));
+        assert_eq!(ui.take_pending(Context{window_focused:true,..Default::default()}),None);
     }
     #[test] fn settings_file_round_trip_and_invalid_fallback(){
         let root=std::env::temp_dir().join(format!("tmk-nav-test-{}",std::process::id()));
