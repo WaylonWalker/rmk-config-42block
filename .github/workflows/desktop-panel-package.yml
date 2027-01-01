@@ -99,7 +99,7 @@ jobs:
                       line,buf=buf.split(b'\n',1); obj=json.loads(line)
                       if len(obj['boards'])==2 and all(b['connected'] for b in obj['boards']):
                           assert obj['selected']=='board-0123456789ab' and obj['density']=='medium'
-                          assert not obj['controls']['switch_bt'] and not obj['controls']['switch_layer']
+                          assert not obj['controls']['switch_bt'] and not obj['controls']['set_layer']
                           got=True; break
               assert got,'both live mock profiles not observed through installed binary'
           finally:
