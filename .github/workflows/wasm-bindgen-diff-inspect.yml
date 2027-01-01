@@ -1,0 +1,64 @@
+name: Inspect exact browser WASM byte difference (read only)
+on:
+  push:
+    branches: [dot/tmk-wasm-bindgen-diff-inspect-20270101]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Compare section-level fingerprints of original immutable artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,io,json,subprocess,zipfile
+          repo="WaylonWalker/rmk-config-42block"
+          def api(path):return subprocess.check_output(["gh","api",f"repos/{repo}/{path}"])
+          def wasm(aid,run,head,size,sha):
+              a=json.loads(api(f"actions/artifacts/{aid}"))
+              assert a["workflow_run"]["id"]==run and a["workflow_run"]["head_sha"]==head and a["size_in_bytes"]==size and a["digest"]=="sha256:"+sha
+              data=api(f"actions/artifacts/{aid}/zip")
+              assert len(data)==size and hashlib.sha256(data).hexdigest()==sha
+              with zipfile.ZipFile(io.BytesIO(data)) as z:
+                  members=[m for m in z.infolist() if m.filename.rsplit("/",1)[-1]=="tmk_workbench_web_bg.wasm"]
+                  assert len(members)==1 and members[0].file_size<=32*1024*1024
+                  return z.read(members[0])
+          old=wasm(18424321413,53196251466,"c826621d271efb1590d4f440f5eb61f5a1185954",1716128,"d3b76537d306dd4edd21c94c7c388087320badf1366bf6d171193e5cc863dc64")
+          new=wasm(18425295122,53197075112,"1f556e3bc7f5af8c9a037d53c856947ecf221121",2566679,"2eecdf43bd77ca13349368055581f63c68ff85c847dc0dec4c8ec6207835096a")
+          def leb(data,pos):
+              value=0
+              for shift in range(0,35,7):
+                  assert pos<len(data)
+                  b=data[pos];pos+=1;value|=(b&127)<<shift
+                  if b<128:return value,pos
+              raise ValueError("Malformed WASM length")
+          def sections(data):
+              assert data[:8]==b"\0asm\x01\0\0\0"
+              pos=8;out=[]
+              while pos<len(data):
+                  start=pos;sid=data[pos];pos+=1;n,pos=leb(data,pos);end=pos+n
+                  assert end<=len(data)
+                  payload=data[pos:end]
+                  label=str(sid)
+                  if sid==0:
+                      k,o=leb(payload,0);assert o+k<=len(payload)
+                      label="custom:"+payload[o:o+k].decode("utf-8")
+                  out.append((label,len(payload),hashlib.sha256(payload).hexdigest(),data[start:end]))
+                  pos=end
+              return out
+          a=sections(old);b=sections(new)
+          print("Old/new byte lengths",len(old),len(new))
+          print("Old:",json.dumps([x[:3] for x in a]))
+          print("New:",json.dumps([x[:3] for x in b]))
+          print("Standard sections identical:",[x[:3] for x in a if not x[0].startswith("custom:")]==[x[:3] for x in b if not x[0].startswith("custom:")])
+          print("Changed or reordered sections:",json.dumps([[(x[0],x[1]),(y[0],y[1])] for x,y in zip(a,b) if x[:3]!=y[:3]]))
+          for label in ("custom:producers","custom:target_features"):
+              for name,seq in (("old",a),("new",b)):
+                  for x in seq:
+                      if x[0]==label:print(name,label,repr(x[3]))
+          PY
