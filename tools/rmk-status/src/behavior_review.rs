@@ -10,7 +10,7 @@ use rynk::rmk_types::{
     morse::{Morse,MorseMode,MorsePattern,MorseProfile},
     sticky::{StickyProfile,StickyReleaseConditions,StickyOnKeyReleaseMode,STICKY_PROFILE_DEFAULT},
     protocol::rynk::{Cmd,DeviceCapabilities,LockStatus,ProtocolVersion,RynkHeader,
-        SetMorseRequest,SetStickyProfileRequest,RYNK_HEADER_SIZE,RYNK_MAX_PAYLOAD_SIZE,encode_frame,max_wire_size},
+        SetMorseRequest,SetStickyProfileRequest,RYNK_HEADER_SIZE,encode_frame,max_wire_size},
 };
 use serde::{Serialize,Deserialize};
 use std::collections::BTreeSet;
@@ -180,9 +180,21 @@ fn make_sticky(d:&StickyDraft,s:&Snapshot)->Result<StickyProfile,String>{
 fn frame<T:Serialize>(cmd:Cmd,value:&T)->Result<Vec<u8>,String>{
     // Actual pinned postcard/COBS codec used purely in memory. Dummy
     // sequence zero and request header; no transport/client calls.
-    let mut buf=vec![0;max_wire_size(RYNK_HEADER_SIZE+RYNK_MAX_PAYLOAD_SIZE)];
-    let n=encode_frame(&mut buf,RynkHeader{cmd,seq:0},value).map_err(|_|"Pinned encoder rejected value")?;
-    buf.truncate(n);Ok(buf)
+    // The allocated host driver negotiates a u16 max_payload_size with
+    // each device. The firmware-default RYNK_MAX_PAYLOAD_SIZE is not the
+    // allocated host ceiling; grow only local scratch up to the u16 limit.
+    let max=max_wire_size(RYNK_HEADER_SIZE+usize::from(u16::MAX));
+    let mut capacity=64usize.min(max);
+    loop {
+        let mut buf=vec![0;capacity];
+        if let Ok(n)=encode_frame(&mut buf,RynkHeader{cmd,seq:0},value){
+            buf.truncate(n);
+            if payload_len(&buf)?>usize::from(u16::MAX){return Err("Pinned payload exceeds negotiated field width".into())}
+            return Ok(buf)
+        }
+        if capacity==max{return Err("Pinned encoder rejected bounded value".into())}
+        capacity=(capacity*2).min(max);
+    }
 }
 fn payload_len(encoded:&[u8])->Result<usize,String>{
     // Count the logical COBS bytes without exposing any data or relying on
@@ -231,9 +243,11 @@ impl Snapshot{
            self.encoders.len()!=usize::from(c.num_layers)*usize::from(c.num_encoders)||
            self.combos.len()!=usize::from(c.max_combos)||self.forks.len()!=usize::from(c.max_forks)||
            self.morses.len()!=usize::from(c.max_morses)||self.sticky_profiles.len()!=usize::from(c.max_sticky_profiles)||
-           usize::from(c.max_patterns_per_key)>MORSE_SIZE||usize::from(c.max_key_group_items)>KEY_GROUP_ITEMS||usize::from(c.max_combo_keys)>COMBO_SIZE||
-           c.max_payload_size==0||usize::from(c.max_payload_size)>RYNK_MAX_PAYLOAD_SIZE{
+           c.max_payload_size==0{
             return Err("Incomplete or unsupported allocated behavior/keymap snapshot; HOLD".into());
+        }
+        if usize::from(c.max_patterns_per_key)>MORSE_SIZE||usize::from(c.max_key_group_items)>KEY_GROUP_ITEMS||usize::from(c.max_combo_keys)>COMBO_SIZE{
+            return Err("Device allocation exceeds pinned host item ceilings; HOLD".into());
         }
         if !self.lock.locked||self.lock.unlocking||self.lock.key_positions.is_empty()||
             usize::from(self.lock.remaining_keys)!=self.lock.key_positions.len(){
@@ -595,6 +609,8 @@ mod tests{
     #[test]
     fn actual_pinned_cobs_payload_not_framed_length(){
         let empty=frame(Cmd::GetVersion,&()).unwrap();assert_eq!(payload_len(&empty).unwrap(),0);
+        let mut s=fixture();s.capabilities.max_payload_size=4096;
+        assert!(review_morse(&s,0,&s.morses[0],&draft()).is_ok()); // allocated host negotiates, not firmware-default buffer
         let one=frame(Cmd::GetVersion,&0u8).unwrap();assert_eq!(payload_len(&one).unwrap(),1);
         let many=frame(Cmd::GetVersion,&vec![1u8;300]).unwrap();assert_eq!(payload_len(&many).unwrap(),302);
         assert!(payload_len(&[1,2,0]).is_err());

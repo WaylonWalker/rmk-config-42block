@@ -48,7 +48,10 @@ synthetic tests use the actual `rynk::rmk_types` and in-memory pinned
   Review in a private-proof object, never write permission. Exact expected
   old and selected request bytes use the pinned codec; count actual logical
   COBS-decoded postcard payload, not framed length, and enforce negotiated
-  single-slot maximum. All reference tables and unrelated behavior slots
+  single-slot maximum. The pinned allocated host driver dynamically sizes requests from
+  advertised max_payload_size (u16); the generated firmware-default buffer is
+  not a host ceiling. Adaptive in-memory encoding is bounded by that u16 width;
+  no transport or setter retry is involved. All reference tables and unrelated behavior slots
   fingerprinted via exact typed wire serialization (KeyAction Eq ignores
   profile indexes; not used for transaction comparison). Pure
   `revalidate` and `compare_readback` compare the supplied captured state
