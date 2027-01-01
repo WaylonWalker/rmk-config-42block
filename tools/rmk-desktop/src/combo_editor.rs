@@ -47,6 +47,7 @@ fn output_value(name:&str)->Option<Value>{
     if let Some(raw)=name.strip_prefix("BLE profile "){let n=raw.parse::<u8>().ok()?;return Some(json!({"Single":{"User":n}}))}
     editor_state::hid(name)
 }
+fn scope_label(layer:Option<u8>)->String{match layer{None=>"Scope: All layers".into(),Some(0)=>"Scope: Base layer".into(),Some(n)=>format!("Scope: Layer {n}")}}
 fn action_label(a:&Value)->String{output_name(a).unwrap_or_else(||if a==&json!("No"){"None".into()}else{"Unsupported action".into()})}
 fn brief(d:&Definition)->String{
     if d.empty(){return "Unused".into()}
@@ -293,18 +294,23 @@ impl Panel{
                 Phase::Review(c)=>{
                     let left=c.receipt.expires_in_seconds.saturating_sub(c.intent.requested.elapsed().as_secs());
                     ui.heading(format!("Review combo {}",c.intent.slot));ui.label(RichText::new(format!("Expires in {left}s")).color(ACCENT));
-                    for (title,e) in [("Before",&c.receipt.review.before),("After",&c.receipt.review.after)]{
-                        egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12)).corner_radius(8).show(ui,|ui|{
-                            ui.label(RichText::new(title).strong().color(ACCENT));
-                            if e.empty{ui.label("Unused slot");}else{
-                                for tr in &e.triggers{
-                                    let locations=tr.coordinates.iter().map(|(r,c)|format!("row {r} / col {c}")).collect::<Vec<_>>().join(", ");
-                                    ui.label(format!("{} · {}",action_label(&tr.action),if locations.is_empty(){"No matching physical key".into()}else{locations}));
+                    ui.horizontal_wrapped(|ui|{
+                        for (title,e) in [("Before",&c.receipt.review.before),("After",&c.receipt.review.after)]{
+                            egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12)).corner_radius(8).show(ui,|ui|{
+                                ui.set_min_width(220.);
+                                ui.label(RichText::new(title).strong().color(ACCENT));
+                                if e.empty{ui.label("Unused slot");}else{
+                                    ui.label(RichText::new(scope_label(e.layer)).strong().color(INK));
+                                    for tr in &e.triggers{
+                                        let locations=tr.coordinates.iter().map(|(r,c)|format!("row {r} / col {c}")).collect::<Vec<_>>().join(", ");
+                                        ui.label(format!("{} · {}",action_label(&tr.action),if locations.is_empty(){"No matching physical key".into()}else{locations}));
+                                    }
+                                    ui.label(format!("Output: {} · {}",action_label(&e.output),if e.reachable{"Reachable"}else{"Unreachable"}));
                                 }
-                                ui.label(format!("Output: {} · {}",action_label(&e.output),if e.reachable{"Reachable"}else{"Unreachable"}));
-                            }
-                        });ui.add_space(6.);
-                    }
+                            });
+                        }
+                    });
+                    ui.add_space(8.);
                     ui.label(RichText::new(&c.receipt.review.warning).color(MUTED));
                     ui.label(format!("Hold challenge keys: {}",c.receipt.challenge.iter().map(|(r,c)|format!("R{r} C{c}")).collect::<Vec<_>>().join(" + ")));
                     ui.horizontal(|ui|{
@@ -374,6 +380,8 @@ mod tests{
             _=>r["receipt"]["review"]["preserves_other_slots"]=json!(false),
         }p.receive(id,Ok(envelope(&s,id,r)),Some(&s));assert!(p.confirm().is_none());assert!(matches!(p.phase,Phase::Refused(_)));}
     }
+    #[test]
+    fn before_and_after_scope_labels_are_distinct(){assert_eq!(scope_label(Some(0)),"Scope: Base layer");assert_eq!(scope_label(None),"Scope: All layers");}
     #[test]
     fn lost_apply_cannot_reopen_or_retry_until_disconnect(){
         let s=selected();let(mut p,id)=prepared(&s);p.receive(id,Ok(envelope(&s,id,reply(id))),Some(&s));
