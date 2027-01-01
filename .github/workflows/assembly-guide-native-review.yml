@@ -1,0 +1,48 @@
+name: Assembly guide native candidate review
+on:
+  push:
+    branches: [dot/native-assembly-guide-20261231]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: assembly-guide-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  review:
+    # Never a release or installer job. Only the named review branch.
+    if: github.ref == 'refs/heads/dot/native-assembly-guide-20261231'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/rmk-desktop -> target
+      - name: Native screenshot prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr
+      - name: Verify immutable source and public diagram assets
+        working-directory: tools/rmk-desktop
+        run: |
+          python3 tests/verify_wiring_sources.py
+          python3 tests/verify_assembly_guide_assets.py
+      - name: Test and build offline native source candidate
+        working-directory: tools/rmk-desktop
+        run: |
+          cargo +stable test --locked --target x86_64-unknown-linux-gnu
+          cargo +stable test --locked --target x86_64-unknown-linux-gnu --features first-flash-beta wiring_guide
+          cargo +stable test --locked --target x86_64-unknown-linux-gnu --features first-flash-beta guide_viewport
+          cargo +stable build --locked --target x86_64-unknown-linux-gnu
+      - name: Actual native assembly guide fixture screenshots
+        run: bash tools/rmk-desktop/tests/fixtures/assembly_guide_native.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/debug/rmk-desktop assembly-guide-review
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: assembly-guide-native-review-only
+          path: assembly-guide-review/
+          if-no-files-found: warn
