@@ -1,0 +1,108 @@
+name: Native exact behavior header recovery and empty-fork qualification
+on:
+  push:
+    branches: [dot/tmk-behavior-recovery-header-fix-v2-qa-20270101]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact immutable source
+        run: |
+          test "$(git rev-parse HEAD^)" = 53efbad0cf296154629f3286af294ddd371b74a7
+          test "$(git rev-parse HEAD^^{tree})" = 45326ce21c970d9c6c1af2834095a9342a45a39d
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            tools/rmk-desktop -> target
+            tools/rmk-status -> target
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr
+      - name: Focused rendered header and recovery tests
+        run: |
+          (cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop behavior_inspector::tests)
+      - name: Exact native and status binaries
+        run: |
+          (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop)
+          (cd tools/rmk-status && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu)
+      - name: Actual native fork creation from allocated empty slot and cancel
+        run: |
+          set -euo pipefail
+          mkdir -p fork-create-proof
+          temp=$(mktemp -d)
+          export HOME="$temp/home" XDG_STATE_HOME="$temp/state" XDG_CONFIG_HOME="$temp/config" XDG_RUNTIME_DIR="$temp/run"
+          mkdir -p "$HOME" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR";chmod 700 "$XDG_RUNTIME_DIR"
+          mkdir -p "$XDG_CONFIG_HOME/ticklemykeys"; printf 'graphite\n' > "$XDG_CONFIG_HOME/ticklemykeys/workbench-theme"
+          socket="$XDG_RUNTIME_DIR/tmk-rmk/editor.sock"
+          bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+          backend="$PWD/tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status"
+          fixtures="$PWD/tools/rmk-desktop/tests/fixtures"
+          proof="$PWD/fork-create-proof";log="$proof/events.txt"
+          TMK_EXTENDED_FIXTURE=fork_create python3 "$fixtures/behavior_fake_fork_create_owner.py" "$socket" "$log" >"$proof/owner.log" 2>&1 &
+          owner=$!;trap 'kill "$owner" 2>/dev/null || true;wait "$owner" 2>/dev/null || true;rm -rf "$temp"' EXIT
+          for _ in $(seq 1 50);do test -S "$socket"&&break;sleep .1;done;test -S "$socket"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+            "$1" --backend "$2" --socket "$3" >"$5/native.log" 2>&1 & app=$!
+            trap "kill $app 2>/dev/null || true;wait $app 2>/dev/null || true" EXIT
+            fixtures="$4";proof="$5";log="$proof/events.txt"
+            sleep 6;win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}");test -n "$win"
+            xdotool windowsize --sync "$win" 1120 900;xdotool windowfocus --sync "$win"
+            click(){ python3 "$fixtures/click_fork_create_text.py" "$win" "$proof/$1.png" "$2" "${@:3}";sleep .6; }
+            wait_count(){ for i in $(seq 1 60);do [ "$(grep -cx "$1" "$log" || true)" = "$2" ]&&return 0;sleep .2;done;cat "$log";return 1; }
+            click behavior "Behaviors"
+            click forks "Forks"
+            for mode in cancel create;do
+              click "$mode-slot" "Add fork"
+              n=1;if [ "$mode" = create ];then n=2;fi
+              wait_count inspect:extended "$n"
+              click "$mode-trigger-old" "None" --after-label "Trigger"
+              click "$mode-trigger-new" A --popup-from "$proof/$mode-trigger-old.png"
+              click "$mode-positive-old" "None" --after-label "Positive output"
+              click "$mode-positive-new" F --popup-from "$proof/$mode-positive-old.png"
+              click "$mode-negative-old" "None" --after-label "Negative output"
+              click "$mode-negative-new" Transparent --popup-from "$proof/$mode-negative-old.png"
+              if [ "$mode" = cancel ];then click "$mode-match-any" "Match any active";fi
+              click "$mode-mod" "left shift"
+              click "$mode-review" "Review behavior change"
+              wait_count preview:extended "$n"
+              ! grep -qx apply:extended "$log"
+              import -window "$win" "$proof/$mode-review-visible.png"
+              if [ "$mode" = cancel ];then
+                click cancel-back "Back to behaviors"
+                sleep 3
+                ! grep -qx apply:extended "$log"
+                click cancel-read "Read again";sleep 2
+                click cancel-forks "Forks"
+              fi
+            done
+            click confirm "Confirm reviewed behavior"
+            wait_count apply:extended 1
+            sleep 1;import -window "$win" "$proof/verified.png"
+            grep -qi "Behavior change verified" <(convert "$proof/verified.png" -resize 220% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null)
+            test "$(grep -cx preview:extended "$log")" = 2;test "$(grep -cx apply:extended "$log")" = 1
+            click final-back "Back to behaviors";sleep 3;click final-read "Read again";sleep 2;click reread-forks "Forks";click reread-slot "Edit this slot";wait_count inspect:extended 3
+            import -window "$win" "$proof/readback.png"
+            kill -0 "$app"
+          ' _ "$bin" "$backend" "$socket" "$fixtures" "$proof"
+      - name: Seal exact actual fork proof
+        if: always()
+        run: |
+          mkdir -p fork-create-proof
+          git rev-parse HEAD^ >fork-create-proof/SOURCE-COMMIT
+          find fork-create-proof -type f -name '*.png' -print0 | sort -z | xargs -0 -r sha256sum >fork-create-proof/SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: behavior-header-recovery-fork-proof
+          path: fork-create-proof/
