@@ -1,0 +1,345 @@
+name: Exact USB recovery portable archive and actual packaged regression (no release)
+on:
+  push:
+    branches: [dot/tmk-d347-usb-recovery-portable-20270101]
+permissions:
+  contents: read
+jobs:
+  archive:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    env:
+      SOURCE_COMMIT: d34794fc3b757716af1f88c4f9f0758cfa98dc15
+      SOURCE_TREE: b900d61d5c51faa0b79b287f4fd43f4cc870471f
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify immutable source parent
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD^^{tree})" = "$SOURCE_TREE"
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            tools/rmk-desktop -> target
+            tools/rmk-status -> target
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev 
+      - name: Build only exact ordinary binaries (no experimental features)
+        run: |
+          (cd tools/rmk-status && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu)
+          (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop)
+          sha256sum tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop > "$RUNNER_TEMP/ordinary-desktop.sha256"
+          sha256sum tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status > "$RUNNER_TEMP/ordinary-status.sha256"
+      - name: Test exact portable wrapper boundary and managed handoff fixtures
+        run: |
+          bash -n tools/rmk-desktop/standalone-beta/tmk-rmk-owner
+          bash tools/rmk-desktop/standalone-beta/test-wrapper.sh
+          python3 tools/rmk-install/test-owner.py
+          python3 tools/rmk-install/test-take-control.py
+      - name: Verify ELF portable glibc floor, no firmware outputs
+        run: |
+          set -euo pipefail
+          for binary in tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status; do
+            floor=$(readelf --version-info "$binary" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/^GLIBC_//' | sort -Vu | tail -1)
+            test -n "$floor"
+            printf '%s requires maximum GLIBC_%s\n' "$binary" "$floor"
+            ceiling=2.35
+            [[ "$binary" != */rmk-status ]] || ceiling=2.34
+            test "$(printf '%s\n%s\n' "$floor" "$ceiling" | sort -V | tail -1)" = "$ceiling"
+          done
+      - name: Assemble standalone archive without installer or service mutation
+        run: |
+          set -euo pipefail
+          tag="tmk-workbench-beta-${SOURCE_COMMIT:0:12}"
+          mkdir -p "$RUNNER_TEMP/archive/$tag" "$RUNNER_TEMP/deliver"
+          out="$RUNNER_TEMP/archive/$tag"
+          install -m 755 tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$out/rmk-desktop"
+          install -m 755 tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status "$out/rmk-status"
+          install -m 755 tools/rmk-desktop/standalone-beta/start-workbench.sh "$out/start-workbench.sh"
+          install -m 755 tools/rmk-desktop/standalone-beta/tmk-rmk-owner "$out/tmk-rmk-owner"
+          install -m 755 tools/rmk-install/tmk-rmk-owner "$out/owner-inspect-source"
+          install -m 644 tools/rmk-install/tmk-rmk-owner.service tools/rmk-install/tmk-rmk-owner@.service "$out/"
+          printf '%s\n' "$SOURCE_COMMIT" > "$out/SOURCE-COMMIT"
+          python3 - <<'PY' > "$out/VERSION"
+          import re,pathlib
+          a=re.search(r'^version = "([^"]+)"',pathlib.Path('tools/rmk-desktop/Cargo.toml').read_text(),re.M).group(1)
+          b=re.search(r'^version = "([^"]+)"',pathlib.Path('tools/rmk-status/Cargo.toml').read_text(),re.M).group(1)
+          assert a==b
+          print(a)
+          PY
+          install -m 644 tools/rmk-desktop/KEY-COURSE.md "$out/KEY-COURSE.md"
+          install -m 644 tools/rmk-status/MATRIX-CHECK-SAM.md "$out/MATRIX-CHECK-SAM.md"
+          install -m 644 docs/SAM-GUARDED-USB-EDIT-BETA.md docs/SAM-GUARDED-EXISTING-LAYERS.md docs/GUARDED-COMBO-REFERENCE-DETAILS.md docs/SELECTED-USB-STALE-LEASE-RECOVERY.md "$out/"
+          install -m 644 tools/rmk-desktop/docs/wayland-workspace-responsiveness.md "$out/WAYLAND-RESPONSIVENESS.md"
+          install -m 644 tools/rmk-desktop/docs/assembly-guide-candidate.md "$out/ASSEMBLY-GUIDE.md"
+          install -m 644 docs/SAM-ADVANCED-PRESERVE-COMBO.md docs/SAM-MOMENTARY-UNDO.md "$out/"
+          install -m 644 tools/rmk-install/TAKE-CONTROL.md docs/DIRECT-EDIT-TEARDOWN.md "$out/"
+          install -m 644 tools/rmk-desktop/docs/AUTO-DISCOVERY.md "$out/AUTO-DISCOVERY.md"
+          cat > "$out/README.md" <<'EOF'
+          # Optional standalone Workbench beta (Linux x86_64, Rynk 0.4)
+          Built on ubuntu-22.04; both ELF binaries are checked for required glibc
+          symbols no newer than 2.35 (desktop) and 2.34 (status). Linux x86_64 needs glibc 2.35+ (check
+          getconf GNU_LIBC_VERSION), libdbus and a graphical runtime. Other systems
+          are not qualified. This separate folder does not install, replace the stable launcher,
+          enroll a board, enable services or flash firmware. No service changes occur by default. First-flash and factory-source beta
+          features are disabled. No firmware, installer or stable management is
+          included. Existing stable app remains available when this beta closes.
+          The separate, checksum-pinned read-only beta-local CLI is included.
+          
+          Extract into a new folder. Verify SHA256SUMS, then run:
+          
+              sha256sum -c SHA256SUMS
+              chmod +x start-workbench.sh rmk-desktop rmk-status tmk-rmk-owner owner-inspect-source
+              ./start-workbench.sh
+          
+          The launcher verifies every file and uses the exact sibling rmk-status.
+          Connection setup is guided, with passive discovery and recovery for a
+          previously explicitly opened exact USB board. An independently detected exact
+          USB board can open read only from an active managed viewer, closing only the
+          previous local viewer. Exact proven stale selected reservations offer reviewed
+          recovery; live or ambiguous reservations remain blocked. No automatic claim.
+          Saved local nicknames
+          and Forget affect only this computer, never firmware or Bluetooth.
+          Behaviors can inspect a compatible verified shared read-only owner.
+          A direct USB read-only session must first close cleanly before its
+          exact temporary reader opens; uncertain teardown blocks the action.
+          Ordinary combo add/edit/delete and paired key+combo review are available
+          only in a verified guarded USB session with physical confirmation.
+          Conservative single-slot Morse, sticky, and fork edits likewise require
+          exact guarded USB identity, reviewed before/after, physical unlock,
+          one admitted setter, checked readback, and verified relock. Unsupported
+          values or uncertain closure remain blocked. Macro inspection shows
+          summary counts only; this package does not edit or expose macro bodies.
+          Use the game and manual diagnostics: only this focused window observes
+          logical key events, not hardware scan events or global input. Reports
+          are local and explicit. SAM physical population/thumb mapping remains
+          HOLD. Corrected PortaJohn guide uses reviewed CAD-derived registered key
+          centers/yaw and outline; electrical matrix/schematic remain distinct.
+          SAM/Wyatt/Shortblock geometry or physical compatibility is not certified.
+          
+          Optional guarded editing: explicitly choose your exact USB descriptor
+          and serial, preview the one allowed action, physically hold the reported
+          unlock challenge, then require acknowledged readback and relock. Existing
+          allocated-layer slots and limited momentary layer holds only; no layer
+          creation, toggles, arbitrary macros or protected edits. Supported
+          ordinary base HID edits can review both choices for affected combos:
+          keep matching physical keys or keep matching the original values.
+          Choose and confirm the reviewed option explicitly; only the admitted
+          bounded key+combo transaction is attempted. Exact live identity,
+          complete readback, rollback/uncertainty fencing and verified relock
+          remain required. Standalone ordinary combo add/edit/delete likewise
+          requires a guarded USB owner and review. No background write, no
+          automatic retry. Physical operation remains HOLD. Narrow MO reversal
+          requires another verified same-layer physical hold or exact inverse
+          of a just-created hold in the same bound owner session; no removal of
+          the last route otherwise.
+          See SAM-MOMENTARY-UNDO.md. Legacy name-only/unbound write mode and legacy
+          edit client flags remain disabled. No firmware change or flash.
+          
+          Optional lease recovery: inspect only your selected exact USB reservation.
+          Archive a proven stale reservation only after explicit review. Never stop
+          another owner or alter its enrollment; do not archive a live reservation.
+          The wrapper permits inspection, exact selected cooperative Take control,
+          and explicitly reviewed selected-lease archive. Read only USB discovery
+          and same-board replug do not silently claim an unknown board. In Edit,
+          Take control is optional and only for our currently verified exact
+          managed read-only USB owner. It gracefully asks that owner to yield,
+          starts a matching packaged 0.4 temporary bound editor, and restores
+          only the original managed read-only service after verified closure.
+          Older owner or firmware versions may fail the fresh protocol/identity
+          check; no write then occurs. Close the selected external configurator
+          manually if needed. Never force a competing app or automatically
+          retry writes. A closure uncertainty remains fenced until explicit
+          recheck. See TAKE-CONTROL.md, DIRECT-EDIT-TEARDOWN.md, AUTO-DISCOVERY.md.
+          owner-inspect-source is an internal helper, not a user entry point. Unit
+          templates are reference bytes, not installed. Generic owner mutation
+          commands remain unavailable in this portable beta.
+          
+          Optional human-only raw firmware matrix diagnostic: see MATRIX-CHECK-SAM.md.
+          It is separate from GUI manual evidence and requires an interactive
+          terminal, exact USB selection, shared physical lease, explicit consent,
+          device-reported physical unlock, bounded sampling and verified relock.
+          No automatic GUI capture or programmable background matrix stream.
+          Firmware-reported scan evidence is not electrical continuity proof.
+          
+          Native Wayland pacing has synthetic compositor evidence, not a physical
+          Hyprland/NVIDIA qualification. All hardware operations remain beta HOLD
+          for physical qualification; current stable app/firmware are untouched.
+          The archive name is source-commit-pinned, not an installed version upgrade.
+          VERSION records the unchanged binary Cargo package version; the beta
+          channel label describes Rynk 0.4 support, not a stable version increment.
+          
+          Optional CLI: place the exact extracted folder beneath your own
+          ${XDG_DATA_HOME:-$HOME/.local/share}/ticklemykeys/rmk/beta/releases/
+          (not the stable releases or stable current path). Then run its
+          explicit tmk path, not a global tmk on PATH. Use tmk --help, schema
+          --json, skill show. Device, layer, event, inventory and behavior
+          inspection are read-only with exact selection; management, firmware,
+          unlock, enrollment, config writes, service mutation and skill install
+          are refused. The source-candidate documents BETA-CLI.md and
+          BEHAVIOR-CLI.md describe this boundary. This build-only archive now
+          contains their CLI; their future-package notes are source history.
+          Not physically qualified; keep serials and keymaps local.
+          EOF
+          install -m 644 tools/rmk-install/BETA-CLI.md tools/rmk-install/BEHAVIOR-CLI.md "$out/"
+          python3 tools/rmk-install/stage_beta_cli.py --directory "$out"
+          (cd "$out"; sha256sum -c SHA256SUMS)
+          test "$(find "$out" -type f | wc -l)" = 32
+          expected=(README.md SOURCE-COMMIT VERSION rmk-desktop rmk-status start-workbench.sh tmk-rmk-owner owner-inspect-source tmk-rmk-owner.service tmk-rmk-owner@.service KEY-COURSE.md MATRIX-CHECK-SAM.md SAM-GUARDED-USB-EDIT-BETA.md SAM-GUARDED-EXISTING-LAYERS.md GUARDED-COMBO-REFERENCE-DETAILS.md SELECTED-USB-STALE-LEASE-RECOVERY.md WAYLAND-RESPONSIVENESS.md ASSEMBLY-GUIDE.md SAM-ADVANCED-PRESERVE-COMBO.md SAM-MOMENTARY-UNDO.md TAKE-CONTROL.md DIRECT-EDIT-TEARDOWN.md AUTO-DISCOVERY.md BETA-CLI.md BEHAVIOR-CLI.md tmk tmk-beta-owner-read tmk-agent-source keymap_inventory.py KEYMAP-INVENTORY.md BETA-CLI-MANIFEST.json SHA256SUMS)
+          diff -u <(printf '%s\n' "${expected[@]}" | LC_ALL=C sort) <(find "$out" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
+          test -z "$(find "$out" -type l -print)"
+          file "$out/rmk-desktop" "$out/rmk-status"
+          tar --sort=name -C "$RUNNER_TEMP/archive" -czf "$RUNNER_TEMP/deliver/$tag.tar.gz" "$tag"
+          (cd "$RUNNER_TEMP/deliver"; sha256sum "$tag.tar.gz" > "$tag.tar.gz.sha256"; sha256sum -c "$tag.tar.gz.sha256")
+          mkdir "$RUNNER_TEMP/verify"
+          tar -xzf "$RUNNER_TEMP/deliver/$tag.tar.gz" --directory "$RUNNER_TEMP/verify"
+          (cd "$RUNNER_TEMP/verify/$tag"; sha256sum -c SHA256SUMS; test "$(cat SOURCE-COMMIT)" = "$SOURCE_COMMIT")
+          cmp "$RUNNER_TEMP/ordinary-desktop.sha256" <(sha256sum tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop)
+          cmp "$RUNNER_TEMP/ordinary-status.sha256" <(sha256sum tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status)
+          cmp "$out/rmk-desktop" tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop
+          cmp "$out/rmk-status" tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status
+      - name: Verify extracted package helper refusal and exact source parity
+        run: |
+          set -euo pipefail
+          tag="tmk-workbench-beta-${SOURCE_COMMIT:0:12}"
+          out="$RUNNER_TEMP/verify/$tag"
+          cmp tools/rmk-desktop/standalone-beta/tmk-rmk-owner "$out/tmk-rmk-owner"
+          cmp tools/rmk-install/tmk-rmk-owner "$out/owner-inspect-source"
+          fresh=$(mktemp -d)
+          trap 'rm -rf "$fresh"' EXIT
+          export HOME="$fresh/home" XDG_CONFIG_HOME="$fresh/config" XDG_RUNTIME_DIR="$fresh/run"
+          mkdir -m 700 "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"
+          mkdir "$fresh/mock"
+          cat > "$fresh/mock/systemctl" <<'MOCK'
+          #!/bin/sh
+          [ "$1" = --user ] || { printf '%s\n' "unexpected non-user systemctl" >> "$HOME/service-write-attempt"; exit 98; }
+          shift
+          case "$1" in
+            show-environment|show|is-active|is-enabled) exit 1 ;;
+            *) printf '%s\n' "$*" >> "$HOME/service-write-attempt"; exit 97 ;;
+          esac
+          MOCK
+          chmod 755 "$fresh/mock/systemctl"
+          export PATH="$fresh/mock:$PATH"
+          "$out/tmk-rmk-owner" list | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["profiles"]==[] and d["error"] is None'
+          for op in start stop restart enroll pin recover-stale service-stop run; do
+            if "$out/tmk-rmk-owner" "$op" > "$fresh/refused.json"; then exit 1; fi
+            python3 -c 'import json,sys; assert "no configuration or service change" in json.load(open(sys.argv[1]))["error"]' "$fresh/refused.json"
+          done
+          "$out/tmk-rmk-owner" inspect-take-control --profile board-aaaaaaaaaaaa --expected-device tmk-sam --expected-serial rynk:fixture --expected-socket "$XDG_RUNTIME_DIR/tmk-rmk/board-aaaaaaaaaaaa.sock" --expected-generation 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["state"]=="blocked" and d["profile_id"]=="board-aaaaaaaaaaaa" and d["serial"]=="rynk:fixture" and "owner_token" not in d'
+          test ! -e "$XDG_CONFIG_HOME/ticklemykeys"
+          test ! -e "$HOME/service-write-attempt"
+          # Actual archive members, not synthetic status binaries: assert
+          # the explicit package-local CLI admits itself and no management.
+          export XDG_DATA_HOME="$fresh/data"
+          bank="$XDG_DATA_HOME/ticklemykeys/rmk/beta/releases"
+          mkdir -m 700 "$XDG_DATA_HOME"; mkdir -p "$bank"
+          stable="$XDG_DATA_HOME/ticklemykeys/rmk"
+          mkdir -p "$stable/releases/v0.3.1"; printf unchanged > "$stable/releases/v0.3.1/sentinel"
+          ln -s releases/v0.3.1 "$stable/current"
+          cp -a "$out" "$bank/$tag"
+          installed="$bank/$tag"
+          cmp "$installed/owner-inspect-source" tools/rmk-install/tmk-rmk-owner
+          cmp "$installed/tmk-agent-source" tools/rmk-install/tmk
+          cmp "$installed/tmk" tools/rmk-install/beta_cli.py
+          cmp "$installed/tmk-beta-owner-read" tools/rmk-install/beta_cli.py
+          (cd "$installed"; sha256sum -c SHA256SUMS)
+          "$installed/tmk" --version-json | python3 -c 'import json,sys,os; v=json.load(sys.stdin); assert v["source_commit"]==os.environ["SOURCE_COMMIT"] and v["wire_protocol"]=="0.4"'
+          "$installed/tmk" schema --json > "$fresh/schema.json"
+          python3 - "$installed/tmk" "$fresh/schema.json" <<'PY'
+          import json,sys
+          d=json.load(open(sys.argv[2])); ids={v["id"] for v in d["operations"]}
+          assert {"devices","status","behaviors.inspect","behaviors.inspect-usb","behaviors.usb-devices","inventory","macro.references","config.inspect-layer","config.inspect-binding"}<=ids
+          assert not {"upgrade","uninstall","restart","config.write","config.plan","firmware.verify-device","skill.install.confirm"}&ids
+          assert all(v["argv"][0]==sys.argv[1] for v in d["operations"])
+          assert not any(v.startswith("factory.") for v in ids)
+          PY
+          "$installed/tmk" skill show | grep -q 'temporary read-only lease'
+          if "$installed/tmk" factory new "$fresh/should-not-exist.json" >"$fresh/factory-refusal.out" 2>"$fresh/factory-refusal.err"; then exit 1; fi
+          test ! -e "$fresh/should-not-exist.json"
+          if python3 -B "$installed/tmk-agent-source" factory new "$fresh/should-not-exist.json" >"$fresh/internal-factory-refusal.out" 2>"$fresh/internal-factory-refusal.err"; then exit 1; fi
+          test ! -e "$fresh/should-not-exist.json"
+          for op in upgrade rollback uninstall restart; do
+            if "$installed/tmk" "$op" --yes >"$fresh/refusal.out" 2>"$fresh/refusal.err"; then exit 1; fi
+          done
+          if "$installed/tmk-beta-owner-read" start --profile default; then exit 1; fi
+          test "$(readlink "$stable/current")" = releases/v0.3.1
+          test "$(cat "$stable/releases/v0.3.1/sentinel")" = unchanged
+          test ! -e "$HOME/service-write-attempt"
+          test ! -e "$XDG_CONFIG_HOME/ticklemykeys"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: exact-reviewed-standalone-workbench-build-only
+          path: ${{ runner.temp }}/deliver/
+          if-no-files-found: error
+          retention-days: 3
+
+
+  recovery:
+    needs: archive
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      SOURCE_COMMIT: d34794fc3b757716af1f88c4f9f0758cfa98dc15
+      SOURCE_TREE: b900d61d5c51faa0b79b287f4fd43f4cc870471f
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Confirm exact runtime source
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD^^{tree})" = "$SOURCE_TREE"
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: exact-reviewed-standalone-workbench-build-only
+          path: ${{ runner.temp }}/portable-archive
+      - name: Verify actual portable package and run exact four recovery cases
+        run: |
+          set -euo pipefail
+          tag="tmk-workbench-beta-${SOURCE_COMMIT:0:12}"
+          bank="$RUNNER_TEMP/portable-archive"
+          mkdir -p "$RUNNER_TEMP/extracted" "$RUNNER_TEMP/usb-switch"
+          (cd "$bank"; sha256sum -c "$tag.tar.gz.sha256")
+          python3 - "$bank/$tag.tar.gz" "$tag" <<'PY'
+          import sys,tarfile
+          p,tag=sys.argv[1:]
+          with tarfile.open(p,"r:gz") as f:
+              members=f.getmembers()
+              assert len(members)==33 and len({m.name for m in members})==33
+              assert sum(m.isdir() for m in members)==1
+              assert all((m.isdir() and m.name==tag) or (m.isfile() and m.name.startswith(tag+"/") and m.name.count("/")==1) for m in members)
+          PY
+          tar -xzf "$bank/$tag.tar.gz" -C "$RUNNER_TEMP/extracted"
+          pkg="$RUNNER_TEMP/extracted/$tag"
+          (cd "$pkg"; sha256sum -c SHA256SUMS; test "$(cat SOURCE-COMMIT)" = "$SOURCE_COMMIT")
+          cp "$bank/$tag.tar.gz.sha256" "$RUNNER_TEMP/usb-switch/ARCHIVE-SHA256"
+          printf '%s\n' "$SOURCE_COMMIT" > "$RUNNER_TEMP/usb-switch/SOURCE-COMMIT"
+          (cd "$pkg"; sha256sum rmk-desktop rmk-status) > "$RUNNER_TEMP/usb-switch/PACKAGE-BINARIES-SHA256"
+          export LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8
+          xvfb-run -a -s '-screen 0 1280x900x24' python3 tools/rmk-desktop/tests/fixtures/beta_usb_switch_ui.py "$pkg/rmk-desktop" "$RUNNER_TEMP/usb-switch"
+          (cd "$pkg"; sha256sum -c SHA256SUMS)
+          (cd "$RUNNER_TEMP/usb-switch"; sha256sum *.png > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: exact-portable-usb-switch-native-proof
+          path: ${{ runner.temp }}/usb-switch/
+          if-no-files-found: warn
+          retention-days: 7
