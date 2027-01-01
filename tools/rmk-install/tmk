@@ -622,6 +622,7 @@ FIRST_FLASH_FILES={**FIRMWARE_FILES,**BOOTLOADER_FILES,
 
 
 def checked_firmware_helpers(files):
+    need(pathlib.Path(__file__).name!="tmk-agent-source","Use the exact admitted beta-local firmware review route")
     st=HERE.lstat()
     need(stat.S_ISDIR(st.st_mode) and st.st_uid==os.getuid() and not st.st_mode&0o022,
          "Unsafe firmware helper directory")

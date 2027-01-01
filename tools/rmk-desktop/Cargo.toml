@@ -9,8 +9,10 @@ default-run = "rmk-desktop"
 [workspace]
 
 [features]
-# Explicit local source only; ordinary packages do not enable this.
-first-flash-beta = []
+# Explicit review-only feature: native selection and local UF2 proof, no transfer sink.
+first-flash-review-beta = []
+# Private source-only transfer experiment; ordinary packages do not enable this.
+first-flash-beta = ["first-flash-review-beta"]
 # Explicit local source builder candidate; not enabled in default packages.
 factory-source-beta = []
 web = ["dep:js-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys"]
@@ -40,6 +42,11 @@ required-features = ["web"]
 name = "tmk-first-flash-host"
 path = "src/bin/tmk-first-flash-host.rs"
 required-features = ["first-flash-beta"]
+
+[[bin]]
+name = "tmk-firmware-review"
+path = "src/bin/tmk-firmware-review.rs"
+required-features = ["first-flash-review-beta"]
 
 [profile.release]
 strip = true
