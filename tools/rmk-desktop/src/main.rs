@@ -683,6 +683,8 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Even
                 let r = capture(&backend, args, Duration::from_secs(20), &epoch, generation)
                     .and_then(|s| serde_json::from_str::<Discovery>(&s).map_err(|e| e.to_string()));
                 let _ = events.send(Event::Devices(generation, r));
+                #[cfg(not(target_os="linux"))]
+                ctx.request_repaint(); // wake passive viewer exactly when scan result arrives
             }
             Ok(Request::Owner(generation,helper,action))=>{
                 if epoch.load(Ordering::Acquire)!=generation{
@@ -2734,7 +2736,9 @@ impl eframe::App for Desktop {
             // A separate passive discovery surface: never invoke owner,
             // direct connection, pairing, setup, firmware or edit actions.
             let backlog=self.drain();
-            ctx.request_repaint_after(frame_poll_interval(backlog,ctx.input(|i|i.focused)));
+            if let Some(after)=passive_repaint_interval(backlog,self.busy){
+                ctx.request_repaint_after(after);
+            }
             egui::CentralPanel::default().show(ctx,|ui|{
                 ui.heading("TMK · Discovery preview");
                 ui.label("USB enumeration only. Device sessions, BLE, editing and firmware updates require a qualified platform-native owner and lease.");
@@ -3386,6 +3390,12 @@ fn native_vsync() -> bool {
 }
 // Keep event/worker polling bounded when unfocused; never suspend the
 // event loop, sleep inside update, or infer that focus means visibility.
+#[cfg(not(target_os="linux"))]
+fn passive_repaint_interval(backlog:bool,busy:bool)->Option<Duration>{
+    if backlog{Some(Duration::from_millis(8))}
+    else if busy{Some(Duration::from_millis(150))}
+    else{None} // no periodic draw while idle; input and worker events wake UI
+}
 fn frame_poll_interval(backlog: bool, focused: bool) -> Duration {
     Duration::from_millis(if backlog { 8 } else if focused { 150 } else { 350 })
 }
@@ -3426,6 +3436,7 @@ fn windows_wgpu_lab_screenshot(ctx:&egui::Context){
     let requested=egui::Id::new("windows-wgpu-lab-screenshot-requested");
     let done=egui::Id::new("windows-wgpu-lab-screenshot-done");
     if ctx.data(|d|d.get_temp::<bool>(done).unwrap_or(false)){return}
+    ctx.request_repaint_after(Duration::from_millis(50)); // lab-only frame capture, ceases once readback completes
     let shot=ctx.input(|i|i.events.iter().find_map(|e|match e{
         egui::Event::Screenshot{viewport_id,image,..} if *viewport_id==egui::ViewportId::ROOT=>Some(image.clone()),
         _=>None,
@@ -3485,6 +3496,9 @@ mod tests {
     #[cfg(not(target_os="linux"))]
     #[test]
     fn passive_platform_uses_only_usb_discovery_and_denies_owner_or_edit(){
+        assert_eq!(passive_repaint_interval(false,false),None);
+        assert_eq!(passive_repaint_interval(false,true),Some(Duration::from_millis(150)));
+        assert_eq!(passive_repaint_interval(true,false),Some(Duration::from_millis(8)));
         assert_eq!(discovery_backend_args(),&["--transport","usb","--list"]);
         assert!(passive_launch_allowed(&None,&None));
         assert!(!passive_launch_allowed(&Some("fixture".into()),&None));
