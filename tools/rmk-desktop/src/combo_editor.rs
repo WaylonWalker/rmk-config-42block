@@ -392,7 +392,9 @@ impl Panel{
         let mut action=None;let mut edit=None;let mut submit=None;let mut confirm=false;let mut pair_confirm=false;let mut ext_preview=false;let mut ext_confirm=false;let mut refresh=false;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(20))).show(ctx,|ui|{
             ui.horizontal(|ui|{
-                ui.heading(RichText::new("Combo editor").font(bench::display(25.)).color(INK));
+                let title=match self.phase{Phase::ExtLoading(..)|Phase::ExtDraft(_)|Phase::ExtWaiting(_)|Phase::ExtReview(_)|Phase::ExtApplying(..)|Phase::ExtComplete(..)=>"Behavior editor",
+                    Phase::PairWaiting(_)|Phase::PairReview(_)|Phase::PairApplying(..)|Phase::PairComplete(..)=>"Key and combo editor",_=>"Combo editor"};
+                ui.heading(RichText::new(title).font(bench::display(25.)).color(INK));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                     if matches!(self.phase,Phase::Uncertain(_)){
                         if ui.add_enabled(!self.applying(),egui::Button::new("Disconnect to recover")).clicked(){action=Some(Action::Disconnect)}
@@ -402,29 +404,44 @@ impl Panel{
             if let Some(s)=&self.selection{ui.label(RichText::new(format!("{} · {} · Guarded USB",s.session.product,s.session.serial)).color(MUTED));}
             ui.separator();
             match &mut self.phase{
-                Phase::ExtLoading(..)=>{ui.spinner();ui.label("Reading the exact allocated behavior slot…");},
+                Phase::ExtLoading(..)=>{ui.spinner();ui.label("Reading the keyboard…");},
                 Phase::ExtDraft(d)=>{
                     egui::ScrollArea::vertical().max_height((ui.available_height()-80.).max(100.)).show(ui,|ui|d.draw(ui));
                     if ui.button("Review behavior change").clicked(){ext_preview=true;}
                 },
-                Phase::ExtWaiting(_)=>{ui.spinner();ui.label("Reviewing exact behavior and related inputs. No write requested.");},
+                Phase::ExtWaiting(_)=>{ui.spinner();ui.label("Checking your change…");},
                 Phase::ExtReview(c)=>{
-                    ui.heading(format!("Review {} · slot {}",c.intent.kind.title(),c.intent.index));
+                    ui.heading(format!("{} · {}",c.intent.kind.title(),c.intent.kind.slot_label(c.intent.index)));
+                    ui.label("Review your changes before updating the keyboard.");
                     let left=c.expires.saturating_sub(c.intent.requested.elapsed().as_secs());
-                    egui::ScrollArea::vertical().max_height((ui.available_height()-100.).max(100.)).show(ui,|ui|{
-                        ui.columns(2,|cols|{cols[0].heading("Before");extended_editor::summarize(&mut cols[0],c.intent.kind,&c.intent.old);
-                            cols[1].heading("After");extended_editor::summarize(&mut cols[1],c.intent.kind,&c.after);});
-                        if let Some(items)=c.review["references"].as_array(){ui.label(format!("{} exact captured reference locations",items.len()));
-                            for item in items{let site=&item["site"];let label=match site["site"].as_str(){Some("key")=>format!("Layer {} · row {} / col {}",site["layer"],site["row"],site["col"]),Some("combo_trigger"|"combo_output")=>format!("Combo slot {} · {}",site["slot"],site["site"].as_str().unwrap_or("reference").replace('_'," ")),Some("fork_trigger"|"fork_positive"|"fork_negative")=>format!("Fork slot {} · {}",site["slot"],site["site"].as_str().unwrap_or("reference").replace('_'," ")),Some("encoder_clockwise"|"encoder_counter_clockwise")=>format!("Encoder {} · layer {} · {}",site["index"],site["layer"],site["site"].as_str().unwrap_or("reference").replace('_'," ")),_=>"Other captured reference".into()};ui.label(format!("{label} · configured index {}{}",item["configured_index"],if item["default_fallback"]==true{" · default fallback"}else{""}));}}
+                    egui::ScrollArea::vertical().max_height((ui.available_height()-130.).max(120.)).show(ui,|ui|{
+                        ui.columns(2,|cols|{
+                            for (i,title,value) in [(0,"Before",&c.intent.old),(1,"After",&c.after)]{
+                                egui::Frame::new().fill(bench::PLATE_RAISE).inner_margin(egui::Margin::same(14)).corner_radius(8)
+                                    .stroke(egui::Stroke::new(1_f32,if i==1{ACCENT}else{bench::ETCH_SOFT})).show(&mut cols[i],|ui|{
+                                        ui.set_min_width((ui.available_width()-2.).max(0.));
+                                        ui.heading(RichText::new(title).color(if i==1{ACCENT}else{MUTED}));
+                                        ui.add_space(4.);extended_editor::summarize(ui,c.intent.kind,value);
+                                    });
+                            }
+                        });
+                        ui.add_space(8.);
                         for key in ["holds","warnings"]{if let Some(items)=c.review[key].as_array(){for item in items{if let Some(s)=item.as_str(){ui.label(s);}}}}
-                        if !c.review["pool_before"].is_null(){ui.label(format!("Shared pool: {} → {}",c.review["pool_before"],c.review["pool_after"]));}
+                        if let Some(items)=c.review["references"].as_array(){if !items.is_empty(){ui.label(format!("Affects {} key or shortcut locations",items.len()));}}
+                        ui.collapsing("Change details",|ui|{
+                            if let Some(items)=c.review["references"].as_array(){ui.label(format!("{} exact captured reference locations",items.len()));
+                            for item in items{let site=&item["site"];let label=match site["site"].as_str(){Some("key")=>format!("Layer {} · row {} / col {}",site["layer"],site["row"],site["col"]),Some("combo_trigger"|"combo_output")=>format!("Combo slot {} · {}",site["slot"],site["site"].as_str().unwrap_or("reference").replace('_'," ")),Some("fork_trigger"|"fork_positive"|"fork_negative")=>format!("Fork slot {} · {}",site["slot"],site["site"].as_str().unwrap_or("reference").replace('_'," ")),Some("encoder_clockwise"|"encoder_counter_clockwise")=>format!("Encoder {} · layer {} · {}",site["index"],site["layer"],site["site"].as_str().unwrap_or("reference").replace('_'," ")),_=>"Other captured reference".into()};ui.label(format!("{label} · configured index {}{}",item["configured_index"],if item["default_fallback"]==true{" · default fallback"}else{""}));}}
+                            if !c.review["pool_before"].is_null(){ui.label(format!("Shared pool: {} → {}",c.review["pool_before"],c.review["pool_after"]));}
+                            ui.label(format!("Physical unlock: {:?}",c.challenge));
+                        });
                     });
-                    if c.token.is_some(){ui.label(format!("Hold challenge keys: {:?} · {left}s",c.challenge));
+                    if c.token.is_some(){ui.label(format!("Hold the required keys to unlock · {left}s"));
+                        ui.label(format!("Row / column: {:?}",c.challenge));
                         if ui.add_enabled(left>0,egui::Button::new("Confirm reviewed behavior")).clicked(){ext_confirm=true;}}
-                    else{ui.label("This review cannot be applied. Read the explanation above.");}
+                    else{ui.label("No change will be made. Review the explanation above.");}
                 },
-                Phase::ExtApplying(_,_,_,challenge)=>{ui.spinner();ui.label("Waiting for physical unlock and exact readback.");ui.label(format!("Hold challenge keys: {challenge:?}"));},
-                Phase::ExtComplete(kind,index)=>{ui.heading(RichText::new("Behavior change verified").color(ACCENT));ui.label(format!("{} slot {index}: one reviewed write, full readback and lock verified.",kind.title()));ui.label("Persistence across reboot not tested.");},
+                Phase::ExtApplying(_,_,_,challenge)=>{ui.spinner();ui.heading("Updating your keyboard…");ui.label("Keep it connected while we check the change.");ui.label(format!("Hold the required keys: {challenge:?}"));},
+                Phase::ExtComplete(kind,index)=>{ui.heading(RichText::new("Behavior change verified").color(ACCENT));ui.label(format!("{} · {}",kind.title(),kind.slot_label(*index)));ui.label("Keyboard updated and checked. Lock restored.");ui.label("Persistence across reboot not tested.");},
                 Phase::PairComplete(choice,steps)=>{ui.heading(RichText::new("Key change verified").color(ACCENT));
                     ui.label(format!("{steps} reviewed steps verified. Full resulting keymap and combo table read back; lock verified."));
                     ui.label(match choice{PairChoice::PreservePhysical=>"Shortcut remains on the reviewed physical keys.",PairChoice::PreserveValues=>"Combo definitions retain the original key values."});

@@ -10,6 +10,7 @@ pub(crate) enum Kind{Morse,Sticky,Fork}
 impl Kind{
     pub(crate) fn title(self)->&'static str{match self{Self::Morse=>"Morse / tap dance",Self::Sticky=>"Sticky profile",Self::Fork=>"Fork / key override"}}
     pub(crate) fn key(self)->&'static str{match self{Self::Morse=>"morse",Self::Sticky=>"sticky",Self::Fork=>"fork"}}
+    pub(crate) fn slot_label(self,index:u8)->String{if self==Self::Sticky&&index==255{"Default profile (255)".into()}else{format!("Slot {index}")}}
     pub(crate) fn slot(self,index:u8)->Value{match self{Self::Morse=>json!({"Morse":index}),Self::Sticky=>json!({"Sticky":index}),Self::Fork=>json!({"Fork":index})}}
 }
 const MODS:[&str;8]=["left_ctrl","left_shift","left_alt","left_gui","right_ctrl","right_shift","right_alt","right_gui"];
@@ -44,6 +45,8 @@ fn pattern_steps(n:u16)->Option<Vec<Value>>{
     let length=15-n.leading_zeros();
     Some((0..length).rev().map(|shift|json!(if n&(1<<shift)==0{"tap"}else{"hold"})).collect())
 }
+fn time_label(v:&Value)->String{if v.is_null(){"Inherited".into()}else if v==&json!(0){"Off".into()}else{format!("{v} ms")}}
+fn bool_label(v:&Value)->&'static str{match v.as_bool(){Some(true)=>"On",Some(false)=>"Off",None=>"Inherited"}}
 fn bounded_ms(v:&Value,max:u64)->bool{v.as_u64().is_some_and(|n|n<=max)}
 fn nullable_ms(v:&Value,max:u64,min:u64)->bool{v.is_null()||v.as_u64().is_some_and(|n|n>=min&&n<=max)}
 fn timing(v:&Value)->bool{
@@ -90,8 +93,7 @@ impl Draft{
         else{json!({"kind":self.kind.key(),"index":self.index,"expected":self.old["value"],"draft":self.fields})}
     }
     pub(crate) fn draw(&mut self,ui:&mut egui::Ui){
-        ui.heading(self.kind.title());ui.label(if self.kind==Kind::Sticky&&self.index==255{"Default sticky profile".into()}else{format!("Allocated slot {}",self.index)});
-        ui.label("Only supported typed controls are editable. The owner reviews exact effects and refuses unsafe changes before unlock.");
+        ui.heading(self.kind.title());ui.label(self.kind.slot_label(self.index));
         match self.kind{
             Kind::Morse=>{
                 let t=&mut self.fields["timing"];
@@ -139,7 +141,7 @@ impl Draft{
                         ui.label("LEDs");bit_controls(ui,&mut self.fields[key]["leds"],&LEDS);});
                 }
                 ui.label("Keep modifiers");bit_controls(ui,&mut self.fields["kept_modifiers"],&MODS);
-                ui.label("Mouse conditions and chained overrides are not supported by this first guarded editor.");
+                ui.label("Mouse conditions and chained overrides are read-only.");
                 let mut mask=self.fields["layers"].as_u64().unwrap_or(0) as u32;
                 if ui.button("All layers").clicked(){mask=u32::MAX;}
                 let allocated=if self.num_layers==32{u32::MAX}else{(1u32<<self.num_layers)-1};
@@ -152,9 +154,12 @@ impl Draft{
 }
 fn check(ui:&mut egui::Ui,label:&str,v:&mut Value){if let Some(mut b)=v.as_bool(){if ui.checkbox(&mut b,label).changed(){*v=json!(b);}}}
 fn bit_controls(ui:&mut egui::Ui,v:&mut Value,keys:&[&str]){ui.horizontal_wrapped(|ui|for k in keys{check(ui,&name(k),&mut v[*k]);});}
+fn option_label(v:&Value)->&str{match v.as_str(){
+    None=>"Inherit",Some("None")=>"Never",Some("BeforePress")=>"Before next key press",Some("AfterPress")=>"After next key press",Some("AfterRelease")=>"After next key release",
+    Some("PermissiveHold")=>"Permissive hold",Some("HoldOnOtherPress")=>"Hold on other key press",Some("tap")=>"Tap",Some("hold")=>"Hold",Some(s)=>s}}
 fn select(ui:&mut egui::Ui,label:&str,v:&mut Value,values:&[Value]){
-    ui.horizontal(|ui|{ui.label(label);egui::ComboBox::from_id_salt(label).selected_text(v.as_str().unwrap_or("Inherit")).show_ui(ui,|ui|for val in values{
-        ui.selectable_value(v,val.clone(),val.as_str().unwrap_or("Inherit"));
+    ui.horizontal(|ui|{ui.label(label);egui::ComboBox::from_id_salt(label).selected_text(option_label(v)).show_ui(ui,|ui|for val in values{
+        ui.selectable_value(v,val.clone(),option_label(val));
     });});
 }
 fn optional_bool(ui:&mut egui::Ui,label:&str,v:&mut Value){
@@ -175,22 +180,36 @@ fn action_picker(ui:&mut egui::Ui,label:&str,v:&mut Value,key_action:bool,transp
 pub(crate) fn summarize(ui:&mut egui::Ui,kind:Kind,value:&Value){
     let v=&value["value"];
     match kind{
-        Kind::Morse=>{ui.label(format!("Decision: {} · Hold {} · Gap {} · Quick tap {} ms",v["profile"]["mode"].as_str().unwrap_or("Inherited"),v["profile"]["hold_timeout_ms"],v["profile"]["gap_timeout_ms"],v["profile"]["quick_tap_timeout_ms"]));
-            ui.label(format!("Flow tap {} · Unilateral {}",v["profile"]["enable_flow_tap"],v["profile"]["unilateral_tap"]));
-            if let Some(actions)=v["actions"].as_array(){for a in actions{
-                if let Some(steps)=a[0].as_u64().and_then(|n|u16::try_from(n).ok()).and_then(pattern_steps){ui.label(format!("{} → {}",steps.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" + "),action_name(&a[1])));}
+        Kind::Morse=>{
+            ui.label(format!("Decision: {}",option_label(&v["profile"]["mode"])));
+            ui.label(format!("Hold: {}   Gap: {}",time_label(&v["profile"]["hold_timeout_ms"]),time_label(&v["profile"]["gap_timeout_ms"])));
+            ui.label(format!("Quick tap: {}",time_label(&v["profile"]["quick_tap_timeout_ms"])));
+            ui.label(format!("Flow tap: {}   Unilateral: {}",bool_label(&v["profile"]["enable_flow_tap"]),bool_label(&v["profile"]["unilateral_tap"])));
+            if let Some(actions)=v["actions"].as_array(){if actions.is_empty(){ui.label("No patterns");}for a in actions{
+                if let Some(steps)=a[0].as_u64().and_then(|n|u16::try_from(n).ok()).and_then(pattern_steps){
+                    ui.label(format!("{} → {}",steps.iter().map(option_label).collect::<Vec<_>>().join(" + "),action_name(&a[1])));}
             }}
         },
-        Kind::Sticky=>{ui.label(format!("Release {} · Layer change {} · Wait {} ms · Hold {} ms",v["release_on"]["key"],v["release_on"]["layer_change"],v["wait_timeout_ms"],v["hold_timeout_ms"]));
-            let enabled=BUILTIN.iter().filter(|k|v["ignore"]["builtin"][**k]==true).copied().collect::<Vec<_>>().join(", ");
+        Kind::Sticky=>{
+            ui.label(format!("Release: {}",option_label(&v["release_on"]["key"])));
+            ui.label(format!("Release on layer change: {}",bool_label(&v["release_on"]["layer_change"])));
+            ui.label(format!("Wait: {}   Hold: {}",time_label(&v["wait_timeout_ms"]),time_label(&v["hold_timeout_ms"])));
+            let enabled=BUILTIN.iter().filter(|k|v["ignore"]["builtin"][**k]==true).map(|k|name(k)).collect::<Vec<_>>().join(", ");
             ui.label(format!("Ignore groups: {}",if enabled.is_empty(){"None".into()}else{enabled}));
             if let Some(keys)=v["ignore"]["keys"].as_array(){for k in keys{if let Some(pos)=k.get("Pos"){ui.label(format!("Ignore row {} / col {}",pos["row"],pos["col"]));}else if let Some(a)=k.get("Action"){ui.label(format!("Ignore {}",action_name(a)));}}}
         },
-        Kind::Fork=>{ui.label(format!("{} → {} · Otherwise {}",action_name(&v["trigger"]),action_name(&v["positive_output"]),action_name(&v["negative_output"])));
-            for (key,title) in [("match_any","Match any"),("match_none","Suppress when")]{let enabled=MODS.iter().filter(|k|v[key]["modifiers"][**k]==true).chain(LEDS.iter().filter(|k|v[key]["leds"][**k]==true)).copied().collect::<Vec<_>>().join(", ");ui.label(format!("{title}: {enabled}"));}
+        Kind::Fork=>{
+            ui.label(format!("{} → {}",action_name(&v["trigger"]),action_name(&v["positive_output"])));
+            ui.label(format!("Otherwise: {}",action_name(&v["negative_output"])));
+            for (key,title) in [("match_any","Match any"),("match_none","Suppress when")]{
+                let enabled=MODS.iter().filter(|k|v[key]["modifiers"][**k]==true).chain(LEDS.iter().filter(|k|v[key]["leds"][**k]==true)).chain(MOUSE.iter().filter(|k|v[key]["mouse"][**k]==true)).map(|k|name(k)).collect::<Vec<_>>().join(", ");
+                ui.label(format!("{title}: {}",if enabled.is_empty(){"None".into()}else{enabled}));}
             ui.label(format!("Keep modifiers: {}",enabled_bits(&v["kept_modifiers"],&MODS)));
-            ui.label(format!("Mouse match {} · Mouse suppression {}",enabled_bits(&v["match_any"]["mouse"],&MOUSE),enabled_bits(&v["match_none"]["mouse"],&MOUSE)));
-            ui.label(format!("Layer mask {} · Chained {}",v["layers"],v["bindable"]));}
+            let mask=v["layers"].as_u64().unwrap_or(0) as u32;
+            let layers=if mask==u32::MAX{"All".into()}else{(0..32).filter(|i|mask&(1u32<<*i)!=0).map(|i|i.to_string()).collect::<Vec<_>>().join(", ")};
+            ui.label(format!("Layers: {layers}"));
+            if v["bindable"]==true{ui.label("Chained override");}
+        }
     }
 }
 
