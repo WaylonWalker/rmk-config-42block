@@ -1,0 +1,49 @@
+name: Exact stable guided read-only hotplug qualification (no release)
+on:
+  push:
+    branches: [dot/tmk-stable-guided-hotplug-qa-v2-20270101]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 15402f2aa2b520dc60e3b4df8a1be08d289f9302
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            tools/rmk-desktop -> target
+            tools/rmk-status -> target
+      - name: Verify exact independent stable protocol source
+        run: |
+          test "$(git rev-parse HEAD)" = "15402f2aa2b520dc60e3b4df8a1be08d289f9302"
+          test "$(git rev-parse HEAD^{tree})" = "da75fdbcedcd0f86a9e2bb21ed587f84e36e3898"
+          grep -F '357ec559547a709292ce95663c8834aefffebd3c' tools/rmk-status/Cargo.toml
+      - name: Native dependencies
+        timeout-minutes: 8
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr
+      - name: Locked stable status and native desktop suites
+        run: |
+          (cd tools/rmk-status && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu)
+          (cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu)
+          (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop)
+      - name: Actual synthetic render and read-only switch fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" python3 tools/rmk-desktop/tests/fixtures/stable_hotplug_ui.py tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop stable-hotplug-proof
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: exact-stable-hotplug-native-proof
+          path: stable-hotplug-proof/
+          if-no-files-found: warn
