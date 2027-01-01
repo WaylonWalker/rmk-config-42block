@@ -1,0 +1,26 @@
+name: TMK no_std aggregate attribution laboratory
+on:
+  push:
+    branches: [dot/tmk-aggregate-key-usage-lab-qa-20270101]
+permissions:
+  contents: read
+jobs:
+  pure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
+      - name: Confirm exact source tree
+        run: |
+          test "$(git rev-parse HEAD^)" = 'ebeec4ee9d2e300764b8867ac5d1fc1014301512'
+          test "$(git rev-parse HEAD~1^{tree})" = '94f542e089f5005c2c5b5efe7dd6fe5749fcba9f'
+          test "$(git diff-tree --no-commit-id --name-only -r HEAD | wc -l)" = 1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          targets: thumbv7em-none-eabihf
+      - name: Synthetic attribution unit tests
+        run: cargo +stable test --manifest-path tools/aggregate-key-usage-lab/Cargo.toml --offline
+      - name: Exact no_std nRF Cortex-M4 target check
+        run: cargo +stable check --manifest-path tools/aggregate-key-usage-lab/Cargo.toml --target thumbv7em-none-eabihf --offline
