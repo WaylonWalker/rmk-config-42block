@@ -240,6 +240,23 @@ pub(crate) fn batch_options(s:&Snapshot,keys:&[BatchKey])->BatchOptions{
     let values=values.filter(|(r,_)|physical.is_none()||!r.selected.is_empty());
     BatchOptions{physical,values,physical_hold,values_hold}
 }
+// Existing typed HID triggers (including modifiers) and opaque output
+// definitions can be read exactly even when they are not editable by the
+// ordinary-key setter. Never change the meaning/physical positions of a
+// protected output or a combo that includes an unlock key.
+fn batch_effect(s:&Snapshot,c:&Combo)->Result<Effect,String>{
+    use rynk::rmk_types::{action::Action,keycode::KeyCode};
+    if p::empty(c){return p::effect(s,c)}
+    if c.layer.is_some_and(|l|l!=0)||c.actions.iter().any(|a|!matches!(a,KeyAction::Single(Action::Key(KeyCode::Hid(_))))){return Err("Existing shortcut has unsupported trigger semantics".into())}
+    let mut triggers=Vec::new();
+    for a in &c.actions{
+        let coordinates=s.physical.iter().copied().filter(|&(r,col)|p::exact(a,&s.actions[usize::from(r)*usize::from(s.limits.cols)+usize::from(col)])).collect::<Vec<_>>();
+        if coordinates.len()>1{return Err("A shortcut trigger matches multiple physical keys".into())}
+        triggers.push(p::Trigger{action:json!(a),coordinates});
+    }
+    Ok(Effect{reachable:triggers.iter().all(|t|t.coordinates.len()==1),empty:false,triggers,layer:c.layer,output:json!(c.output)})
+}
+fn batch_effects(s:&Snapshot)->Result<Vec<Effect>,String>{s.combos.iter().map(|c|batch_effect(s,c)).collect()}
 fn batch_plan(s:&Snapshot,keys:&[BatchKey],choice:Choice)->Result<(BatchReview,Plan),String>{
     p::validate_snapshot(s)?;no_equal_chords(s)?;
     if keys.is_empty()||keys.len()>8||keys.windows(2).any(|w|(w[0].row,w[0].col)>=(w[1].row,w[1].col)){return Err("Select 1–8 distinct sorted physical keys".into())}
@@ -255,7 +272,7 @@ fn batch_plan(s:&Snapshot,keys:&[BatchKey],choice:Choice)->Result<(BatchReview,P
         }
         changes.push((k.row,k.col,old,new));new_map.actions[i]=new;
     }
-    let before=all_effects(s)?;let alt=all_effects(&new_map)?;
+    let before=batch_effects(s)?;let alt=batch_effects(&new_map)?;
     let mut after=new_map.clone();let mut rewritten=Vec::new();
     if choice==Choice::PreservePhysical{
         for (i,c) in s.combos.iter().enumerate(){
@@ -265,13 +282,17 @@ fn batch_plan(s:&Snapshot,keys:&[BatchKey],choice:Choice)->Result<(BatchReview,P
             }).collect::<Vec<_>>();
             if affected{
                 if physical_keys(&before[i]).is_none(){return Err("Affected shortcut cannot be mapped uniquely to physical keys".into())}
-                after.combos[i]=p::checked_draft(s,&Draft{triggers,output:c.output,layer:c.layer})?;
+                if !p::permitted_output(&c.output,&s.limits)||before[i].triggers.iter().any(|t|t.coordinates.iter().any(|rc|s.challenge.contains(rc))){return Err("A protected shortcut cannot be rewritten; preserve its existing behavior or revise the draft".into())}
+                if triggers.iter().enumerate().any(|(j,a)|triggers[..j].iter().any(|b|p::exact(a,b))){return Err("Rewritten shortcut has duplicate trigger values".into())}
+                let replacement=Combo::new(triggers.iter().copied(),c.output,c.layer);
+                if replacement.actions.len()!=triggers.len(){return Err("Shortcut encoding would truncate".into())}
+                after.combos[i]=replacement;
                 rewritten.push(i as u8);
             }
         }
         if rewritten.len()>MAX_COMBO_REWRITES{return Err("More than four shortcuts need changes; use a smaller draft".into())}
     }
-    no_equal_chords(&after)?;let final_effects=all_effects(&after)?;
+    no_equal_chords(&after)?;let final_effects=batch_effects(&after)?;
     let mut selected=Vec::new();
     for (i,(a,b)) in before.iter().zip(&final_effects).enumerate(){
         let rew=rewritten.contains(&(i as u8));
@@ -279,6 +300,7 @@ fn batch_plan(s:&Snapshot,keys:&[BatchKey],choice:Choice)->Result<(BatchReview,P
             if rew&&(physical_keys(a)!=physical_keys(b)||a.layer!=b.layer||a.output!=b.output){return Err("Shortcut would not preserve its exact physical keys, layer and output".into())}
             if !rew&&a!=b{return Err("Unselected shortcut would change; choose original values or revise draft".into())}
         }
+        if a!=b&&(!p::permitted_output(&s.combos[i].output,&s.limits)||a.triggers.iter().chain(&b.triggers).any(|t|t.coordinates.iter().any(|rc|s.challenge.contains(rc)))){return Err("Draft would alter a protected shortcut or one using an unlock key".into())}
         if rew||a!=b{selected.push(ChordChange{slot:i as u8,before:a.clone(),after:b.clone(),before_definition:json!(s.combos[i]),after_definition:json!(after.combos[i]),matching_original_values_after:alt[i].clone()});}
     }
     let base_overlap=overlaps(&before);
@@ -287,7 +309,7 @@ fn batch_plan(s:&Snapshot,keys:&[BatchKey],choice:Choice)->Result<(BatchReview,P
     // Never introduce an active new shortcut in an intermediate state. An
     // affected chord can only disappear and reappear on its reviewed set.
     let safe_prefix=|map:&Snapshot|->Result<(),String>{
-        let effects=all_effects(map)?;
+        let effects=batch_effects(map)?;
         if overlaps(&effects).iter().any(|x|!base_overlap.contains(x)){return Err("Intermediate shortcut overlap would be new".into())}
         for (i,e) in effects.iter().enumerate(){
             if e.reachable&&sorted_keys(e)!=sorted_keys(&before[i])&&sorted_keys(e)!=sorted_keys(&final_effects[i]){return Err("Intermediate shortcut would activate on unreviewed keys".into())}

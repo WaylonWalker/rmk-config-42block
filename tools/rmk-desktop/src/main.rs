@@ -3256,6 +3256,7 @@ impl Desktop {
 }
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(target_os="linux")] self.editor.pre_capture(ctx);
 
         #[cfg(all(target_os="linux",feature="first-flash-beta"))]
         {
@@ -3359,6 +3360,7 @@ impl eframe::App for Desktop {
         }
         #[cfg(target_os="linux")]
         let mut open_edit=None;
+        #[cfg(target_os="linux")] let mut quick_select=None;
         #[cfg(target_os="linux")]
         let bound_owner = self.bound_edit_owner();
         #[cfg(not(target_os="linux"))]
@@ -3675,6 +3677,7 @@ impl eframe::App for Desktop {
             let guide_available=true;
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
             let guide_available=guide_available&&!self.firmware_transfer.open;
+            #[cfg(target_os="linux")] if self.bound_edit_owner()&&!self.editor.active()&&!self.editor.quick_mode()&&bench::primary(ui,"Edit keys",true){self.editor.enable_quick();}
             if bench::ghost(ui,"Assembly / wiring guide",guide_available){self.wiring_guide.open=true;}
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
             if bench::ghost(ui,"Experimental local firmware",true){self.firmware_transfer.open=true;}
@@ -3790,12 +3793,16 @@ impl eframe::App for Desktop {
                             let layer = preview.map(|(layer, _, _)| layer).or(self.preview_layer).or(active).unwrap_or(0);
                             let selected = preview.or(self.selected_key).filter(|(l, _, _)| *l == layer).map(|(_, r, c)| (r, c));
                             let marks = if preview.is_some() { Vec::new() } else { route_marks(&self.training) };
-                            if let Some((r,c)) = render_keyboard(ui, v, reply.keymap.as_ref(), layer, selected, &[], true, reply.device.as_deref(), &marks) {
+                            #[cfg(target_os="linux")] let draft_map=reply.keymap.as_ref().and_then(|k|self.editor.draft_map(k));
+                            #[cfg(target_os="linux")] let draw_map=draft_map.as_ref().or(reply.keymap.as_ref());
+                            #[cfg(not(target_os="linux"))] let draw_map=reply.keymap.as_ref();
+                            if let Some((r,c)) = render_keyboard(ui, v, draw_map, layer, selected, &[], true, reply.device.as_deref(), &marks) {
                                 if preview.is_some() {
                                     self.preview_layer = Some(layer);
                                 }
                                 self.search.previewing = false;
                                 self.selected_key = Some((layer, r, c));
+                                #[cfg(target_os="linux")] if self.editor.quick_mode(){quick_select=u8::try_from(layer).ok().zip(u8::try_from(r).ok()).zip(u8::try_from(c).ok()).map(|((layer,row),col)|editor_state::Position{layer,row,col});}
                             }
                             ui.add_space(8.);
                             // Contextual inspector for the selected physical key.
@@ -3887,6 +3894,7 @@ impl eframe::App for Desktop {
         let active_name=self.status.as_ref().and_then(|status|status.layer_name.as_deref());
         self.training.overlay=training_overlay(ctx,&self.training,active_layer,active_name);
         #[cfg(target_os="linux")] {
+            if let Some(pos)=quick_select{if let Some(s)=self.editor_selection(pos){self.editor.quick_select(s);}}
             if let Some(pos)=open_edit {self.open_editor(pos);}
             if self.edit_guide_open && !self.editor.active() {
                 let position = self.selected_key.and_then(|(layer, row, col)| Some(editor_state::Position {

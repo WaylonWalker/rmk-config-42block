@@ -115,3 +115,13 @@ fn batch_duplicate_new_or_challenge_refused_and_no_unrelated_alternative(){
     let mut keys=wasd();keys[1].new=keys[0].new.clone();let o=batch_options(&s,&keys);assert!(o.physical.is_none()&&o.values.is_none());
     let mut keys=wasd();keys[1].old=json!(hid("B"));let o=batch_options(&s,&keys);assert!(o.physical.is_none()&&o.values.is_none());
 }
+
+#[test]
+fn unrelated_protected_bootloader_shortcut_including_unlock_key_is_preserved(){
+    let mut s=snapshot();
+    let boot:KeyAction=serde_json::from_value(json!({"Single":{"KeyboardControl":"Bootloader"}})).unwrap();
+    s.actions[7]=hid("Escape");s.actions[6]=hid("LCtrl");
+    s.combos[2]=Combo::new([hid("Escape"),hid("LCtrl"),hid("Q")],boot,Some(0));
+    let o=batch_options(&s,&wasd());let (r,plan)=o.physical.unwrap();assert_eq!(r.rewritten_slots,vec![0,1]);
+    let mut m=s.clone();for step in plan.steps(){execute_model(&mut m,step)}assert_eq!(json!(m.combos[2]),json!(s.combos[2]));
+}
