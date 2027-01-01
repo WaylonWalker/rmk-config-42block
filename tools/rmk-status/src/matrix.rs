@@ -42,7 +42,7 @@ impl Drop for SignalGuard {
         // Never read or retain them; discard only this TTY pending input
         // before returning to the shell. No terminal mode is changed.
         if libc::tcflush(libc::STDIN_FILENO,libc::TCIFLUSH)!=0{
-            eprintln!("Could not clear pending diagnostic terminal input. At the shell, use Ctrl-U; do not press Enter.");
+            let _=writeln!(std::io::stderr().lock(),"Could not clear pending diagnostic terminal input. At the shell, use Ctrl-U; do not press Enter.");
         }
         libc::sigaction(libc::SIGINT,&self.old_int,std::ptr::null_mut());
         libc::sigaction(libc::SIGTERM,&self.old_term,std::ptr::null_mut());
@@ -51,7 +51,16 @@ impl Drop for SignalGuard {
 fn cancelled(flag:&AtomicBool)->Result<(),String>{
     if flag.load(Ordering::Relaxed){Err("Cancelled by user".into())}else{Ok(())}
 }
-fn phase(value:Value){println!("{value}");let _=std::io::stdout().flush();}
+fn phase(value:Value)->bool{
+    let mut output=std::io::stdout().lock();
+    let ok=writeln!(output,"{value}").and_then(|_|output.flush()).is_ok();
+    if !ok{CANCELLED.store(true,Ordering::Relaxed)}
+    ok
+}
+fn prompt(value:&str){
+    // A closed terminal must trigger cleanup instead of a print panic.
+    if writeln!(std::io::stderr().lock(),"{value}").is_err(){CANCELLED.store(true,Ordering::Relaxed)}
+}
 pub(super) fn refusal(reason:&str,relock_verified:bool,identity_verified:bool){
     phase(json!({"schema":SCHEMA,"phase":"refused","status":"hold","reason":reason,
         "identity_verified":identity_verified,"relock_verified":relock_verified,
@@ -147,7 +156,7 @@ async fn capture_armed(io:&impl MatrixIo,rows:u8,cols:u8,challenge:&[Pos],flag:&
         sleep(t.poll).await;
     }
     phase(json!({"schema":SCHEMA,"phase":"release","message":"Release all challenge keys now. No test observations yet."}));
-    eprintln!("Release all challenge keys. Wait for TESTING.");
+    prompt("Release all challenge keys. Wait for TESTING.");
     // Release samples only gate clearance; never accumulate them in the result.
     let deadline=Instant::now()+t.release;
     let mut clear=0;
@@ -159,7 +168,7 @@ async fn capture_armed(io:&impl MatrixIo,rows:u8,cols:u8,challenge:&[Pos],flag:&
         sleep(t.step).await;
     }
     phase(json!({"schema":SCHEMA,"phase":"testing","window_ms":5000,"message":"Press and release only the key under test. Do not type."}));
-    eprintln!("TESTING: press and release the one physical key now (5 seconds).");
+    prompt("TESTING: press and release the one physical key now (5 seconds).");
     let deadline=Instant::now()+t.window;
     let mut result=Aggregate::default();
     loop{
@@ -224,9 +233,9 @@ pub(super) async fn run(client:&Client,product:&str,serial:&str)->Result<(),Stri
     phase(json!({"schema":SCHEMA,"phase":"challenge","rows":rows,"cols":cols,"identity_verified":true,
         "challenge":challenge.iter().map(|p|json!({"row":p.0,"col":p.1})).collect::<Vec<_>>(),
         "message":"If you consent to a single five-second physical matrix check, type ARM using another keyboard. Then hold only the listed physical coordinates."}));
-    eprintln!("Verified USB product {product} and the exact serial you selected. Challenge RC (zero-based): {:?}.",challenge);
-    eprintln!("Keep this terminal focused; test only the instructed keys. Do not type commands or passwords. Pending test input is discarded on exit.");
-    eprintln!("Using another keyboard, type ARM and Enter only if you consent. Hold those physical challenge keys when prompted. Ctrl-C cancels.");
+    prompt(&format!("Verified USB product {product} and the exact serial you selected. Challenge RC (zero-based): {:?}.",challenge));
+    prompt("Keep this terminal focused; test only the instructed keys. Do not type commands or passwords. Pending test input is discarded on exit.");
+    prompt("Using another keyboard, type ARM and Enter only if you consent. Hold those physical challenge keys when prompted. Ctrl-C cancels.");
     if !human_arm().await{
         refusal("Diagnostic not armed; no matrix capture",true,true);return Ok(())
     }
@@ -237,11 +246,11 @@ pub(super) async fn run(client:&Client,product:&str,serial:&str)->Result<(),Stri
         let locked=verify_relock(&io,TIMING).await;
         refusal("Identity, lock state or physical challenge changed before arm; no capture",locked,true);return Ok(())
     }
-    eprintln!("Hold the listed challenge keys now (15 second limit).");
+    prompt("Hold the listed challenge keys now (15 second limit).");
     let (result,locked)=armed_and_cleanup(&io,rows,cols,&challenge,&CANCELLED,TIMING).await;
     if !locked{refusal("Diagnostic relock could not be verified; all observations discarded",false,true);return Ok(())}
     match result{
-        Ok(data)=>{phase(data.result(rows,cols,&physical));COMPLETED.store(true,Ordering::Relaxed);},
+        Ok(data)=>{COMPLETED.store(phase(data.result(rows,cols,&physical)),Ordering::Relaxed);},
         Err(reason)=>refusal(&reason,true,true),
     }
     Ok(())
