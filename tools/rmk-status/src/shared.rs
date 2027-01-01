@@ -480,15 +480,16 @@ async fn broker_session<D:RynkDevice>(device:D,transport:&'static str,labels:&[S
                             }else{None};
                             let link=profile_control::ClientLink{client:&client,enrollment:e,generation,transport:if transport=="usb"{profile_control::TransportLink::Usb}else{profile_control::TransportLink::Ble}};
                             let answer=during_topics(&client,labels,state,&mut status,profile.process(&link,req,||reply.is_closed())).await;
-                            // Only publish a fresh status read after verified USB readback. No optimistic selection or further switch.
-                            if answer["status"]=="verified" && transport=="usb"{
-                                if let Ok(current)=during_topics(&client,labels,state,&mut status,required(client.get_connection_status())).await{
-                                    status.connection(current);publish(state,status.clone());
-                                }
-                            }
+                            let refresh_after_receipt=answer["status"]=="verified"&&transport=="usb";
                             // If the preview/receipt client disconnected before receiving it,
                             // do not retain any unseen authority in this owner session.
                             if reply.send(answer).is_err(){profile.clear();}
+                            drop(_active);
+                            if refresh_after_receipt{
+                                // Existing read-only refresh preserves newer topics that arrive
+                                // during the read; never publish an optimistic selected slot.
+                                let _=refresh_live(&client,&mut status,labels,|s|publish(state,s.clone())).await;
+                            }
                         },
                         Some(OwnerRequest::Bound(_,_,reply))=>{let _=reply.send(edit::rejected("Bound edits require a manual bound owner"));},
                         None=>return Ok(())

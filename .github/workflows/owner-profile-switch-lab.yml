@@ -25,22 +25,24 @@ jobs:
           sudo apt-get -o Acquire::Retries=2 update
           sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libudev-dev
       - name: Default owner remains read-only
+        working-directory: tools/rmk-status
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --locked --manifest-path tools/rmk-status/Cargo.toml --target x86_64-unknown-linux-gnu
-          cargo build --locked --manifest-path tools/rmk-status/Cargo.toml --target x86_64-unknown-linux-gnu
-          default=tools/rmk-status/target/x86_64-unknown-linux-gnu/debug/rmk-status
+          cargo test --locked --target x86_64-unknown-linux-gnu
+          cargo build --locked --target x86_64-unknown-linux-gnu
+          default=target/x86_64-unknown-linux-gnu/debug/rmk-status
           "$default" --help
           if "$default" --allow-profile-switch --list; then exit 1; fi
           if "$default" --help | grep -q -- '--allow-profile-switch'; then exit 1; fi
       - name: Explicit feature native synthetic policy and actual socket queue
+        working-directory: tools/rmk-status
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --locked --manifest-path tools/rmk-status/Cargo.toml --target x86_64-unknown-linux-gnu --features profile-switch-lab
-          cargo build --locked --manifest-path tools/rmk-status/Cargo.toml --target x86_64-unknown-linux-gnu --features profile-switch-lab
-          lab=tools/rmk-status/target/x86_64-unknown-linux-gnu/debug/rmk-status
+          cargo test --locked --target x86_64-unknown-linux-gnu --features profile-switch-lab
+          cargo build --locked --target x86_64-unknown-linux-gnu --features profile-switch-lab
+          lab=target/x86_64-unknown-linux-gnu/debug/rmk-status
           "$lab" --help | grep -F -- '--allow-profile-switch'
           if "$lab" --allow-profile-switch --list; then exit 1; fi
           if "$lab" --allow-profile-switch --socket /tmp/not-owner.sock; then exit 1; fi
