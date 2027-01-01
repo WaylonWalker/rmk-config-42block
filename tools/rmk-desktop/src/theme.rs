@@ -130,6 +130,7 @@ fn read_small(path:&Path, max:u64)->io::Result<String>{
     if !meta.is_file()||meta.len()>max{return Err(io::ErrorKind::InvalidData.into());}
     let mut file=fs::File::open(path)?;
     let opened=file.metadata()?;
+    #[cfg(unix)] {use std::os::unix::fs::MetadataExt;if meta.ino()!=opened.ino()||meta.dev()!=opened.dev(){return Err(io::ErrorKind::InvalidData.into());}}
     if !opened.is_file()||opened.len()>max{return Err(io::ErrorKind::InvalidData.into());}
     let mut out=String::new();Read::by_ref(&mut file).take(max+1).read_to_string(&mut out)?;
     if out.len() as u64>max{return Err(io::ErrorKind::InvalidData.into());} Ok(out)
@@ -218,6 +219,13 @@ mod tests {
         assert!(!watcher.refresh().unwrap().dark);
         fs::remove_file(state.join("theme/colors.toml")).unwrap();assert!(watcher.refresh().is_none());
         fs::write(state.join("theme/colors.toml"),"broken").unwrap();assert!(watcher.refresh().is_none());
+        fs::write(state.join("theme/colors.toml"),vec![b'x';65_537]).unwrap();assert!(watcher.refresh().is_none());
+        #[cfg(unix)] {
+            fs::remove_file(state.join("theme/colors.toml")).unwrap();
+            fs::write(root.join("unrelated"),TOKYO).unwrap();
+            std::os::unix::fs::symlink(root.join("unrelated"),state.join("theme/colors.toml")).unwrap();
+            assert!(watcher.refresh().is_none());
+        }
         let path=root.join("tmk/theme.pref");assert_eq!(load_preference(&path),Preference::FollowSystem);
         save_preference(&path,Preference::Plum).unwrap();assert_eq!(load_preference(&path),Preference::Plum);
         fs::remove_dir_all(root).unwrap();

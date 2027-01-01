@@ -4,7 +4,7 @@ use eframe::egui::{self,Color32,FontId,Pos2,Rect,RichText,Shape,Stroke,Vec2};
 use crate::bench;
 use std::time::Duration;
 fn warm()->Color32{bench::warning()}
-fn warm_bg()->Color32{bench::accent_fill()}
+fn warm_bg()->Color32{bench::raised()}
 fn outline()->Color32{bench::key_edge()}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Kind{Usb,Bluetooth}
@@ -146,7 +146,7 @@ pub fn connection_card(ui:&mut egui::Ui,kind:Kind,signal:Signal,id:&str,title:&s
     });});
 }
 pub fn warning(ui:&mut egui::Ui,title:&str,description:&str,details:&[String]){
-    ui.push_id(("setup-notice",title),|ui|{egui::Frame::new().fill(warm_bg()).stroke(Stroke::new(1.,warm().gamma_multiply(0.5))).inner_margin(12).corner_radius(10).show(ui,|ui|{
+    ui.push_id(("setup-notice",title),|ui|{egui::Frame::new().fill(warm_bg()).stroke(Stroke::new(1.,warm())).inner_margin(12).corner_radius(10).show(ui,|ui|{
         ui.set_min_width(ui.available_width());
         let _response=ui.label(RichText::new(title).font(bench::display(16.)).color(warm()));
         #[cfg(all(feature="native-fixture-proof",not(feature="web")))] crate::fixture_proof::record(ui,"warning",title,&_response,true);

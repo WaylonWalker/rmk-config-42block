@@ -320,15 +320,15 @@ impl ThemeUi {
             let (tx,rx)=std::sync::mpsc::sync_channel(1);this.watched=Some(rx);
             let (stop,follow,ctx)=(this.stop.clone(),this.follow.clone(),ctx.clone());
             std::thread::spawn(move||{
-                let mut last=None;
+                let mut last=None;let mut was_follow=false;
                 while !stop.load(Relaxed){
                     std::thread::sleep(std::time::Duration::from_millis(1000));
                     if follow.load(Relaxed){
                         let now=watcher.refresh();
-                        if now!=last {
-                            if tx.try_send(now).is_ok(){last=now;ctx.request_repaint();}
+                        if !was_follow||now!=last {
+                            if tx.try_send(now).is_ok(){last=now;was_follow=true;ctx.request_repaint();}
                         }
-                    } else {last=None;}
+                    } else {was_follow=false;}
                 }
             });
         }
