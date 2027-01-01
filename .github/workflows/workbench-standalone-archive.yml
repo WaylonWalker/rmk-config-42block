@@ -1,0 +1,125 @@
+name: Build exact optional Workbench standalone archive (no release)
+on:
+  push:
+    branches: [dot/tmk-workbench-release-final-archive-20270101]
+permissions:
+  contents: read
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SOURCE_COMMIT: a267a8b494271860d2db66259da64d267a7bc3db
+    steps:
+      - name: Fetch only reviewed public source commit
+        run: |
+          git init /tmp/tmk-workbench-src
+          git -C /tmp/tmk-workbench-src fetch --no-tags --depth=1 https://github.com/WaylonWalker/rmk-config-42block.git "$SOURCE_COMMIT"
+          git -C /tmp/tmk-workbench-src checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/tmk-workbench-src rev-parse HEAD)" = "$SOURCE_COMMIT"
+          test -z "$(git -C /tmp/tmk-workbench-src status --porcelain)"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - name: Native dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev
+      - name: Build exact default native only, no experimental first-flash feature
+        working-directory: /tmp/tmk-workbench-src
+        run: |
+          cargo +stable build --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop
+          cargo +stable build --manifest-path tools/rmk-status/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu
+      - name: Assemble standalone archive without installer or service mutation
+        working-directory: /tmp/tmk-workbench-src
+        run: |
+          set -euo pipefail
+          tag="tmk-workbench-beta-${SOURCE_COMMIT:0:12}"
+          mkdir -p "$RUNNER_TEMP/archive/$tag" "$RUNNER_TEMP/deliver"
+          out="$RUNNER_TEMP/archive/$tag"
+          install -m 755 tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$out/rmk-desktop"
+          install -m 755 tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status "$out/rmk-status"
+          install -m 755 tools/rmk-desktop/standalone-beta/start-workbench.sh "$out/start-workbench.sh"
+          install -m 755 tools/rmk-desktop/standalone-beta/tmk-rmk-owner "$out/tmk-rmk-owner"
+          install -m 755 tools/rmk-install/tmk-rmk-owner "$out/owner-inspect-source"
+          install -m 644 tools/rmk-install/tmk-rmk-owner.service tools/rmk-install/tmk-rmk-owner@.service "$out/"
+          printf '%s\n' "$SOURCE_COMMIT" > "$out/SOURCE-COMMIT"
+          python3 - <<'PY' > "$out/VERSION"
+          import re,pathlib
+          a=re.search(r'^version = "([^"]+)"',pathlib.Path('tools/rmk-desktop/Cargo.toml').read_text(),re.M).group(1)
+          b=re.search(r'^version = "([^"]+)"',pathlib.Path('tools/rmk-status/Cargo.toml').read_text(),re.M).group(1)
+          assert a==b
+          print(a)
+          PY
+          install -m 644 tools/rmk-desktop/KEY-COURSE.md "$out/KEY-COURSE.md"
+          install -m 644 tools/rmk-status/MATRIX-CHECK-SAM.md "$out/MATRIX-CHECK-SAM.md"
+          install -m 644 docs/SAM-GUARDED-USB-EDIT-BETA.md docs/SAM-GUARDED-EXISTING-LAYERS.md docs/GUARDED-COMBO-REFERENCE-DETAILS.md docs/SELECTED-USB-STALE-LEASE-RECOVERY.md "$out/"
+          install -m 644 tools/rmk-desktop/docs/wayland-workspace-responsiveness.md "$out/WAYLAND-RESPONSIVENESS.md"
+          install -m 644 tools/rmk-desktop/docs/assembly-guide-candidate.md "$out/ASSEMBLY-GUIDE.md"
+          cat > "$out/README.md" <<'EOF'
+          # Optional standalone Workbench beta (Linux x86_64, Rynk 0.4)
+          This separate folder does not install, replace the stable launcher,
+          enroll a board, start/stop services or flash firmware. First-flash
+          feature is disabled and no firmware, installer, tmk CLI or skill is
+          included. Existing stable app remains available when this beta closes.
+          
+          Extract into a new folder. Verify SHA256SUMS, then run:
+          
+              sha256sum -c SHA256SUMS
+              chmod +x start-workbench.sh rmk-desktop rmk-status tmk-rmk-owner owner-inspect-source
+              ./start-workbench.sh
+          
+          The launcher verifies every file and uses the exact sibling rmk-status.
+          Use the game and manual diagnostics: only this focused window observes
+          logical key events, not hardware scan events or global input. Reports
+          are local and explicit. SAM physical population/thumb mapping remains
+          HOLD. Corrected PortaJohn guide uses reviewed CAD-derived registered key
+          centers/yaw and outline; electrical matrix/schematic remain distinct.
+          SAM/Wyatt/Shortblock geometry or physical compatibility is not certified.
+          
+          Optional guarded editing: explicitly choose your exact USB descriptor
+          and serial, preview the one allowed action, physically hold the reported
+          unlock challenge, then require acknowledged readback and relock. Existing
+          allocated-layer slots and limited momentary layer holds only; no layer
+          creation, toggles, arbitrary macros or protected/combo-dependent edits.
+          Ordinary combo refusal gives details; no write is attempted on refusal.
+          No automatic retry or flash. Legacy name-only/unbound write mode and
+          legacy edit client flags are disabled in this optional beta. MO undo
+          and advanced combo preservation remain pending.
+          
+          Optional lease recovery: inspect only your selected exact USB reservation.
+          Archive a proven stale reservation only after explicit review. Never stop
+          another owner or alter its enrollment; do not archive a live reservation.
+          The wrapper only permits inspection and explicit selected-lease archive;
+          owner-inspect-source is an internal helper, not a user entry point. Unit
+          templates are reference bytes, not installed.
+          
+          Optional human-only raw firmware matrix diagnostic: see MATRIX-CHECK-SAM.md.
+          It is separate from GUI manual evidence and requires an interactive
+          terminal, exact USB selection, shared physical lease, explicit consent,
+          device-reported physical unlock, bounded sampling and verified relock.
+          No automatic GUI capture or programmable background matrix stream.
+          Firmware-reported scan evidence is not electrical continuity proof.
+          
+          Native Wayland pacing has synthetic compositor evidence, not a physical
+          Hyprland/NVIDIA qualification. All hardware operations remain beta HOLD
+          for physical qualification; current stable app/firmware are untouched.
+          The archive name is source-commit-pinned, not an installed version upgrade.
+          VERSION records the unchanged binary Cargo package version; the beta
+          channel label describes Rynk 0.4 support, not a stable version increment.
+          EOF
+          (cd "$out"; sha256sum README.md SOURCE-COMMIT VERSION rmk-desktop rmk-status start-workbench.sh tmk-rmk-owner owner-inspect-source tmk-rmk-owner.service tmk-rmk-owner@.service KEY-COURSE.md MATRIX-CHECK-SAM.md SAM-GUARDED-USB-EDIT-BETA.md SAM-GUARDED-EXISTING-LAYERS.md GUARDED-COMBO-REFERENCE-DETAILS.md SELECTED-USB-STALE-LEASE-RECOVERY.md WAYLAND-RESPONSIVENESS.md ASSEMBLY-GUIDE.md > SHA256SUMS; sha256sum -c SHA256SUMS)
+          test "$(find "$out" -type f | wc -l)" = 19
+          test -z "$(find "$out" -type l -print)"
+          file "$out/rmk-desktop" "$out/rmk-status"
+          tar --sort=name -C "$RUNNER_TEMP/archive" -czf "$RUNNER_TEMP/deliver/$tag.tar.gz" "$tag"
+          (cd "$RUNNER_TEMP/deliver"; sha256sum "$tag.tar.gz" > "$tag.tar.gz.sha256"; sha256sum -c "$tag.tar.gz.sha256")
+          mkdir "$RUNNER_TEMP/verify"
+          tar -xzf "$RUNNER_TEMP/deliver/$tag.tar.gz" --directory "$RUNNER_TEMP/verify"
+          (cd "$RUNNER_TEMP/verify/$tag"; sha256sum -c SHA256SUMS; test "$(cat SOURCE-COMMIT)" = "$SOURCE_COMMIT")
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: exact-reviewed-standalone-workbench-build-only
+          path: ${{ runner.temp }}/deliver/
+          if-no-files-found: error
+          retention-days: 3
