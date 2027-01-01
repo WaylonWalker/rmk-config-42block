@@ -474,7 +474,7 @@ def parse_jsonc(data):
 def waybar_plan(config,position,bar_index):
     """Read-only structural preview; never resolve includes or rewrite JSONC."""
     resolved=config.resolve(strict=True)
-    with open(resolved,"rb") as f:
+    with os.fdopen(os.open(resolved,os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW),"rb") as f:
         st=os.fstat(f.fileno())
         if not stat.S_ISREG(st.st_mode) or st.st_size>1024*1024:
             raise ValueError("Waybar config must be a regular file under 1 MiB")
@@ -514,6 +514,101 @@ def waybar_plan(config,position,bar_index):
     result.update({"before":before,"after":after,"module_already_present":"custom/tmk" in data})
     return result
 
+
+def config_candidates():
+    """Find standard user config names; do not infer which one Waybar runs."""
+    root=Path(os.environ.get("XDG_CONFIG_HOME") or Path.home()/".config")
+    if not root.is_absolute(): raise ValueError("XDG_CONFIG_HOME must be absolute")
+    return [str(root/"waybar"/name) for name in ("config","config.jsonc") if (root/"waybar"/name).is_file()]
+
+def waybar_patch(original,plan):
+    """Preserve source comments and all unrelated bytes; only simple object configs."""
+    data=parse_jsonc(original)
+    if not isinstance(data,dict) or plan["manual"]:
+        raise ValueError("This configuration requires manual review; no changes")
+    # JSONC tokens with original positions. Comments/whitespace omitted, strings
+    # kept intact. parse_jsonc above establishes valid structure/unique keys.
+    token=re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/|[{}\[\]:,]|[^\s{}\[\]:,/" ]+')
+    ts=[m for m in token.finditer(original) if not m.group().startswith(("//","/*"))]
+    stack=[]; properties={}; closing=None
+    i=0
+    while i<len(ts):
+        t=ts[i].group()
+        if len(stack)==1 and t.startswith('"') and i+1<len(ts) and ts[i+1].group()==":":
+            properties[json.loads(t)]=i+2
+        if t in ("{","["):stack.append(t)
+        elif t in ("}","]"):
+            stack.pop()
+            if not stack:closing=i
+        i+=1
+    if closing is None:raise ValueError("Cannot locate root object end")
+    key=plan["position"];before=plan["before"];after=plan["after"]
+    edits=[]; missing=[]
+    if key in properties and before!=after:
+        if before.count("custom/rmk")+before.count("custom/tmk")>1:
+            raise ValueError("Both legacy and new module are present; manually remove the duplicate")
+        i=properties[key]+1
+        end=i
+        while end<len(ts) and ts[end].group()!="]":end+=1
+        if end>=len(ts):raise ValueError("Cannot locate modules array")
+        if "custom/rmk" in before:
+            old=[t for t in ts[i:end] if t.group().startswith('"') and json.loads(t.group())=="custom/rmk"]
+            if len(old)!=1:raise ValueError("Cannot locate legacy module")
+            edits.append((old[0].start(),old[0].end(),'"custom/tmk"'))
+        else:
+            # Insert at array end, preserving all existing item/comment bytes.
+            prefix="" if i==end or ts[end-1].group()=="," else ","
+            edits.append((ts[end].start(),ts[end].start(),prefix+' "custom/tmk"'))
+    elif key not in properties:
+        missing.append(json.dumps(key)+": "+json.dumps(after))
+    if "custom/tmk" not in properties:
+        missing.append('"custom/tmk": '+json.dumps(waybar_module(),ensure_ascii=False))
+    if missing:
+        prefix="" if closing==1 or ts[closing-1].group()=="," else ","
+        edits.append((ts[closing].start(),ts[closing].start(),prefix+"\n  "+",\n  ".join(missing)+"\n"))
+    expected=dict(data);expected[key]=after;expected["custom/tmk"]=waybar_module()
+    patched=original
+    for a,b,v in sorted(edits,reverse=True):patched=patched[:a]+v+patched[b:]
+    if parse_jsonc(patched)!=expected:
+        raise ValueError("Could not prove patch preserves other settings; no changes")
+    return patched
+
+def waybar_apply(config,position,bar_index,approved_hash):
+    # Explicit path and reviewed SHA required: no reload, no other file edits.
+    if not re.fullmatch(r"[0-9a-f]{64}",approved_hash):raise ValueError("Supply exact SHA256 from waybar-plan")
+    plan=waybar_plan(config,position,bar_index)
+    if plan["manual"] or plan["sha256"]!=approved_hash:raise ValueError("Config changed or needs manual review; run waybar-plan again")
+    resolved=Path(plan["resolved"])
+    if config.is_symlink() or resolved!=config.absolute():
+        raise ValueError("For a symlink, explicitly preview and apply to its resolved real path")
+    st=resolved.lstat()
+    if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or st.st_nlink!=1:
+        raise ValueError("Apply requires a regular single-link user-owned config")
+    old=resolved.read_bytes()
+    if hashlib.sha256(old).hexdigest()!=approved_hash:raise ValueError("Config changed")
+    new=waybar_patch(old.decode("utf-8"),plan).encode("utf-8")
+    if new==old:return {"changed":False,"backup":None}
+    backup=resolved.with_name(resolved.name+".tmk-before-"+approved_hash[:12])
+    fd=None; temp=None; bak_created=False
+    try:
+        # O_EXCL refuses an existing backup, preserving prior snapshots.
+        fd=os.open(backup,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600);bak_created=True
+        with os.fdopen(fd,"wb") as f:
+            fd=None;f.write(old);f.flush();os.fsync(f.fileno())
+        with tempfile.NamedTemporaryFile(dir=resolved.parent,delete=False) as f:
+            temp=Path(f.name);f.write(new);f.flush();os.fsync(f.fileno())
+        temp.chmod(stat.S_IMODE(st.st_mode))
+        now=resolved.lstat()
+        if (now.st_dev,now.st_ino,now.st_size,now.st_mtime_ns,now.st_mode,now.st_ctime_ns)!=(st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_mode,st.st_ctime_ns) or resolved.read_bytes()!=old:
+            raise ValueError("Config changed during apply; original not replaced")
+        os.replace(temp,resolved);temp=None
+        return {"changed":True,"backup":str(backup)}
+    finally:
+        if fd is not None:os.close(fd)
+        if temp is not None:temp.unlink(missing_ok=True)
+        # Keep the backup even on uncertain failure. Never overwrite it.
+
+
 def print_plan(plan):
     print("Waybar merge preview only; no files changed.")
     print("Config:",plan["config"]);print("SHA256:",plan["sha256"])
@@ -535,7 +630,9 @@ def main():
     pop = sub.add_parser("popup",help="Open/toggle the exact optional Quickshell popup; Workbench fallback if QS absent")
     popmode=pop.add_mutually_exclusive_group();popmode.add_argument("--show",action="store_true");popmode.add_argument("--close",action="store_true")
     plan=sub.add_parser("waybar-plan",help="Read-only preview for manually merging custom/tmk into your active config")
-    plan.add_argument("--config",type=Path,required=True);plan.add_argument("--position",choices=("left","center","right"),default="right");plan.add_argument("--bar-index",type=int);plan.add_argument("--json",action="store_true")
+    plan.add_argument("--config",type=Path);plan.add_argument("--position",choices=("left","center","right"),default="right");plan.add_argument("--bar-index",type=int);plan.add_argument("--json",action="store_true")
+    apply=sub.add_parser("waybar-apply",help="Apply a reviewed config SHA with exact backup; no reload")
+    apply.add_argument("--config",type=Path,required=True);apply.add_argument("--position",choices=("left","center","right"),default="right");apply.add_argument("--bar-index",type=int);apply.add_argument("--sha256",required=True)
     s = sub.add_parser("select"); s.add_argument("profile")
     d = sub.add_parser("density"); d.add_argument("value", choices=(*DENSITIES,"cycle"))
     f = sub.add_parser("follow"); f.add_argument("value", choices=("on","off"))
@@ -548,7 +645,14 @@ def main():
     choice.add_argument("--clear", action="store_true")
     a = p.parse_args(); owner = owner_path()
     try:
+        if a.command=="waybar-apply":
+            result=waybar_apply(a.config,a.position,a.bar_index,a.sha256)
+            print(json.dumps(result,indent=2)); print("No reload performed; use your normal Waybar reload after reviewing.")
+            return 0
         if a.command=="waybar-plan":
+            if a.config is None:
+                print(json.dumps({"config_candidates":config_candidates(),"active_config_verified":False,"writes":False},indent=2))
+                return 0
             plan=waybar_plan(a.config,a.position,a.bar_index)
             if a.json:print(json.dumps(plan,indent=2))
             else:print_plan(plan)
