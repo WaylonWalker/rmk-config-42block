@@ -1,0 +1,38 @@
+name: Qualification-only combined factory payload and discovery
+on:
+  push:
+    branches: [dot/tmk-optional-payload-receipt-host-20270101]
+permissions:
+  contents: read
+jobs:
+  skill:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Exact source parent
+        run: |
+          test "$(git rev-parse HEAD^)" = "1e67a0bd65c5cd71de3e95d417f11c3a92dbec6d"
+          test "$(git rev-parse HEAD^^{tree})" = "691ffeeed92b15bc9043df885fe6021763db6ef9"
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/qa-beta-skill-discovery.yml
+      - name: System Python 3.10 exact installed skill and ineligible factory
+        run: |
+          /usr/bin/python3 --version
+          /usr/bin/python3 -B tools/rmk-install/test_beta_skill.py
+          /usr/bin/python3 -B tools/rmk-install/test_beta_review_component.py
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Python 3.12 exact default/optional/tampered discovery gates
+        run: |
+          python3 -B tools/rmk-install/test_beta_skill.py
+          python3 -B tools/rmk-install/test_beta_cli_package.py
+          python3 -B tools/rmk-install/test_beta_cli_ux.py
+          python3 -B tools/rmk-install/test_beta_factory_component.py
+          python3 -B tools/rmk-install/test_beta_review_component.py
+
+          (cd tools/tmk-factory && python3 -B test_payload_receipt.py)
+          (cd tools/rmk-install && python3 -B test_cli.py)
