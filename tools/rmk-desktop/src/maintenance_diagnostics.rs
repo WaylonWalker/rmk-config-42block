@@ -1,5 +1,5 @@
 //! Native, full-screen maintenance diagnostics. In-memory, observed evidence only.
-use crate::{bench, diagnostic_core::{self, Evidence, Finding, FocusPulse, Position, Trial}, portable};
+use crate::{bench, diagnostic_core::{self, Evidence, Finding, Position, Trial}, portable};
 use eframe::egui::{self,Color32,Pos2,Rect,RichText,Shape,Stroke,Vec2};
 use std::collections::BTreeSet;
 
@@ -12,7 +12,7 @@ const DIM:Color32=bench::DIM;
 #[derive(Clone,Debug,PartialEq)]
 struct ViewKey {
     pos:Position, poly:[Pos2;4], poly2:Option<[Pos2;4]>,
-    face:String, can_observe:bool, action:Option<serde_json::Value>,
+    face:String, can_observe:bool, action:Option<serde_json::Value>, auto_key:Option<egui::Key>,
 }
 #[derive(Clone,Debug,PartialEq)]
 pub(super) struct Snapshot {
@@ -37,12 +37,55 @@ impl Snapshot {
             let action=keymap.action(layer,key.row,key.col).cloned();
             let can_observe=action.as_ref().and_then(|v|v.get("Single")?.get("Key")?.get("Hid")?.as_str()).is_some_and(diagnostic_core::observable_hid);
             let face=portable::face_at(keymap,layer,key.row,key.col).chars().take(24).collect();
-            keys.push(ViewKey{pos,poly,poly2,face,can_observe,action});
+            let auto_key=action.as_ref().and_then(ordinary_os_key);
+            keys.push(ViewKey{pos,poly,poly2,face,can_observe,action,auto_key});
         }
         keys.sort_by_key(|k|k.pos);
+        // A key event from any keyboard cannot tell which of two positions
+        // emitted the same logical output. Never guess. Manual check remains.
+        let unique:Vec<_>=keys.iter().map(|k|k.auto_key.filter(|code|keys.iter().filter(|other|other.auto_key==Some(*code)).count()==1)).collect();
+        for (k,code) in keys.iter_mut().zip(unique){k.auto_key=code;}
         Ok(Self{epoch,layer,rows:keymap.rows,cols:keymap.cols,keys})
     }
     pub(super) fn layer(&self)->usize{self.layer}
+}
+
+// Strict, ordinary single HID action shape only. Logical OS events may
+// differ due to OS remapping or keyboard layouts; never translate a mismatch.
+// Tab/Escape are focus navigation; use manual for these and shortcuts.
+fn ordinary_os_key(v:&serde_json::Value)->Option<egui::Key>{
+    let single=v.as_object().filter(|m|m.len()==1)?.get("Single")?;
+    let key=single.as_object().filter(|m|m.len()==1)?.get("Key")?;
+    let hid=key.as_object().filter(|m|m.len()==1)?.get("Hid")?.as_str()?;
+    if !diagnostic_core::observable_hid(hid){return None}
+    egui::Key::from_name(hid).or_else(||egui::Key::from_name(&portable::hid_label(hid)))
+        .filter(|k|!matches!(k,egui::Key::Tab|egui::Key::Escape|egui::Key::Copy|egui::Key::Cut|egui::Key::Paste))
+}
+#[derive(Default)]
+struct OsTest {
+    focus_pending:bool, armed:bool, free:bool, pending:Option<(usize,egui::Key)>,
+    flash:Option<(usize,f64)>,
+}
+impl OsTest {
+    fn stop(&mut self){self.focus_pending=false;self.armed=false;self.pending=None;}
+    fn input(&mut self,focused:bool,events:&[egui::Event],expected:impl Fn(egui::Key)->Option<usize>)->Option<usize>{
+        if !focused{self.stop();return None}
+        if !self.armed{return None}
+        for event in events{
+            if let egui::Event::Key{key,pressed,repeat,modifiers,..}=event{
+                if *modifiers!=egui::Modifiers::NONE{self.pending=None;continue}
+                if *pressed&&!*repeat{
+                    // Mismatched/extra simultaneous presses invalidate the
+                    // pending pair. No repeat, no release-only observation.
+                    if self.pending.is_some(){self.pending=None;continue}
+                    self.pending=expected(*key).map(|index|(index,*key));
+                }else if !*pressed{
+                    if self.pending.is_some_and(|(_,k)|k==*key){return self.pending.take().map(|(index,_)|index)}
+                }
+            }
+        }
+        None
+    }
 }
 
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
@@ -85,34 +128,34 @@ fn reference(s:&Snapshot,m:Model)->Reference{
 #[derive(Default)]
 pub(super) struct PanelState {
     pub open:bool, snapshot:Option<Snapshot>, trials:Vec<Trial>,
-    cursor:usize, results:bool, model:Model, pulse:FocusPulse,
+    cursor:usize, results:bool, model:Model, os:OsTest,
     copied:bool, invalid:bool,
 }
 impl PanelState {
     pub(super) fn begin(&mut self,s:Option<Snapshot>){
-        *self=Self::default();self.open=true;
+        *self=Self::default();self.open=true;self.os.focus_pending=true;
         if let Some(s)=s{
             self.trials=s.keys.iter().map(|k|Trial{pos:k.pos,can_observe:k.can_observe,evidence:Evidence::Untested}).collect();
             self.snapshot=Some(s);
         }
     }
     pub(super) fn tested_layer(&self)->Option<usize>{self.snapshot.as_ref().map(Snapshot::layer)}
-    fn move_by(&mut self,delta:isize){if !self.trials.is_empty(){self.cursor=self.cursor.saturating_add_signed(delta).min(self.trials.len()-1);}self.pulse.clear();self.copied=false;}
+    fn move_by(&mut self,delta:isize){if !self.trials.is_empty(){self.cursor=self.cursor.saturating_add_signed(delta).min(self.trials.len()-1);}self.os.pending=None;self.copied=false;}
     fn observe(&mut self,e:Evidence){
         if let Some(t)=self.trials.get_mut(self.cursor){
             if e==Evidence::ObservedNoResponse&&!t.can_observe{return}
-            t.evidence=e;self.pulse.clear();self.copied=false;
+            t.evidence=e;self.copied=false;
             if self.cursor+1==self.trials.len(){self.results=true;}else{self.cursor+=1;}
         }
     }
     fn counts(&self)->[usize;4]{
-        let mut n=[0;4];for t in &self.trials{n[match t.evidence{Evidence::Untested=>0,Evidence::ObservedResponse=>1,Evidence::ObservedNoResponse=>2,Evidence::Skipped=>3}]+=1;}n
+        let mut n=[0;4];for t in &self.trials{n[match t.evidence{Evidence::Untested=>0,Evidence::ObservedResponse|Evidence::ObservedOsResponse=>1,Evidence::ObservedNoResponse=>2,Evidence::Skipped=>3}]+=1;}n
     }
     fn report(&self)->String{
         let counts=self.counts();
         // Deliberately excludes serial, product, profile, paths, timestamps,
         // keymap labels/actions, input codes or any raw typing.
-        let mut out=format!("TMK observed position check (manual, not device scan)\nModel choice: {}\nObserved: {} · No response observed: {} · Skipped: {} · Untested: {}\n",self.model.label(),counts[1],counts[2],counts[3],counts[0]);
+        let mut out=format!("TMK observed position check (manual and focused OS responses, not device scan)\nModel choice: {}\nObserved: {} · No response observed: {} · Skipped: {} · Untested: {}\n",self.model.label(),counts[1],counts[2],counts[3],counts[0]);
         if self.model==Model::Sam{out+="Wiring status: HOLD (physical population and thumb mapping unverified)\n";}
         for t in &self.trials{out+=&format!("R{} C{}: {}\n",t.pos.row,t.pos.col,t.evidence.text());}
         out
@@ -129,41 +172,61 @@ impl PanelState {
         let map=|xy:Pos2|origin+xy.to_vec2()*scale;
         for (i,k) in s.keys.iter().enumerate(){
             let e=self.trials[i].evidence;
-            let color=match e{Evidence::ObservedResponse=>GREEN,Evidence::ObservedNoResponse=>BAD,Evidence::Skipped=>AMBER,Evidence::Untested=>bench::KEY_EDGE};
+            let color=match e{Evidence::ObservedResponse|Evidence::ObservedOsResponse=>GREEN,Evidence::ObservedNoResponse=>BAD,Evidence::Skipped=>AMBER,Evidence::Untested=>bench::KEY_EDGE};
             let active=!self.results&&i==self.cursor;
-            let fill=if active{bench::LIME_DEEP}else{bench::PLATE};
+            let flashed=self.os.flash.is_some_and(|(index,until)|index==i&&ui.input(|x|x.time)<until);
+            let fill=if flashed{GREEN}else if active{bench::LIME_DEEP}else{bench::PLATE};
             for shape in std::iter::once(&k.poly).chain(k.poly2.iter()){
                 let p:Vec<_>=shape.iter().copied().map(map).collect();
                 painter.add(Shape::convex_polygon(p,fill,Stroke::new(if active{3.0_f32}else{1.6_f32},if active{GREEN}else{color})));
             }
             let mid=k.poly.iter().fold(Vec2::ZERO,|sum,p|sum+p.to_vec2())/4.;
             let center=map(Pos2::new(mid.x,mid.y));
-            let glyph=match e{Evidence::ObservedResponse=>"✓",Evidence::ObservedNoResponse=>"!",Evidence::Skipped=>"–",Evidence::Untested=>""};
-            painter.text(center,egui::Align2::CENTER_CENTER,format!("{} {}",portable::compact(&k.face),glyph),bench::mono_bold((scale*0.25).clamp(8.,15.)),if active{GREEN}else{color});
+            let glyph=match e{Evidence::ObservedResponse=>"✓",Evidence::ObservedOsResponse=>"OS",Evidence::ObservedNoResponse=>"!",Evidence::Skipped=>"–",Evidence::Untested=>""};
+            painter.text(center,egui::Align2::CENTER_CENTER,format!("{} {}",portable::compact(&k.face),glyph),bench::mono_bold((scale*0.25).clamp(8.,15.)),if flashed{bench::PLATE}else if active{GREEN}else{color});
         }
         ui.horizontal_wrapped(|ui|{
-            ui.colored_label(GREEN,"✓ observed");ui.colored_label(BAD,"! no response");ui.colored_label(AMBER,"– skipped");ui.colored_label(DIM,"Untested");
+            ui.colored_label(GREEN,"✓ manual · OS focused response");ui.colored_label(BAD,"! no response");ui.colored_label(AMBER,"– skipped");ui.colored_label(DIM,"Untested");
         });
     }
-    fn focus_meter(&mut self,ui:&mut egui::Ui,eligible:bool){
-        if !eligible{self.pulse.clear();return}
-        ui.label(RichText::new("Optional focused OS-event check").strong());
-        let response=ui.add(egui::Button::new(if self.pulse.armed{if self.pulse.down&&self.pulse.up{"OS saw press + release"}else if self.pulse.down{"OS saw a press · release it"}else{"Focused · press highlighted key"}}else{"Click to focus test area"}).min_size(Vec2::new(ui.available_width().min(360.),42.)));
-        if response.clicked_by(egui::PointerButton::Primary){response.request_focus();self.pulse.arm();}
-        else if self.pulse.armed {
-            let focused=response.has_focus()&&ui.input(|i|i.focused);
-            if focused {
-                let (down,up)=ui.input(|i|{
-                    let mut down=false;let mut up=false;
-                    for event in &i.events{
-                        // Never inspect the key code, character or global input.
-                        if let egui::Event::Key{pressed,repeat,..}=event{if *pressed&&!*repeat{down=true;}if !*pressed{up=true;}}
-                    }(down,up)
-                });
-                self.pulse.observe(true,down,up);
-            }else{self.pulse.clear();}
+    fn focus_meter(&mut self,ui:&mut egui::Ui,s:&Snapshot,live:bool){
+        if !live||self.results{self.os.stop();return}
+        let eligible=self.os.free||s.keys[self.cursor].auto_key.is_some();
+        ui.horizontal_wrapped(|ui|{
+            if ui.checkbox(&mut self.os.free,"Free typing").changed(){self.os.pending=None;self.os.focus_pending=true;self.os.armed=false;}
+            ui.label(RichText::new("Focused OS key test · any keyboard").small().color(DIM));
+        });
+        let eligible=eligible||self.os.free;
+        let (rect,_)=ui.allocate_exact_size(Vec2::new(ui.available_width().min(420.),46.),egui::Sense::hover());
+        let response=ui.interact(rect,ui.make_persistent_id("diagnostic-os-test-area"),egui::Sense::click());
+        let focused=ui.input(|i|i.focused);
+        if (self.os.focus_pending||response.clicked_by(egui::PointerButton::Primary))&&focused{
+            response.request_focus();self.os.focus_pending=false;self.os.armed=true;self.os.pending=None;
+        }else if !focused||!response.has_focus(){self.os.stop();}
+        else if self.os.armed{
+            if eligible {
+                let current=self.cursor;let free=self.os.free;
+                // The focused window event buffer is read only for this explicit
+                // check. No text, timestamps, raw keystrokes or device claims.
+                if let Some(index)=ui.input(|i|self.os.input(true,&i.events,|code|{
+                    if free{s.keys.iter().position(|k|k.auto_key==Some(code))}
+                    else{(s.keys[current].auto_key==Some(code)).then_some(current)}
+                })){
+                    self.os.flash=Some((index,ui.input(|i|i.time)+0.35));ui.ctx().request_repaint_after(std::time::Duration::from_millis(360));
+                    if self.os.free{
+                        if self.trials[index].evidence==Evidence::Untested{self.trials[index].evidence=Evidence::ObservedOsResponse;self.copied=false;}
+                        if let Some(next)=self.trials.iter().position(|t|t.evidence==Evidence::Untested){self.cursor=next;}else{self.results=true;self.os.stop();}
+                    }else{self.observe(Evidence::ObservedOsResponse);}
+                }
+            }else{self.os.pending=None;}
         }
-        ui.label(RichText::new("Events from any keyboard. Not a device-confirmed matrix scan; nothing is recorded automatically.").small().color(DIM));
+        let active=self.os.armed&&response.has_focus()&&focused;
+        let text=if !eligible{"Manual check required for this binding"}else if !active{"Click to resume focused test"}else if self.os.pending.is_some(){"OS saw expected key · release it"}else if self.os.free{"Focused · type any unique ordinary key"}else{"Focused · press highlighted key"};
+        let edge=if active{GREEN}else{bench::KEY_EDGE};
+        ui.painter().rect_filled(rect,8.,bench::PLATE_RAISE);
+        ui.painter().rect_stroke(rect,8.,Stroke::new(1.5_f32,edge),egui::StrokeKind::Inside);
+        ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,text,bench::display(13.),if active{GREEN}else{DIM});
+        ui.label(RichText::new("OS press + release marks a matching unique key. Any keyboard can emit it; this is not a device-confirmed response. Duplicated, remapped or special bindings need manual observation.").small().color(DIM));
     }
     fn findings(&self,ui:&mut egui::Ui,reference:Reference){
         let sourced=matches!(reference,Reference::Matched(_));
@@ -197,7 +260,7 @@ impl PanelState {
     }
     pub(super) fn show(&mut self,ctx:&egui::Context,current:Option<Snapshot>,layer:Option<usize>){
         if !self.open{return}
-        if self.snapshot.is_some()&&current.as_ref()!=self.snapshot.as_ref(){self.invalid=true;self.pulse.clear();}
+        if self.snapshot.is_some()&&current.as_ref()!=self.snapshot.as_ref(){self.invalid=true;self.os.stop();}
         let mut close=false;let mut restart=false;
         egui::TopBottomPanel::top("tmk-diagnostics-top").show(ctx,|ui|{
             ui.horizontal_wrapped(|ui|{
@@ -205,7 +268,7 @@ impl PanelState {
                 if ui.button("Close").clicked(){close=true;}
                 if ui.add_enabled(current.is_some(),egui::Button::new("Reset test")).clicked(){restart=true;}
             });
-            ui.label(RichText::new("Read-only observed-position check · no device scan").small().color(DIM));
+            ui.label(RichText::new("Focused OS and manual observed responses · no device scan").small().color(DIM));
         });
         egui::CentralPanel::default().show(ctx,|ui|{
             egui::ScrollArea::vertical().show(ui,|ui|{
@@ -218,11 +281,11 @@ impl PanelState {
                     ui.label("Close this page, select the actual keyboard and read its default physical layout. No board is guessed.");return;
                 };
                 let live=layer==Some(s.layer);
-                if !live{self.pulse.clear();ui.colored_label(AMBER,format!("Return to tested layer {} before recording observations.",s.layer));}
+                if !live{self.os.stop();ui.colored_label(AMBER,format!("Return to tested layer {} before recording observations.",s.layer));}
                 ui.horizontal_wrapped(|ui|{
                     ui.label("Confirm physical model:");
                     egui::ComboBox::from_id_salt("diag-model").selected_text(self.model.label()).show_ui(ui,|ui|{
-                        for m in Model::ALL{if ui.selectable_value(&mut self.model,m,m.label()).changed(){self.copied=false;self.pulse.clear();}}
+                        for m in Model::ALL{if ui.selectable_value(&mut self.model,m,m.label()).changed(){self.copied=false;}}
                     });
                 });
                 if self.model==Model::Sam{ui.colored_label(AMBER,"SAM HOLD · 18 vs 21 positions and thumb overlay not verified. Skip absent or unverified positions. Mark no response only when you know the actual physical key was pressed; no physical wiring conclusion.");}
@@ -233,20 +296,21 @@ impl PanelState {
                 if !self.results{
                     let k=&s.keys[self.cursor];ui.heading(format!("Step {} / {} · R{} C{}",self.cursor+1,total,k.pos.row,k.pos.col));
                     ui.label(RichText::new(format!("Press the highlighted key: {}",k.face)).size(19.).strong());
-                    if !k.can_observe{ui.label("This action may not emit an ordinary OS key. Record an observed behavior or skip; absence is not a failure.");}
+                    if !k.can_observe{ui.label("This action may not emit an ordinary OS key. Record an observed behavior or skip; absence is not a failure.");}else if k.auto_key.is_none(){ui.label("This binding cannot be identified uniquely from OS key events. Use the manual controls.");}
                     ui.horizontal_wrapped(|ui|{
                         if ui.add_enabled(live,egui::Button::new("Observed response")).clicked(){self.observe(Evidence::ObservedResponse);}
                         if ui.add_enabled(live&&k.can_observe,egui::Button::new("No response observed")).clicked(){self.observe(Evidence::ObservedNoResponse);}
                         if ui.button("Skip / unsure").clicked(){self.observe(Evidence::Skipped);}
                     });
-                    self.focus_meter(ui,live&&k.can_observe&&!self.results&&self.cursor<total&&self.trials[self.cursor].pos==k.pos);
+                    self.focus_meter(ui,&s,live&&!self.results);
                     ui.horizontal_wrapped(|ui|{
                         if ui.add_enabled(self.cursor>0,egui::Button::new("Back")).clicked(){self.move_by(-1);}
                         if ui.add_enabled(self.cursor+1<total,egui::Button::new("Next")).clicked(){self.move_by(1);}
-                        if ui.button("Review results").clicked(){self.results=true;self.pulse.clear();}
+                        if ui.button("Review results").clicked(){self.results=true;self.os.stop();}
                     });
                 }else{
-                    self.pulse.clear();ui.heading("Observed results");
+                    self.os.stop();ui.heading("Observed results");
+                    ui.label("Focused OS responses can come from any keyboard; confirm physical wiring manually before acting on findings.");
                     self.findings(ui,reference(&s,self.model));
                     ui.horizontal_wrapped(|ui|{
                         if ui.button("Review tests").clicked(){self.results=false;self.copied=false;}
@@ -268,6 +332,34 @@ mod tests{
         let layout:portable::Layout=serde_json::from_str(r#"{"default_variant":0,"variants":[{"name":"test","keys":[{"row":0,"col":0,"rect":{"x":0,"y":0,"w":1,"h":1}},{"row":0,"col":1,"rect":{"x":1,"y":0,"w":1,"h":1}}]}]}"#).unwrap();
         let keymap:portable::Keymap=serde_json::from_str(r#"{"rows":1,"cols":2,"layers":1,"labels":["A","MO1"],"actions":[{"Single":{"Key":{"Hid":"A"}}},{"Single":{"LayerOn":1}}]}"#).unwrap();
         Snapshot::capture(&layout,&keymap,(1,Some(2)),0).unwrap()
+    }
+    fn event(key:egui::Key,pressed:bool,repeat:bool)->egui::Event{
+        egui::Event::Key{key,physical_key:None,pressed,repeat,modifiers:egui::Modifiers::NONE}
+    }
+    #[test] fn focused_matching_press_release_only_and_focus_loss_discards_pending(){
+        use egui::Key::{A,W};
+        let mut os=OsTest{armed:true,..Default::default()};
+        let expected=|k|(k==W).then_some(7);
+        assert_eq!(os.input(true,&[event(A,true,false),event(A,false,false)],expected),None);
+        assert_eq!(os.input(true,&[event(W,false,false)],expected),None);
+        assert_eq!(os.input(true,&[event(W,true,false),event(W,true,true)],expected),None);
+        assert_eq!(os.input(false,&[event(W,false,false)],expected),None);
+        assert!(!os.armed&&os.pending.is_none());
+        assert_eq!(os.input(true,&[event(W,true,false),event(W,false,false)],expected),None);
+        os.armed=true;
+        assert_eq!(os.input(true,&[event(W,true,false),event(W,false,false)],expected),Some(7));
+        assert_eq!(os.input(true,&[event(W,false,false)],expected),None);
+        assert_eq!(os.input(true,&[event(W,true,false),event(A,true,false),event(W,false,false)],expected),None);
+    }
+    #[test] fn duplicate_and_nonordinary_bindings_cannot_auto_match(){
+        let mut s=fixture();
+        assert_eq!(s.keys[0].auto_key,Some(egui::Key::A));assert!(s.keys[1].auto_key.is_none());
+        let layout:portable::Layout=serde_json::from_str(r#"{"default_variant":0,"variants":[{"name":"test","keys":[{"row":0,"col":0,"rect":{"x":0,"y":0,"w":1,"h":1}},{"row":0,"col":1,"rect":{"x":1,"y":0,"w":1,"h":1}}]}]}"#).unwrap();
+        let map:portable::Keymap=serde_json::from_str(r#"{"rows":1,"cols":2,"layers":1,"labels":["A","A"],"actions":[{"Single":{"Key":{"Hid":"A"}}},{"Single":{"Key":{"Hid":"A"}}}]}"#).unwrap();
+        s=Snapshot::capture(&layout,&map,(1,Some(2)),0).unwrap();
+        assert!(s.keys.iter().all(|k|k.auto_key.is_none()&&k.can_observe));
+        assert!(ordinary_os_key(&serde_json::json!({"Single":{"Key":{"Hid":"A","other":1}}})).is_none());
+        assert!(ordinary_os_key(&serde_json::json!({"TapHold":{"Hid":"A"}})).is_none());
     }
     #[test] fn non_hid_missing_refused_and_export_no_key_labels(){
         let s=fixture();let mut p=PanelState::default();p.begin(Some(s));p.observe(Evidence::ObservedResponse);
