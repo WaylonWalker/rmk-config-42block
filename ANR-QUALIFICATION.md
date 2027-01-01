@@ -18,3 +18,9 @@ Hyprland 0.57.2 (`11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947`), Aquamarine 0.16.0,
 ## Test plan
 
 Run `bash ./start-workbench.sh` from each original extracted directory with mount and state isolation. Connect the real packaged status client to a synthetic read-only enrolled BLE owner. Run one Workbench at a time. Check compositor backend, 10 workspace switches with dwell beyond the effective ANR threshold, fullscreen cover, hidden startup, telemetry bursts, ping/pong timing, return latency, hidden CPU and clean close. Record nested and direct host runs separately if both are needed. The eframe migration is gated on a reproduced baseline and a qualifying candidate.
+
+## Pilot checkpoint
+
+The original baseline launched successfully with a synthetic enrolled BLE owner on nested Hyprland 0.57.2 running on the host's RTX 2080 SUPER. Hyprland reported a native Wayland Workbench window, and the process loaded NVIDIA EGL 620.85.02. A process-local EGL vendor selection prevented Mesa software fallback observed during setup. Both builds will use the same selection for the full matrix.
+
+The baseline produced an ANR dialog during the first 11-second workspace hide, a separate hidden telemetry burst, a fullscreen cover, and hidden startup. It recovered on return and exited 0 on compositor-requested close. This establishes a reproducible baseline inside the nested session. The full matched matrix and measurements are pending. The parent ANR threshold remains 3. The disposable nested session uses its stock threshold of 5 misses with dialogs enabled.
