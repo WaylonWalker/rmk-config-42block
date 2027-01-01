@@ -123,7 +123,7 @@ class ActualCLI(unittest.TestCase):
             self.assertEqual(path.lstat().st_ino,inode);self.assertEqual(self.events(),[])
     def test_explicit_enrolled_owner_reused_same_peer(self):
         config=self.config/"ticklemykeys/rmk";config.mkdir(parents=True,mode=0o700)
-        (config/"owner.json").write_text(json.dumps({"device":PRODUCT,"owner_identity":SERIAL,"ble_id":"fixture"}));(config/"owner.json").chmod(0o600)
+        (config/"owner.json").write_text(json.dumps({"device":PRODUCT,"owner_identity":SERIAL,"ble_id":json.dumps("fixture")}));(config/"owner.json").chmod(0o600)
         unit=self.config/"systemd/user/tmk-rmk-owner.service";unit.parent.mkdir(parents=True);shutil.copy2(self.install/unit.name,unit)
         path=self.runtime/"tmk-rmk/status.sock"
         process=subprocess.Popen([str(self.install/"rmk-status"),"--fixture-enrolled",str(path)],env=self.env,stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
