@@ -148,7 +148,7 @@ impl Dialog{
                             });
                         });
                         if target.position.layer==0&&exact_hid(&target.old).is_some()&&self.candidate.as_deref().is_some_and(ordinary){
-                            muted(ui,"Check change also reviews affected combos. Their definitions stay unchanged; supported effects are shown before confirmation.");
+                            muted(ui,"Affected combos are reviewed automatically. Their definitions stay unchanged; supported effects are shown before confirmation.");
                         }
                         muted(ui,"Checking a change never unlocks the keyboard or writes a key.");
                         ui.horizontal(|ui|{
