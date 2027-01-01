@@ -34,7 +34,7 @@ No arbitrary URL or SVG is carried onboard. No passport is written.
 
 Check installed compiler prerequisites first. Defaults match the qualified
 Linux x86_64 fixture: Rust 1.101.0, ARM target, flip-link 0.1.12, GCC ARM
-and libclang/newlib. No automatic toolchain install.
+and libclang/newlib. No automatic toolchain install. The selected cache contains private public-crate/git dependency sources; the compiler ignores user global Cargo/Git config and credentials. First use may require the network; `--offline` on prepare/build refuses downloads. No fallback to global cache.
 
 ```sh
 python3 tools/tmk-factory/tmk_factory_cli.py doctor
@@ -73,7 +73,7 @@ receipt and stderr diagnostics. Every record includes:
 
 Actual stages include validation, source preparation, checking installed
 toolchain, checking cache and lock, optional root invalidation, indeterminate
-compilation, output verification, and terminal `ready_source_only`,
+compilation (`network_may_be_required` is true unless offline), output verification, and terminal `ready_source_only`,
 `ready_project_only`, `held`, or `cancelled`. No invented numeric percent.
 Terminal ready is still not a physical success. Check process exit status and
 the final receipt. A future GUI must cancel the full compiler process group,
