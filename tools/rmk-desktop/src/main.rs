@@ -2741,7 +2741,7 @@ impl Desktop {
             Some(editor_dialog::Action::Refresh)=>{self.clear_layout();self.refresh_shared();}
             Some(editor_dialog::Action::RefreshEditor(previous))=>self.refresh_for_editor(previous),
             Some(editor_dialog::Action::BatchReview(keys))=>{
-                if let Some(s)=self.combo_selection(){if let Some(request)=self.combo_panel.begin_batch(s,keys){self.send_combo_request(request);}}
+                if let Some(s)=self.combo_selection(){if let Some(request)=self.combo_panel.begin_batch(s,keys){if self.practice_open{self.practice.set_capture_paused(true,ctx.input(|i|i.time));}self.send_combo_request(request);}}
             },
             Some(editor_dialog::Action::PairedReview(target,candidate))=>{
                 if let Some(s)=self.combo_selection(){if let Some(request)=self.combo_panel.begin_pair(s,target,candidate){self.send_combo_request(request);}}
@@ -3695,7 +3695,23 @@ impl eframe::App for Desktop {
                     && let Some(map) = &reply.keymap
                 {
                     let layer = live_layer.or(self.preview_layer).unwrap_or(0);
-                    self.practice.draw(ui, variant, map, layer, reply.device.as_deref());
+                    #[cfg(target_os="linux")] let paused=self.editor.quick_target_active();
+                    #[cfg(not(target_os="linux"))] let paused=false;
+                    #[cfg(target_os="linux")] let quick_mode=self.editor.quick_mode();
+                    #[cfg(not(target_os="linux"))] let quick_mode=false;
+                    let picked=self.practice.draw(ui,variant,map,layer,reply.device.as_deref(),paused,quick_mode);
+                    #[cfg(target_os="linux")]
+                    if let Some((layer,r,c))=picked{
+                        self.selected_key=Some((layer,r,c));
+                        let pos=u8::try_from(layer).ok().zip(u8::try_from(r).ok()).zip(u8::try_from(c).ok()).map(|((layer,row),col)|editor_state::Position{layer,row,col});
+                        match pos.and_then(|p|self.editor_selection(p)){
+                            Some(s) if s.position.layer==0&&editor_state::exact_hid(&s.old).is_some()=>{
+                                self.editor.enable_quick();self.editor.quick_select(s);self.practice.set_capture_paused(true,ctx.input(|i|i.time));
+                            },
+                            Some(s)=>{open_edit=Some(s.position);},
+                            None=>{self.edit_guide_open=true;},
+                        }
+                    }
                     return;
                 }
             }

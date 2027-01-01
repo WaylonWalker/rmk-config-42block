@@ -40,6 +40,7 @@ impl Dialog{
     pub fn has_batch(&self)->bool{!self.batch.is_empty()}
     pub fn clear_batch(&mut self){self.batch.clear();self.batch_origin=None;self.quick_target=false;self.quick_mode=false;}
     pub fn quick_mode(&self)->bool{self.quick_mode}
+    pub fn quick_target_active(&self)->bool{self.quick_mode&&self.quick_target}
     pub fn enable_quick(&mut self){self.quick_mode=true;self.quick_target=false;}
     pub fn quick_select(&mut self,target:Selection){
         if !self.quick_mode||target.position.layer!=0||exact_hid(&target.old).is_none(){self.quick_target=false;return}
