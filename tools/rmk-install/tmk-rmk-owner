@@ -1384,6 +1384,159 @@ def layout_snapshot(value, config):
             "route_model":route_model(value,keymap,keys,rows,cols,layers)}
 
 
+# One explicit read-only behavior snapshot. Keep sensitive action names and
+# all macro operations inside the owner, and publish counts only.
+def behavior_identity(value, device, serial, transport=None):
+    if not isinstance(value,dict) or value.get("connected") is not True or value.get("error") is not None or value.get("device")!=device or value.get("owner_identity")!=serial or value.get("transport") not in ("usb","ble") or (transport and value["transport"]!=transport) or type(value.get("session_generation")) is not int or not 0<value["session_generation"]<2**64 or value.get("edit_session") is not None or (value.get("guarded_single_hid_enabled") is not None and value.get("guarded_single_hid_enabled") is not False):
+        raise ValueError("Selected read-only owner unavailable")
+    return {"product":device,"serial":serial,"transport":value["transport"],"generation":value["session_generation"],"instance":None}
+
+
+def behavior_counts(value, identity, profile=None):
+    def integer(x, limit):
+        return type(x) is int and 0<=x<=limit
+    def require(ok):
+        if not ok:raise ValueError("Behavior summary unavailable or malformed")
+    fields={"schema","connected","identity","combos","macros","morse","sticky","forks","timings","macro_space_bytes","macro_writable"}
+    require(isinstance(value,dict) and set(value)==fields and value.get("schema")=="tmk.behaviors.v1" and value.get("connected") is True and isinstance(value.get("identity"),dict) and type(value["identity"].get("generation")) is int and value.get("identity")==identity)
+    cap=value["macro_space_bytes"];require(integer(cap,65535) and type(value["macro_writable"]) is bool)
+    shapes={
+        "combos":{"slot","configured","triggers","output","layer"},
+        "macros":{"slot","configured","encoded_bytes","operations","text_steps"},
+        "morse":{"slot","configured","patterns","profile"},
+        "sticky":{"slot","release_key","release_on_layer_change","wait_timeout_ms","hold_timeout_ms","ignore"},
+        "forks":{"slot","configured","trigger","positive","negative","match_any","match_none","kept_modifiers","bindable","layers"}}
+    sections={}
+    for category,shape in shapes.items():
+        section=value[category]
+        require(isinstance(section,dict) and set(section) in ({"state","slots","rows"},{"state","slots","rows","reason"}))
+        slots,state,rows=section["slots"],section["state"],section["rows"]
+        require(integer(slots,255) and state in ("available","unavailable","unsupported") and isinstance(rows,list))
+        result={"state":state,"reported_slots":slots,"configured_count":None}
+        if state=="available":
+            require(1<=slots<=64 and len(rows)==slots)
+            configured=0;byte_count=op_count=text_count=0
+            for i,row in enumerate(rows):
+                expected=255 if category=="sticky" and i==slots-1 else i
+                require(isinstance(row,dict) and set(row)==shape and type(row["slot"]) is int and row["slot"]==expected)
+                if category!="sticky":
+                    require(type(row["configured"]) is bool)
+                    configured+=int(row["configured"])
+                if category=="macros":
+                    require(integer(row["encoded_bytes"],cap) and integer(row["operations"],cap) and integer(row["text_steps"],row["operations"]) and row["configured"]==(row["encoded_bytes"]>0))
+                    byte_count+=row["encoded_bytes"];op_count+=row["operations"];text_count+=row["text_steps"]
+                elif category in ("combos","morse"):
+                    entries=row["triggers" if category=="combos" else "patterns"]
+                    require(isinstance(entries,list) and len(entries)<=64 and row["configured"]==bool(entries))
+            if category!="sticky":result["configured_count"]=configured
+            else:result["default_profile_read"]=True;result["named_profiles_read"]=slots-1
+            if category=="macros":result.update(encoded_bytes_read=byte_count,operation_count=op_count,text_step_count=text_count)
+        else:
+            require(rows==[] and isinstance(section.get("reason"),str) and bool(section["reason"]) and (state!="unsupported" or slots==0))
+        sections[category]=result
+    timings=value["timings"]
+    time_fields={"combo_timeout_ms","tap_interval_ms","tap_capslock_interval_ms","morse_prior_idle_time_ms"}
+    if timings is not None:
+        require(isinstance(timings,dict) and set(timings)==time_fields|{"morse_default"} and all(integer(timings[k],65535) for k in time_fields))
+        timings={k:timings[k] for k in sorted(time_fields)}
+    return {"schema":"tmk.behaviors.summary.v1","status":"ok","profile_id":profile,
+        "device":identity["product"],"transport":identity["transport"],"session_generation":identity["generation"],
+        "selection":"enrolled-profile" if profile is not None else "explicit-usb",
+        "wire_protocol":"0.4","identity_verified":True,"access":"read-only","device_writes":False,
+        "service_changes":False,"enrollment_changes":False,"macro_contents_exposed":False,
+        "sections":sections,"macro_space_bytes":cap,"firmware_declares_macros_writable":value["macro_writable"],
+        "timings":timings}
+
+
+def enrolled_behaviors(profile):
+    cfg=find_selected(profile)
+    props=effective_unit()
+    pid=int(props.get("MainPID","0"))
+    if pid<=0 or not owned_service():raise ValueError("Selected exact managed owner unavailable")
+    stamp=handoff_socket_stamp()
+    before=behavior_identity(handoff_peer("status",pid,stamp),cfg["device"],cfg["owner_identity"])
+    value=handoff_peer("behaviors",pid,stamp,timeout=50)
+    after=behavior_identity(handoff_peer("status",pid,stamp),cfg["device"],cfg["owner_identity"])
+    if before!=after or all_configs().get(profile)!=cfg or handoff_socket_stamp()!=stamp or effective_unit().get("MainPID")!=str(pid):
+        raise ValueError("Selected owner connection changed")
+    return behavior_counts(value,before,profile)
+
+
+def temporary_peer_json(path, child, command_name, timeout):
+    if command_name not in ("status","behaviors"):raise ValueError("Read-only command required")
+    private_dir(path.parent)
+    info=path.lstat()
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid!=os.getuid() or stat.S_IMODE(info.st_mode)!=0o600 or child.poll() is not None:
+        raise ValueError("Temporary owner not ready")
+    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as stream:
+        stream.settimeout(timeout);stream.connect(str(path))
+        pid,uid,_=struct.unpack("3i",stream.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,struct.calcsize("3i")))
+        if pid!=child.pid or uid!=os.getuid():raise ValueError("Temporary owner peer mismatch")
+        stream.sendall((command_name+"\n").encode("ascii"))
+        with stream.makefile("rb") as reply:
+            line=reply.readline(1024*1024+1)
+            if not line.endswith(b"\n") or len(line)>1024*1024:raise ValueError("Malformed temporary reply")
+            data=json.loads(line)
+            if not isinstance(data,dict):raise ValueError("Malformed temporary reply")
+            return data
+
+
+def temporary_behaviors(device,serial):
+    lease_name=serial_lease_name(device,serial)
+    if inspect_serial_lease(device,serial).get("state")!="absent":raise ValueError("Selected keyboard already has a connection; do not take over")
+    if not RUNTIME or not Path(RUNTIME).is_absolute():raise ValueError("Private runtime unavailable")
+    runtime=Path(RUNTIME);private_dir(runtime);parent=runtime/"tmk-rmk"
+    path=parent/("cli-read-"+str(os.getpid())+"-"+secrets.token_hex(8)+".sock");lease=parent/lease_name
+    if os.path.lexists(path) or os.path.lexists(lease):raise ValueError("Selected reservation already exists")
+    child=subprocess.Popen([str(BACKEND),"--serve","--socket",str(path),"--exact-device","--transport","usb","--device",device,"--temporary-read-serial",serial],stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    try:
+        deadline=time.monotonic()+25;before=None
+        while child.poll() is None and time.monotonic()<deadline:
+            if not os.path.lexists(path):time.sleep(.1);continue
+            state=temporary_peer_json(path,child,"status",3)
+            if state.get("connected") is False:time.sleep(.1);continue
+            before=behavior_identity(state,device,serial,"usb")
+            if before["generation"]!=1 or state.get("guarded_single_hid_enabled") is not False:raise ValueError("Temporary read-only owner identity mismatch")
+            break
+        if before is None:raise ValueError("Selected temporary owner unavailable")
+        verify_unowned_usb(device,serial)
+        value=temporary_peer_json(path,child,"behaviors",50)
+        after_state=temporary_peer_json(path,child,"status",3)
+        if behavior_identity(after_state,device,serial,"usb")!=before or after_state.get("guarded_single_hid_enabled") is not False:raise ValueError("Temporary connection changed")
+        verify_unowned_usb(device,serial)
+        result=behavior_counts(value,before)
+    finally:
+        # EOF and exact child wait only. Never unlink/move leases or stop a
+        # service. If teardown is uncertain, fail closed and return no counts.
+        child.stdin.close()
+        try:clean=child.wait(timeout=10)==0
+        except subprocess.TimeoutExpired:
+            raise ValueError("Temporary inspection closure not verified; check previous keyboard")
+        if not clean or os.path.lexists(path) or os.path.lexists(lease):
+            raise ValueError("Temporary inspection closure not verified; check previous keyboard")
+    result["temporary_reader_closed"]=True
+    return result
+
+
+def behavior_usb_devices():
+    result=command([str(BACKEND),"--list","--transport","usb"],timeout=15)
+    if result.returncode or len(result.stdout)>1024*1024:raise ValueError("USB discovery unavailable")
+    data=json.loads(result.stdout)
+    rows=data.get("devices") if isinstance(data,dict) and not data.get("errors") else None
+    if not isinstance(rows,list) or len(rows)>128:raise ValueError("USB discovery unavailable")
+    configs=all_configs();selected=[];seen=set()
+    for row in rows:
+        if not isinstance(row,dict) or row.get("transport")!="usb":raise ValueError("Malformed USB discovery")
+        product,serial=row.get("name"),row.get("usb_serial")
+        try:serial_lease_name(product,serial)
+        except ValueError:continue
+        if serial in seen:raise ValueError("Duplicate USB identity")
+        seen.add(serial)
+        enrolled=[pid for pid,c in configs.items() if c["owner_identity"]==serial]
+        if len(enrolled)>1:raise ValueError("Ambiguous enrolled identity")
+        selected.append({"device":product,"serial":serial,"enrolled_profile":enrolled[0] if enrolled else None})
+    return {"schema":"tmk.behaviors.usb-devices.v1","devices":selected,"access":"local-discovery","device_writes":False}
+
 def enrolled_layout_value(profile):
     if not profile:
         raise ValueError("Explicit profile required")
@@ -1872,6 +2025,11 @@ def main():
     telemetry_parser=sub.add_parser("telemetry",help="Read one explicit enrolled owner telemetry stream; no direct claim")
     telemetry_parser.add_argument("--profile",required=True)
     telemetry_parser.add_argument("--watch",action="store_true")
+    behavior_parser=sub.add_parser("behaviors",help="Read counts from exact enrolled or temporary selected read-only owner")
+    selection=behavior_parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--profile",type=validate_profile);selection.add_argument("--usb-device")
+    behavior_parser.add_argument("--serial")
+    sub.add_parser("behavior-usb-devices",help="Enumerate exact local Rynk USB identities for selection; no claim")
     layout_parser=sub.add_parser("layout",help="Read exact enrolled owner physical layout; no direct claim")
     layout_parser.add_argument("--profile",required=True)
     inventory_parser=sub.add_parser("inventory",help="Read selected physical inventory, typed refs only; no macro contents")
@@ -1945,6 +2103,12 @@ def main():
         if args.command == "telemetry":
             telemetry(args.profile,args.watch)
             return 0
+        if args.command == "behavior-usb-devices":
+            print(json.dumps(behavior_usb_devices(),separators=(",",":"),allow_nan=False),flush=True);return 0
+        if args.command == "behaviors":
+            if bool(args.usb_device)!=bool(args.serial):raise ValueError("Explicit product and serial are required together")
+            value=enrolled_behaviors(args.profile) if args.profile else temporary_behaviors(args.usb_device,args.serial)
+            print(json.dumps(value,separators=(",",":"),allow_nan=False),flush=True);return 0
         if args.command == "layout":
             enrolled_layout(args.profile)
             return 0
@@ -2064,6 +2228,9 @@ def main():
             print(json.dumps({"schema":1,"profile_id":args.profile,"identity_verified":False,"ok":False,"stage":"plan",
                               "eligible":False,"error_code":"OWNER_UNAVAILABLE_OR_NOT_USB","write_attempted":False,"apply_authorized":False}),flush=True)
             return 0
+        elif args.command in ("behaviors","behavior-usb-devices"):
+            print("Selected read-only behavior inspection unavailable; no automatic fallback or recovery.",file=sys.stderr,flush=True)
+            return 1
         elif args.command in ("telemetry","layout","inventory","binding-inspect","layer-inspect"):
             print("Selected TMK owner unavailable; no fallback or device claim.",file=sys.stderr)
             return 1
