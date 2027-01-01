@@ -34,7 +34,7 @@ pub(crate) async fn inspect<L:Link>(link:&L,binding:&Binding)->Result<Capture,St
     if &capture.map.binding!=binding||!capture.map.locked||capture.map.unlocking{return Err("Fresh locked exact combo capture required".into())}
     Ok(capture)
 }
-async fn bounded<T>(timeout:Duration,f:impl Future<Output=Result<T,String>>,message:&str)->Result<T,String>{
+pub(crate) async fn bounded<T>(timeout:Duration,f:impl Future<Output=Result<T,String>>,message:&str)->Result<T,String>{
     tokio::time::timeout(timeout,f).await.map_err(|_|message.to_owned())?
 }
 async fn required<T>(f:impl Future<Output=Result<T,RynkHostError>>)->Result<T,String>{
@@ -47,6 +47,9 @@ async fn required<T>(f:impl Future<Output=Result<T,RynkHostError>>)->Result<T,St
 pub(crate) struct RynkComboLink<'a>{client:&'a Client,binding:Binding}
 impl<'a> RynkComboLink<'a>{
     pub(crate) fn new(client:&'a Client,binding:Binding)->Self{Self{client,binding}}
+    pub(crate) async fn write_reviewed_base_key_once(&self,row:u8,col:u8,new:rynk::rmk_types::action::KeyAction)->Result<(),String>{
+        tokio::time::timeout(WRITE,self.client.set_key(0,row,col,new)).await.map_err(|_|"SetKeyAction timed out".to_string())?.map_err(|_|"SetKeyAction failed".to_string())
+    }
 }
 impl Link for RynkComboLink<'_>{
     async fn snapshot(&self)->Result<Capture,String>{
@@ -218,7 +221,7 @@ fn same_session(a:&Binding,b:&Binding)->bool{
     a.product==b.product&&a.serial==b.serial&&a.vendor_id==b.vendor_id&&a.product_id==b.product_id&&
     a.instance==b.instance&&a.generation==b.generation&&a.exact_usb&&b.exact_usb
 }
-async fn relock<L:Link>(link:&L)->bool{
+pub(crate) async fn relock<L:Link>(link:&L)->bool{
     if bounded(CALL,link.lock(),"Relock command timed out").await.is_err(){return false}
     bounded(RELOCK,async{
         loop{

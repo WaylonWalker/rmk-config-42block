@@ -5,11 +5,14 @@
 //! after every attempt, relock and classify exact partial state.
 use crate::behavior_combo_policy::{self as p,Binding,Snapshot,Effect,Draft};
 use rynk::rmk_types::{action::KeyAction,combo::Combo};
-use serde::Serialize;
+use serde::{Serialize,Deserialize};
 use serde_json::{Value,json};
 use std::collections::BTreeSet;
 
 const MAX_COMBO_REWRITES:usize=4;
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="snake_case")]
+pub enum Choice{PreservePhysical,PreserveValues}
 #[derive(Clone,Debug)]
 pub struct Request {
     pub row:u8,pub col:u8,pub expected_old:Value,pub replacement:KeyAction,
@@ -24,7 +27,7 @@ pub struct ChordChange {
 }
 #[derive(Clone,Debug,Serialize)]
 pub struct Review {
-    pub row:u8,pub col:u8,pub old_key:Value,pub new_key:Value,
+    pub choice:Choice,pub row:u8,pub col:u8,pub old_key:Value,pub new_key:Value,
     pub selected:Vec<ChordChange>,pub key_value_alternative_changes:Vec<u8>,
     pub step_count:usize,pub instruction:&'static str,
 }
@@ -144,13 +147,70 @@ pub fn review_keep_position(s:&Snapshot,req:&Request)->Result<Plan,String>{
     steps.push(Step::Key{row:req.row,col:req.col,old,new});
     prefix.push(snapshot_value(&intermediate));
     let alternatives=before.iter().zip(&alt).enumerate().filter_map(|(i,(a,b))|(a!=b).then_some(i as u8)).collect();
-    Ok(Plan{review:Review{row:req.row,col:req.col,old_key:json!(old),new_key:json!(new),selected:changes,
+    Ok(Plan{review:Review{choice:Choice::PreservePhysical,row:req.row,col:req.col,old_key:json!(old),new_key:json!(new),selected:changes,
         key_value_alternative_changes:alternatives,step_count:steps.len(),
         instruction:"Keep shortcut on the same physical keys. Definitions change first, then the key. Firmware does not support atomic multi-object writes; partial changes may remain if a step fails. No automatic rollback."},
         steps,binding:s.binding.clone(),prefix})
 }
+/// Alternative: preserve the original action-based combo definitions and
+/// review actual effect changes. No combo setter exists in this plan.
+pub fn review_keep_values(s:&Snapshot,req:&Request)->Result<Plan,String>{
+    p::validate_snapshot(s)?;no_equal_chords(s)?;
+    if !req.selected_slots.is_empty(){return Err("Keeping original values does not rewrite combo slots".into())}
+    if !s.physical.contains(&(req.row,req.col))||s.challenge.contains(&(req.row,req.col)){
+        return Err("Selected coordinate is not an editable physical key".into())
+    }
+    let index=usize::from(req.row)*usize::from(s.limits.cols)+usize::from(req.col);
+    let old=s.actions[index];let new=req.replacement;
+    if json!(old)!=req.expected_old||!p::ordinary(&old)||!p::ordinary(&new)||p::exact(&old,&new){
+        return Err("Fresh ordinary base key and distinct ordinary replacement required".into())
+    }
+    let before=all_effects(s)?;
+    let mut after=s.clone();after.actions[index]=new;
+    let final_effects=all_effects(&after)?;
+    // Action-based semantics may enable/disable a chord, but no new shared
+    // reachable chord or shadow relationship is approved in first scope.
+    if overlaps(&final_effects).iter().any(|x|!overlaps(&before).contains(x)){
+        return Err("Original-value option would create a new overlapping reachable chord".into())
+    }
+    let mut changes=Vec::new();
+    for (i,(a,b)) in before.iter().zip(&final_effects).enumerate(){
+        let combo=&s.combos[i];
+        if !p::empty(combo)&&(combo.actions.iter().any(|k|p::exact(k,&old)||p::exact(k,&new))||
+            p::exact(&combo.output,&old)||p::exact(&combo.output,&new)||a!=b){
+            changes.push(ChordChange{slot:i as u8,before:a.clone(),after:b.clone(),
+                before_definition:json!(combo),after_definition:json!(combo),matching_original_values_after:b.clone()});
+        }
+    }
+    let affected=before.iter().zip(&final_effects).enumerate().filter_map(|(i,(a,b))|(a!=b).then_some(i as u8)).collect();
+    Ok(Plan{review:Review{choice:Choice::PreserveValues,row:req.row,col:req.col,old_key:json!(old),new_key:json!(new),
+        selected:changes,key_value_alternative_changes:affected,step_count:1,
+        instruction:"Keep matching original key values. Combo definitions stay unchanged; chords may stop or start working on specific physical keys. One key write only."},
+        steps:vec![Step::Key{row:req.row,col:req.col,old,new}],binding:s.binding.clone(),
+        prefix:vec![snapshot_value(s),snapshot_value(&after)]})
+}
+#[derive(Clone,Debug)]
+pub struct Options{pub physical:Option<Plan>,pub values:Option<Plan>,pub physical_hold:Option<String>,pub values_hold:Option<String>}
+/// Read-only generation of both choices. The selected slot set is derived for
+/// display from the exact owner snapshot, not an automatic authorization.
+pub fn options(s:&Snapshot,row:u8,col:u8,expected_old:Value,replacement:KeyAction)->Options{
+    let affected=if row<s.limits.rows&&col<s.limits.cols{
+        s.actions.get(usize::from(row)*usize::from(s.limits.cols)+usize::from(col)).map(|old|s.combos.iter().enumerate().filter_map(|(i,c)|
+            (!p::empty(c)&&c.actions.iter().any(|a|p::exact(a,old))).then_some(i as u8)).collect()).unwrap_or_default()
+    }else{vec![]};
+    let physical=review_keep_position(s,&Request{row,col,expected_old:expected_old.clone(),replacement,selected_slots:affected});
+    let values=review_keep_values(s,&Request{row,col,expected_old,replacement,selected_slots:vec![]});
+    let (physical,physical_hold)=match physical{Ok(p)=>(Some(p),None),Err(e)=>(None,Some(e))};
+    let (values,values_hold)=match values{Ok(p)=>(Some(p),None),Err(e)=>(None,Some(e))};
+    Options{physical,values,physical_hold,values_hold}
+}
 impl Plan{
     pub(crate) fn steps(&self)->&[Step]{&self.steps}
+    pub(crate) fn rewritten_slots(&self)->Vec<u8>{self.steps.iter().filter_map(|s|match s{Step::Combo{slot,..}=>Some(*slot),Step::Key{..}=>None}).collect()}
+    pub(crate) fn classify_unlocked_readback(&self,s:&Snapshot)->Readback{
+        if s.locked||s.unlocking||s.binding!=self.binding{return Readback::Unknown}
+        let mut locked=s.clone();locked.locked=true;self.classify_locked_readback(&locked)
+    }
     pub fn precondition_matches(&self,s:&Snapshot)->bool{
         p::validate_snapshot(s).is_ok()&&s.binding==self.binding&&snapshot_value(s)==self.prefix[0]
     }

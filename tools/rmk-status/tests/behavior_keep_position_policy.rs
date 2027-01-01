@@ -79,3 +79,16 @@ fn readback_unknown_for_wrong_order_side_effect_identity_or_lock(){
     let mut q=s.clone();q.binding.generation+=1;assert_eq!(plan.classify_locked_readback(&q),Readback::Unknown);
     let mut q=s.clone();q.locked=false;assert_eq!(plan.classify_locked_readback(&q),Readback::Unknown);
 }
+
+#[test]
+fn options_recommend_both_when_provable_and_only_values_when_duplicate_new_action_unused(){
+    let s=snapshot();let o=options(&s,0,0,json!(hid("W")),hid("Up"));
+    assert!(o.physical.is_some()&&o.values.is_some());
+    let v=o.values.unwrap();assert_eq!(v.review.choice,Choice::PreserveValues);assert_eq!(v.steps().len(),1);
+    assert_eq!(v.review.selected.len(),3); // two trigger changes plus output-only reference
+    let mut after=s.clone();execute_model(&mut after,&v.steps()[0]);assert_eq!(after.combos,s.combos);
+    assert_eq!(v.classify_locked_readback(&after),Readback::ExactPrefix(1));
+    let mut duplicate=s.clone();duplicate.actions[6]=hid("Up");
+    let o=options(&duplicate,0,0,json!(hid("W")),hid("Up"));
+    assert!(o.physical.is_none());assert!(o.physical_hold.is_some());assert!(o.values.is_some());
+}
