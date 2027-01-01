@@ -1,5 +1,5 @@
 """Bounded actual Windows GUI launch and own-window PrintWindow capture. No interaction with other processes."""
-import ctypes as C, ctypes.wintypes as W, json, pathlib, struct, subprocess, sys, time, zlib
+import ctypes as C, ctypes.wintypes as W, json, os, pathlib, struct, subprocess, sys, time, zlib
 ROOT=pathlib.Path.cwd()
 U=C.WinDLL("user32",use_last_error=True)
 G=C.WinDLL("gdi32",use_last_error=True)
@@ -74,6 +74,32 @@ def capture(hwnd,pid,path):
     finally:
         SelectObject(memory,selected);DeleteObject(bitmap);DeleteDC(memory);ReleaseDC(hwnd,screen)
 
+def loaded_modules(pid,folder):
+    # Enumerate the exact child only. No other process memory or module data.
+    kernel=C.WinDLL("kernel32",use_last_error=True); psapi=C.WinDLL("psapi",use_last_error=True)
+    open_process=bind(kernel,"OpenProcess",[W.DWORD,W.BOOL,W.DWORD],HP)
+    close_handle=bind(kernel,"CloseHandle",[HP],W.BOOL)
+    enum=bind(psapi,"EnumProcessModulesEx",[HP,C.POINTER(HP),W.DWORD,C.POINTER(W.DWORD),W.DWORD],W.BOOL)
+    name=bind(psapi,"GetModuleFileNameExW",[HP,HP,W.LPWSTR,W.DWORD],W.DWORD)
+    handle=open_process(0x410,False,pid) # QUERY_INFORMATION | VM_READ
+    if not handle:return {"status":"module inventory unavailable"}
+    try:
+        modules=(HP*1024)();needed=W.DWORD()
+        if not enum(handle,modules,C.sizeof(modules),C.byref(needed),3) or needed.value>C.sizeof(modules):
+            return {"status":"module inventory unavailable or overflow"}
+        rows=[]
+        windows=pathlib.Path(os.environ["SystemRoot"])
+        for module in modules[:needed.value//C.sizeof(HP)]:
+            buffer=C.create_unicode_buffer(32768)
+            length=name(handle,module,buffer,len(buffer))
+            if not length or length>=len(buffer)-1:
+                return {"status":"module path unavailable"}
+            path=pathlib.Path(buffer.value)
+            category="Windows system" if path.is_relative_to(windows) else "preview folder" if path.is_relative_to(folder) else "other host runtime"
+            rows.append({"module":path.name,"category":category})
+        return {"status":"observed on this runner after startup only","modules":sorted(rows,key=lambda r:(r["category"],r["module"].lower()))}
+    finally:close_handle(handle)
+
 def launch():
     out=ROOT/"gui-proof";out.mkdir()
     folder=(ROOT/"portable-preview").resolve()
@@ -92,6 +118,7 @@ def launch():
             if hwnd:
                 receipt["status"]="native window visible"
                 time.sleep(2)
+                receipt["loaded_modules"]=loaded_modules(process.pid,folder)
                 try:
                     image=out/"windows-native-discovery-preview.png"
                     result=subprocess.run([sys.executable,__file__,"capture",str(hwnd),str(process.pid),str(image)],capture_output=True,text=True,timeout=10)
