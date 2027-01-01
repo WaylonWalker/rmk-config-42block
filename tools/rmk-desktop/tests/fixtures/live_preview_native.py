@@ -18,8 +18,14 @@ def lime(win,name):
     # Exact active cap fill color from the audited bench style; text/badge
     # pixels are baseline. No screenshots are edited for visual evidence.
     return float(cmd("convert",str(p),"-fill","black","+opaque","#d5f25a","-fill","white","-opaque","#d5f25a","-colorspace","Gray","-format","%[fx:mean*w*h]","info:").decode())
-def click(win,phrase,name):
-    subprocess.run([sys.executable,str(HERE/"click_fixture_text.py"),win,str(OUT/(name+".png")),phrase],check=True)
+def preview_button(win,name,activate=False):
+    p=screenshot(win,name)
+    if cmd("identify","-format","%wx%h",str(p)).decode()!="1120x900":return False
+    px=cmd("convert",str(p),"-crop","364x34+18+248","+repage","-resize","400%","-colorspace","Gray","-threshold","45%","png:-")
+    text=cmd("tesseract","stdin","stdout","--psm","7",input=px,stderr=subprocess.DEVNULL,env={**os.environ,"OMP_THREAD_LIMIT":"1"}).decode()
+    if "livekeypreviewclicktostart" not in re.sub(r"[^a-z0-9]","",text.lower()):return False
+    if activate:subprocess.run(["xdotool","mousemove","--window",win,"200","265","click","1"],check=True)
+    return True
 def press(action,k):subprocess.run(["xdotool",action,k],check=True)
 with tempfile.TemporaryDirectory(prefix="tmk-live-preview-") as t:
     root=pathlib.Path(t);(root/"runtime").mkdir(mode=0o700);(root/"home").mkdir()
@@ -38,11 +44,11 @@ with tempfile.TemporaryDirectory(prefix="tmk-live-preview-") as t:
             win=wait(lambda:locate("TMK · Device Workbench"))
             subprocess.run(["xdotool","windowfocus","--sync",win],check=True)
             wait(lambda:(OUT/"calls.jsonl").exists() and "--layout" in (OUT/"calls.jsonl").read_text())
-            time.sleep(1)
+            wait(lambda:preview_button(win,"ready"),35)
             off=lime(win,"off")
             press("keydown","w");time.sleep(.3);assert lime(win,"off-press")<off+900
             press("keyup","w")
-            click(win,"Live key preview","focus")
+            assert preview_button(win,"focus",True)
             time.sleep(.4);base=lime(win,"focused")
             press("keydown","w");wait(lambda:lime(win,"held")>base+1000,5)
             press("keyup","w");wait(lambda:lime(win,"released")<base+900,5)
@@ -57,7 +63,7 @@ with tempfile.TemporaryDirectory(prefix="tmk-live-preview-") as t:
             subprocess.run(["xdotool","windowfocus","--sync",win],check=True)
             press("keydown","a");time.sleep(.3);assert lime(win,"not-rearmed")<base+900
             press("keyup","a")
-            click(win,"Live key preview","resume");time.sleep(.4);base=lime(win,"resumed")
+            assert preview_button(win,"resume",True);time.sleep(.4);base=lime(win,"resumed")
             press("keydown","a");wait(lambda:lime(win,"resumed-held")>base+1000,5)
             press("keyup","a");wait(lambda:lime(win,"resumed-release")<base+900,5)
             assert proc.poll() is None
