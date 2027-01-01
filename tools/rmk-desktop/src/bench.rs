@@ -27,6 +27,7 @@ pub fn accent_fill()->Color32{rgb(palette().accent_fill)}
 pub fn accent_ink()->Color32{rgb(palette().accent_ink)}
 pub fn cyan()->Color32{rgb(palette().cyan)}
 pub fn error()->Color32{rgb(palette().error)}
+pub fn warning()->Color32{rgb(palette().warning)}
 
 pub fn display(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("display".into()))
@@ -79,7 +80,7 @@ pub fn visuals() -> egui::Visuals {
     v.selection.bg_fill = accent_fill();
     v.selection.stroke = Stroke::new(2.0_f32, accent());
     v.hyperlink_color = accent();
-    v.warn_fg_color = error();
+    v.warn_fg_color = warning();
     v.error_fg_color = error();
     v.window_stroke = Stroke::new(1.0_f32, etch());
     v.popup_shadow = egui::epaint::Shadow::NONE;
@@ -310,7 +311,9 @@ impl ThemeUi {
     pub fn new(ctx:&egui::Context)->Self{
         let mut this=Self::blank(Self::default_path());
         #[cfg(target_os="linux")]
-        if let Some(home)=std::env::var_os("HOME").map(std::path::PathBuf::from).filter(|p|p.is_absolute()&&p.join(".local/state/omarchy/current").is_dir()){
+        if let Some(home)=std::env::var_os("HOME").map(std::path::PathBuf::from).filter(|p|p.is_absolute()&&p.join(".local/state/omarchy/current").is_dir()
+            && (std::env::var_os("OMARCHY_PATH").is_some()||["XDG_CURRENT_DESKTOP","XDG_SESSION_DESKTOP"].into_iter().filter_map(|k|std::env::var(k).ok())
+                .any(|v|v.split(':').any(|d|d.eq_ignore_ascii_case("Hyprland")||d.eq_ignore_ascii_case("Omarchy"))))){
             use std::sync::atomic::Ordering::Relaxed;
             let mut watcher=theme::OmarchyTheme::new(home);
             this.omarchy=if this.preference==theme::Preference::FollowSystem{watcher.refresh()}else{None};

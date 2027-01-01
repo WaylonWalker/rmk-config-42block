@@ -3,7 +3,7 @@
 use eframe::egui::{self,Color32,FontId,Pos2,Rect,RichText,Shape,Stroke,Vec2};
 use crate::bench;
 use std::time::Duration;
-fn warm()->Color32{bench::error()}
+fn warm()->Color32{bench::warning()}
 fn warm_bg()->Color32{bench::accent_fill()}
 fn outline()->Color32{bench::key_edge()}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]

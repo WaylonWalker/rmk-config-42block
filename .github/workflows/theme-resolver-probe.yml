@@ -43,7 +43,7 @@ jobs:
           mkdir -p theme-proof
           export TMK_THEME_PROOF="$PWD/theme-proof"
           export TMK_THEME_BIN="$bin" TMK_THEME_BACKEND="$fixture"
-          export LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11
+          export LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=Hyprland
           unset XDG_CONFIG_HOME
           export HOME="$(mktemp -d)"
           mkdir -p "$HOME/.config/ticklemykeys" "$HOME/.local/state/omarchy/current/theme"
@@ -66,7 +66,7 @@ jobs:
               test -n "$win"
             }
             finish() { kill "$app"; wait "$app" || true; }
-            trap "kill \${app:-0} 2>/dev/null || true" EXIT
+            trap "if test -n \"\${app:-}\"; then kill \"\$app\" 2>/dev/null || true; fi" EXIT
             pref="$HOME/.config/ticklemykeys/workbench-theme"
             state="$HOME/.local/state/omarchy/current"
             echo graphite > "$pref"; launch graphite; capture graphite; finish
