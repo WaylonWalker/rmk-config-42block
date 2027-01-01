@@ -77,6 +77,29 @@ class PanelTests(unittest.TestCase):
             path.unlink(); path.symlink_to("/etc/passwd")
             with self.assertRaises(OSError): panel.read_preferences(path)
 
+    def test_old_preferences_migrate_without_write(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"panel"/"settings.json"
+            old={k:v for k,v in panel.DEFAULT.items() if k!="bt_names"}
+            path.parent.mkdir(mode=0o700)
+            path.write_text(json.dumps(old))
+            path.chmod(0o600)
+            before=path.read_bytes()
+            self.assertEqual(panel.read_preferences(path)["bt_names"],{})
+            self.assertEqual(path.read_bytes(),before)
+            binding=panel.binding_fingerprint(ROWS["default"])
+            panel.change_preferences(path,lambda p:p.update(bt_names={"default":{"binding":binding,"slots":{"0":"Deck<&"}}}))
+            self.assertEqual(panel.read_preferences(path)["bt_names"]["default"]["slots"]["0"],"Deck<&")
+            live={"default":panel.frame(raw(),ROWS["default"])}
+            state=panel.snapshot(ROWS,"default",panel.read_preferences(path),live,None,True)
+            self.assertIn("BT0 Deck&lt;&amp;",panel.waybar(state)["text"])
+            self.assertNotIn("bt_name",state["boards"][0 if state["boards"][0]["id"]==OTHER else 1])
+            self.assertNotIn(binding,json.dumps(state))
+            rebound={**ROWS,"default":{**ROWS["default"],"_identity":"rynk:new"}}
+            self.assertNotIn("Deck",json.dumps(panel.snapshot(rebound,"default",panel.read_preferences(path),live,None,True)))
+            self.assertFalse(panel.names_valid({"default":{"binding":binding,"slots":{"00":"wrong"}}}))
+            self.assertFalse(panel.names_valid({"default":{"binding":binding,"slots":{"0":"x\n"}}}))
+
     def test_install_is_opt_in_and_refuses_collision(self):
         with tempfile.TemporaryDirectory() as d:
             home=Path(d)/"home";home.mkdir()
@@ -240,6 +263,15 @@ else: sys.exit(2)
                 subprocess.run(argv+list(args),env=env,check=True,capture_output=True)
             try:
                 wait(lambda s:len(s["boards"])==2 and all(x["connected"] for x in s["boards"]))
+                act("bt-name","--profile",OTHER,"0","--name","Deck")
+                wait(lambda s:any(x["id"]==OTHER and x.get("bt_name")=="Deck" for x in s["boards"]))
+                act("bt-name","--profile","default","0","--name","Desktop")
+                names=wait(lambda s:any(x["id"]=="default" and x.get("bt_name")=="Desktop" for x in s["boards"]))
+                self.assertEqual({x["id"]:x.get("bt_name") for x in names["boards"]},{"default":"Desktop",OTHER:"Deck"})
+                reject=subprocess.run(argv+["bt-name","--profile","board-999999999999","0","--name","Other"],env=env,capture_output=True)
+                self.assertNotEqual(reject.returncode,0)
+                act("bt-name","--profile",OTHER,"0","--clear")
+                wait(lambda s:any(x["id"]==OTHER and x.get("bt_name") is None for x in s["boards"]))
                 act("next")
                 wait(lambda s:s["selected"]==OTHER)
                 act("previous"); wait(lambda s:s["selected"]=="default")

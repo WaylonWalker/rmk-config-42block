@@ -10,6 +10,7 @@ Item {
     readonly property var selectedBoard: snapshot.boards.find(b => b.id === snapshot.selected)
     // The caller can override executable; no shell interpolation.
     property string error: ""
+    readonly property bool busy: control.running
     function action(args) {
         if (control.running) return
         control.command = [executable].concat(args)

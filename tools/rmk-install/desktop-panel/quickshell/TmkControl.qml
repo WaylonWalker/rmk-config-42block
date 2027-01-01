@@ -8,6 +8,18 @@ Rectangle {
     property color surface: palette.window
     property color ink: palette.windowText
     property color accent: palette.highlight
+    property string editBoard: ""
+    property int editSlot: -1
+    property var editGeneration: null
+    property bool editInvalidated: false
+    readonly property var activeBoard: model.snapshot.boards.find(b => b.id === model.snapshot.selected)
+    readonly property bool sameTarget: !!activeBoard && activeBoard.connected && activeBoard.id === editBoard && activeBoard.profile === editSlot && activeBoard.session_generation === editGeneration && !editInvalidated && model.snapshot.controls.structured_fields === true
+    Connections {
+        target: root.model
+        function onSnapshotChanged() {
+            if (root.editBoard !== "" && !root.sameTarget) root.editInvalidated = true
+        }
+    }
     color: surface
     radius: 16
     implicitWidth: 350
@@ -18,7 +30,7 @@ Rectangle {
         if (!b.connected) return "Offline"
         if (b.legacy_text !== undefined) return b.legacy_text
         return (b.layer_name || "L" + value(b.layer)) + " · " + value(b.wpm, " WPM") +
-               " · " + (b.profile === null ? "BT —" : "BT " + b.profile)
+               " · " + (b.profile === null ? "BT —" : "BT " + b.profile + (b.bt_name ? " " + b.bt_name : ""))
     }
     ScrollView {
         anchors.fill: parent
@@ -98,6 +110,56 @@ Rectangle {
                             root.model.action(["fields"].concat(fields))
                         }
                     }
+                }
+            }
+            Button {
+                Layout.fillWidth: true
+                objectName: "editBtName"
+                text: "Name current Bluetooth slot locally"
+                visible: root.model.snapshot.controls.structured_fields === true
+                enabled: !!root.activeBoard && root.activeBoard.connected && root.activeBoard.profile !== null && root.activeBoard.profile !== undefined
+                onClicked: {
+                    root.editBoard = root.activeBoard.id
+                    root.editSlot = root.activeBoard.profile
+                    root.editGeneration = root.activeBoard.session_generation
+                    root.editInvalidated = false
+                    aliasField.text = root.activeBoard.bt_name || ""
+                }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: root.editBoard !== ""
+                Label {
+                    Layout.fillWidth: true
+                    text: "Local name for BT " + root.editSlot + " · " + root.editBoard
+                    textFormat: Text.PlainText; elide: Text.ElideRight
+                }
+                TextField { id: aliasField; objectName: "btAliasField"; Layout.fillWidth: true; maximumLength: 24; placeholderText: "e.g. Steam Deck" }
+                Label {
+                    visible: !root.sameTarget
+                    text: "Target changed. Cancel and select the intended keyboard."
+                    wrapMode: Text.WordWrap; Layout.fillWidth: true
+                }
+                RowLayout {
+                    Button {
+                        objectName: "saveBtName"
+                        text: "Save"
+                        enabled: root.model.busy !== true && root.sameTarget && aliasField.text.trim() !== ""
+                        onClicked: {
+                            root.model.action(["bt-name","--profile",root.editBoard,String(root.editSlot),"--name",aliasField.text])
+                            root.editBoard = ""
+                        }
+                    }
+                    Button {
+                        objectName: "clearBtName"
+                        text: "Clear"
+                        enabled: root.model.busy !== true && root.sameTarget
+                        onClicked: {
+                            root.model.action(["bt-name","--profile",root.editBoard,String(root.editSlot),"--clear"])
+                            root.editBoard = ""
+                        }
+                    }
+                    Button { text: "Cancel"; onClicked: root.editBoard = "" }
                 }
             }
             Label {
