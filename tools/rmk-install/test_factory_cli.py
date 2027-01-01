@@ -14,6 +14,9 @@ class Factory(unittest.TestCase):
     def test_draft_schema_and_fail_closed(self):
         schema=json.loads(self.run_cli("schema","--json"))
         self.assertIn("factory.prepare",[x["id"] for x in schema["operations"]])
+        self.assertTrue(schema["factory_source_template"]["packaged_verified"])
+        public=json.loads(self.run_cli("factory","template"));self.assertEqual(public["dependency_lock"]["package_count"],275)
+        self.assertNotIn("keymap",json.dumps(public))
         path=self.root/"private.json"
         receipt=json.loads(self.run_cli("factory","new",path))
         self.assertFalse(receipt["flash_authority"])
@@ -38,8 +41,13 @@ class Factory(unittest.TestCase):
         events=[json.loads(l) for l in progress.read_text().splitlines()]
         self.assertEqual([x["sequence"] for x in events],[1,2])
         self.assertEqual(events[-1]["stage"],"ready_project_only")
-        self.run_cli("factory","prepare",sealed,"--output",self.root/"source","--cache",self.root/"cache",code=2)
-        self.assertFalse((self.root/"source").exists())
+        stage=json.loads(self.run_cli("factory","stage",sealed,"--output",self.root/"source"))
+        self.assertEqual(stage["dependency_lock"]["counts"],{"registry":246,"git":28,"local":1})
+        self.assertTrue((self.root/"source"/"Cargo.lock").is_file())
+        (self.bundle/"template"/"Cargo.lock").write_text("# tampered template")
+        self.assertFalse(json.loads(self.run_cli("schema","--json"))["factory_source_template"]["packaged_verified"])
+        self.run_cli("factory","prepare",sealed,"--output",self.root/"blocked-source","--cache",self.root/"cache",code=2)
+        self.assertFalse((self.root/"blocked-source").exists())
         data=json.loads(sealed.read_text());data["body"]["hardware_geometry"]["usb_anchor"]["yaw_mdeg"]=0;sealed.write_text(json.dumps(data))
         self.run_cli("factory","inspect",sealed,code=2)
 if __name__=="__main__":unittest.main()
