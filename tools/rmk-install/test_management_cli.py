@@ -1,5 +1,11 @@
 """CLI UX, update-check/cache and explicit operation boundaries (no network/hardware)."""
 import contextlib
+import errno
+import hashlib
+import pty
+import select
+import signal
+import time
 import importlib.machinery
 import importlib.util
 import io
@@ -71,6 +77,93 @@ class Tests(unittest.TestCase):
                 self.assertEqual(cli.cached_update_check()["check_status"],"unavailable")
                 self.assertEqual(cli.cached_update_check()["check_status"],"unavailable")
                 check.assert_called_once()
+    def test_doctor_checks_executable_bytes_and_refuses_tamper(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            entries={}
+            for name in ("tmk","tmk-rmk","rmk-desktop","rmk-status","tmk-rmk-owner","install.sh"):
+                raw=(name+"\n").encode()
+                p=root/name;p.write_bytes(raw);p.chmod(0o700)
+                entries[name]=hashlib.sha256(raw).hexdigest()
+            registry={"profiles":[],"service_available":True}
+            with patch.object(cli,"HERE",root),patch.object(cli,"checked_local_release",return_value=("v0.3.2",entries)),patch.object(cli.shutil,"which",return_value=str(root/"tmk")),patch.object(cli,"small_json",return_value=registry) as helper:
+                before=cli.doctor()
+                self.assertTrue(before["ok"],before)
+                (root/"rmk-status").write_text("tampered\n")
+                tampered=cli.doctor()
+                self.assertFalse(tampered["ok"])
+                checks={x["name"]:x for x in tampered["checks"]}
+                self.assertFalse(checks["rmk-status"]["ok"])
+                self.assertTrue(checks["rmk-desktop"]["ok"])
+                self.assertIn("checksum",checks["installation"]["detail"])
+                self.assertEqual((root/"rmk-status").read_text(),"tampered\n")
+                (root/"rmk-status").unlink()
+                (root/"rmk-status").symlink_to(root/"rmk-desktop")
+                self.assertFalse({x["name"]:x for x in cli.doctor()["checks"]}["rmk-status"]["ok"])
+                helper.reset_mock()
+                (root/"tmk-rmk-owner").write_text("tampered owner\n")
+                refused=cli.doctor()
+                checks={x["name"]:x for x in refused["checks"]}
+                self.assertFalse(checks["tmk-rmk-owner"]["ok"])
+                self.assertFalse(checks["registry"]["ok"])
+                self.assertIn("Skipped",checks["registry"]["detail"])
+                helper.assert_not_called()
+                (root/"tmk-rmk-owner").unlink()
+                (root/"tmk-rmk-owner").symlink_to(root/"rmk-desktop")
+                self.assertFalse(cli.doctor()["ok"])
+                helper.assert_not_called()
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux PTY fixture")
+    def test_tui_actual_terminal_cleanup_on_sigint(self):
+        # Use the real parser, render and main TUI loop on a real PTY; the
+        # synthetic frame generator is the only injected boundary. No owner
+        # service, hardware, firmware, or filesystem mutation is involved.
+        code = """import importlib.machinery,importlib.util,sys,time
+loader=importlib.machinery.SourceFileLoader('tmk_fixture',sys.argv[1])
+spec=importlib.util.spec_from_loader(loader.name,loader)
+cli=importlib.util.module_from_spec(spec);loader.exec_module(cli)
+def frames(pid,watch):
+    assert pid == 'default' and watch
+    frame={k:None for k in cli.FIELDS}
+    frame.update(device='PTY fixture',profile_id=pid,connected=True,session_generation=1,error_present=False,transport='usb',wpm=84)
+    yield frame
+    time.sleep(30)
+cli.frames=frames
+sys.exit(cli.main(['tui','--profile','default']))
+"""
+        master,slave=pty.openpty()
+        proc=None
+        output=bytearray()
+        try:
+            env={**os.environ,"TERM":"xterm-256color","NO_COLOR":"1","PYTHONDONTWRITEBYTECODE":"1"}
+            proc=subprocess.Popen([sys.executable,"-c",code,str(path)],stdin=subprocess.DEVNULL,stdout=slave,stderr=slave,env=env)
+            os.close(slave);slave=None
+            def collect(until):
+                while time.monotonic()<until:
+                    ready,_,_=select.select([master],[],[],0.1)
+                    if not ready:continue
+                    try:chunk=os.read(master,65536)
+                    except OSError as exc:
+                        if exc.errno==errno.EIO:break
+                        raise
+                    if not chunk:break
+                    output.extend(chunk)
+                    self.assertLess(len(output),65536)
+                    if b"Status only" in output and proc.poll() is None:return
+            collect(time.monotonic()+5)
+            self.assertIn(b"PTY fixture",output)
+            self.assertIn(b"\x1b[?1049h\x1b[?25l",output)
+            proc.send_signal(signal.SIGINT)
+            self.assertEqual(proc.wait(timeout=5),130)
+            collect(time.monotonic()+2)
+            self.assertIn(b"\x1b[?25h\x1b[?1049l",output)
+            self.assertNotIn(b"\x1b[1;32m",output)
+        finally:
+            if proc is not None and proc.poll() is None:
+                proc.kill();proc.wait(timeout=5)
+            os.close(master)
+            if slave is not None:os.close(slave)
+
     def test_restart_exact_enrollment_and_login_state(self):
         a=cli.parse(["restart","--profile","board-123456789abc","--yes"])[1]
         row={"profile_id":a.profile,"active":True,"configured":True,"service_available":True,"enabled":False,"device":"TMK","owner_identity":"rynk:secret","socket":"/run/user/1000/tmk-rmk/board.sock"}

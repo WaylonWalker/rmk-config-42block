@@ -245,6 +245,20 @@ def checked_local_file(path, ceiling):
         data=f.read(ceiling+1);need(len(data)<=ceiling,"Managed file exceeds size limit")
         return data
 
+def checked_local_digest(path, ceiling):
+    # Doctor checks actual bytes against the installed manifest, not merely
+    # executable bits. No reopen of a symlink or special file.
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK)
+    with os.fdopen(fd,"rb") as f:
+        st=os.fstat(f.fileno())
+        need(stat.S_ISREG(st.st_mode) and st.st_uid==os.getuid() and not st.st_mode&0o022,"Unsafe managed file")
+        need(st.st_size<=ceiling,"Managed file exceeds size limit")
+        digest=hashlib.sha256(); total=0
+        while chunk:=f.read(1024*1024):
+            total+=len(chunk);need(total<=ceiling,"Managed file exceeds size limit")
+            digest.update(chunk)
+        return digest.hexdigest()
+
 def checked_local_release():
     # Resolve only our current installer-owned release; a copied/stale CLI
     # cannot issue management commands against another installation.
@@ -330,21 +344,36 @@ def doctor():
     checks=[]
     def check(name,ok,detail):
         checks.append({"name":name,"ok":bool(ok),"detail":detail})
+    entries={}
     try:
-        version,_=checked_local_installer()
-        check("installation",True,f"{version} · verified current package and installer")
+        version,verified_entries=checked_local_release()
+        script=checked_local_file(HERE/"install.sh",1024*1024)
+        need(verified_entries.get("install.sh")==hashlib.sha256(script).hexdigest(),"Local installer checksum mismatch")
+        entries=verified_entries
+        check("installation",True,f"{version} · current release metadata and installer checksum match")
     except (ValueError,OSError,TypeError):
         check("installation",False,"Invalid or stale installation; reinstall TMK from its official installer")
-    check("path",shutil.which("tmk") is not None and pathlib.Path(shutil.which("tmk")).resolve()==HERE/"tmk",
+    command=shutil.which("tmk")
+    check("path",command is not None and pathlib.Path(command).resolve()==HERE/"tmk",
           "Expected current tmk on PATH; add ~/.local/bin to PATH if missing")
-    for name in ("rmk-desktop","rmk-status","tmk-rmk-owner"):
-        check(name,os.access(HERE/name,os.X_OK),"Executable present" if os.access(HERE/name,os.X_OK) else "Missing executable; reinstall")
-    try:
-        d=small_json([OWNER,"list"],timeout=15)
-        check("registry",not d.get("error") and isinstance(d.get("profiles"),list),"Local enrollment registry")
-        check("user_service",d.get("service_available") is True,"systemd user service; use Workbench for enrollment/recovery")
-    except (OSError,ValueError,subprocess.SubprocessError,TypeError):
-        check("registry",False,"Cannot read owner registry; open tmk gui")
+    for name in ("tmk","tmk-rmk","rmk-desktop","rmk-status","tmk-rmk-owner"):
+        try:
+            need(os.access(HERE/name,os.X_OK),"Executable missing")
+            need(name in entries,"No verified checksum manifest entry")
+            need(checked_local_digest(HERE/name,64*1024*1024)==entries[name],"Checksum mismatch")
+            check(name,True,"Executable matches installed checksum manifest")
+        except (OSError,ValueError,TypeError):
+            check(name,False,"Executable missing, unsafe or does not match manifest; reinstall")
+    owner_verified=any(c["name"]=="tmk-rmk-owner" and c["ok"] for c in checks)
+    if not owner_verified:
+        check("registry",False,"Skipped: owner executable checksum not verified; reinstall TMK")
+    else:
+        try:
+            d=small_json([OWNER,"list"],timeout=15)
+            check("registry",not d.get("error") and isinstance(d.get("profiles"),list),"Local enrollment registry")
+            check("user_service",d.get("service_available") is True,"systemd user service; use Workbench for enrollment/recovery")
+        except (OSError,ValueError,subprocess.SubprocessError,TypeError):
+            check("registry",False,"Cannot read owner registry; open tmk gui")
     return {"schema":1,"ok":all(c["ok"] for c in checks),"checks":checks}
 
 def restart_selected(a):
