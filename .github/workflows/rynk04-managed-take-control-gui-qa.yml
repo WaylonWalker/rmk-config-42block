@@ -1,0 +1,73 @@
+name: Exact cooperative Take control native qualification
+on:
+  push:
+    branches: [dot/rynk04-managed-take-control-peer-qa-20261231]
+permissions:
+  contents: read
+jobs:
+  owner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - run: |
+          python3 tools/rmk-install/test-take-control.py
+          python3 tools/rmk-install/test-owner.py
+  desktop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+      - run: sudo apt-get -o Acquire::Retries=2 update && sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr
+      - run: |
+          cargo +stable test --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu
+          cargo +stable test --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu --features first-flash-beta
+          cargo +stable build --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu --features first-flash-beta
+          cargo +stable build --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu
+      - name: Actual native UI using only synthetic managed owner
+        shell: bash
+        run: |
+          set -euo pipefail
+          temp=$(mktemp -d)
+          trap 'cat "$temp/events" 2>/dev/null || true; tail -30 "$temp/native.log" 2>/dev/null || true; rm -rf "$temp"' EXIT
+          install -m 755 tools/rmk-desktop/tests/fixtures/take_control_backend.py "$temp/rmk-status"
+          ln -s rmk-status "$temp/tmk-rmk-owner"
+          mkdir -m 700 "$temp/runtime"
+          bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+          locator="$PWD/tools/rmk-desktop/tests/fixtures/click_fixture_text.py"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 XDG_RUNTIME_DIR="$temp/runtime" xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+            fixture_dir="$2"; locator="$3"
+            "$1" --backend "$fixture_dir/rmk-status" >"$fixture_dir/native.log" 2>&1 &
+            app=$!
+            trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+            for _ in $(seq 1 80); do grep -qx "managed:--layout" "$fixture_dir/events" 2>/dev/null && break; sleep .2; done
+            grep -qx "managed:--layout" "$fixture_dir/events"
+            win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}")
+            test -n "$win"
+            xdotool windowsize --sync "$win" 1250 880
+            xdotool windowfocus --sync "$win"
+            python3 "$locator" "$win" "$fixture_dir/edit.png" Edit
+            for _ in $(seq 1 50); do grep -qx "inspect:exact" "$fixture_dir/events" && break; sleep .2; done
+            grep -qx "inspect:exact" "$fixture_dir/events"
+            ! grep -qx "take:exact" "$fixture_dir/events"
+            sleep 1
+            python3 "$locator" "$win" "$fixture_dir/take.png" "Take control"
+            for _ in $(seq 1 60); do grep -qx "edit:--layout" "$fixture_dir/events" && break; sleep .2; done
+            grep -qx "take:exact" "$fixture_dir/events"
+            grep -qx "edit:--status" "$fixture_dir/events"
+            grep -qx "edit:--watch" "$fixture_dir/events"
+            grep -qx "edit:--layout" "$fixture_dir/events"
+            sleep 1
+            python3 "$locator" "$win" "$fixture_dir/return.png" "Read only"
+            for _ in $(seq 1 80); do grep -qx "closed:exact" "$fixture_dir/events" && [ "$(grep -cx "managed:--watch" "$fixture_dir/events")" -ge 2 ] && break; sleep .2; done
+            cat "$fixture_dir/events"
+            grep -qx "closed:exact" "$fixture_dir/events"
+            test "$(grep -cx "take:exact" "$fixture_dir/events")" = 1
+            test "$(grep -cx "managed:--watch" "$fixture_dir/events")" = 2
+            ! grep -q "^unexpected-" "$fixture_dir/events"
+            kill -0 "$app"
+          ' _ "$bin" "$temp" "$locator"
+# Synthetic fixtures only. No real device writes, package or release.
