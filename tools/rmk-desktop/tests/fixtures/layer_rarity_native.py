@@ -33,12 +33,12 @@ with tempfile.TemporaryDirectory(prefix="tmk-layer-rarity-") as t:
                 if subprocess.run(["xdotool","windowfocus","--sync",win],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:return None
                 return win
             win=wait(locate)
-            wait(lambda:"neversampled" in ocr(win,"initial") and "followlive" in ocr(win,"initial"),35)
+            wait(lambda:"noverifieddiagnosticfixturecaseoutline" in ocr(win,"initial"),35)
             subprocess.run(["xdotool","mousemove","--window",win,"900","770"],check=True)
             def panel():
                 seen=ocr(win,"layer-panel")
                 if all(s in seen for s in ["layertime","neversampled","auxiliary","notobservedinthissampledwindow"]):return True
-                subprocess.run(["xdotool","click","5","5"],check=True);return False
+                subprocess.run(["xdotool","click","--repeat","2","5"],check=True);return False
             wait(panel,35)
             assert proc.poll() is None
             for line in (OUT/"calls.jsonl").read_text().splitlines():
