@@ -28,15 +28,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --locked --manifest-path tools/rmk-desktop/Cargo.toml --features panel-status-beta --bin rmk-desktop
+          cargo test --locked --manifest-path tools/rmk-desktop/Cargo.toml --target x86_64-unknown-linux-gnu --features panel-status-beta --bin rmk-desktop
           (cd tools/rmk-install/desktop-panel/lab && python3 -m unittest -v test_beta_panel_feed)
-          cargo build --release --locked --manifest-path tools/rmk-desktop/Cargo.toml --features panel-status-beta --bin rmk-desktop
+          cargo build --release --locked --manifest-path tools/rmk-desktop/Cargo.toml --target x86_64-unknown-linux-gnu --features panel-status-beta --bin rmk-desktop
       - name: Real native synthetic direct read-only publication and explicit opt-out
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p status-feed-proof
-          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s '-screen 0 1440x1000x24' python3 tools/rmk-desktop/tests/fixtures/beta_usb_switch_ui.py tools/rmk-desktop/target/release/rmk-desktop status-feed-proof feed feed-disabled
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s '-screen 0 1440x1000x24' python3 tools/rmk-desktop/tests/fixtures/beta_usb_switch_ui.py tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop status-feed-proof feed feed-disabled
           test -f status-feed-proof/beta-status-receipt.json
           test -f status-feed-proof/beta-status-opt-out.txt
           git rev-parse HEAD > status-feed-proof/SOURCE-COMMIT
