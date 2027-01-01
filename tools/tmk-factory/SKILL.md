@@ -1,0 +1,93 @@
+---
+name: tmk-factory-source
+description: Create, validate, stage and compile portable TMK factory recipes locally with explicit source and advice on missing prerequisites. Source-only; never flash, enroll, pair or change a real keyboard.
+---
+
+# TMK factory source workflow
+
+Use only the qualified repository source. This standalone Python entry point
+is not yet an installed `tmk factory` command. Do not imply that the public
+Workbench beta supports it.
+
+From the repository root:
+
+```sh
+python3 tools/tmk-factory/tmk_factory_cli.py --help
+python3 tools/tmk-factory/tmk_factory_cli.py new my-draft.json
+```
+
+Read the sealed draft; a user may supply and edit its body separately.
+Do not infer a model, diode direction, GPIO pinout, populated positions,
+USB connector anchor or physical identity. Use the user's reviewed wiring
+and layout. Unknown sections remain null. Validate, then seal an edited
+body JSON as a new file:
+
+```sh
+python3 tools/tmk-factory/tmk_factory_cli.py seal my-recipe.json my-project.json
+python3 tools/tmk-factory/tmk_factory_cli.py validate --complete my-project.json
+```
+
+The physical geometry reference is optional local metadata, never a public
+registry assertion. Use exact reviewed model/revision/part/geometry digests
+and a separately verified actual connector anchor; use null if unknown.
+No arbitrary URL or SVG is carried onboard. No passport is written.
+
+Check installed compiler prerequisites first. Defaults match the qualified
+Linux x86_64 fixture: Rust 1.101.0, ARM target, flip-link 0.1.12, GCC ARM
+and libclang/newlib. No automatic toolchain install.
+
+```sh
+python3 tools/tmk-factory/tmk_factory_cli.py doctor
+```
+
+With the complete recipe, existing repository checkout and explicit new
+local output, one command prepares source and compiles it:
+
+```sh
+python3 tools/tmk-factory/tmk_factory_cli.py --progress-file my-progress.ndjson prepare my-project.json --output my-source --cache my-local-cache
+```
+
+On success stdout is a JSON receipt for a local unqualified ELF, never flash
+authority. A failure after staging leaves a source directory; after the user
+addresses missing prerequisites, retry the explicit source compile:
+
+```sh
+python3 tools/tmk-factory/tmk_factory_cli.py build my-source --cache my-local-cache
+```
+
+Use the same cache for changed recipes: the root is forced to recompile and
+the compatible dependency cache is reused. A concurrent or stale lock gives
+HOLD, never auto-delete the lock. Do not trust standalone local ELF files as
+prebuilt firmware. No UF2 generation or transfer is available. Do not touch
+the user's stable keyboard/software settings or pairings.
+
+## Progress protocol
+
+The optional progress path must be absent. NDJSON is separate from stdout
+receipt and stderr diagnostics. Every record includes:
+
+- `schema: "tmk.factory-progress.v1"`
+- monotonic integer `sequence`, starting at 1
+- typed `stage`, pinned `source_sha`, `recipe_sha256` when known
+- `flash_authority: false`
+
+Actual stages include validation, source preparation, checking installed
+toolchain, checking cache and lock, optional root invalidation, indeterminate
+compilation, output verification, and terminal `ready_source_only`,
+`ready_project_only`, `held`, or `cancelled`. No invented numeric percent.
+Terminal ready is still not a physical success. Check process exit status and
+the final receipt. A future GUI must cancel the full compiler process group,
+wait for exit, and retain uncertainty if termination is not verified.
+
+Progress carries no raw paths, key values, identity or Bluetooth secrets.
+Show technical stderr only in a bounded diagnostics view. Preserve prior
+verified build artifacts; do not replay a failed build automatically.
+
+## Hardware HOLD
+
+Firmware may erase existing RMK flash settings on schema version changes,
+even with clear_storage=false. Prior research also reproduced old decoder
+failure when unknown appended keys share the storage map. No safe migration
+or independently reserved writable passport partition has been demonstrated.
+The project record is not a controller or assembled-board identity, and no
+physical test or flashing is authorized by this skill.
