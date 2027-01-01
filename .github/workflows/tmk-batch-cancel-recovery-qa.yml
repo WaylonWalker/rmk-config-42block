@@ -1,0 +1,133 @@
+name: Exact integrated guided, paired, Morse sticky fork and beta CLI QA
+on:
+  push:
+    branches: [dot/tmk-batch-safe-cancel-recovery-qa-v2-20270101]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify immutable source parent
+        run: |
+          test "$(git rev-parse HEAD^)" = 7b9d801d2850d5d91ce5bfc8970c8f3009b49a19
+          test "$(git rev-parse HEAD^^{tree})" = d88c850a3f3295b0347c7df44962b39b812e2b38
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            tools/rmk-desktop -> target
+            tools/rmk-status -> target
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr
+      - name: Exact native default, feature and status tests
+        id: native_tests
+        run: |
+          (cd tools/rmk-status && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu)
+          (cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu)
+          (cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --features first-flash-beta --bin rmk-desktop)
+          (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu)
+      - name: Actual native draft four successive keys and exact apply with synthetic owner
+        run: |
+          set -euo pipefail
+          mkdir -p batch-native-proof
+          temp=$(mktemp -d)
+          trap 'rm -rf "$temp"' EXIT
+          for mode in physical stale; do
+            scratch="$temp/$mode"
+            mkdir -p "$scratch/home" "$scratch/state" "$scratch/config" "$scratch/run"
+            chmod 700 "$scratch/run"
+            export HOME="$scratch/home" XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" XDG_RUNTIME_DIR="$scratch/run"
+            socket="$XDG_RUNTIME_DIR/tmk-rmk/editor.sock"
+            bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+            backend="$PWD/tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status"
+            fixtures="$PWD/tools/rmk-desktop/tests/fixtures"
+            proof="$PWD/batch-native-proof/$mode"; mkdir -p "$proof"
+            log="$proof/events.txt"
+            TMK_BATCH_FIXTURE="$mode" python3 "$fixtures/behavior_fake_recovery_batch_owner.py" "$socket" "$log" >"$proof/owner.log" 2>&1 &
+            owner=$!
+            for _ in $(seq 1 50); do test -S "$socket" && break; sleep .1; done
+            test -S "$socket"
+            env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1440x1000x24" bash -ec '
+              bin="$1"; socket="$2"; fixtures="$3"; proof="$4"; log="$5"; mode="$6"; backend="$7"
+              "$bin" --backend "$backend" --socket "$socket" >"$proof/native.log" 2>&1 &
+              app=$!
+              trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+              sleep 6; kill -0 "$app"
+              win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}");test -n "$win"
+              xdotool windowsize --sync "$win" 1340 920; xdotool windowfocus --sync "$win"
+              click(){ python3 "$fixtures/click_recovery_batch_text.py" "$win" "$proof/$1.png" "$2" "${@:3}"; sleep .6; }
+              check(){ convert "$proof/$1.png" -resize 200% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null >"$proof/$1.ocr"; grep -Eqi "$2" "$proof/$1.ocr" || { cat "$proof/$1.ocr"; return 1; }; }
+              wait_event(){ for i in $(seq 1 80); do grep -qx "$1" "$log" && return 0; sleep .2; done; cat "$log"; return 1; }
+              click enable "Edit keys"
+              for item in W:Up A:Left S:Down D:Right; do
+                old="${item%:*}"; new="${item#*:}"
+                if [[ "$old" = W || "$old" = A ]];then
+                  click "select-$old" "$old" --exact-case
+                else
+                  import -window "$win" "$proof/select-$old.png"
+                  python3 -c "import json,sys,subprocess; a=json.load(open(sys.argv[1]+\"/select-W.png.click.json\")); b=json.load(open(sys.argv[1]+\"/select-A.png.click.json\")); delta=b[0]-a[0]; assert 35<=delta<=150 and abs(a[1]-b[1])<8; x=a[0]+delta*int(sys.argv[3]); subprocess.run([\"xdotool\",\"mousemove\",\"--window\",sys.argv[2],str(x),str(a[1]),\"click\",\"1\"],check=True)" "$proof" "$win" "$( [ "$old" = S ] && echo 2 || echo 3 )"
+                  sleep .6
+                fi
+                xdotool key "$new"; sleep .4
+                import -window "$win" "$proof/capture-$old.png"
+                xdotool key Return; sleep .6
+                import -window "$win" "$proof/draft-$old.png"
+                ! grep -q "^preview:\|^apply:" "$log"
+              done
+              check draft-D "4 of 8 keys"
+              click review "Review changes"; wait_event preview:batch
+              ! grep -q "^apply:" "$log"
+              import -window "$win" "$proof/review.png"
+              check review "4 key changes"
+              click back "Back to keyboard";sleep 2
+              import -window "$win" "$proof/returned.png"
+              ! grep -q "^apply:" "$log"
+              if [ "$mode" = stale ];then
+                check returned "layout changed"
+                check returned "0 of 8 keys"
+                test "$(grep -cx preview:batch "$log")" = 1
+                ! grep -q "^apply:" "$log"
+              else
+                check returned "Draft restored"
+                check returned "4 of 8 keys"
+                click review-again "Review changes"
+                for i in $(seq 1 50);do [ "$(grep -cx preview:batch "$log")" = 2 ]&&break;sleep .2;done
+                test "$(grep -cx preview:batch "$log")" = 2
+                ! grep -q "^apply:" "$log"
+                click apply "Apply all changes"
+                wait_event "apply:batch:preserve_physical"
+                sleep .6;import -window "$win" "$proof/verified.png";check verified "Changes verified"
+                click done "Done";sleep 2;import -window "$win" "$proof/fresh-board.png"
+                check fresh-board "^Up$";check fresh-board "Left Down Right"
+                test "$(grep -cx "apply:batch:preserve_physical" "$log")" = 1
+              fi
+              kill -0 "$app"
+            ' _ "$bin" "$socket" "$fixtures" "$proof" "$log" "$mode" "$backend"
+            kill "$owner" 2>/dev/null || true;wait "$owner" 2>/dev/null || true
+          done
+      - name: Exact backend tests
+        if: always()
+        run: |
+          (cd tools/rmk-status && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu)
+      - name: Bind actual fixture receipts to immutable source
+        if: always()
+        run: |
+          mkdir -p batch-native-proof
+          git rev-parse HEAD^ >batch-native-proof/SOURCE-COMMIT
+          find batch-native-proof -type f -name '*.png' -print0 | sort -z | xargs -0 -r sha256sum >batch-native-proof/SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: actual-native-batch-proof
+          path: batch-native-proof/
+          if-no-files-found: warn
