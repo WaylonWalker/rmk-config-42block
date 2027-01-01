@@ -1000,7 +1000,11 @@ mod tests {
         let args=|a:&[&str]|parse(a.iter().map(|s|s.to_string()));
         assert!(args(&["--temporary-bound-edit"]).is_err());
         assert!(args(&["--temporary-bound-edit","--socket","/tmp/test.sock"]).is_err());
-        assert!(args(&["--temporary-bound-edit","--serve","--socket","/tmp/test.sock","--transport","usb","--device","tmk-sam","--exact-device","--allow-key-edits","--bound-edit-serial","rynk:fixture"]).unwrap().unwrap().temporary_bound_edit);
+        let owner = args(&["--temporary-bound-edit","--serve","--socket","/tmp/test.sock","--transport","usb","--device","tmk-sam","--exact-device","--allow-key-edits","--bound-edit-serial","rynk:fixture"]);
+        #[cfg(target_os="linux")]
+        assert!(owner.unwrap().unwrap().temporary_bound_edit);
+        #[cfg(not(target_os="linux"))]
+        assert!(owner.err().expect("non-Linux owner must not start").contains("Discovery-only"));
     }
     #[test]
     #[cfg(target_os="linux")]
