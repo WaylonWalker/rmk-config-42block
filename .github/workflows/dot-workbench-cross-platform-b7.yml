@@ -18,10 +18,8 @@ jobs:
             platform: linux-x86_64
             target: x86_64-unknown-linux-gnu
             suffix: ''
-          - os: macos-14
-            platform: macos-aarch64
-            target: aarch64-apple-darwin
-            suffix: ''
+          # macOS runner canceled three prior attempts without a job start;
+          # do not claim it or retry indefinitely. Apple ARM remains HOLD.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -37,7 +35,7 @@ jobs:
           set -euo pipefail
           git fetch --depth=1 origin b7bfc341536534b39cb3c6bdeaca7bc186243cdc
           test "$(git rev-parse FETCH_HEAD^{tree})" = ec2d1e633c7c7b4ea2db71eb2d5d6c2a3e35340e
-          expected=$(printf '%s\n' .github/workflows/dot-workbench-cross-platform-b7.yml tools/rmk-status/src/main.rs tools/rmk-status/src/shared_unsupported.rs tools/rmk-desktop/src/main.rs | sort)
+          expected=$(printf '%s\n' .github/workflows/dot-workbench-cross-platform-b7.yml tools/rmk-status/src/main.rs tools/rmk-status/src/shared_unsupported.rs tools/rmk-status/src/edit.rs tools/rmk-desktop/src/main.rs | sort)
           test "$(git diff --name-only FETCH_HEAD HEAD | sort)" = "$expected"
           rustup toolchain install stable --profile minimal
           rustup target add --toolchain stable ${{ matrix.target }}
