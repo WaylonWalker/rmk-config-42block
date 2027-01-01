@@ -217,8 +217,8 @@ def compile_source(root,cache,version,host,flip_link,progress=None):
         atomic_write(artifacts/(digest+".receipt.json"),factory.canonical(result)+b"\n")
         atomic_write(state,factory.canonical({"status":"complete","recipe_key":actual_recipe_key,
                      "source_path":str(root),"elf_sha256":digest})+b"\n")
-        emit("ready_source_only",elapsed_ms=result["elapsed_ms"])
-        return result
+    emit("ready_source_only",elapsed_ms=result["elapsed_ms"])
+    return result
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
