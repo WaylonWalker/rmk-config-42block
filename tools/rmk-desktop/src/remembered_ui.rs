@@ -144,7 +144,7 @@ pub(super)fn unique_memory<'a>(records:&'a[RememberedBoard],d:&Device)->Option<&
         let(tx,requests)=mpsc::sync_channel(8);let(_,rx)=mpsc::sync_channel(1);
         let identity=Identity::usb("shortblock","rynk:fixture").unwrap();
         let record=RememberedBoard{identity:identity.clone(),label:Some("Original".into())};
-        let mut client=Client{tx:Some(tx),rx,records:vec![record.clone()],pending:0,rename_draft:None,error:None};
+        let mut client=Client{tx:Some(tx),rx,records:vec![record.clone()],pending:0,rename_draft:None,forget_draft:None,error:None};
         let ctx=egui::Context::default();let id=nickname_field_id(&identity);
         client.begin_rename(&record);
         let frame=|ctx:&egui::Context,client:&mut Client,scope:&str,events:Vec<egui::Event>|{
