@@ -55,7 +55,7 @@ def transaction(entries):
     """Exchange each checked file with its staged replacement, rollback on failure.
     The displaced original bytes survive until all exchanges are verified.
     """
-    staged=[];swapped=[]
+    staged=[];swapped=[];keep=set()
     try:
         for dst,mode,old,new in entries:
             with tempfile.NamedTemporaryFile(dir=dst.parent,delete=False) as f:
@@ -72,13 +72,16 @@ def transaction(entries):
             try:
                 if read_managed(dst,mode)==new:
                     exchange(dst,p)
-                else: print("Managed file changed during rollback; keep backup and staged copy:",p,file=sys.stderr)
-            except OSError:print("Rollback could not be proved; preserve staged copy:",p,file=sys.stderr)
+                else:
+                    keep.add(p);print("Managed file changed during rollback; keep backup and staged copy:",p,file=sys.stderr)
+            except (OSError,ValueError):
+                keep.add(p);print("Rollback could not be proved; preserve staged copy:",p,file=sys.stderr)
         raise
     finally:
         # Delete only known candidate or original bytes; leave any concurrent
         # user edit intact at the printed staged path.
         for dst,mode,old,new,p in staged:
+            if p in keep:continue
             try:
                 if read_managed(p,mode) in (old,new):p.unlink()
                 else:print("Unexpected staged bytes preserved:",p,file=sys.stderr)
