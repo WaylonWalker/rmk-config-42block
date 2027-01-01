@@ -34,6 +34,8 @@ mod edit_access;
 mod take_control;
 #[cfg(target_os="linux")]
 mod behavior_inspector;
+#[cfg(target_os="linux")]
+mod combo_editor;
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Stroke, Vec2};
 use serde::Deserialize;
 use portable::*;
@@ -435,6 +437,8 @@ enum Request {
     #[cfg(target_os="linux")]
     ReadBehaviors(u64,u64,PathBuf),
     #[cfg(target_os="linux")]
+    ComboEdit(u64,PathBuf,combo_editor::Request),
+    #[cfg(target_os="linux")]
     Edit(u64,PathBuf,editor_transport::Request),
     Owner(u64,PathBuf,OwnerAction),
     OwnerRead(u64,u64,PathBuf,OwnerRead,Arc<AtomicU64>,bool),
@@ -447,6 +451,8 @@ enum Event {
     SharedLayout(u64, u64, Result<LayoutReply, String>),
     #[cfg(target_os="linux")]
     Behaviors(u64,u64,Result<behavior_inspector::Snapshot,String>),
+    #[cfg(target_os="linux")]
+    ComboEdit(u64,u64,Result<editor_state::BoundReply,String>),
     #[cfg(target_os="linux")]
     Edit(u64,u64,Result<editor_state::BoundReply,String>),
     Owner(u64,Result<OwnerState,String>),
@@ -816,6 +822,13 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Even
                 let result=editor_transport::exchange(&path,&request,||epoch.load(Ordering::Acquire)!=generation);
                 let _=events.send(Event::Edit(generation,id,result));
             }
+            #[cfg(target_os="linux")]
+            Ok(Request::ComboEdit(generation,path,request))=>{
+                let id=request.request_id();
+                let result=if epoch.load(Ordering::Acquire)!=generation{Err("Obsolete queued behavior operation".into())}
+                    else{editor_transport::exchange_behavior(&path,&request,||epoch.load(Ordering::Acquire)!=generation)};
+                let _=events.send(Event::ComboEdit(generation,id,result));ctx.request_repaint();
+            },
             #[cfg(target_os="linux")]
             Ok(Request::ReadBehaviors(generation,id,path))=>{
                 if epoch.load(Ordering::Acquire)!=generation{continue}
@@ -1193,6 +1206,8 @@ struct Desktop {
     editor_reopen:Option<editor_state::Selection>,
     #[cfg(target_os="linux")]
     behavior_panel:behavior_inspector::Panel,
+    #[cfg(target_os="linux")]
+    combo_panel:combo_editor::Panel,
 }
 impl Desktop {
     fn new(backend: PathBuf, socket: Option<PathBuf>, profile:Option<String>,ctx:egui::Context) -> Self {
@@ -1251,6 +1266,8 @@ impl Desktop {
             editor_reopen:None,
             #[cfg(target_os="linux")]
             behavior_panel:behavior_inspector::Panel::default(),
+            #[cfg(target_os="linux")]
+            combo_panel:combo_editor::Panel::default(),
         };
         if this.socket.is_some(){this.connect_shared();}
         else if this.helper.is_some(){this.owner_action(OwnerAction::List);}
@@ -1275,7 +1292,7 @@ impl Desktop {
         self.training=TrainingState::default();
         self.layer_usage.reset();
         self.wpm_history.reset_observation();
-        #[cfg(target_os="linux")] {self.editor.observe(None);self.editor_highlight=None;self.editor_reopen=None;self.behavior_panel.reset();}
+        #[cfg(target_os="linux")] {self.editor.observe(None);self.editor_highlight=None;self.editor_reopen=None;self.behavior_panel.reset();self.combo_panel.reset();}
         let had_temporary_edit=self.ephemeral_edit.take().is_some();
         let had_temporary_reader=self.ephemeral_reader.take().is_some();
         if had_temporary_edit||had_temporary_reader{self.socket=None;}
@@ -1688,7 +1705,7 @@ impl Desktop {
             (self.socket.is_some()&&self.helper.is_none())||
             (self.helper.is_none()&&self.launch_profile.is_some()){return false}
         #[cfg(target_os="linux")]
-        if self.editor.active()||self.edit_guide_open||self.behavior_panel.open||self.behavior_panel.is_pending(){return false}
+        if self.editor.active()||self.edit_guide_open||self.behavior_panel.open||self.behavior_panel.is_pending()||self.combo_panel.open||self.combo_panel.pending(){return false}
         #[cfg(all(target_os="linux",feature="first-flash-beta"))]
         if self.firmware_transfer.open||self.firmware_transfer.active_transfer()||!self.firmware_mutations.clear(){return false}
         true
@@ -2273,10 +2290,10 @@ impl Desktop {
     /// reopen or uncertain teardown is recoverable through this path.
     fn read_only_layout_key(&self)->Option<(u64,SharedIdentity,PathBuf)>{
         if self.busy||self.owner_other_pending!=0||self.owner_read_pending.is_some()||self.pending_refresh.is_some()||self.pending_enrollment.is_some()||self.pending_usb_edit.is_some()||
-            self.ephemeral_edit.is_some()||self.ephemeral_usb||self.ephemeral_ble||self.diagnostics.open||
+            self.ephemeral_edit.is_some()||self.ephemeral_reader.is_some()||self.ephemeral_usb||self.ephemeral_ble||self.diagnostics.open||
             self.wiring_guide.open||self.game_open||self.training.pending||!self.maintenance.transfer_quiescent(){return None}
         #[cfg(target_os="linux")]
-        if self.editor.active()||self.edit_guide_open||self.behavior_panel.open||self.behavior_panel.is_pending()||self.editor_reopen.is_some()||self.takeover_pending.is_some()||
+        if self.editor.active()||self.edit_guide_open||self.behavior_panel.open||self.behavior_panel.is_pending()||self.combo_panel.open||self.combo_panel.pending()||self.editor_reopen.is_some()||self.takeover_pending.is_some()||
             self.takeover_uncertain||self.direct_edit_pending.is_some()||self.direct_edit_uncertain||self.acquired_edit_session.is_some(){return None}
         #[cfg(all(target_os="linux",feature="first-flash-beta"))]
         if self.firmware_transfer.open||self.firmware_transfer.active_transfer()||!self.firmware_mutations.clear(){return None}
@@ -2324,7 +2341,7 @@ impl Desktop {
             self.pending_usb_edit.is_some()||self.ephemeral_edit.is_some()||self.ephemeral_reader.is_some()||self.ephemeral_usb||self.ephemeral_ble||
             self.diagnostics.open||self.wiring_guide.open||self.game_open||self.training.pending||!self.maintenance.transfer_quiescent(){return None}
         #[cfg(target_os="linux")]
-        if self.editor.active()||self.edit_guide_open||self.behavior_panel.open||self.behavior_panel.is_pending()||self.editor_reopen.is_some()||
+        if self.editor.active()||self.edit_guide_open||self.behavior_panel.open||self.behavior_panel.is_pending()||self.combo_panel.open||self.combo_panel.pending()||self.editor_reopen.is_some()||
             self.takeover_pending.is_some()||self.takeover_uncertain||self.direct_edit_pending.is_some()||
             self.direct_edit_uncertain||self.acquired_edit_session.is_some(){return None}
         #[cfg(all(target_os="linux",feature="first-flash-beta"))]
@@ -2530,7 +2547,7 @@ impl Desktop {
     fn behavior_read_allowed(&self)->bool {
         !self.busy&&!self.direct_edit_uncertain&&!self.takeover_uncertain&&
             (self.direct_edit_pending.is_none()&&self.takeover_pending.is_none()||self.bound_edit_owner()||self.reader_live_owner())&&
-            !self.editor.active()&&!self.edit_guide_open&&self.pending_refresh.is_none()
+            !self.editor.active()&&!self.edit_guide_open&&!self.combo_panel.open&&!self.combo_panel.pending()&&self.pending_refresh.is_none()
     }
     #[cfg(target_os="linux")]
     fn read_behavior_panel(&mut self){
@@ -2626,6 +2643,24 @@ impl Desktop {
         selection.editable().then_some(selection)
     }
     #[cfg(target_os="linux")]
+    fn combo_selection(&self)->Option<combo_editor::Selection>{
+        if !self.bound_edit_owner(){return None}
+        let reply=self.layout.as_ref()?;let layout=reply.layout.as_ref()?;let variant=layout.variants.get(layout.default_variant)?;
+        let keymap=reply.keymap.as_ref()?;
+        let selected=variant.keys.iter().find_map(|key|self.editor_selection(editor_state::Position{layer:0,row:u8::try_from(key.row).ok()?,col:u8::try_from(key.col).ok()?}))?;
+        let mut triggers=selected.physical_positions.iter().filter_map(|&(r,c)|keymap.action(0,usize::from(r),usize::from(c)).and_then(editor_state::exact_hid).map(str::to_owned)).collect::<Vec<_>>();
+        triggers.sort();triggers.dedup();
+        Some(combo_editor::Selection{session:selected.session,capture_id:selected.capture_id,revision:selected.layout_revision,physical:selected.physical_positions,triggers})
+    }
+    #[cfg(target_os="linux")]
+    fn send_combo_request(&mut self,request:combo_editor::Request){
+        let id=request.request_id();
+        let sent=self.socket.clone().is_some_and(|path|self.tx.send(Request::ComboEdit(self.generation,path,request)).is_ok());
+        if !sent{let live=self.combo_selection();self.combo_panel.receive(id,Err("Owner worker unavailable".into()),live.as_ref());}
+        #[cfg(feature="first-flash-beta")]
+        if sent{self.firmware_mutations.submitted();}
+    }
+    #[cfg(target_os="linux")]
     fn on_editor_layout_capture(&mut self){
         self.editor_layout_revision=self.editor_layout_revision.checked_add(1).unwrap_or(u64::MAX);
         let live=self.editor.target().map(|t|t.position).and_then(|p|self.editor_selection(p));
@@ -2703,6 +2738,9 @@ impl Desktop {
             },
             Some(editor_dialog::Action::Refresh)=>{self.clear_layout();self.refresh_shared();}
             Some(editor_dialog::Action::RefreshEditor(previous))=>self.refresh_for_editor(previous),
+            Some(editor_dialog::Action::PairedReview(target,candidate))=>{
+                if let Some(s)=self.combo_selection(){if let Some(request)=self.combo_panel.begin_pair(s,target,candidate){self.send_combo_request(request);}}
+            },
             None=>{}
         }
     }
@@ -2713,9 +2751,9 @@ impl Desktop {
     }
     #[cfg(all(target_os="linux",feature="first-flash-beta"))]
     fn firmware_transfer_quiescent(&self,backlog:bool)->bool{
-        !backlog&&!self.busy&&!self.ephemeral_usb&&self.ephemeral_edit.is_none()&&self.takeover_pending.is_none()&&self.direct_edit_pending.is_none()&&self.firmware_mutations.clear()&&
+        !backlog&&!self.busy&&!self.ephemeral_usb&&self.ephemeral_edit.is_none()&&self.ephemeral_reader.is_none()&&!self.reader_opening&&self.takeover_pending.is_none()&&self.direct_edit_pending.is_none()&&self.firmware_mutations.clear()&&
         self.pending_enrollment.is_none()&&self.pending_refresh.is_none()&&
-        !self.training.pending&&!self.editor.active()&&!self.edit_guide_open&&!self.behavior_panel.is_pending()&&
+        !self.training.pending&&!self.editor.active()&&!self.edit_guide_open&&!self.behavior_panel.is_pending()&&!self.combo_panel.pending()&&!self.combo_panel.open&&
         self.maintenance.transfer_quiescent()
     }
     fn drain(&mut self) -> bool {
@@ -2726,7 +2764,7 @@ impl Desktop {
             // Consume completion before generation filtering, including stale
             // operations; never clear this fence merely because UI busy changed.
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
-            if matches!(&event,Event::Owner(..)|Event::Registry(..)|Event::SerialLease(..)|Event::OwnerRead(..)|Event::Edit(..)){
+            if matches!(&event,Event::Owner(..)|Event::Registry(..)|Event::SerialLease(..)|Event::OwnerRead(..)|Event::Edit(..)|Event::ComboEdit(..)){
                 self.firmware_mutations.settled();
             }
             if matches!(&event,Event::Owner(g,_)|Event::Registry(g,_)|Event::SerialLease(g,_) if *g!=self.generation){self.owner_other_pending=self.owner_other_pending.saturating_sub(1);}
@@ -2774,6 +2812,10 @@ impl Desktop {
                 Event::Behaviors(g,id,result) if g==self.generation=>{
                     let current=self.status.as_ref().and_then(behavior_inspector::Identity::from_status);
                     self.behavior_panel.receive(id,result,current.as_ref());
+                },
+                #[cfg(target_os="linux")]
+                Event::ComboEdit(g,id,result) if g==self.generation=>{
+                    let live=self.combo_selection();self.combo_panel.receive(id,result,live.as_ref());
                 },
                 #[cfg(target_os="linux")]
                 Event::Edit(g,id,result) if g==self.generation=>self.receive_edit(id,result),
@@ -3245,12 +3287,25 @@ impl eframe::App for Desktop {
                     ctx.request_repaint_after(frame_poll_interval(backlog,ctx.input(|i|i.focused)));return
                 }
             }
+            let live=if self.combo_panel.open||self.behavior_panel.open{self.combo_selection()}else{None};
+            if self.combo_panel.open{
+                if let Some(request)=self.combo_panel.observe(live.as_ref()){self.send_combo_request(request);}
+                match self.combo_panel.show(ctx){
+                    Some(combo_editor::Action::Send(request))=>self.send_combo_request(request),
+                    Some(combo_editor::Action::Refresh)=>{self.clear_layout();self.refresh_shared();},
+                    Some(combo_editor::Action::Back)=>{self.combo_panel.reset();self.behavior_panel.reset();self.behavior_panel.open=true;self.clear_layout();self.refresh_shared();},
+                    Some(combo_editor::Action::Disconnect)=>self.disconnect(),
+                    None=>{}
+                }
+                ctx.request_repaint_after(frame_poll_interval(backlog,ctx.input(|i|i.focused)));return
+            }
             let current=self.status.as_ref().and_then(behavior_inspector::Identity::from_status);
             self.behavior_panel.observe(current.as_ref());
             if self.behavior_panel.open{
-                match self.behavior_panel.show(ctx){
+                match self.behavior_panel.show(ctx,live.is_some()){
                     Some(behavior_inspector::Action::Close)=>self.behavior_panel.close(),
                     Some(behavior_inspector::Action::Read)=>self.read_behavior_panel(),
+                    Some(behavior_inspector::Action::EditCombos)=>if let Some(s)=live{if let Some(request)=self.combo_panel.begin(s){self.send_combo_request(request);}},
                     None=>{}
                 }
                 ctx.request_repaint_after(frame_poll_interval(backlog,ctx.input(|i|i.focused)));return
@@ -3320,6 +3375,8 @@ impl eframe::App for Desktop {
         // ---- Instrument rail: identity · viewing/live · link lamp ---------
         let connected = self.status.as_ref().is_some_and(|s| s.connected);
         let live_layer = self.status.as_ref().filter(|s| s.connected).and_then(|s| s.layer);
+        #[cfg(target_os="linux")]
+        let behavior_available=self.behavior_read_allowed();
         let km = self.layout.as_ref().and_then(|r| r.keymap.as_ref());
         let name_of = |i: usize| km.and_then(|k| k.layer_names.get(i)).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("L{i}"));
         let active_layer_label = live_layer.map(|i| {
@@ -4014,6 +4071,8 @@ mod tests {
             Event::Behaviors(g,id,r)=>format!("Behaviors({g}, {id}, {})",r.is_ok()),
             #[cfg(target_os="linux")]
             Event::Edit(g,id,r)=>format!("Edit({g}, {id}, {})",r.is_ok()),
+            #[cfg(target_os="linux")]
+            Event::ComboEdit(g,id,r)=>format!("ComboEdit({g}, {id}, {})",r.is_ok()),
             Event::Devices(g,_)=>format!("Devices({g})"),
             Event::OwnerRead(g,id,kind,_)=>format!("OwnerRead({g},{id},{kind:?})"),
             Event::Owner(g,_)=>format!("Owner({g})"),Event::Registry(g,_)=>format!("Registry({g})"),
@@ -4048,6 +4107,26 @@ mod tests {
         d.edit_guide_open=true;assert!(!d.firmware_transfer_quiescent(false));d.edit_guide_open=false;
         // Unmatched completion poisons the fence, never grants a write.
         d.firmware_mutations.settled();assert!(!d.firmware_transfer_quiescent(false));
+    }
+    #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+    #[test]
+    fn combo_completion_and_temporary_reader_keep_firmware_transfer_fenced(){
+        let (mut d,_)=test_viewer();
+        d.socket=None;d.monitoring=false;
+        d.ephemeral_reader=Some(("tmk-sam".into(),"rynk:fixture".into()));
+        assert!(!d.firmware_transfer_quiescent(false));
+        d.ephemeral_reader=None;d.reader_opening=true;
+        assert!(!d.firmware_transfer_quiescent(false));
+        d.reader_opening=false;d.combo_panel.open=true;
+        assert!(!d.firmware_transfer_quiescent(false));
+        let old=d.generation;
+        d.firmware_mutations.submitted();
+        d.reset_session();
+        assert!(!d.firmware_transfer_quiescent(false));
+        assert!(d.route_tx.send(Event::ComboEdit(old,1,Err("obsolete fixture".into()))).is_ok());
+        d.drain();
+        assert!(d.firmware_mutations.clear());
+        assert!(d.firmware_transfer_quiescent(false));
     }
     fn test_viewer()->(Desktop,Receiver<Request>){
         let (tx,requests)=mpsc::channel();
@@ -4086,6 +4165,8 @@ mod tests {
             editor_reopen:None,
             #[cfg(target_os="linux")]
             behavior_panel:behavior_inspector::Panel::default(),
+            #[cfg(target_os="linux")]
+            combo_panel:combo_editor::Panel::default(),
         };
         (d,requests)
     }
@@ -4115,6 +4196,19 @@ mod tests {
         d.helper=Some("/tmp/fixture-helper".into());d.socket=Some(exact.socket.clone());d.selected_profile=Some(exact.id.clone());d.expected_profile=Some(exact);d.owner_state=Some(profile);
         let status=serde_json::from_value(serde_json::json!({"connected":true,"device":"shortblock","transport":"usb","owner_identity":"rynk:fixture","session_generation":1,"guarded_single_hid_enabled":false})).unwrap();
         d.apply_shared_status(status);(d,requests)
+    }
+    #[cfg(target_os="linux")]
+    #[test]
+    fn combo_review_blocks_managed_read_recovery_without_reclaiming_device(){
+        let (mut d,requests)=managed_read_recovery_fixture();
+        assert!(matches!(requests.try_recv(),Ok(Request::RefreshShared(..))));
+        d.combo_panel.open=true;
+        assert!(d.read_only_layout_key().is_none());
+        assert!(d.watch_recovery_profile().is_none());
+        assert!(!d.schedule_watch_recovery(Instant::now()));
+        assert!(requests.try_recv().is_err());
+        d.reset_session();
+        assert!(!d.combo_panel.open);
     }
     #[test]
     fn managed_layout_quietly_retries_twice_then_explicit_read_and_recovers(){

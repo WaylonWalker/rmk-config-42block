@@ -126,6 +126,7 @@ pub struct BoundReply {
     session:Session, capture_id:u64, request_id:u64, result:Value,
 }
 impl BoundReply {
+    pub(crate) fn result(&self)->&Value{&self.result}
     pub(crate) fn matches(&self,session:&Session,capture:u64,request:u64)->bool{
         &self.session==session&&self.capture_id==capture&&self.request_id==request
     }

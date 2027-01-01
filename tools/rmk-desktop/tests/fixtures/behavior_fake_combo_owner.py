@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Synthetic exact private owner for combo UI qualification. No hardware or real keys."""
+import json, os, socket, sys, threading
+from pathlib import Path
+if len(sys.argv)!=3: raise SystemExit("socket and log paths required")
+path,log=map(Path,sys.argv[1:])
+if not path.is_absolute() or path.parent.name!="tmk-rmk": raise SystemExit("private owner path required")
+path.parent.mkdir(mode=0o700,exist_ok=True);os.chmod(path.parent,0o700)
+session=dict(socket=str(path),product="CI-COMBO-FIXTURE",serial="rynk:combo-fixture",vendor_id=0x4c4b,product_id=0x4643,instance="12"*16,generation=1)
+status=dict(connected=True,device=session["product"],transport="usb",owner_identity=session["serial"],session_generation=1,
+            edit_session=session,guarded_single_hid_enabled=True,layer=0,layer_name="Base",wpm=0)
+names=["A","B","C","D","E"]
+def hid(n):return {"Single":{"Key":{"Hid":n}}}
+def name(a):return a.get("Single",{}).get("Key",{}).get("Hid","Unsupported") if isinstance(a,dict) else a
+def empty():return dict(actions=[],output="No",layer=None)
+slots=[empty(),empty()]
+capture=0;pending=None
+lock=threading.Lock()
+def note(s):
+    with log.open("a") as f:f.write(s+"\n")
+def send(f,v):f.write(json.dumps(v).encode()+b"\n");f.flush()
+def reject(msg):return dict(ok=False,error=msg,write_attempted=False)
+def envelope(i,result):return dict(session=session,capture_id=i["capture_id"],request_id=i["request_id"],result=result)
+def section(reason):return dict(state="unsupported",slots=0,rows=[],reason=reason)
+def behavior_summary():
+    return dict(schema="tmk.behaviors.v1",connected=True,identity=dict(product=session["product"],serial=session["serial"],transport="usb",generation=1,instance=session["instance"]),
+                combos=dict(state="available",slots=len(slots),rows=[dict(slot=i,configured=bool(c["actions"]),triggers=[name(a) for a in c["actions"]],output=name(c["output"]),layer=c["layer"]) for i,c in enumerate(slots)],reason=None),
+                macros=section("No slots"),morse=section("No slots"),sticky=section("No slots"),forks=section("No slots"),timings=None,macro_space_bytes=0,macro_writable=False)
+def effect(d):
+    tr=[dict(action=a,coordinates=[[0,names.index(name(a))]] if name(a) in names else []) for a in d["actions"]]
+    return dict(triggers=tr,reachable=bool(tr) and all(t["coordinates"] for t in tr),empty=not tr,layer=d["layer"],output=d["output"])
+def handle(conn):
+    global capture,pending,slots
+    with conn,conn.makefile("rwb") as f:
+        line=f.readline(4097)
+        if not line.endswith(b"\n") or len(line)>4096:return
+        command=line.decode().strip()
+        if command=="watch":
+            send(f,status);f.read(1);return
+        if command=="status":send(f,status);return
+        if command=="behaviors":
+            with lock:send(f,behavior_summary())
+            return
+        if command=="layout":
+            with lock:
+                capture+=1;pending=None
+                keys=[dict(row=0,col=i,rect=dict(x=i,y=0,w=1,h=1)) for i in range(len(names))]
+                value=dict(status,capture_id=capture,lock=dict(locked=True,unlocking=False),
+                           layout=dict(default_variant=0,variants=[dict(name="Default",keys=keys)]),
+                           keymap=dict(rows=1,cols=len(names),layers=1,actions=[hid(n) for n in names],labels=names,layer_names=["Base"]))
+                note("layout:"+str(capture))
+            send(f,value);return
+        try:
+            wire=json.loads(command);op=wire["request"]["op"];req=wire["request"]["data"]
+            i=req if op=="inspect_combos" else req["identity"]
+        except Exception:send(f,reject("fixture invalid request"));return
+        with lock:
+            if wire.get("version")!=2 or i.get("session")!=session or i.get("capture_id")!=capture or i.get("request_id",0)<=0:
+                send(f,reject("fixture binding mismatch"));return
+            if op=="inspect_combos":
+                note("inspect")
+                send(f,envelope(i,dict(ok=True,stage="combo_inspect",slots=slots,max_combo_keys=2,editable=True,reason=None,write_attempted=False,ble_enabled=False,num_ble_profiles=0)));return
+            if req.get("slot")!=0 or req.get("expected_old")!=slots[0]:
+                send(f,envelope(i,reject("fixture slot mismatch")));return
+            if op=="preview_combo":
+                if pending is not None:send(f,envelope(i,reject("fixture pending")));return
+                d=req["draft"]
+                new=dict(actions=d["triggers"],output=d["output"],layer=d["layer"])
+                old=slots[0]
+                if new==old or (new!=empty() and (new["actions"]!=[hid("A"),hid("B")] or new["output"]!=hid("Enter") or new["layer"] not in (None,0))):
+                    send(f,envelope(i,reject("fixture invalid candidate")));return
+                mode="delete" if new==empty() else ("add" if old==empty() else "edit")
+                token="abc-"+str(capture)
+                pending=(i["request_id"],capture,old,new,token,mode)
+                note("preview:"+mode)
+                send(f,envelope(i,dict(ok=True,stage="combo_preview",receipt=dict(token=token,request_id=i["request_id"],expires_in_seconds=60,
+                    review=dict(slot=0,before=effect(old),after=effect(new),preserves_other_slots=True,definitions_are_action_based=True,warning="Synthetic review only. Confirm the exact physical trigger keys."),
+                    challenge=[[0,4]],write_attempted=False,old_definition=old,new_definition=new))))
+            elif op=="apply_combo":
+                if pending is None:send(f,envelope(i,reject("fixture no preview")));return
+                reqid,cap,old,new,token,mode=pending
+                if cap!=capture or req.get("preview_request_id")!=reqid or i["request_id"]<=reqid or req.get("token")!=token or req.get("expected_new")!=new:
+                    send(f,envelope(i,reject("fixture mismatched confirmation")));return
+                pending=None;slots[0]=new;note("apply:"+mode)
+                send(f,envelope(i,dict(ok=True,stage="combo_apply",slot=0,old_definition=old,new_definition=new,
+                            receipt=dict(status="verified",write_attempted=True,lock_verified=True,reconnect=False,reason=None))))
+            else:send(f,envelope(i,reject("unsupported fixture operation")))
+with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as listener:
+    listener.bind(str(path));os.chmod(path,0o600);listener.listen(12)
+    while True:
+        c,_=listener.accept();threading.Thread(target=handle,args=(c,),daemon=True).start()

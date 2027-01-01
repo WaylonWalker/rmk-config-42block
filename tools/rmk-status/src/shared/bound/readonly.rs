@@ -68,7 +68,7 @@ async fn read_session<D:RynkDevice>(device:D,expected:&gate::Identity,state:&wat
                     // Defense in depth: peer admission cannot enqueue these,
                     // and there is no EditLink or mutation call in this loop.
                     Some(OwnerRequest::Plan(_,_,_,_,reply))=>{let _=reply.send(refusal());},
-                    Some(OwnerRequest::Preview(_,_,reply)|OwnerRequest::Apply(_,reply)|OwnerRequest::Bound(_,_,reply))=>{let _=reply.send(refusal());},
+                    Some(OwnerRequest::Preview(_,_,reply)|OwnerRequest::Apply(_,reply)|OwnerRequest::Bound(_,_,reply)|OwnerRequest::BehaviorBound(_,_,reply))=>{let _=reply.send(refusal());},
                     None=>return Ok(())
                 }
             }
@@ -118,13 +118,13 @@ mod tests{
     #[test]
     fn only_read_commands_are_admitted(){
         for command in ALLOWED{assert!(allowed(command));}
-        for command in ["stop","plan-key 0 0 0 A B","plan-layer-key 1 0 0 No Transparent","edit-preview 0 0 0 B","edit-apply token","{\"version\":1}","layout extra",""]{assert!(!allowed(command));}
+        for command in ["stop","plan-key 0 0 0 A B","plan-layer-key 1 0 0 No Transparent","edit-preview 0 0 0 B","edit-apply token","{\"version\":1}","{\"version\":2}","layout extra",""]{assert!(!allowed(command));}
     }
     #[tokio::test]
     async fn mutation_commands_never_reach_owner_queue(){
         let(_state,rx)=watch::channel(Status{connected:true,..Status::default()});let(tx,mut requests)=mpsc::channel(4);
         let(stop,_)=mpsc::channel(1);
-        for cmd in ["stop","edit-preview 0 0 0 B","edit-apply token","plan-key 0 0 0 A B","{\"version\":1}"]{
+        for cmd in ["stop","edit-preview 0 0 0 B","edit-apply token","plan-key 0 0 0 A B","{\"version\":1}","{\"version\":2}"]{
             let(mut client,server)=UnixStream::pair().unwrap();
             let h=tokio::spawn(peer(server,rx.clone(),tx.clone(),stop.clone(),Arc::new(AtomicBool::new(false))));
             client.write_all(format!("{cmd}\n").as_bytes()).await.unwrap();

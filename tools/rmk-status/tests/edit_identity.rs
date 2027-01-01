@@ -248,3 +248,30 @@ fn explicit_combo_preserve_token_binds_exact_ordinary_hid_not_arbitrary_raw_acti
     let (mut g,s,c)=gate();let mut r=request(&s,c);r.candidate_name="ComboPreserve:B".into();
     assert!(g.begin_preview(1000,&socket(),&r,Some(json!({"Single":{"LayerToggle":2}})),1000).is_err());
 }
+
+#[test]
+fn behavior_preview_exclusive_with_key_and_exact_identity_capture_token(){
+    let (mut g,s,c)=gate();let old=json!({"actions":[],"output":"No","layer":null});let new=json!({"actions":[hid("A"),hid("W")],"output":hid("B"),"layer":0});
+    assert!(g.behavior_inspect(1001,&socket(),&s,c,1).is_err());
+    assert!(g.behavior_inspect(1000,&socket(),&s,c+1,1).is_err());
+    let t=g.begin_behavior_preview(1000,&socket(),&s,c,1,BehaviorKind::Combo,0,old.clone(),1000).unwrap();
+    assert!(g.begin_preview(1000,&socket(),&request(&s,c),Some(hid("B")),1001).is_err());
+    g.finish_behavior_preview(&t,new.clone(),"abc-1",&[(0,0)],60,1001).unwrap();
+    assert!(g.begin_apply(1000,&socket(),&apply_request(&s,c),1002).is_err());
+    let a=g.begin_behavior_apply(1000,&socket(),&s,c,2,1,BehaviorKind::Combo,0,&old,&new,"abc-1",1002).unwrap();
+    assert!(g.capture(physical_capture(),true,false).is_err());g.finish_behavior_apply(&a).unwrap();
+    assert!(g.begin_behavior_apply(1000,&socket(),&s,c,3,1,BehaviorKind::Combo,0,&old,&new,"abc-1",1003).is_err());
+    let (mut g,s,c)=gate();prepared(&mut g,&s,c,1000);
+    assert!(g.begin_behavior_preview(1000,&socket(),&s,c,2,BehaviorKind::Combo,0,old.clone(),1001).is_err());
+}
+#[test]
+fn behavior_preview_rejects_nonphysical_challenge_and_wrong_confirmation(){
+    let (mut g,s,c)=gate();let old=json!("old");let new=json!("new");
+    let t=g.begin_behavior_preview(1000,&socket(),&s,c,1,BehaviorKind::Combo,0,old.clone(),1000).unwrap();
+    assert!(g.finish_behavior_preview(&t,new.clone(),"abc-1",&[(9,9)],60,1001).is_err());
+    let (mut g,s,c)=gate();
+    let t=g.begin_behavior_preview(1000,&socket(),&s,c,1,BehaviorKind::Combo,0,old.clone(),1000).unwrap();
+    g.finish_behavior_preview(&t,new.clone(),"abc-1",&[(0,0)],60,1001).unwrap();
+    assert!(g.begin_behavior_apply(1000,&socket(),&s,c,2,1,BehaviorKind::Combo,1,&old,&new,"abc-1",1002).is_err());
+    assert!(g.begin_behavior_apply(1000,&socket(),&s,c,3,1,BehaviorKind::Combo,0,&old,&new,"abc-1",1003).is_err());
+}

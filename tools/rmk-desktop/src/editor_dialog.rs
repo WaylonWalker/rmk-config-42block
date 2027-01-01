@@ -6,7 +6,7 @@ use crate::{editor_state::{Editor,Selection,Phase,BoundReply,exact_candidate,exa
 use eframe::egui::{self,Color32,FontId,Align2,RichText,Stroke,Vec2};
 use std::time::Instant;
 
-pub enum Action{Send(Request),Refresh,RefreshEditor(Selection)}
+pub enum Action{Send(Request),Refresh,RefreshEditor(Selection),PairedReview(Selection,String)}
 #[derive(Debug,PartialEq,Eq)]
 pub enum OpenError{RefreshRequired,Other(String)}
 pub struct Dialog{
@@ -161,7 +161,10 @@ impl Dialog{
                             });
                         });
                         if target.position.layer==0&&exact_hid(&target.old).is_some()&&self.candidate.as_deref().is_some_and(ordinary){
-                            muted(ui,"Affected combos are reviewed automatically. Their definitions stay unchanged; supported effects are shown before confirmation.");
+                            muted(ui,"Review both choices: preserve physical shortcut positions or keep the original key values.");
+                            if button(ui,"Review both combo options",live==Some(&target),true){
+                                if let Some(candidate)=self.candidate.clone(){self.close();action=Some(Action::PairedReview(target.clone(),candidate));}
+                            }
                         }
                         muted(ui,"Checking a change never unlocks the keyboard or writes a key.");
                         ui.horizontal(|ui|{

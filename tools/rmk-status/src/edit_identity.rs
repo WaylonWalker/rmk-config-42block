@@ -107,7 +107,13 @@ impl Ticket {
 #[derive(Clone,Debug)]
 struct Pending {ticket:Ticket,token:String,expires_at:u64}
 #[derive(Clone,Debug)]
-enum Phase {Ready,Previewing(Ticket),Pending(Pending),Applying(Ticket),NeedsCapture}
+enum Phase {Ready,Previewing(Ticket),Pending(Pending),Applying(Ticket),BehaviorPreviewing(BehaviorTicket),BehaviorPending(BehaviorPending),BehaviorApplying(BehaviorTicket),NeedsCapture}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum BehaviorKind {Combo,KeyCombo}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub(crate) struct BehaviorTicket {pub session:Session,pub capture_id:u64,pub request_id:u64,pub kind:BehaviorKind,pub slot:u8,pub expected_old:Value,pub expected_new:Option<Value>,started_at:u64}
+#[derive(Clone,Debug)]
+struct BehaviorPending{ticket:BehaviorTicket,token:String,expires_at:u64}
 struct Capture {id:u64,keys:BTreeMap<Position,Value>}
 pub struct OwnerGate {
     socket:SocketBinding,instance:String,manual_edits:bool,auto_follow:bool,
@@ -153,7 +159,7 @@ impl OwnerGate {
     /// default-layout/keymap capture and lock from the same live driver.
     /// Global owner-process capture IDs advance across reconnect generations.
     pub fn capture(&mut self,keys:BTreeMap<Position,Value>,locked:bool,unlocking:bool)->Result<u64,String> {
-        if !self.capability()||matches!(self.phase,Phase::Applying(_)|Phase::Previewing(_)) {
+        if !self.capability()||matches!(self.phase,Phase::Applying(_)|Phase::Previewing(_)|Phase::BehaviorApplying(_)|Phase::BehaviorPreviewing(_)) {
             return Err("Owner not ready for fresh capture".into())
         }
         if !locked||unlocking||keys.is_empty()||keys.len()>8192 {
@@ -162,6 +168,52 @@ impl OwnerGate {
         }
         let id=self.next_capture;self.next_capture=id.checked_add(1).ok_or("Capture counter exhausted")?;
         self.capture=Some(Capture{id,keys});self.phase=Phase::Ready;Ok(id)
+    }
+    /// Behavior selection shares the same peer/physical session and layout capture.
+    pub(crate) fn behavior_inspect(&self,uid:u32,socket:&SocketBinding,session:&Session,capture_id:u64,request_id:u64)->Result<(),String>{
+        self.authorize(uid,socket,session)?;
+        if !matches!(self.phase,Phase::Ready)||request_id==0||self.capture.as_ref().is_none_or(|c|c.id!=capture_id){return Err("Fresh current owner layout capture required".into())}
+        Ok(())
+    }
+    pub(crate) fn begin_key_combo_preview(&mut self,uid:u32,socket:&SocketBinding,session:&Session,capture_id:u64,request_id:u64,row:u8,col:u8,old:Value,now:u64)->Result<BehaviorTicket,String>{
+        self.behavior_inspect(uid,socket,session,capture_id,request_id)?;
+        let captured=self.capture.as_ref().and_then(|c|c.keys.get(&Position{layer:0,row,col}));
+        if captured!=Some(&old){return Err("Captured exact base key mismatch".into())}
+        self.begin_behavior_preview(uid,socket,session,capture_id,request_id,BehaviorKind::KeyCombo,row,json!({"col":col,"key":old}),now)
+    }
+    pub(crate) fn begin_behavior_preview(&mut self,uid:u32,socket:&SocketBinding,session:&Session,capture_id:u64,request_id:u64,kind:BehaviorKind,slot:u8,old:Value,now:u64)->Result<BehaviorTicket,String>{
+        self.behavior_inspect(uid,socket,session,capture_id,request_id)?;
+        let ticket=BehaviorTicket{session:session.clone(),capture_id,request_id,kind,slot,expected_old:old,expected_new:None,started_at:now};
+        self.phase=Phase::BehaviorPreviewing(ticket.clone());Ok(ticket)
+    }
+    pub(crate) fn finish_behavior_preview(&mut self,ticket:&BehaviorTicket,new:Value,token:&str,challenge:&[(u8,u8)],ttl_seconds:u64,now:u64)->Result<(),String>{
+        if !matches!(&self.phase,Phase::BehaviorPreviewing(t) if t==ticket)||self.session.as_ref()!=Some(&ticket.session){return Err("Behavior preview interrupted".into())}
+        self.phase=Phase::NeedsCapture;
+        let c=self.capture.as_ref().filter(|c|c.id==ticket.capture_id).ok_or("Stale behavior capture")?;
+        let mut unique=challenge.to_vec();unique.sort_unstable();unique.dedup();
+        if token.is_empty()||token.len()>64||!token.bytes().all(|b|b.is_ascii_hexdigit()||b==b'-')||new==ticket.expected_old||
+            unique.is_empty()||unique.len()>16||unique.len()!=challenge.len()||unique.iter().any(|&(r,col)|!c.keys.keys().any(|p|p.row==r&&p.col==col)){
+            return Err("Malformed behavior preview".into())
+        }
+        let ttl=ttl_seconds.checked_mul(1000).filter(|&v|v>0&&v<=TTL_MS).ok_or("Invalid behavior preview expiry")?;
+        let expires_at=ticket.started_at.checked_add(ttl).ok_or("Behavior preview clock overflow")?;
+        if now<ticket.started_at||now>=expires_at{return Err("Behavior preview arrived stale".into())}
+        let mut ticket=ticket.clone();ticket.expected_new=Some(new);
+        self.phase=Phase::BehaviorPending(BehaviorPending{ticket,token:token.into(),expires_at});Ok(())
+    }
+    pub(crate) fn begin_behavior_apply(&mut self,uid:u32,socket:&SocketBinding,session:&Session,capture_id:u64,request_id:u64,preview_request_id:u64,kind:BehaviorKind,slot:u8,old:&Value,new:&Value,token:&str,now:u64)->Result<BehaviorTicket,String>{
+        self.authorize(uid,socket,session)?;
+        let Phase::BehaviorPending(p)=&self.phase else{return Err("No confirmable behavior preview".into())};
+        let t=&p.ticket;
+        if now<t.started_at||now>=p.expires_at||request_id<=t.request_id||preview_request_id!=t.request_id||capture_id!=t.capture_id||
+            kind!=t.kind||slot!=t.slot||old!=&t.expected_old||Some(new)!=t.expected_new.as_ref()||token!=p.token||session!=&t.session{
+            self.phase=Phase::NeedsCapture;return Err("Confirmation does not match exact behavior preview".into())
+        }
+        let mut ticket=t.clone();ticket.request_id=request_id;self.capture=None;self.phase=Phase::BehaviorApplying(ticket.clone());Ok(ticket)
+    }
+    pub(crate) fn finish_behavior_apply(&mut self,ticket:&BehaviorTicket)->Result<(),String>{
+        if !matches!(&self.phase,Phase::BehaviorApplying(t) if t==ticket)||self.session.as_ref()!=Some(&ticket.session){return Err("Behavior apply interrupted".into())}
+        self.phase=Phase::NeedsCapture;Ok(())
     }
     /// allowed_new is the exact serialization of existing edit::replacement
     /// after its existing allowlist. It is not supplied by the wire request.

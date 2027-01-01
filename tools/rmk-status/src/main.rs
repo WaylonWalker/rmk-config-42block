@@ -7,6 +7,11 @@ mod shared;
 mod edit;
 mod follow;
 mod edit_identity;
+mod behavior_combo_policy;
+mod behavior_combo_transaction;
+mod behavior_keep_position_policy;
+mod behavior_key_combo_transaction;
+mod behavior_wire;
 mod behavior_inspection;
 #[cfg(target_os="linux")]
 mod matrix;
