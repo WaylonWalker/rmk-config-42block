@@ -1,0 +1,32 @@
+//! Test-only standalone factory GUI harness. Do not package or enable in Workbench.
+#[path = "factory_ui.rs"]
+mod factory_ui;
+
+use eframe::egui;
+use std::path::PathBuf;
+
+struct Preview(factory_ui::FactoryPanel);
+impl eframe::App for Preview{
+    fn update(&mut self,ctx:&egui::Context,_:&mut eframe::Frame){
+        egui::CentralPanel::default().show(ctx,|ui|self.0.show(ctx,ui));
+    }
+}
+fn main()->eframe::Result{
+    let mut panel=factory_ui::FactoryPanel::default();
+    let args=std::env::args().skip(1).collect::<Vec<_>>();
+    // Explicit synthetic fixture mode only, never starts a build on launch.
+    if args.len()==3&&args[0]=="--fixture"{
+        let source=PathBuf::from(&args[1]);let root=PathBuf::from(&args[2]);
+        assert!(source.is_absolute()&&root.is_absolute()&&root.is_dir());
+        panel.draft=factory_ui::Draft::synthetic();
+        panel.source_path=source.to_string_lossy().into_owned();
+        panel.output_path=root.join("source").to_string_lossy().into_owned();
+        panel.cache_path=root.join("cache").to_string_lossy().into_owned();
+        panel.draft_path=root.join("draft.json").to_string_lossy().into_owned();
+    }else{assert!(args.is_empty(),"unsupported preview arguments")}
+    let options=eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1050.0,1000.0]),..Default::default()};
+    eframe::run_native("TMK Factory Source Preview",options,Box::new(move|cc|{
+        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        Ok(Box::new(Preview(panel)))
+    }))
+}
