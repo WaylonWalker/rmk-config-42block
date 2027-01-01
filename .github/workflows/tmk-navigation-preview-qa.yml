@@ -1,0 +1,56 @@
+name: Navigation preview exact native source qualification
+on:
+  push:
+    branches: [dot/tmk-navigation-preview-qa-20270101]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact source
+        run: |
+          test "$(git rev-parse HEAD^)" = 25128a31eddc36d7dc958c020e479870072a9d22
+          test "$(git rev-parse HEAD^^{tree})" = 17adf647d425de59db8a0c9c27374ace0b29854f
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            tools/rmk-desktop -> target
+            tools/rmk-status -> target
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr
+      - name: Test exact navigation feature and optional feature composition
+        run: |
+          cd tools/rmk-desktop
+          cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --features navigation-preview --bin rmk-desktop
+          cargo +stable check --locked --target x86_64-unknown-linux-gnu --features navigation-preview,first-flash-beta,factory-source-beta --bin rmk-desktop
+          cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --features navigation-preview --bin rmk-desktop
+      - name: Inspect actual native read-only command schema
+        run: |
+          mkdir -p navigation-proof
+          tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop --navigation-schema >navigation-proof/schema.json
+          python3 - <<'PY'
+          import json
+          obj=json.load(open('navigation-proof/schema.json'))
+          assert obj['schema']=='tmk.navigation.v1'
+          assert len(obj['actions'])==15
+          assert len({a['id'] for a in obj['actions']})==15
+          assert all(not a['device_mutation'] for a in obj['actions'])
+          assert obj['controller_transport']=='not_implemented'
+          PY
+          git rev-parse HEAD^ >navigation-proof/SOURCE-COMMIT
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: navigation-preview-source-proof
+          path: navigation-proof/
