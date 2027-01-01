@@ -4087,6 +4087,7 @@ impl eframe::App for Desktop {
                                             self.variant = i;
                                             self.selected_key = None;
                                             self.search.previewing = false;
+                                            #[cfg(target_os="linux")] if self.editor.quick_mode(){self.editor.cancel_quick_target();self.editor.note("Choose a key on the selected board layout.".into());}
                                         }
                                     }
                                     ui.separator();
@@ -4096,12 +4097,14 @@ impl eframe::App for Desktop {
                                         self.preview_layer = None;
                                         self.selected_key = None;
                                         self.search.previewing = false;
+                                        #[cfg(target_os="linux")] if self.editor.quick_mode(){self.editor.cancel_quick_target();if active.is_some_and(|i|i>0){self.editor.note("Choose a key to edit this layer individually. Finish or discard any base-layer draft first.".into());}}
                                     }
                                     for i in 0..keymap.layers.min(256) {
                                         if layer_chip(ui, &layer_title(keymap, i), explicitly_viewing(self.preview_layer,search_preview.map(|(l,_,_)|l),viewing,i), active == Some(i), false) {
                                             self.preview_layer = Some(i);
                                             self.selected_key = None;
                                             self.search.previewing = false;
+                                            #[cfg(target_os="linux")] if self.editor.quick_mode(){self.editor.cancel_quick_target();if i>0{self.editor.note("Choose a key to edit this layer individually. Finish or discard any base-layer draft first.".into());}}
                                         }
                                     }
                                     if let Some(preview) = self.preview_layer
