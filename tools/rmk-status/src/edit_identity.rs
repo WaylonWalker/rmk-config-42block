@@ -109,7 +109,7 @@ struct Pending {ticket:Ticket,token:String,expires_at:u64}
 #[derive(Clone,Debug)]
 enum Phase {Ready,Previewing(Ticket),Pending(Pending),Applying(Ticket),BehaviorPreviewing(BehaviorTicket),BehaviorPending(BehaviorPending),BehaviorApplying(BehaviorTicket),NeedsCapture}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub(crate) enum BehaviorKind {Combo,KeyCombo,Morse,Sticky,Fork}
+pub(crate) enum BehaviorKind {Combo,KeyCombo,KeyBatch,Morse,Sticky,Fork}
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub(crate) struct BehaviorTicket {pub session:Session,pub capture_id:u64,pub request_id:u64,pub kind:BehaviorKind,pub slot:u8,pub expected_old:Value,pub expected_new:Option<Value>,started_at:u64}
 #[derive(Clone,Debug)]
@@ -180,6 +180,12 @@ impl OwnerGate {
         let captured=self.capture.as_ref().and_then(|c|c.keys.get(&Position{layer:0,row,col}));
         if captured!=Some(&old){return Err("Captured exact base key mismatch".into())}
         self.begin_behavior_preview(uid,socket,session,capture_id,request_id,BehaviorKind::KeyCombo,row,json!({"col":col,"key":old}),now)
+    }
+    pub(crate) fn begin_batch_preview(&mut self,uid:u32,socket:&SocketBinding,session:&Session,capture_id:u64,request_id:u64,keys:&[(u8,u8,Value)],now:u64)->Result<BehaviorTicket,String>{
+        self.behavior_inspect(uid,socket,session,capture_id,request_id)?;
+        if keys.is_empty()||keys.len()>8||keys.windows(2).any(|w|(w[0].0,w[0].1)>=(w[1].0,w[1].1)){return Err("Invalid bounded key batch".into())}
+        for (row,col,old) in keys{if self.capture.as_ref().and_then(|c|c.keys.get(&Position{layer:0,row:*row,col:*col}))!=Some(old){return Err("Captured exact batch key mismatch".into())}}
+        self.begin_behavior_preview(uid,socket,session,capture_id,request_id,BehaviorKind::KeyBatch,0,json!(keys.iter().map(|(row,col,key)|json!({"row":row,"col":col,"key":key})).collect::<Vec<_>>()),now)
     }
     pub(crate) fn begin_behavior_preview(&mut self,uid:u32,socket:&SocketBinding,session:&Session,capture_id:u64,request_id:u64,kind:BehaviorKind,slot:u8,old:Value,now:u64)->Result<BehaviorTicket,String>{
         self.behavior_inspect(uid,socket,session,capture_id,request_id)?;

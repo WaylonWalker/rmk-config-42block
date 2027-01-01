@@ -222,3 +222,87 @@ impl Plan{
         self.prefix.iter().position(|v|v==&snapshot_value(s)).map(Readback::ExactPrefix).unwrap_or(Readback::Unknown)
     }
 }
+
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BatchKey{pub row:u8,pub col:u8,pub old:Value,pub new:Value}
+#[derive(Clone,Debug,Serialize)]
+pub(crate) struct BatchReview{pub choice:Choice,pub keys:Vec<BatchKey>,pub selected:Vec<ChordChange>,pub rewritten_slots:Vec<u8>,pub step_count:usize}
+pub(crate) struct BatchOptions{pub physical:Option<(BatchReview,Plan)>,pub values:Option<(BatchReview,Plan)>,pub physical_hold:Option<String>,pub values_hold:Option<String>}
+pub(crate) fn batch_options(s:&Snapshot,keys:&[BatchKey])->BatchOptions{
+    let physical=batch_plan(s,keys,Choice::PreservePhysical);
+    let values=batch_plan(s,keys,Choice::PreserveValues);
+    let (physical,physical_hold)=match physical{Ok(p)=>(Some(p),None),Err(e)=>(None,Some(e))};
+    let (values,values_hold)=match values{Ok(p)=>(Some(p),None),Err(e)=>(None,Some(e))};
+    // An alternative is meaningful only if keeping values changes shortcut
+    // behavior or physical preservation is unavailable; never require a choice
+    // when both plans are identical.
+    let values=values.filter(|(r,_)|physical.is_none()||!r.selected.is_empty());
+    BatchOptions{physical,values,physical_hold,values_hold}
+}
+fn batch_plan(s:&Snapshot,keys:&[BatchKey],choice:Choice)->Result<(BatchReview,Plan),String>{
+    p::validate_snapshot(s)?;no_equal_chords(s)?;
+    if keys.is_empty()||keys.len()>8||keys.windows(2).any(|w|(w[0].row,w[0].col)>=(w[1].row,w[1].col)){return Err("Select 1–8 distinct sorted physical keys".into())}
+    let idx=|r:u8,c:u8|usize::from(r)*usize::from(s.limits.cols)+usize::from(c);
+    let mut changes=Vec::new();let mut new_map=s.clone();
+    for k in keys{
+        if !s.physical.contains(&(k.row,k.col))||s.challenge.contains(&(k.row,k.col)){return Err("A selected position is not editable or is an unlock key".into())}
+        let i=idx(k.row,k.col);let old=s.actions[i];
+        let new:KeyAction=serde_json::from_value(k.new.clone()).map_err(|_|"Invalid replacement")?;
+        if json!(old)!=k.old||json!(new)!=k.new||!p::ordinary(&old)||!p::ordinary(&new)||p::exact(&old,&new){return Err("Exact old ordinary keys and distinct ordinary replacements required".into())}
+        if s.physical.iter().any(|&(r,c)|p::exact(&s.actions[idx(r,c)],&new))||changes.iter().any(|(_,_,_,n)|p::exact(n,&new)){
+            return Err("A replacement already has a physical key. Choose unused actions for safe ordered editing.".into())
+        }
+        changes.push((k.row,k.col,old,new));new_map.actions[i]=new;
+    }
+    let before=all_effects(s)?;let alt=all_effects(&new_map)?;
+    let mut after=new_map.clone();let mut rewritten=Vec::new();
+    if choice==Choice::PreservePhysical{
+        for (i,c) in s.combos.iter().enumerate(){
+            let mut affected=false;
+            let triggers=c.actions.iter().map(|a|{
+                if let Some((_,_,_,n))=changes.iter().find(|(_,_,o,_)|p::exact(a,o)){affected=true;*n}else{*a}
+            }).collect::<Vec<_>>();
+            if affected{
+                if physical_keys(&before[i]).is_none(){return Err("Affected shortcut cannot be mapped uniquely to physical keys".into())}
+                after.combos[i]=p::checked_draft(s,&Draft{triggers,output:c.output,layer:c.layer})?;
+                rewritten.push(i as u8);
+            }
+        }
+        if rewritten.len()>MAX_COMBO_REWRITES{return Err("More than four shortcuts need changes; use a smaller draft".into())}
+    }
+    no_equal_chords(&after)?;let final_effects=all_effects(&after)?;
+    let mut selected=Vec::new();
+    for (i,(a,b)) in before.iter().zip(&final_effects).enumerate(){
+        let rew=rewritten.contains(&(i as u8));
+        if choice==Choice::PreservePhysical{
+            if rew&&(physical_keys(a)!=physical_keys(b)||a.layer!=b.layer||a.output!=b.output){return Err("Shortcut would not preserve its exact physical keys, layer and output".into())}
+            if !rew&&a!=b{return Err("Unselected shortcut would change; choose original values or revise draft".into())}
+        }
+        if rew||a!=b{selected.push(ChordChange{slot:i as u8,before:a.clone(),after:b.clone(),before_definition:json!(s.combos[i]),after_definition:json!(after.combos[i]),matching_original_values_after:alt[i].clone()});}
+    }
+    let base_overlap=overlaps(&before);
+    if choice==Choice::PreservePhysical&&base_overlap!=overlaps(&final_effects){return Err("Shortcut overlap would change".into())}
+    let mut intermediate=s.clone();let mut prefix=vec![snapshot_value(s)];let mut steps=Vec::new();
+    // Never introduce an active new shortcut in an intermediate state. An
+    // affected chord can only disappear and reappear on its reviewed set.
+    let safe_prefix=|map:&Snapshot|->Result<(),String>{
+        let effects=all_effects(map)?;
+        if overlaps(&effects).iter().any(|x|!base_overlap.contains(x)){return Err("Intermediate shortcut overlap would be new".into())}
+        for (i,e) in effects.iter().enumerate(){
+            if e.reachable&&sorted_keys(e)!=sorted_keys(&before[i])&&sorted_keys(e)!=sorted_keys(&final_effects[i]){return Err("Intermediate shortcut would activate on unreviewed keys".into())}
+            if choice==Choice::PreservePhysical&&!rewritten.contains(&(i as u8))&&e!=&before[i]{return Err("Intermediate unrelated shortcut would change".into())}
+        }
+        Ok(())
+    };
+    for &slot in &rewritten{let i=usize::from(slot);let old=intermediate.combos[i].clone();let new=after.combos[i].clone();intermediate.combos[i]=new.clone();safe_prefix(&intermediate)?;
+        steps.push(Step::Combo{slot,old,new});prefix.push(snapshot_value(&intermediate));}
+    for &(row,col,old,new) in &changes{intermediate.actions[idx(row,col)]=new;safe_prefix(&intermediate)?;steps.push(Step::Key{row,col,old,new});prefix.push(snapshot_value(&intermediate));}
+    if snapshot_value(&intermediate)!=snapshot_value(&after){return Err("Final batch differs from review".into())}
+    let batch=BatchReview{choice,keys:keys.to_vec(),selected,rewritten_slots:rewritten,step_count:steps.len()};
+    let first=&keys[0];
+    // Shared execution guards and exact-prefix readback; the single-key review
+    // is not exposed for this batch.
+    let plan=Plan{review:Review{choice,row:first.row,col:first.col,old_key:first.old.clone(),new_key:first.new.clone(),selected:vec![],key_value_alternative_changes:vec![],step_count:steps.len(),instruction:"Batch execution only"},steps,binding:s.binding.clone(),prefix};
+    Ok((batch,plan))
+}

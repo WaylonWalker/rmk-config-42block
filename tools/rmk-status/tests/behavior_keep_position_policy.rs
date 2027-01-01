@@ -92,3 +92,26 @@ fn options_recommend_both_when_provable_and_only_values_when_duplicate_new_actio
     let o=options(&duplicate,0,0,json!(hid("W")),hid("Up"));
     assert!(o.physical.is_none());assert!(o.physical_hold.is_some());assert!(o.values.is_some());
 }
+
+fn wasd()->Vec<BatchKey>{["W","A","S","D"].iter().zip(["Up","Left","Down","Right"]).enumerate().map(|(col,(old,new))|BatchKey{row:0,col:col as u8,old:json!(hid(old)),new:json!(hid(new))}).collect()}
+#[test]
+fn one_wasd_batch_rewrites_overlapping_shortcuts_once_and_exact_prefixes(){
+    let s=snapshot();let opts=batch_options(&s,&wasd());let (review,plan)=opts.physical.unwrap();assert_eq!(review.rewritten_slots,vec![0,1]);assert_eq!(review.step_count,6);assert!(opts.values.is_some());
+    let mut model=s.clone();
+    for (i,step) in plan.steps().iter().enumerate(){execute_model(&mut model,step);assert_eq!(plan.classify_locked_readback(&model),Readback::ExactPrefix(i+1));}
+    assert_eq!(json!(model.combos[0].actions),json!([hid("Up"),hid("Left")]));assert_eq!(json!(model.combos[1].actions),json!([hid("Up"),hid("Down")]));
+    assert_eq!(json!(model.combos[2]),json!(s.combos[2]));
+}
+#[test]
+fn formerly_unreachable_shortcut_requires_explicit_values_and_reports_activation(){
+    let mut s=snapshot();s.combos[0]=chord(&["Up","Q"],"Enter");s.combos[1]=Combo::empty();
+    let o=batch_options(&s,&wasd());assert!(o.physical.is_none());
+    let (r,_)=o.values.unwrap();assert_eq!(r.selected.len(),1);assert!(!r.selected[0].before.reachable&&r.selected[0].after.reachable);
+}
+#[test]
+fn batch_duplicate_new_or_challenge_refused_and_no_unrelated_alternative(){
+    let mut s=snapshot();s.combos=vec![Combo::empty();4];
+    let o=batch_options(&s,&wasd());assert!(o.physical.is_some()&&o.values.is_none());
+    let mut keys=wasd();keys[1].new=keys[0].new.clone();let o=batch_options(&s,&keys);assert!(o.physical.is_none()&&o.values.is_none());
+    let mut keys=wasd();keys[1].old=json!(hid("B"));let o=batch_options(&s,&keys);assert!(o.physical.is_none()&&o.values.is_none());
+}

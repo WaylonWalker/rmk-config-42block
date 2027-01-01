@@ -1294,7 +1294,7 @@ impl Desktop {
         self.training=TrainingState::default();
         self.layer_usage.reset();
         self.wpm_history.reset_observation();
-        #[cfg(target_os="linux")] {self.editor.observe(None);self.editor_highlight=None;self.editor_reopen=None;self.behavior_panel.reset();self.combo_panel.reset();}
+        #[cfg(target_os="linux")] {self.editor.observe(None);self.editor.clear_batch();self.editor_highlight=None;self.editor_reopen=None;self.behavior_panel.reset();self.combo_panel.reset();}
         let had_temporary_edit=self.ephemeral_edit.take().is_some();
         let had_temporary_reader=self.ephemeral_reader.take().is_some();
         if had_temporary_edit||had_temporary_reader{self.socket=None;}
@@ -2740,6 +2740,9 @@ impl Desktop {
             },
             Some(editor_dialog::Action::Refresh)=>{self.clear_layout();self.refresh_shared();}
             Some(editor_dialog::Action::RefreshEditor(previous))=>self.refresh_for_editor(previous),
+            Some(editor_dialog::Action::BatchReview(keys))=>{
+                if let Some(s)=self.combo_selection(){if let Some(request)=self.combo_panel.begin_batch(s,keys){self.send_combo_request(request);}}
+            },
             Some(editor_dialog::Action::PairedReview(target,candidate))=>{
                 if let Some(s)=self.combo_selection(){if let Some(request)=self.combo_panel.begin_pair(s,target,candidate){self.send_combo_request(request);}}
             },
@@ -2755,7 +2758,7 @@ impl Desktop {
     fn firmware_transfer_quiescent(&self,backlog:bool)->bool{
         !backlog&&!self.busy&&!self.ephemeral_usb&&self.ephemeral_edit.is_none()&&self.ephemeral_reader.is_none()&&!self.reader_opening&&self.takeover_pending.is_none()&&self.direct_edit_pending.is_none()&&self.firmware_mutations.clear()&&
         self.pending_enrollment.is_none()&&self.pending_refresh.is_none()&&
-        !self.training.pending&&!self.editor.active()&&!self.edit_guide_open&&!self.behavior_panel.is_pending()&&!self.combo_panel.pending()&&!self.combo_panel.open&&
+        !self.training.pending&&!self.editor.active()&&!self.editor.has_batch()&&!self.edit_guide_open&&!self.behavior_panel.is_pending()&&!self.combo_panel.pending()&&!self.combo_panel.open&&
         self.maintenance.transfer_quiescent()
     }
     fn drain(&mut self) -> bool {
@@ -3292,7 +3295,8 @@ impl eframe::App for Desktop {
             let live=if self.combo_panel.open||self.behavior_panel.open{self.combo_selection()}else{None};
             if self.combo_panel.open{
                 if let Some(request)=self.combo_panel.observe(live.as_ref()){self.send_combo_request(request);}
-                match self.combo_panel.show(ctx){
+                let geometry=self.layout.as_ref().and_then(|r|{let l=r.layout.as_ref()?;Some((l.variants.get(l.default_variant)?,r.keymap.as_ref()?))});
+                match self.combo_panel.show(ctx,geometry){
                     Some(combo_editor::Action::Send(request))=>self.send_combo_request(request),
                     Some(combo_editor::Action::Refresh)=>{self.clear_layout();self.refresh_shared();},
                     Some(combo_editor::Action::Back)=>{self.combo_panel.reset();self.behavior_panel.reset();self.behavior_panel.open=true;self.clear_layout();self.refresh_shared();},

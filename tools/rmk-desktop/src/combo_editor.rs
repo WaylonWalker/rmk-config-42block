@@ -28,6 +28,13 @@ enum PairChoice{PreservePhysical,PreserveValues}
 pub(crate) struct PairPreview{identity:Identity,row:u8,col:u8,expected_old:Value,candidate_name:String}
 #[derive(Clone,Debug,Serialize)]
 pub(crate) struct PairApply{identity:Identity,row:u8,col:u8,expected_old:Value,expected_new:Value,preview_request_id:u64,token:String,choice:PairChoice,rewritten_slots:Vec<u8>}
+#[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BatchKey{pub row:u8,pub col:u8,pub old:Value,pub new:Value}
+#[derive(Clone,Debug,Serialize)]
+pub(crate) struct BatchPreview{identity:Identity,keys:Vec<BatchKey>}
+#[derive(Clone,Debug,Serialize)]
+pub(crate) struct BatchApply{identity:Identity,keys:Vec<BatchKey>,preview_request_id:u64,token:String,choice:PairChoice,rewritten_slots:Vec<u8>}
 #[derive(Clone,Debug,Serialize)]
 pub(crate) struct ExtInspect{identity:Identity,kind:Kind,index:u8}
 #[derive(Clone,Debug,Serialize)]
@@ -36,10 +43,10 @@ pub(crate) struct ExtPreview{identity:Identity,draft:Value}
 pub(crate) struct ExtApply{identity:Identity,kind:Kind,index:u8,expected_old:Value,expected_new:Value,preview_request_id:u64,token:String}
 #[derive(Clone,Debug,Serialize)]
 #[serde(tag="op",content="data",rename_all="snake_case")]
-pub(crate) enum Request{InspectCombos(Identity),PreviewCombo(Preview),ApplyCombo(Apply),PreviewKeyCombo(PairPreview),ApplyKeyCombo(PairApply),InspectExtended(ExtInspect),PreviewExtended(ExtPreview),ApplyExtended(ExtApply)}
+pub(crate) enum Request{InspectCombos(Identity),PreviewCombo(Preview),ApplyCombo(Apply),PreviewKeyCombo(PairPreview),ApplyKeyCombo(PairApply),PreviewBatch(BatchPreview),ApplyBatch(BatchApply),InspectExtended(ExtInspect),PreviewExtended(ExtPreview),ApplyExtended(ExtApply)}
 impl Request{
     pub(crate) fn binding(&self)->(&Session,u64,u64){
-        let i=match self{Self::InspectCombos(i)=>i,Self::PreviewCombo(p)=>&p.identity,Self::ApplyCombo(a)=>&a.identity,Self::PreviewKeyCombo(p)=>&p.identity,Self::ApplyKeyCombo(a)=>&a.identity,Self::InspectExtended(a)=>&a.identity,Self::PreviewExtended(a)=>&a.identity,Self::ApplyExtended(a)=>&a.identity};
+        let i=match self{Self::InspectCombos(i)=>i,Self::PreviewCombo(p)=>&p.identity,Self::ApplyCombo(a)=>&a.identity,Self::PreviewKeyCombo(p)=>&p.identity,Self::ApplyKeyCombo(a)=>&a.identity,Self::PreviewBatch(p)=>&p.identity,Self::ApplyBatch(a)=>&a.identity,Self::InspectExtended(a)=>&a.identity,Self::PreviewExtended(a)=>&a.identity,Self::ApplyExtended(a)=>&a.identity};
         (&i.session,i.capture_id,i.request_id)
     }
     pub(crate) fn request_id(&self)->u64{self.binding().2}
@@ -137,17 +144,34 @@ fn pair_review_valid(r:&PairReview,i:&PairIntent,c:PairChoice,slots:&[u8],physic
     match c{PairChoice::PreserveValues=>r.step_count==1&&r.selected.iter().all(|x|x.before_definition==x.after_definition),
         PairChoice::PreservePhysical=>r.step_count==slots.len()+1&&slots.len()<=4&&ids==slots&&r.selected.iter().all(|x|x.before_definition!=x.after_definition)}
 }
+#[derive(Clone)]
+struct BatchIntent{keys:Vec<BatchKey>,id:u64,requested:Instant}
+#[derive(Clone,Debug,Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchReview{choice:PairChoice,keys:Vec<BatchKey>,selected:Vec<PairChord>,rewritten_slots:Vec<u8>,step_count:usize}
+#[derive(Clone,Debug,Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchReceipt{token:String,request_id:u64,expires_in_seconds:u64,keys:Vec<BatchKey>,preserve_physical:Option<BatchReview>,preserve_values:Option<BatchReview>,physical_hold:Option<String>,values_hold:Option<String>,challenge:Vec<(u8,u8)>,write_attempted:bool}
+struct BatchConfirm{intent:BatchIntent,receipt:BatchReceipt,choice:Option<PairChoice>}
+fn batch_review_valid(r:&BatchReview,i:&BatchIntent,choice:PairChoice,physical:&[(u8,u8)])->bool{
+    if r.choice!=choice||r.keys!=i.keys||r.selected.len()>64||r.rewritten_slots.len()>4||!r.rewritten_slots.windows(2).all(|w|w[0]<w[1])||
+        r.step_count!=i.keys.len()+r.rewritten_slots.len(){return false}
+    let ids=r.selected.iter().map(|x|x.slot).collect::<Vec<_>>();
+    if !ids.windows(2).all(|w|w[0]<w[1])||!r.selected.iter().all(|x|effect_matches(&x.before,&x.before_definition,physical)&&effect_matches(&x.after,&x.after_definition,physical)&&effect_matches(&x.matching_original_values_after,&x.before_definition,physical)){return false}
+    match choice{PairChoice::PreservePhysical=>ids==r.rewritten_slots&&r.selected.iter().all(|x|x.before_definition!=x.after_definition),
+        PairChoice::PreserveValues=>r.rewritten_slots.is_empty()&&r.selected.iter().all(|x|x.before_definition==x.after_definition)}
+}
 struct ExtIntent{kind:Kind,index:u8,old:Value,request_id:u64,requested:Instant}
 struct ExtConfirm{intent:ExtIntent,after:Value,token:Option<String>,expires:u64,challenge:Vec<(u8,u8)>,review:Value}
-enum Phase{ExtLoading(Kind,u8,u64),ExtDraft(extended_editor::Draft),ExtWaiting(ExtIntent),ExtReview(ExtConfirm),ExtApplying(Kind,u8,u64,Vec<(u8,u8)>),ExtComplete(Kind,u8),PairWaiting(PairIntent),PairReview(PairConfirm),PairApplying(PairIntent,PairChoice,u64,usize,Vec<(u8,u8)>),PairComplete(PairChoice,usize),Idle,Reading(u64),Ready,Draft(DraftUi),Previewing(Intent),Review(Confirm),Applying(Confirm,u64),Complete,
+enum Phase{BatchWaiting(BatchIntent),BatchReview(BatchConfirm),BatchApplying(BatchIntent,PairChoice,u64,usize,Vec<(u8,u8)>),BatchComplete(usize,usize),ExtLoading(Kind,u8,u64),ExtDraft(extended_editor::Draft),ExtWaiting(ExtIntent),ExtReview(ExtConfirm),ExtApplying(Kind,u8,u64,Vec<(u8,u8)>),ExtComplete(Kind,u8),PairWaiting(PairIntent),PairReview(PairConfirm),PairApplying(PairIntent,PairChoice,u64,usize,Vec<(u8,u8)>),PairComplete(PairChoice,usize),Idle,Reading(u64),Ready,Draft(DraftUi),Previewing(Intent),Review(Confirm),Applying(Confirm,u64),Complete,
     Refused(String),Uncertain(String),Stale(String),AwaitFresh(Selection)}
 pub(crate) enum Action{Send(Request),Back,Refresh,Disconnect}
 pub(crate) struct Panel{pub open:bool,selection:Option<Selection>,seq:u64,phase:Phase,table:Option<Inspect>,inflight_apply:Option<u64>}
 impl Default for Panel{fn default()->Self{Self{open:false,selection:None,seq:0,phase:Phase::Idle,table:None,inflight_apply:None}}}
 impl Panel{
     pub(crate) fn reset(&mut self){self.open=false;self.selection=None;self.phase=Phase::Idle;self.table=None;self.inflight_apply=None;}
-    pub(crate) fn pending(&self)->bool{self.inflight_apply.is_some()||matches!(self.phase,Phase::Reading(_)|Phase::Previewing(_)|Phase::Applying(..)|Phase::PairWaiting(_)|Phase::PairApplying(..)|Phase::ExtLoading(..)|Phase::ExtWaiting(_)|Phase::ExtApplying(..))}
-    pub(crate) fn applying(&self)->bool{self.inflight_apply.is_some()||matches!(self.phase,Phase::Applying(..)|Phase::PairApplying(..)|Phase::ExtApplying(..))}
+    pub(crate) fn pending(&self)->bool{self.inflight_apply.is_some()||matches!(self.phase,Phase::Reading(_)|Phase::Previewing(_)|Phase::Applying(..)|Phase::PairWaiting(_)|Phase::PairApplying(..)|Phase::BatchWaiting(_)|Phase::BatchApplying(..)|Phase::ExtLoading(..)|Phase::ExtWaiting(_)|Phase::ExtApplying(..))}
+    pub(crate) fn applying(&self)->bool{self.inflight_apply.is_some()||matches!(self.phase,Phase::Applying(..)|Phase::PairApplying(..)|Phase::BatchApplying(..)|Phase::ExtApplying(..))}
     fn id(&mut self)->Option<Identity>{
         let s=self.selection.as_ref()?;self.seq=self.seq.checked_add(1)?;
         Some(Identity{session:s.session.clone(),capture_id:s.capture_id,request_id:self.seq})
@@ -155,6 +179,22 @@ impl Panel{
     pub(crate) fn begin(&mut self,s:Selection)->Option<Request>{
         if self.open{return None}
         self.open=true;self.selection=Some(s);self.table=None;self.read()
+    }
+    pub(crate) fn begin_batch(&mut self,s:Selection,keys:Vec<BatchKey>)->Option<Request>{
+        if self.open||keys.is_empty()||keys.len()>8||!keys.windows(2).all(|w|(w[0].row,w[0].col)<(w[1].row,w[1].col))||
+            keys.iter().any(|k|!s.physical.contains(&(k.row,k.col))||editor_state::exact_hid(&k.old).is_none()||editor_state::exact_hid(&k.new).is_none()||k.old==k.new){return None}
+        self.open=true;self.selection=Some(s);self.table=None;let identity=self.id()?;
+        self.phase=Phase::BatchWaiting(BatchIntent{keys:keys.clone(),id:identity.request_id,requested:Instant::now()});
+        Some(Request::PreviewBatch(BatchPreview{identity,keys}))
+    }
+    fn confirm_batch(&mut self)->Option<Request>{
+        let Phase::BatchReview(c)=&self.phase else{return None};
+        if c.intent.requested.elapsed().as_secs()>=c.receipt.expires_in_seconds{return None}
+        let choice=c.choice?;let review=match choice{PairChoice::PreservePhysical=>c.receipt.preserve_physical.as_ref()?,PairChoice::PreserveValues=>c.receipt.preserve_values.as_ref()?};
+        let slots=review.rewritten_slots.clone();let planned=review.step_count;let i=c.intent.clone();let token=c.receipt.token.clone();let challenge=c.receipt.challenge.clone();
+        let identity=self.id()?;let id=identity.request_id;
+        let req=Request::ApplyBatch(BatchApply{identity,keys:i.keys.clone(),preview_request_id:i.id,token,choice,rewritten_slots:slots});
+        self.inflight_apply=Some(id);self.phase=Phase::BatchApplying(i,choice,id,planned,challenge);Some(req)
     }
     pub(crate) fn begin_pair(&mut self,s:Selection,target:editor_state::Selection,candidate:String)->Option<Request>{
         if self.open||target.position.layer!=0||target.session!=s.session||target.capture_id!=s.capture_id||target.layout_revision!=s.revision||
@@ -202,7 +242,7 @@ impl Panel{
                 self.selection=Some(s.clone());return self.read()
             }
             if live.is_some_and(|s|s.session!=previous.session){self.phase=Phase::Stale("Owner changed. Reopen the editor.".into())}
-        }else if self.selection.as_ref()!=live&&!matches!(self.phase,Phase::Stale(_)|Phase::Uncertain(_)|Phase::Complete|Phase::PairComplete(..)|Phase::ExtComplete(..)){
+        }else if self.selection.as_ref()!=live&&!matches!(self.phase,Phase::Stale(_)|Phase::Uncertain(_)|Phase::Complete|Phase::PairComplete(..)|Phase::BatchComplete(..)|Phase::ExtComplete(..)){
             self.phase=if self.applying(){Phase::Uncertain("Owner or capture changed during confirmation. Reconnect and inspect; do not retry.".into())}
             else{Phase::Stale("Owner or layout changed. Read a fresh layout.".into())};self.table=None;
         }
@@ -245,6 +285,38 @@ impl Panel{
         }
         let Some(s)=self.selection.as_ref()else{return};
         match &self.phase{
+            Phase::BatchWaiting(i) if i.id==id=>{
+                let i=i.clone();self.phase=Phase::Refused("Draft could not be checked. Read the keyboard again.".into());
+                if let Ok(reply)=result{if !reply.matches(&s.session,s.capture_id,id){return}let v=reply.result();
+                    if let Some(e)=refusal(v){self.phase=Phase::Refused(e);return}
+                    if v["ok"]!=true||v["stage"]!="batch_preview"{return}
+                    if let Ok(p)=serde_json::from_value::<BatchReceipt>(v["receipt"].clone()){
+                        let valid=p.keys==i.keys&&p.request_id==id&&!p.write_attempted&&!p.token.is_empty()&&p.token.len()<=64&&p.token.bytes().all(|b|b.is_ascii_hexdigit()||b==b'-')&&
+                            (1..=60).contains(&p.expires_in_seconds)&&i.requested.elapsed().as_secs()<p.expires_in_seconds&&!p.challenge.is_empty()&&p.challenge.len()<=16&&unique_physical(&p.challenge,&s.physical)&&
+                            !i.keys.iter().any(|k|p.challenge.contains(&(k.row,k.col)))&&
+                            p.preserve_physical.as_ref().is_none_or(|r|batch_review_valid(r,&i,PairChoice::PreservePhysical,&s.physical))&&
+                            p.preserve_values.as_ref().is_none_or(|r|batch_review_valid(r,&i,PairChoice::PreserveValues,&s.physical))&&(p.preserve_physical.is_some()||p.preserve_values.is_some());
+                        if valid{let choice=p.preserve_physical.as_ref().map(|_|PairChoice::PreservePhysical);self.phase=Phase::BatchReview(BatchConfirm{intent:i,receipt:p,choice});}
+                    }
+                }
+            },
+            Phase::BatchApplying(i,choice,n,planned,_) if *n==id=>{
+                let (keys,choice,planned)=(i.keys.clone(),*choice,*planned);
+                self.phase=Phase::Uncertain("Update outcome unknown. Reconnect and inspect; do not retry.".into());self.table=None;
+                if let Ok(reply)=result{if !reply.matches(&s.session,s.capture_id,id){return}let v=reply.result();let a=&v["receipt"];
+                    if v["stage"]!="batch_apply"||v["keys"]!=json!(keys)||v["choice"]!=json!(choice){return}
+                    if v["ok"]==true&&a["status"]=="verified"&&a["write_attempted"]==true&&a["lock_verified"]==true&&a["reconnect"]==false&&a["reason"].is_null()&&
+                        ["planned_steps","attempted_steps","acknowledged_steps","verified_prefix_steps","observed_exact_prefix"].iter().all(|k|a[*k].as_u64()==Some(planned as u64)){
+                        self.phase=Phase::BatchComplete(keys.len(),planned-keys.len());
+                    }else if v["ok"]==false&&a["status"]=="not_attempted"&&a["write_attempted"]==false&&a["lock_verified"]==true&&a["reconnect"]==false{
+                        self.phase=Phase::Refused("Nothing changed. Read the keyboard again.".into());
+                    }else if a["status"]=="indeterminate"{let count=|k:&str|a[k].as_u64().filter(|n|*n<=planned as u64);
+                        if let (Some(attempted),Some(verified))=(count("attempted_steps"),count("verified_prefix_steps")){
+                            self.phase=Phase::Uncertain(format!("Some changes may remain. {attempted} attempted, {verified} verified. Reconnect and inspect; do not retry."));
+                        }
+                    }
+                }
+            },
             Phase::PairWaiting(i) if i.id==id=>{
                 let i=i.clone();self.phase=Phase::Refused("Paired review unavailable. Read fresh layout.".into());
                 if let Ok(reply)=result{
@@ -387,13 +459,13 @@ impl Panel{
     fn fresh(&mut self)->Option<Action>{
         let previous=self.selection.clone()?;self.table=None;self.phase=Phase::AwaitFresh(previous);Some(Action::Refresh)
     }
-    pub(crate) fn show(&mut self,ctx:&egui::Context)->Option<Action>{
+    pub(crate) fn show(&mut self,ctx:&egui::Context,geometry:Option<(&super::Variant,&super::Keymap)>)->Option<Action>{
         if !self.open{return None}
-        let mut action=None;let mut edit=None;let mut submit=None;let mut confirm=false;let mut pair_confirm=false;let mut ext_preview=false;let mut ext_confirm=false;let mut refresh=false;
+        let mut action=None;let mut edit=None;let mut submit=None;let mut confirm=false;let mut pair_confirm=false;let mut batch_confirm=false;let mut ext_preview=false;let mut ext_confirm=false;let mut refresh=false;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(20))).show(ctx,|ui|{
             ui.horizontal(|ui|{
                 let title=match self.phase{Phase::ExtLoading(..)|Phase::ExtDraft(_)|Phase::ExtWaiting(_)|Phase::ExtReview(_)|Phase::ExtApplying(..)|Phase::ExtComplete(..)=>"Behavior editor",
-                    Phase::PairWaiting(_)|Phase::PairReview(_)|Phase::PairApplying(..)|Phase::PairComplete(..)=>"Key and combo editor",_=>"Combo editor"};
+                    Phase::BatchWaiting(_)|Phase::BatchReview(_)|Phase::BatchApplying(..)|Phase::BatchComplete(..)=>"Review keyboard changes",Phase::PairWaiting(_)|Phase::PairReview(_)|Phase::PairApplying(..)|Phase::PairComplete(..)=>"Key and combo editor",_=>"Combo editor"};
                 ui.heading(RichText::new(title).font(bench::display(25.)).color(INK));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                     if matches!(self.phase,Phase::Uncertain(_)){
@@ -442,6 +514,36 @@ impl Panel{
                 },
                 Phase::ExtApplying(_,_,_,challenge)=>{ui.spinner();ui.heading("Updating your keyboard…");ui.label("Keep it connected while we check the change.");ui.label(format!("Hold the required keys: {challenge:?}"));},
                 Phase::ExtComplete(kind,index)=>{ui.heading(RichText::new("Behavior change verified").color(ACCENT));ui.label(format!("{} · {}",kind.title(),kind.slot_label(*index)));ui.label("Keyboard updated and checked. Lock restored.");ui.label("Persistence across reboot not tested.");},
+                Phase::BatchWaiting(_)=>{ui.spinner();ui.label("Checking your draft and shortcuts. Nothing has been written.");},
+                Phase::BatchApplying(_,_,_,_,challenge)=>{ui.spinner();ui.heading("Updating your keyboard…");ui.label("Hold the highlighted keys.");crate::editor_dialog::challenge(ui,challenge,geometry);},
+                Phase::BatchComplete(keys,combos)=>{ui.heading(RichText::new("Changes verified").color(ACCENT));ui.label(format!("{keys} keys and {combos} shortcuts updated. Exact readback and lock verified."));ui.label("Reboot persistence not tested.");if ui.button("Read fresh combo table").clicked(){refresh=true;}},
+                Phase::BatchReview(c)=>{
+                    ui.heading(format!("{} key changes",c.intent.keys.len()));
+                    let left=c.receipt.expires_in_seconds.saturating_sub(c.intent.requested.elapsed().as_secs());
+                    if c.receipt.preserve_values.is_some(){
+                        ui.add_enabled_ui(c.receipt.preserve_physical.is_some(),|ui|{ui.radio_value(&mut c.choice,Some(PairChoice::PreservePhysical),"Keep shortcuts on the same keys");});
+                        ui.radio_value(&mut c.choice,Some(PairChoice::PreserveValues),"Keep matching original key values");
+                    }
+                    if c.receipt.preserve_physical.is_none(){ui.label(c.receipt.physical_hold.as_deref().unwrap_or("Same-position shortcuts cannot be preserved safely."));}
+                    let review=match c.choice{Some(PairChoice::PreservePhysical)=>c.receipt.preserve_physical.as_ref(),Some(PairChoice::PreserveValues)=>c.receipt.preserve_values.as_ref(),None=>None};
+                    egui::ScrollArea::vertical().max_height((ui.available_height()-210.).clamp(100.,340.)).show(ui,|ui|{
+                        ui.horizontal_wrapped(|ui|for k in &c.intent.keys{
+                            ui.label(RichText::new(format!("{}  →  {}",action_label(&k.old),action_label(&k.new))).strong().color(INK));
+                        });
+                        if let Some(r)=review{for ch in &r.selected{
+                            ui.separator();let label=action_label(&ch.after.output);
+                            ui.label(RichText::new(if !ch.before.reachable&&ch.after.reachable{format!("This shortcut will now be usable · {label}")}else if ch.before.reachable&&!ch.after.reachable{format!("This shortcut will no longer be usable · {label}")}else{format!("Shortcut · {label}")}).strong().color(INK));
+                            ui.horizontal_wrapped(|ui|{
+                                for t in &ch.before.triggers{ui.label(RichText::new(action_label(&t.action)).background_color(bench::PLATE_RAISE).color(MUTED));}
+                                ui.label("→");
+                                for t in &ch.after.triggers{ui.label(RichText::new(action_label(&t.action)).background_color(bench::PLATE_RAISE).color(ACCENT));}
+                            });
+                        }}
+                        ui.collapsing("Details",|ui|{ui.label("Changes are ordered, not atomic. If a step fails, some changes may remain. No automatic retry.");if let Some(r)=review{ui.label(format!("{} writes; shortcut slots {:?}",r.step_count,r.rewritten_slots));}});
+                    });
+                    ui.label(format!("Hold the highlighted keys after applying · {left}s"));crate::editor_dialog::challenge(ui,&c.receipt.challenge,geometry);
+                    if ui.add_enabled(left>0&&review.is_some(),egui::Button::new("Apply all changes")).clicked(){batch_confirm=true;}
+                },
                 Phase::PairComplete(choice,steps)=>{ui.heading(RichText::new("Key change verified").color(ACCENT));
                     ui.label(format!("{steps} reviewed steps verified. Full resulting keymap and combo table read back; lock verified."));
                     ui.label(match choice{PairChoice::PreservePhysical=>"Shortcut remains on the reviewed physical keys.",PairChoice::PreserveValues=>"Combo definitions retain the original key values."});
@@ -578,6 +680,7 @@ impl Panel{
         if let Some((slot,d))=submit{action=self.submit_draft(d,slot).map(Action::Send)}
         if confirm{action=self.confirm().map(Action::Send)}
         if pair_confirm{action=self.confirm_pair().map(Action::Send)}
+        if batch_confirm{action=self.confirm_batch().map(Action::Send)}
         if ext_preview{action=self.submit_extended().map(Action::Send)}
         if ext_confirm{action=self.confirm_extended().map(Action::Send)}
         if refresh{action=self.fresh();}
