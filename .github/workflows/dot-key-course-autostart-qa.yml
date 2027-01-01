@@ -1,0 +1,57 @@
+name: Actual autostart key course ladder and selected logical coverage
+on:
+  push:
+    branches: [dot/tmk-key-course-autostart-ladder-qa2-20270101]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact runtime source
+        run: |
+          test "$(git rev-parse HEAD^)" = "a82a7b29192d6f5f02682445ca2d7353d35d3ec0"
+          test "$(git rev-parse HEAD^^{tree})" = "56c6cf2fdcc879f448b3920b4bda68c299867904"
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            tools/rmk-desktop -> target
+            tools/rmk-status -> target
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr ffmpeg
+      - name: Exact native tests and ordinary build
+        id: native_tests
+        run: |
+          (cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu)
+          (cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --features first-flash-beta --bin rmk-desktop)
+          (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop)
+          (cd tools/rmk-status && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu)
+      - name: Actual auto course, blocked bypass, ladder rungs, both gates and 11 controls
+        run: |
+          bash tools/rmk-desktop/tests/fixtures/key_course_autostart_native.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$RUNNER_TEMP/game-course"
+          git rev-parse HEAD^ > "$RUNNER_TEMP/game-course/SOURCE-COMMIT"
+          (cd "$RUNNER_TEMP/game-course"; sha256sum *.png > SHA256SUMS)
+      - name: Actual selected geometry all-key autostart, external focus pause and resume
+        if: (success() || failure()) && steps.native_tests.outcome == 'success'
+        run: |
+          bash tools/rmk-desktop/tests/fixtures/key_course_selected_native.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status "$RUNNER_TEMP/game-selected"
+          git rev-parse HEAD^ > "$RUNNER_TEMP/game-selected/SOURCE-COMMIT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: actual-key-course-autostart-synthetic
+          path: |
+            ${{ runner.temp }}/game-course/
+            ${{ runner.temp }}/game-selected/
+          if-no-files-found: warn
+          retention-days: 7
