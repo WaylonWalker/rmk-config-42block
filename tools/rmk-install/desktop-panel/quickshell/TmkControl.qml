@@ -5,6 +5,12 @@ import QtQuick.Layouts
 Rectangle {
     id: root
     required property var model
+    property bool showClose: false
+    signal closeRequested()
+    focus: showClose
+    Keys.onEscapePressed: event => {
+        if (showClose) { event.accepted = true; closeRequested() }
+    }
     property color surface: palette.window
     property color ink: palette.windowText
     property color accent: palette.highlight
@@ -40,7 +46,20 @@ Rectangle {
             id: content
             width: root.width - 30
             spacing: 10
-            Label { text: "Tickle My Keys"; font.pixelSize: 19; font.bold: true; color: root.ink }
+            RowLayout {
+                Layout.fillWidth: true
+                Label { Layout.fillWidth: true; text: "Tickle My Keys"; font.pixelSize: 19; font.bold: true; color: root.ink }
+                ToolButton {
+                    objectName: "closePanel"
+                    visible: root.showClose
+                    text: "×"
+                    font.pixelSize: 22
+                    Accessible.name: "Close panel"
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Close"
+                    onClicked: root.closeRequested()
+                }
+            }
             Label {
                 text: root.model.snapshot.boards.filter(b => b.connected).length + " connected / " + root.model.snapshot.boards.length + " enrolled"
                 color: root.ink; opacity: 0.75

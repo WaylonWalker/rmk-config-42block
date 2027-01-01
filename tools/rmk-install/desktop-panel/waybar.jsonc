@@ -8,7 +8,8 @@
     "tooltip": true,
     "restart-interval": 3,
     "exec-on-event": false,
-    "on-click": "$HOME/.local/bin/tmk-panel open",
+    "on-click": "$HOME/.local/bin/tmk-panel popup",
+    "on-click-right": "$HOME/.local/bin/tmk-panel open",
     "on-click-middle": "$HOME/.local/bin/tmk-panel density cycle",
     "on-scroll-up": "$HOME/.local/bin/tmk-panel next",
     "on-scroll-down": "$HOME/.local/bin/tmk-panel previous"

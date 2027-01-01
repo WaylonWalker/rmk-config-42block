@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Install optional panel assets without touching existing desktop configs."""
 import argparse
+import ctypes
+import hashlib
+import json
+import shutil
+import subprocess
 import os
 from pathlib import Path
 import stat
@@ -8,9 +13,141 @@ import sys
 import tempfile
 
 HERE=Path(__file__).resolve().parent
+
+# Exact installed payload from immutable optional panel archive:
+# tmk-desktop-panel-72c842c2f0c1.tar.gz
+# SHA256 3c0330f0b4777b4b16cd77d0d6fdcd1fe63f8147b84569a3b246b17127cbbdfc
+PREVIOUS = {
+    "tmk-panel":"d9f44548b780a1fb81f1c02f687ddb5f197fb37094a079d5aed2560ce4363e0c",
+    "waybar.jsonc":"cb575c3c02e49de40e03bedce369c3331ecba8b605475c296cfceb7714b7cc71",
+    "waybar.css":"becd1315f7224baa16ec6de870e65297d3570d6b1fa14b69929057c25af30a6f",
+    "quickshell/shell.qml":"c987a3db31ae98ac212c1df7ecec81390c212cd5e57009a49ecde0d01ff8e304",
+    "quickshell/TmkControl.qml":"e2b652f8294959f91722d1d0cd9b37e5428950a0f65d2acd290add090cab6389",
+    "quickshell/TmkModel.qml":"b941d7798633c4789fe36a43088786857b42997e3c7eb657ee7dd59249164d00",
+    "quickshell/TmkIndicator.qml":"35107b44e752f44682e9db292d844fa4c21737fff0caa2889e7f0743f39ea6ba",
+}
+def sha(data):return hashlib.sha256(data).hexdigest()
+def read_managed(path,mode):
+    if path.parent.resolve(strict=True)!=path.parent:
+        raise ValueError(f"Symlinked managed destination parent; refusing: {path}")
+    with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as f:
+        st=os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or st.st_nlink!=1 or stat.S_IMODE(st.st_mode)!=mode or st.st_size>1024*1024:
+            raise ValueError(f"Unexpected managed file ownership, mode or type: {path}")
+        return f.read(1024*1024+1)
+def exchange(a,b):
+    fn=ctypes.CDLL(None,use_errno=True).renameat2
+    fn.argtypes=[ctypes.c_int,ctypes.c_char_p,ctypes.c_int,ctypes.c_char_p,ctypes.c_uint]
+    fn.restype=ctypes.c_int
+    if fn(-100,os.fsencode(a),-100,os.fsencode(b),2)!=0:
+        raise OSError(ctypes.get_errno(),"Atomic file exchange failed")
+def ensure_shell_stopped(share):
+    qs=shutil.which("qs") or shutil.which("quickshell")
+    if not qs:return
+    exact=share/"quickshell"/"shell.qml"
+    r=subprocess.run([qs,"-p",str(exact),"list"],capture_output=True,text=True,timeout=4)
+    # Explicit absent-instance text is the documented Quickshell CLI response.
+    # Anything ambiguous is a hold. Never kill unrelated shell processes.
+    out=r.stdout+"\n"+r.stderr
+    if "No running instances" not in out or str(exact) not in out:
+        raise ValueError(f"Close the exact standalone TMK shell before changing its files: qs -p '{exact}' kill")
+def transaction(entries):
+    """Exchange each checked file with its staged replacement, rollback on failure.
+    The displaced original bytes survive until all exchanges are verified.
+    """
+    staged=[];swapped=[];keep=set()
+    try:
+        for dst,mode,old,new in entries:
+            with tempfile.NamedTemporaryFile(dir=dst.parent,delete=False) as f:
+                p=Path(f.name);f.write(new);f.flush();os.fsync(f.fileno())
+            p.chmod(mode);staged.append((dst,mode,old,new,p))
+        for row in staged:
+            dst,mode,old,new,p=row
+            if read_managed(dst,mode)!=old:raise ValueError(f"Managed file changed during review: {dst}")
+            exchange(dst,p);swapped.append(row)
+            if read_managed(p,mode)!=old or read_managed(dst,mode)!=new:
+                raise ValueError(f"Managed file changed during exchange: {dst}")
+    except BaseException:
+        for dst,mode,old,new,p in reversed(swapped):
+            try:
+                if read_managed(dst,mode)==new:
+                    exchange(dst,p)
+                else:
+                    keep.add(p);print("Managed file changed during rollback; keep backup and staged copy:",p,file=sys.stderr)
+            except (OSError,ValueError):
+                keep.add(p);print("Rollback could not be proved; preserve staged copy:",p,file=sys.stderr)
+        raise
+    finally:
+        # Delete only known candidate or original bytes; leave any concurrent
+        # user edit intact at the printed staged path.
+        for dst,mode,old,new,p in staged:
+            if p in keep:continue
+            try:
+                if read_managed(p,mode) in (old,new):p.unlink()
+                else:print("Unexpected staged bytes preserved:",p,file=sys.stderr)
+            except (OSError,ValueError):pass
+def managed_update(items,share,args):
+    keyed={src.relative_to(HERE).as_posix():(src,dst,mode) for src,dst,mode in items}
+    if set(keyed)!=set(PREVIOUS):raise ValueError("This upgrade supports only the exact published optional panel payload")
+    current={name:read_managed(dst,mode) for name,(_,dst,mode) in keyed.items()}
+    desired={name:src.read_bytes() for name,(src,_,_) in keyed.items()}
+    seen={name:sha(data) for name,data in current.items()}
+    new={name:sha(data) for name,data in desired.items()}
+    version=sha(json.dumps(new,sort_keys=True).encode())[:12]
+    backup=share.parent/"desktop-panel-backups"/("72c842c2f0c1-to-"+version)
+    if args.rollback_reviewed:
+        if seen!=new:raise ValueError("Current payload differs from reviewed candidate; refusing rollback")
+        if backup.resolve(strict=True)!=backup or backup.stat().st_uid!=os.getuid():raise ValueError("Reviewed backup missing or not user-owned")
+        original={name:read_managed(backup/name,mode) for name,(_,_,mode) in keyed.items()}
+        if {name:sha(data) for name,data in original.items()}!=PREVIOUS:
+            raise ValueError("Backup differs from exact published original; refusing rollback")
+        print("Rollback from reviewed optional panel:",backup)
+        replacement=original
+    else:
+        if seen==new:print("Reviewed optional panel already installed.");return 0
+        if seen!=PREVIOUS:raise ValueError("Installed optional panel differs from exact previous public archive; refusing all changes")
+        print("Upgrade exact former optional panel 72c842c2f0c1 →",version)
+        print("Versioned backup:",backup)
+        replacement=desired
+    for name in keyed:
+        if current[name]!=replacement[name]:print("Would replace:" if args.dry_run else "Replace:",keyed[name][1])
+    if args.dry_run:return 0
+    ensure_shell_stopped(share)
+    if not args.rollback_reviewed:
+        parent=backup.parent
+        if parent.exists() or parent.is_symlink():
+            st=parent.lstat()
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid!=os.getuid() or st.st_mode&0o077:
+                raise ValueError("Backup parent must be private, real and user-owned")
+        else:parent.mkdir(mode=0o700)
+        if backup.exists() or backup.is_symlink():
+            st=backup.lstat()
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid!=os.getuid() or st.st_mode&0o077:
+                raise ValueError("Existing backup must be private, real and user-owned")
+            print("Reusing existing immutable verified backup; no overwrite.")
+        else:
+            backup.mkdir(mode=0o700)
+            for name,(_,_,mode) in keyed.items():
+                target=backup/name;target.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+                fd=os.open(target,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,mode)
+                with os.fdopen(fd,"wb") as f:
+                    f.write(current[name]);f.flush();os.fsync(f.fileno())
+                target.chmod(mode)
+        if {n:sha(read_managed(backup/n,m)) for n,(_,_,m) in keyed.items()}!=PREVIOUS:
+            raise ValueError("Could not verify complete backup; original payload unchanged")
+    entries=[(dst,mode,current[name],replacement[name]) for name,(_,dst,mode) in keyed.items() if current[name]!=replacement[name]]
+    transaction(entries)
+    print("Reviewed payload verified. Original backup retained:",backup)
+    print("No existing Waybar, Omarchy, Quickshell configuration, enrollment or service was edited or restarted.")
+    if not args.rollback_reviewed:print("Rollback explicitly using this same archive: ./install-panel --rollback-reviewed")
+    return 0
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--dry-run",action="store_true")
+    mode=p.add_mutually_exclusive_group()
+    mode.add_argument("--upgrade-reviewed",action="store_true",help="Upgrade exact previous public optional panel only; retain versioned backup")
+    mode.add_argument("--rollback-reviewed",action="store_true",help="Restore exact previous optional panel from its verified backup")
     args=p.parse_args()
     home=Path.home()
     share=Path(os.environ.get("XDG_DATA_HOME") or home/".local/share")/"ticklemykeys"/"desktop-panel"
@@ -20,6 +157,7 @@ def main():
         items.append((HERE/relative,share/relative,0o644))
     created=[]
     try:
+        if args.upgrade_reviewed or args.rollback_reviewed:return managed_update(items,share,args)
         pending=[]
         for src,dst,mode in items:
             data=src.read_bytes()
@@ -45,8 +183,10 @@ def main():
                 if temp:temp.unlink(missing_ok=True)
         print("No Waybar, Omarchy, Quickshell, or service configuration was edited.")
         print("Review and merge the module snippet:",share/"waybar.jsonc")
+        print("Preview the merge (no config writes): ~/.local/bin/tmk-panel waybar-plan --config ~/.config/waybar/config.jsonc")
+        print("Open optional Quickshell popup: ~/.local/bin/tmk-panel popup --show")
         return 0
-    except (ValueError,OSError) as e:
+    except (ValueError,OSError,subprocess.SubprocessError) as e:
         for dst,dev,ino in reversed(created):
             try:
                 st=dst.lstat()

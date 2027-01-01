@@ -64,6 +64,39 @@ and copies sample files to ${XDG_DATA_HOME:-~/.local/share}/ticklemykeys/desktop
 It refuses differing existing files or destination symlinks, provides a dry
 run, and rolls back newly created files on failure. Existing user Waybar,
 Quickshell, Omarchy, systemd, theme and TMK enrollment files are untouched.
+To upgrade from the exact published optional panel archive 72c842c2f0c1,
+extract this new reviewed archive, verify SHA256SUMS and preview:
+
+```sh
+./install-panel --upgrade-reviewed --dry-run
+./install-panel --upgrade-reviewed
+```
+
+This accepts only the complete byte-matched previous managed payload, or
+reports already installed. It refuses modified files, destination links,
+unexpected permissions, and partial installations. It retains a versioned
+backup of all seven prior assets outside the active directory and verifies
+every exchanged file. It does not edit any bar configuration, preference or
+service. Before a real upgrade, stop the exact standalone TMK Quickshell
+instance if running (not any existing desktop or other Quickshell shell):
+
+```sh
+panel_dir="${XDG_DATA_HOME:-$HOME/.local/share}/ticklemykeys/desktop-panel/quickshell"
+qs -p "$panel_dir/shell.qml" list
+# Only if that exact standalone instance exists:
+qs -p "$panel_dir/shell.qml" kill
+```
+
+No automatic process stopping or reloading. Reopen with the reviewed new
+helper afterwards. To restore only the exact previous optional payload,
+using the same new archive:
+
+```sh
+./install-panel --rollback-reviewed --dry-run
+./install-panel --rollback-reviewed
+```
+
+A later edit is never silently reverted. Keep the backup and this archive.
 Remove only those reviewed installed files if desired; preferences are
 private at ${XDG_CONFIG_HOME:-~/.config}/ticklemykeys/desktop-panel/settings.json.
 Leave other TMK configuration alone. This is a standalone opt-in candidate,
@@ -71,6 +104,28 @@ not automatically included in the official release installer.
 
 ## Waybar (Omarchy/Hyprland)
 
+Preview a merge without editing your config (substitute your actual config path):
+
+```sh
+tmk-panel waybar-plan --config ~/.config/waybar/config.jsonc --position right
+```
+
+Running `tmk-panel waybar-plan` without a path lists standard user config candidates; it does not prove which config is active. Confirm the actual running desktop bar first. If there is no Waybar process or config, this command is not your integration path.
+
+For a simple single-object config, review the exact preview (including SHA256) and explicitly apply to the real file path:
+
+```sh
+tmk-panel waybar-apply --config ~/.config/waybar/config.jsonc --position right --sha256 YOUR_REVIEWED_SHA256
+```
+
+The helper creates an exclusive backup, changes only the module and array,
+validates the parsed result against the expected semantics and preserves
+unrelated JSONC bytes, then atomically replaces the reviewed file. It
+refuses symlinks, shared hardlinks, differing existing modules, changes
+since preview, and ambiguous configurations. No reload or service action
+occurs; inspect the result and reload normally. For symlinks explicitly
+preview the resolved real file after checking its intended use. Manual
+merge remains an option for all supported and unsupported config forms.
 Merge the installed waybar.jsonc module into your actual Waybar config and
 add `"custom/tmk"` to your chosen modules array, removing `custom/rmk` from
 that array to avoid showing two indicators. Merge the optional small CSS
@@ -80,7 +135,7 @@ location, since distributions can use includes and symlinks. Do not reset
 Omarchy's configuration. See
 [Waybar custom module manual](https://manpages.ubuntu.com/manpages/noble/man5/waybar-custom.5.html).
 
-- Left click opens Workbench explicitly targeted to the panel's selected ID.
+- Left click opens/toggles the Quickshell popup, or opens Workbench when Quickshell is absent. Right click opens Workbench for the selected ID.
 - Middle click cycles small / medium / large without restarting the stream.
 - Scroll up/down cycles enrolled profile IDs (including offline boards).
 - Hover lists all boards, live telemetry and selected board.
@@ -136,15 +191,18 @@ Use an existing Quickshell installation (documented 0.2-style Process /
 SplitParser / IpcHandler / PanelWindow APIs). With the optional files installed:
 
 ```sh
-panel_dir="${XDG_DATA_HOME:-$HOME/.local/share}/ticklemykeys/desktop-panel/quickshell"
-qs -p "$panel_dir/shell.qml"
-# In another terminal:
-qs -p "$panel_dir/shell.qml" ipc call tmk toggle
+tmk-panel popup --show  # launch/show explicitly
+tmk-panel popup         # toggle if already running
+tmk-panel popup --close # close without launching
 ```
 
-To use the popup from Waybar, change the left-click action to the same
-explicit IPC command (with your actual absolute config path); keep the
-original action on right click if you like. Do not run this as a replacement
+The helper addresses the exact installed shell path. If it is absent it uses
+Quickshell's no-duplicate daemon launch, then retries an idempotent show.
+The raw shell is hidden by default for opt-in autostart. On older panel
+packages these helper commands do not exist; install only a reviewed matching
+package, never overwrite differing installed files manually.
+
+The updated Waybar sample has the popup on left click and Workbench on right click. No Quickshell install or autostart is required. Do not run this as a replacement
 for your entire existing Quickshell/Omarchy shell. Add to autostart only after
 validating it on your desktop. No compositor or Waybar is required for the
 JSON stream itself. In a native Quickshell setup import the local directory
@@ -156,7 +214,7 @@ TmkIndicator { tmkModel: tmkState; onOpenRequested: /* toggle your popup */ {} }
 TmkControl { model: tmkState } // content of your own panel/popup
 ```
 
-The example shell uses a non-reserving top-right window with a 150 ms fade.
+The example shell uses a non-reserving top-right window with a 150 ms fade, a visible Close button and Escape when focused. Keyboard focus is on demand only while open; it never requests exclusive focus. A reusable TmkControl stays without a close button unless `showClose: true` is requested by the embedding shell.
 The controls use Qt's system palette and offer board selection, fields,
 density, follow and Workbench launch. Standalone and Waybar can run together,
 but each creates its own read-only subscriber per active profile. Reuse one
