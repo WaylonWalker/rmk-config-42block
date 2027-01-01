@@ -620,7 +620,38 @@ impl SharedIdentity {
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct ToolsUpdate {
+    installed: String,
+    latest_stable: Option<String>,
+    update_available: bool,
+    #[serde(default)]
+    check_status: Option<String>,
+}
+
+// The separate CLI owns all release-index policy and the daily cache.
+// No package installation, hardware writes or owner restart on startup.
+fn tools_update_check(cli: PathBuf, cached: bool, ctx:egui::Context) -> Receiver<Result<ToolsUpdate,String>> {
+    let (tx,rx)=mpsc::channel();
+    thread::spawn(move || {
+        let mut args=vec!["update","--check","--json"];
+        if cached{args.push("--cached");}
+        let epoch=AtomicU64::new(1);
+        let result=capture_guarded(&cli,&args,Duration::from_secs(20),&epoch,1,None)
+            .and_then(|out|{
+                if out.len()>4096{return Err("Update response too large".into());}
+                serde_json::from_str::<ToolsUpdate>(&out).map_err(|_|"Invalid update response".into())
+            });
+        let _=tx.send(result);
+        ctx.request_repaint();
+    });
+    rx
+}
+
 struct Desktop {
+    update_cli:Option<PathBuf>,
+    update_rx:Option<Receiver<Result<ToolsUpdate,String>>>,
+    update_result:Option<Result<ToolsUpdate,String>>,
     tx: Sender<Request>,
     rx: Receiver<Event>,
     worker: Option<thread::JoinHandle<()>>,
@@ -684,6 +715,10 @@ struct Desktop {
 impl Desktop {
     fn new(backend: PathBuf, socket: Option<PathBuf>, profile:Option<String>,ctx:egui::Context) -> Self {
         let helper=if socket.is_none(){find_owner_helper(&backend)}else{None};
+        let update_cli=if socket.is_none(){
+            backend.parent().map(|p|p.join("tmk")).filter(|p|p.is_absolute()&&p.is_file())
+        }else{None};
+        let update_rx=update_cli.as_ref().map(|p|tools_update_check(p.clone(),true,ctx.clone()));
         let (tx, requests) = mpsc::channel();
         let (events, rx) = event_channel();
         let route_tx=events.clone();
@@ -700,7 +735,7 @@ impl Desktop {
         let worker_refresh=Arc::clone(&latest_refresh);
         let latest_route=Arc::new(AtomicU64::new(0));
         let worker = Some(thread::spawn(move || worker(backend, requests, events, worker_epoch,worker_refresh,ctx)));
-        let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), errors: Vec::new(),
+        let mut this = Self { update_cli,update_rx,update_result:None,tx, rx, worker, epoch, generation: 0, devices: Vec::new(), errors: Vec::new(),
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
@@ -1770,6 +1805,13 @@ impl Desktop {
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let backlog = self.drain();
+        if let Some(rx)=self.update_rx.as_ref(){
+            match rx.try_recv(){
+                Ok(result)=>{self.update_result=Some(result);self.update_rx=None;}
+                Err(mpsc::TryRecvError::Disconnected)=>{self.update_result=Some(Err("Update check unavailable".into()));self.update_rx=None;}
+                Err(mpsc::TryRecvError::Empty)=>{}
+            }
+        }
         let usage_key = self.status.as_ref().filter(|status| status.connected).map(|status| format!(
             "{}|{}|{}|{}", self.generation, status.device.as_deref().unwrap_or(""),
             status.owner_identity.as_deref().unwrap_or("direct"), status.session_generation.unwrap_or(0)));
@@ -1859,11 +1901,40 @@ impl eframe::App for Desktop {
                         self.device_rail = !self.device_rail;
                     }
                 });
+                if let Some(Ok(update))=self.update_result.as_ref(){
+                    if update.update_available{
+                        if let Some(latest)=update.latest_stable.as_ref(){
+                            ui.horizontal_wrapped(|ui|{
+                                ui.label(RichText::new(format!("Update available: {} → {}",update.installed,latest)).strong().color(ACCENT));
+                                ui.label("Run tmk update, then relaunch Workbench.");
+                            });
+                        }
+                    }
+                }
             });
         // ---- Bench rail: boards + management link controls ----------------
         if self.device_rail || !has_board {
         egui::SidePanel::left("devices").resizable(false).default_width(204.).frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32, bench::ETCH_SOFT)).inner_margin(egui::Margin::same(13))).show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui,|ui|{
+            if self.update_cli.is_some(){
+                ui.collapsing("Updates",|ui|{
+                    match self.update_result.as_ref(){
+                        Some(Ok(result))=>{
+                            ui.label(format!("Installed {}",result.installed));
+                            if let Some(latest)=result.latest_stable.as_ref(){ui.label(format!("Latest stable {latest}"));}
+                            else {ui.label(result.check_status.as_deref().unwrap_or("Update check unavailable"));}
+                        }
+                        Some(Err(_))=>{ui.label(RichText::new("Update check unavailable").small().color(MUTED));}
+                        None=>{}
+                    }
+                    if self.update_rx.is_some(){ui.label("Checking…");}
+                    if ui.add_enabled(self.update_rx.is_none(),egui::Button::new("Check for updates")).clicked(){
+                        if let Some(cli)=self.update_cli.clone(){self.update_rx=Some(tools_update_check(cli,false,ctx.clone()));}
+                    }
+                    ui.label(RichText::new("Nothing installs automatically.").small().color(MUTED));
+                });
+                ui.separator();
+            }
             if self.helper.is_some(){
                 bench::etch(ui, "BOARDS");
                 ui.add_space(4.);
@@ -2301,7 +2372,7 @@ mod tests {
     fn test_viewer()->(Desktop,Receiver<Request>){
         let (tx,requests)=mpsc::channel();
         let (_events,rx)=event_channel();
-        let d=Desktop{tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],errors:vec![],
+        let d=Desktop{update_cli:None,update_rx:None,update_result:None,tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],errors:vec![],
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,

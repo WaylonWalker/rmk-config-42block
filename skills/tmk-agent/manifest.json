@@ -672,6 +672,53 @@
       "scope": "explicit-file-and-mounted-usb-bootloader",
       "state": "merged-source-66-conditional-unreleased",
       "output": "read-only reviewed candidate snapshot and exact local UF2 evidence, re-observed candidate; no physical model inference, bootloader/runtime continuity, recovery proof, flash token, hardware transfer or write"
+    },
+    {
+      "id": "update",
+      "argv": [
+        "tmk",
+        "update"
+      ],
+      "state": "v0.3.2-candidate-unreleased",
+      "access": "explicit-confirmation",
+      "scope": "package",
+      "output": "verified stable tools upgrade"
+    },
+    {
+      "id": "rollback",
+      "argv": [
+        "tmk",
+        "rollback"
+      ],
+      "state": "v0.3.2-candidate-unreleased",
+      "access": "explicit-confirmation",
+      "scope": "package",
+      "output": "reverified cached release rollback"
+    },
+    {
+      "id": "doctor",
+      "argv": [
+        "tmk",
+        "doctor",
+        "--json"
+      ],
+      "state": "v0.3.2-candidate-unreleased",
+      "access": "read",
+      "scope": "package",
+      "output": "local installation diagnostics"
+    },
+    {
+      "id": "restart",
+      "argv": [
+        "tmk",
+        "restart",
+        "--profile",
+        "ID"
+      ],
+      "state": "v0.3.2-candidate-unreleased",
+      "access": "explicit-confirmation",
+      "scope": "enrolled-profile",
+      "output": "selected verified read-only owner restart"
     }
   ],
   "wire_constraints": {
