@@ -31,7 +31,29 @@ python3 tools/tmk-factory/tmk_factory_cli.py validate --complete my-project.json
 The physical geometry reference is optional local metadata, never a public
 registry assertion. Use exact reviewed model/revision/part/geometry digests
 and a separately verified actual connector anchor; use null if unknown.
+A local recipe may contain only a user-measured USB connector anchor, with
+both lookup digests null. A non-null catalog manifest digest requires an
+exact geometry digest; it does not establish registration. Coordinates are
+integer micrometres from the documented board-local mechanical datum
+(+X right, +Y away, +Z up); yaw is millidegrees CCW from +X at the connector
+mating plane. Do not infer this from a product name or editor SVG.
 No arbitrary URL or SVG is carried onboard. No passport is written.
+
+After validation, the native source-only panel can save the exact sealed
+recipe to a new private local file and reopen it on another computer.
+That file contains the local keymap, physical matrix and metadata, not
+Bluetooth bonds, a controller serial or flash authority. Inspect only when
+the user asks to open it locally:
+
+```sh
+python3 -B tools/tmk-factory/tmk_factory_cli.py inspect my-project.json
+```
+
+Inspect verifies the complete checksumed recipe and returns private body JSON.
+The GUI imports it only if it can represent the exact body; it then asks
+the user to re-confirm the physical wiring and measured connector before
+validating and building again. The selected-board label is only display
+context, never a source of model identity or wiring defaults.
 
 Check installed compiler prerequisites first. Defaults match the qualified
 Linux x86_64 fixture: Rust 1.101.0, ARM target, flip-link 0.1.12, GCC ARM
