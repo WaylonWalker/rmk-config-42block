@@ -11,6 +11,8 @@ default-run = "rmk-desktop"
 [features]
 # Explicit local source only; ordinary packages do not enable this.
 first-flash-beta = []
+# Windows-only research renderer; never enabled by normal packages.
+windows-wgpu-lab = ["eframe/wgpu"]
 web = ["dep:js-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys"]
 
 [dependencies]
