@@ -1,0 +1,97 @@
+name: Exact v4 same-archive rename fixture repair
+on:
+  push:
+    branches: [dot/tmk-final-rename-v4-repair2-20270101]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native-connection-rename-repair:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      SOURCE_COMMIT: 53efbad0cf296154629f3286af294ddd371b74a7
+      SOURCE_TREE: 45326ce21c970d9c6c1af2834095a9342a45a39d
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify immutable source parent
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD^^{tree})" = "$SOURCE_TREE"
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr ffmpeg python3-pil
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: exact-reviewed-standalone-workbench-build-only
+          path: ${{ runner.temp }}/portable-archive
+          github-token: ${{ github.token }}
+          run-id: 53206663381
+      - name: Verify and use exact extracted ordinary package binaries for all actual fixtures
+        id: portable_binaries
+        run: |
+          set -euo pipefail
+          tag="tmk-workbench-beta-${SOURCE_COMMIT:0:12}"
+          bank="$RUNNER_TEMP/portable-archive"
+          mkdir -p native-package-proof "$RUNNER_TEMP/extracted"
+          (cd "$bank"; printf '%s  %s\n' 42f11926910e689a28bf32b4713a595cff57903d78dc835a87c939dc6782ac03 "$tag.tar.gz" 45183312a38930c6b47b2b2602ffb222c4b30daa16ab757d0a1bbf0e49f2ca48 "$tag.tar.gz.sha256" | sha256sum -c -; sha256sum -c "$tag.tar.gz.sha256")
+          python3 - "$bank/$tag.tar.gz" "$tag" <<'PY'
+          import sys,tarfile
+          p,tag=sys.argv[1:]
+          with tarfile.open(p,"r:gz") as f:
+              members=f.getmembers()
+              assert len(members)==33 and len({m.name for m in members})==33
+              assert sum(m.isdir() for m in members)==1
+              assert all((m.isdir() and m.name==tag) or (m.isfile() and m.name.startswith(tag+"/") and m.name.count("/")==1) for m in members)
+          PY
+          tar -xzf "$bank/$tag.tar.gz" -C "$RUNNER_TEMP/extracted"
+          pkg="$RUNNER_TEMP/extracted/$tag"
+          (cd "$pkg"; sha256sum -c SHA256SUMS; test "$(cat SOURCE-COMMIT)" = "$SOURCE_COMMIT"; printf '%s  %s\n' d054889ababe8ba653647c1abadbe09f6e1347285a1deaa1d1402af2f917ce9e rmk-desktop 982254e7be992f86839244b13b0a62a3d43a9787866cce8067d661b6d511fcf2 rmk-status | sha256sum -c -)
+          mkdir -p tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release tools/rmk-status/target/x86_64-unknown-linux-gnu/release
+          install -m755 "$pkg/rmk-desktop" tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop
+          install -m755 "$pkg/rmk-status" tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status
+          cp "$bank/$tag.tar.gz.sha256" native-package-proof/ARCHIVE-SHA256
+          printf '%s\n' "$SOURCE_COMMIT" > native-package-proof/SOURCE-COMMIT
+          (cd "$pkg"; sha256sum rmk-desktop rmk-status) > native-package-proof/PACKAGE-BINARIES-SHA256
+          cmp "$pkg/rmk-desktop" tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop
+          cmp "$pkg/rmk-status" tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status
+          tesseract --version | head -1
+          convert -version | head -1
+      - name: Actual native guided rename, cancel and local forget persistence
+        if: (success() || failure()) && steps.portable_binaries.outcome == 'success'
+        run: |
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1440x1000x24" bash tools/rmk-desktop/tests/fixtures/autoscan_native.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$RUNNER_TEMP/autoscan"
+      - name: Verify actual ordinary fixture binaries remain exact
+        if: always()
+        run: |
+          test -f native-package-proof/PACKAGE-BINARIES-SHA256
+          expected=$(awk '$2=="rmk-desktop"{print $1}' native-package-proof/PACKAGE-BINARIES-SHA256)
+          test "$expected" = "$(sha256sum tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop | cut -d' ' -f1)"
+          expected=$(awk '$2=="rmk-status"{print $1}' native-package-proof/PACKAGE-BINARIES-SHA256)
+          test "$expected" = "$(sha256sum tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status | cut -d' ' -f1)"
+      - name: Seal exact extracted binary receipt and actual shard proof
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/final-proof"
+          mkdir -p "$root/proof"
+          cp -a native-package-proof "$root/native-package-proof"
+          printf '%s\n' 'native-connection-rename-repair' > "$root/native-package-proof/SHARD"
+          printf '%s\n' "$GITHUB_RUN_ID" > "$root/native-package-proof/RUN-ID"
+          for part in "$RUNNER_TEMP/autoscan"; do
+            test -d "$part"; dest="$root/proof/$(basename "$part")"; test ! -e "$dest"; cp -a "$part" "$dest"
+          done
+          (cd "$root"; find . -type f ! -path './SHA256SUMS' -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: repaired-native-connection-rename-synthetic
+          path: ${{ runner.temp }}/final-proof/
+          if-no-files-found: warn
+          retention-days: 7
