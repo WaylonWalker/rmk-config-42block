@@ -4,21 +4,29 @@
 use eframe::egui::{self, Color32, FontFamily, FontId, Pos2, Rect, RichText, Shape, Stroke, Vec2};
 
 // Graphite case + one deliberate TMK lime signal.
-pub const CASE: Color32 = Color32::from_rgb(20, 22, 25);
-pub const PLATE: Color32 = Color32::from_rgb(27, 30, 34);
-pub const PLATE_RAISE: Color32 = Color32::from_rgb(33, 37, 42);
-pub const ETCH: Color32 = Color32::from_rgb(58, 64, 70);
-pub const ETCH_SOFT: Color32 = Color32::from_rgb(44, 49, 55);
-pub const KEY: Color32 = Color32::from_rgb(38, 43, 48);
-pub const KEY_EDGE: Color32 = Color32::from_rgb(74, 81, 88);
-pub const INK: Color32 = Color32::from_rgb(232, 234, 230);
-pub const DIM: Color32 = Color32::from_rgb(154, 163, 167);
-pub const FAINT: Color32 = Color32::from_rgb(108, 116, 120);
-pub const LIME: Color32 = Color32::from_rgb(213, 242, 90);
-pub const LIME_DEEP: Color32 = Color32::from_rgb(62, 74, 34);
-pub const LIME_INK: Color32 = Color32::from_rgb(20, 24, 12);
-pub const CYAN: Color32 = Color32::from_rgb(78, 151, 166);
-pub const ERR: Color32 = Color32::from_rgb(255, 151, 126);
+#[path="theme.rs"]
+pub mod theme;
+use std::cell::Cell;
+thread_local! { static ACTIVE_PALETTE:Cell<theme::Palette>=Cell::new(theme::Palette::bundled(theme::Preference::Graphite,true)); }
+pub fn palette()->theme::Palette{ACTIVE_PALETTE.with(Cell::get)}
+pub fn set_palette(p:theme::Palette){ACTIVE_PALETTE.with(|slot|slot.set(p));}
+fn rgb(c:theme::Rgb)->Color32 { Color32::from_rgb(c.0,c.1,c.2) }
+fn alpha(c:Color32,a:u8)->Color32{Color32::from_rgba_unmultiplied(c.r(),c.g(),c.b(),a)}
+pub fn case()->Color32{rgb(palette().case)}
+pub fn plate()->Color32{rgb(palette().plate)}
+pub fn raised()->Color32{rgb(palette().raised)}
+pub fn etch()->Color32{rgb(palette().etch)}
+pub fn etch_soft()->Color32{rgb(palette().etch_soft)}
+pub fn key()->Color32{rgb(palette().key)}
+pub fn key_edge()->Color32{rgb(palette().key_edge)}
+pub fn ink()->Color32{rgb(palette().ink)}
+pub fn dim()->Color32{rgb(palette().dim)}
+pub fn faint()->Color32{rgb(palette().faint)}
+pub fn accent()->Color32{rgb(palette().accent)}
+pub fn accent_fill()->Color32{rgb(palette().accent_fill)}
+pub fn accent_ink()->Color32{rgb(palette().accent_ink)}
+pub fn cyan()->Color32{rgb(palette().cyan)}
+pub fn error()->Color32{rgb(palette().error)}
 
 pub fn display(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("display".into()))
@@ -49,33 +57,34 @@ pub fn install_fonts(ctx: &egui::Context) {
 }
 
 pub fn visuals() -> egui::Visuals {
-    let mut v = egui::Visuals::dark();
-    v.override_text_color = Some(INK);
-    v.panel_fill = CASE;
-    v.window_fill = PLATE;
-    v.extreme_bg_color = Color32::from_rgb(15, 17, 19);
-    v.faint_bg_color = PLATE;
-    v.widgets.noninteractive.bg_fill = PLATE;
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, DIM);
-    v.widgets.inactive.bg_fill = PLATE_RAISE;
-    v.widgets.inactive.weak_bg_fill = PLATE_RAISE;
-    v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, INK);
-    v.widgets.hovered.bg_fill = Color32::from_rgb(45, 50, 56);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(45, 50, 56);
-    v.widgets.hovered.fg_stroke = Stroke::new(1.25_f32, INK);
-    v.widgets.active.bg_fill = LIME_DEEP;
-    v.widgets.active.weak_bg_fill = LIME_DEEP;
-    v.widgets.active.fg_stroke = Stroke::new(1.5_f32, LIME);
-    v.widgets.open.bg_fill = PLATE_RAISE;
-    v.widgets.open.fg_stroke = Stroke::new(1.0_f32, INK);
-    v.selection.bg_fill = LIME_DEEP;
-    v.selection.stroke = Stroke::new(1.0_f32, LIME);
-    v.hyperlink_color = LIME;
-    v.warn_fg_color = ERR;
-    v.error_fg_color = ERR;
-    v.window_stroke = Stroke::new(1.0_f32, ETCH);
+    let mut v = if palette().dark {egui::Visuals::dark()} else {egui::Visuals::light()};
+    v.override_text_color = Some(ink());
+    v.panel_fill = case();
+    v.window_fill = plate();
+    v.extreme_bg_color = rgb(palette().extreme);
+    v.faint_bg_color = plate();
+    v.widgets.noninteractive.bg_fill = plate();
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, dim());
+    v.widgets.inactive.bg_fill = raised();
+    v.widgets.inactive.weak_bg_fill = raised();
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, ink());
+    v.widgets.hovered.bg_fill = rgb(palette().raised.mix(palette().ink,0.08));
+    v.widgets.hovered.weak_bg_fill = rgb(palette().raised.mix(palette().ink,0.08));
+    v.widgets.hovered.fg_stroke = Stroke::new(1.25_f32, ink());
+    v.widgets.active.bg_fill = accent_fill();
+    v.widgets.active.weak_bg_fill = accent_fill();
+    v.widgets.active.fg_stroke = Stroke::new(1.5_f32, ink());
+    v.widgets.open.bg_fill = raised();
+    v.widgets.open.fg_stroke = Stroke::new(1.0_f32, ink());
+    v.selection.bg_fill = accent_fill();
+    v.selection.stroke = Stroke::new(2.0_f32, accent());
+    v.hyperlink_color = accent();
+    v.warn_fg_color = error();
+    v.error_fg_color = error();
+    v.window_stroke = Stroke::new(1.0_f32, etch());
     v.popup_shadow = egui::epaint::Shadow::NONE;
     v.window_shadow = egui::epaint::Shadow::NONE;
+    for style in [&mut v.widgets.noninteractive,&mut v.widgets.inactive,&mut v.widgets.hovered,&mut v.widgets.active,&mut v.widgets.open] {style.corner_radius=egui::CornerRadius::same(4);}
     v
 }
 
@@ -102,10 +111,10 @@ pub fn rounded_key_quad(corners: [Pos2; 4], radius: f32) -> Vec<Pos2> {
 /// ticks and a faint split seam. `seam_x` is the mapped split center, if any.
 pub fn plate(p: &egui::Painter, rect: Rect, scale: f32, seam_x: Option<f32>) {
     let radius = (scale * 0.32).clamp(6., 18.);
-    p.rect_filled(rect, radius, PLATE);
+    p.rect_filled(rect, radius, plate());
     // Sparse, deterministic hairline grain gives the plate a brushed graphite
     // finish. It stays below keys, captions, and the matrix registration marks.
-    let grain = Stroke::new(0.7_f32, Color32::from_rgba_unmultiplied(160, 168, 174, 10));
+    let grain = Stroke::new(0.7_f32, alpha(ink(),10));
     let span_x = (rect.width() - 26.).max(1.);
     let span_y = (rect.height() - 28.).max(1.);
     for i in 0..34 {
@@ -114,12 +123,12 @@ pub fn plate(p: &egui::Painter, rect: Rect, scale: f32, seam_x: Option<f32>) {
         let length = 7. + ((i % 5) as f32 * 3.);
         p.line_segment([Pos2::new(x, y), Pos2::new((x + length).min(rect.right() - 12.), y)], grain);
     }
-    p.rect_stroke(rect, radius, Stroke::new(1.25_f32, ETCH), egui::StrokeKind::Inside);
+    p.rect_stroke(rect, radius, Stroke::new(1.25_f32, etch()), egui::StrokeKind::Inside);
     let inner = rect.shrink((scale * 0.16).clamp(3., 8.));
-    p.rect_stroke(inner, radius * 0.7, Stroke::new(1.0_f32, ETCH_SOFT), egui::StrokeKind::Inside);
+    p.rect_stroke(inner, radius * 0.7, Stroke::new(1.0_f32, etch_soft()), egui::StrokeKind::Inside);
     // Corner registration ticks, like a jig locating the board.
     let t = (scale * 0.28).clamp(6., 13.);
-    let tick = Stroke::new(1.25_f32, FAINT);
+    let tick = Stroke::new(1.25_f32, faint());
     for (cx, cy, sx, sy) in [
         (rect.left() + 7., rect.top() + 7., 1., 1.),
         (rect.right() - 7., rect.top() + 7., -1., 1.),
@@ -136,7 +145,7 @@ pub fn plate(p: &egui::Painter, rect: Rect, scale: f32, seam_x: Option<f32>) {
         let mut y = top;
         while y < bottom {
             let end = (y + 5.).min(bottom);
-            p.line_segment([Pos2::new(x, y), Pos2::new(x, end)], Stroke::new(1.0_f32, ETCH_SOFT));
+            p.line_segment([Pos2::new(x, y), Pos2::new(x, end)], Stroke::new(1.0_f32, etch_soft()));
             y = end + 6.;
         }
     }
@@ -145,29 +154,29 @@ pub fn plate(p: &egui::Painter, rect: Rect, scale: f32, seam_x: Option<f32>) {
 /// Matrix registration crosshair for the selected physical key: lime hairlines
 /// to the plate edges with R/C tick labels. Grounded in the board's addressing.
 pub fn crosshair(p: &egui::Painter, plate_rect: Rect, center: Pos2, row: usize, col: usize, scale: f32) {
-    let line = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(213, 242, 90, 120));
+    let line = Stroke::new(1.0_f32, alpha(accent(),120));
     let left = plate_rect.left() + 4.;
     let right = plate_rect.right() - 4.;
     let top = plate_rect.top() + 4.;
     let bottom = plate_rect.bottom() - 4.;
     p.line_segment([Pos2::new(left, center.y), Pos2::new(right, center.y)], line);
     p.line_segment([Pos2::new(center.x, top), Pos2::new(center.x, bottom)], line);
-    let tick = Stroke::new(1.5_f32, LIME);
+    let tick = Stroke::new(1.5_f32, accent());
     p.line_segment([Pos2::new(left, center.y - 4.), Pos2::new(left, center.y + 4.)], tick);
     p.line_segment([Pos2::new(center.x - 4., top), Pos2::new(center.x + 4., top)], tick);
     let font = mono((scale * 0.2).clamp(8., 11.));
-    p.text(Pos2::new(left + 5., center.y - 7.), egui::Align2::LEFT_BOTTOM, format!("R{row}"), font.clone(), LIME);
-    p.text(Pos2::new(center.x + 6., top + 2.), egui::Align2::LEFT_TOP, format!("C{col}"), font, LIME);
+    p.text(Pos2::new(left + 5., center.y - 7.), egui::Align2::LEFT_BOTTOM, format!("R{row}"), font.clone(), accent());
+    p.text(Pos2::new(center.x + 6., top + 2.), egui::Align2::LEFT_TOP, format!("C{col}"), font, accent());
 }
 
 /// A keycap polygon with distinct selected / matched / idle states.
 pub fn keycap(pts: Vec<Pos2>, selected: bool, matched: bool) -> Shape {
     let (fill, stroke) = if selected {
-        (LIME_DEEP, Stroke::new(2.0_f32, LIME))
+        (accent_fill(), Stroke::new(2.0_f32, accent()))
     } else if matched {
-        (Color32::from_rgb(42, 48, 36), Stroke::new(1.25_f32, Color32::from_rgba_unmultiplied(213, 242, 90, 110)))
+        (rgb(palette().case.mix(palette().accent,0.10)), Stroke::new(1.25_f32, alpha(accent(),110)))
     } else {
-        (KEY, Stroke::new(1.0_f32, KEY_EDGE))
+        (key(), Stroke::new(1.0_f32, key_edge()))
     };
     Shape::convex_polygon(pts, fill, stroke)
 }
@@ -176,44 +185,43 @@ pub fn keycap(pts: Vec<Pos2>, selected: bool, matched: bool) -> Shape {
 
 /// Uppercase etched section label.
 pub fn etch(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).font(mono(10.5)).color(FAINT));
+    ui.label(RichText::new(text).font(mono(10.5)).color(faint()));
 }
 
 /// Primary lime action button.
 pub fn primary(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
-    let response=ui.add_enabled(enabled, egui::Button::new(RichText::new(label).font(display(14.)).color(if enabled { LIME_INK } else { DIM }))
-        .fill(if enabled { LIME } else { PLATE_RAISE }).min_size(Vec2::new(0., 36.)));
+    let response=ui.add_enabled(enabled, egui::Button::new(RichText::new(label).font(display(14.)).color(if enabled { accent_ink() } else { dim() }))
+        .fill(if enabled { accent() } else { raised() }).min_size(Vec2::new(0., 36.)));
     #[cfg(all(feature="native-fixture-proof",not(feature="web")))] crate::fixture_proof::record(ui,"button",label,&response,enabled);
     response.clicked()
 }
 
 /// Secondary ghost button.
 pub fn ghost(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
-    let response=ui.add_enabled(enabled, egui::Button::new(RichText::new(label).font(FontId::proportional(13.)).color(INK))
-        .fill(PLATE_RAISE).stroke(Stroke::new(1.0_f32, ETCH_SOFT)).min_size(Vec2::new(0., 32.)));
+    let response=ui.add_enabled(enabled, egui::Button::new(RichText::new(label).font(FontId::proportional(13.)).color(ink()))
+        .fill(raised()).stroke(Stroke::new(1.0_f32, etch_soft())).min_size(Vec2::new(0., 32.)));
     #[cfg(all(feature="native-fixture-proof",not(feature="web")))] crate::fixture_proof::record(ui,"button",label,&response,enabled);
     response.clicked()
 }
 
-pub const CASE_EDGE: Color32 = Color32::from_rgb(101, 111, 117);
 
 pub fn panel(margin: egui::Margin) -> egui::Frame {
-    egui::Frame::new().fill(PLATE).stroke(Stroke::new(1_f32, ETCH_SOFT))
+    egui::Frame::new().fill(plate()).stroke(Stroke::new(1_f32, etch_soft()))
         .corner_radius(6).inner_margin(margin)
 }
 
 pub fn number_mark(p: &egui::Painter, center: Pos2, radius: f32, number: u8, target: bool) {
-    p.circle_filled(center, radius, if target { LIME } else { CASE });
-    p.circle_stroke(center, radius, Stroke::new(1.25_f32, LIME));
+    p.circle_filled(center, radius, if target { accent() } else { case() });
+    p.circle_stroke(center, radius, Stroke::new(1.25_f32, accent()));
     p.text(center, egui::Align2::CENTER_CENTER, number.to_string(),
-        mono_bold((radius * 1.14).max(8.)), if target { LIME_INK } else { LIME });
+        mono_bold((radius * 1.14).max(8.)), if target { accent_ink() } else { accent() });
 }
 
 #[derive(Clone, Copy)]
 pub enum StatusIcon { Battery, Layer, Usb, Bluetooth, Freshness }
 
 pub fn status_badge(ui: &mut egui::Ui, icon: StatusIcon, label: &str, live: bool, description: &str) {
-    let color = if live { LIME } else { DIM };
+    let color = if live { accent() } else { dim() };
     panel(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.;
@@ -249,7 +257,7 @@ pub fn status_badge(ui: &mut egui::Ui, icon: StatusIcon, label: &str, live: bool
                     p.add(Shape::line(vec![point(0., -3.), center, point(2.5, 1.5)], stroke));
                 }
             }
-            let _response=ui.label(RichText::new(label).font(mono(11.)).color(if live { LIME } else { INK }));
+            let _response=ui.label(RichText::new(label).font(mono(11.)).color(if live { accent() } else { ink() }));
             #[cfg(all(feature="native-fixture-proof",not(feature="web")))] crate::fixture_proof::record(ui,"badge",label,&_response,true);
         });
     }).response.on_hover_text(description);
@@ -257,12 +265,100 @@ pub fn status_badge(ui: &mut egui::Ui, icon: StatusIcon, label: &str, live: bool
 
 pub fn workbench_identity(ui: &mut egui::Ui, board: &str) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new("TMK").font(display(22.)).color(LIME));
+        ui.label(RichText::new("TMK").font(display(22.)).color(accent()));
         ui.add_space(4.);
         ui.vertical(|ui| {
             etch(ui, "WORKBENCH");
-            let _response=ui.label(RichText::new(board).font(display(17.)).color(INK));
+            let _response=ui.label(RichText::new(board).font(display(17.)).color(ink()));
             #[cfg(all(feature="native-fixture-proof",not(feature="web")))] crate::fixture_proof::record(ui,"header",board,&_response,true);
         });
     });
 }
+
+/// Selected navigation is solid accent plus a thick border; live state can be independently marked.
+pub fn tab(ui:&mut egui::Ui,label:&str,selected:bool,height:f32)->egui::Response{
+    let t=RichText::new(label).font(mono_bold(11.)).color(if selected{accent_ink()}else{ink()});
+    ui.add(egui::Button::new(t).fill(if selected{accent()}else{raised()})
+        .stroke(Stroke::new(if selected{2.}else{1.},if selected{accent()}else{etch()}))
+        .min_size(Vec2::new(0.,height)))
+}
+
+// Native theme selection and system watcher. The watcher never requests a
+// frame for unchanged state and never writes anything to Omarchy.
+#[cfg(not(target_arch="wasm32"))]
+pub struct ThemeUi {
+    preference:theme::Preference, path:Option<std::path::PathBuf>,
+    watched:Option<std::sync::mpsc::Receiver<Option<theme::Palette>>>,
+    omarchy:Option<theme::Palette>, applied:Option<theme::Palette>,
+    stop:std::sync::Arc<std::sync::atomic::AtomicBool>,
+    follow:std::sync::Arc<std::sync::atomic::AtomicBool>,
+    message:Option<String>,
+}
+#[cfg(not(target_arch="wasm32"))]
+impl ThemeUi {
+    fn default_path()->Option<std::path::PathBuf>{
+        let absolute=|key|std::env::var_os(key).map(std::path::PathBuf::from).filter(|p|p.is_absolute());
+        #[cfg(target_os="windows")] let base=absolute("APPDATA");
+        #[cfg(target_os="macos")] let base=absolute("HOME").map(|p|p.join("Library/Application Support"));
+        #[cfg(not(any(target_os="windows",target_os="macos")))] let base=absolute("XDG_CONFIG_HOME").or_else(||absolute("HOME").map(|p|p.join(".config")));
+        base.map(|p|p.join("ticklemykeys/workbench-theme"))
+    }
+    fn blank(path:Option<std::path::PathBuf>)->Self{
+        let preference=path.as_deref().map(theme::load_preference).unwrap_or(theme::Preference::FollowSystem);
+        Self{preference,path,watched:None,omarchy:None,applied:None,stop:Default::default(),follow:std::sync::Arc::new(std::sync::atomic::AtomicBool::new(preference==theme::Preference::FollowSystem)),message:None}
+    }
+    pub fn new(ctx:&egui::Context)->Self{
+        let mut this=Self::blank(Self::default_path());
+        #[cfg(target_os="linux")]
+        if let Some(home)=std::env::var_os("HOME").map(std::path::PathBuf::from).filter(|p|p.is_absolute()&&p.join(".local/state/omarchy/current").is_dir()){
+            use std::sync::atomic::Ordering::Relaxed;
+            let mut watcher=theme::OmarchyTheme::new(home);
+            this.omarchy=if this.preference==theme::Preference::FollowSystem{watcher.refresh()}else{None};
+            let (tx,rx)=std::sync::mpsc::sync_channel(1);this.watched=Some(rx);
+            let (stop,follow,ctx)=(this.stop.clone(),this.follow.clone(),ctx.clone());
+            std::thread::spawn(move||{
+                let mut last=None;
+                while !stop.load(Relaxed){
+                    std::thread::sleep(std::time::Duration::from_millis(1000));
+                    if follow.load(Relaxed){
+                        let now=watcher.refresh();
+                        if now!=last {
+                            if tx.try_send(now).is_ok(){last=now;ctx.request_repaint();}
+                        }
+                    } else {last=None;}
+                }
+            });
+        }
+        this.apply(ctx);this
+    }
+    #[cfg(test)] pub fn test_default()->Self{Self::blank(None)}
+    pub fn apply(&mut self,ctx:&egui::Context){
+        use std::sync::atomic::Ordering::Relaxed;
+        if let Some(rx)=&self.watched {while let Ok(p)=rx.try_recv(){self.omarchy=p;}}
+        self.follow.store(self.preference==theme::Preference::FollowSystem,Relaxed);
+        let system_dark=ctx.system_theme().map_or(true,|t|t==egui::Theme::Dark);
+        let p=theme::resolve(self.preference,system_dark,self.omarchy);
+        set_palette(p);
+        if self.applied!=Some(p){
+            let t=if p.dark{egui::Theme::Dark}else{egui::Theme::Light};
+            ctx.set_theme(t);
+            ctx.set_visuals_of(t,visuals());
+            ctx.style_mut(|s| {s.spacing.item_spacing=Vec2::new(8.,6.);s.spacing.button_padding=Vec2::new(10.,5.);s.spacing.interact_size=Vec2::new(40.,28.);});
+            self.applied=Some(p);
+        }
+    }
+    pub fn choose(&mut self,ui:&mut egui::Ui){
+        let old=self.preference;
+        egui::ComboBox::from_id_salt("workbench-theme").selected_text(old.label()).show_ui(ui,|ui|{
+            for p in theme::Preference::ALL {ui.selectable_value(&mut self.preference,p,p.label());}
+        });
+        if old!=self.preference{
+            let saved=self.path.as_deref().map(|p|theme::save_preference(p,self.preference));
+            self.message=if matches!(saved,Some(Ok(()))){None}else{Some("Theme applied for this session; preference could not be saved.".into())};
+            ui.ctx().request_repaint();
+        }
+        if let Some(m)=&self.message{ui.label(RichText::new(m).color(dim()).small());}
+    }
+}
+#[cfg(not(target_arch="wasm32"))]
+impl Drop for ThemeUi{fn drop(&mut self){self.stop.store(true,std::sync::atomic::Ordering::Relaxed);}}

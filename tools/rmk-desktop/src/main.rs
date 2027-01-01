@@ -30,12 +30,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-const BG: Color32 = bench::CASE;
-const PANEL: Color32 = bench::PLATE;
-const INK: Color32 = bench::INK;
-const MUTED: Color32 = bench::DIM;
-const ACCENT: Color32 = bench::LIME;
-const ERR: Color32 = bench::ERR;
+
+
+
+
+
+
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 struct Device {
@@ -682,6 +682,7 @@ fn tools_update_check(cli: PathBuf, cached: bool, ctx:egui::Context) -> Receiver
 }
 
 struct Desktop {
+    theme: bench::ThemeUi,
     update_cli:Option<PathBuf>,
     update_rx:Option<Receiver<Result<ToolsUpdate,String>>>,
     update_result:Option<Result<ToolsUpdate,String>>,
@@ -749,6 +750,7 @@ struct Desktop {
 }
 impl Desktop {
     fn new(backend: PathBuf, socket: Option<PathBuf>, profile:Option<String>,ctx:egui::Context) -> Self {
+        let theme=bench::ThemeUi::new(&ctx);
         let helper=if socket.is_none(){find_owner_helper(&backend)}else{None};
         let update_cli=if socket.is_none(){
             backend.parent().map(|p|p.join("tmk")).filter(|p|p.is_absolute()&&p.is_file())
@@ -771,7 +773,7 @@ impl Desktop {
         let latest_route=Arc::new(AtomicU64::new(0));
         let auto_discovery=discovery_refresh::Refresh::new(backend.clone(),ctx.clone());
         let worker = Some(thread::spawn(move || worker(backend, requests, events, worker_epoch,worker_refresh,ctx)));
-        let mut this = Self { update_cli,update_rx,update_result:None,tx, rx, worker, epoch, generation: 0, devices: Vec::new(), auto_discovery, errors: Vec::new(),
+        let mut this = Self { theme,update_cli,update_rx,update_result:None,tx, rx, worker, epoch, generation: 0, devices: Vec::new(), auto_discovery, errors: Vec::new(),
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
@@ -1130,7 +1132,7 @@ impl Desktop {
     }
     fn show_discovery_cards(&mut self,ui:&mut egui::Ui,usb:bool){
         let rows:Vec<_>=self.devices.iter().enumerate().filter(|(_,d)|if usb{d.eligible_usb()}else{d.eligible_ble()}).map(|(i,d)|(i,d.clone())).collect();
-        if rows.is_empty(){ui.label(RichText::new(if usb{"Plug in a USB data cable."}else{"Pair/connect in system Bluetooth settings."}).color(MUTED));}
+        if rows.is_empty(){ui.label(RichText::new(if usb{"Plug in a USB data cable."}else{"Pair/connect in system Bluetooth settings."}).color(bench::dim()));}
         for(i,d)in rows{
             let selected=if usb{self.enrollment_usb==Some(i)}else{self.enrollment_ble==Some(i)};
             let identity=d.usb_serial.as_deref().or(d.ble_id.as_deref()).unwrap_or("");
@@ -1174,22 +1176,22 @@ impl Desktop {
         drop(draw);
         ui.add_space(10.);
         ui.horizontal_wrapped(|ui|{
-            ui.label(RichText::new("Devices update automatically").small().color(MUTED));
+            ui.label(RichText::new("Devices update automatically").small().color(bench::dim()));
             if bench::ghost(ui,"Scan devices",!self.busy){self.discover();}
-            if let Some(w)=self.auto_discovery.scan_warning(){ui.label(RichText::new(w).small().color(MUTED));}
+            if let Some(w)=self.auto_discovery.scan_warning(){ui.label(RichText::new(w).small().color(bench::dim()));}
         });
         ui.add_space(12.);
         connection_view::frame().show(ui,|ui|{
-            ui.label(RichText::new("Link USB + Bluetooth (optional)").font(bench::display(20.)).color(INK));
-            ui.label(RichText::new("For one saved keyboard that follows between USB and Bluetooth. Select matching entries above.").color(MUTED));
+            ui.label(RichText::new("Link USB + Bluetooth (optional)").font(bench::display(20.)).color(bench::ink()));
+            ui.label(RichText::new("For one saved keyboard that follows between USB and Bluetooth. Select matching entries above.").color(bench::dim()));
             if self.adding_board{ui.label("Board label");ui.text_edit_singleline(&mut self.enrollment_alias);}
             if let (Some(u),Some(b))=(self.enrollment_usb.and_then(|i|self.devices.get(i)),self.enrollment_ble.and_then(|i|self.devices.get(i))){
                 ui.label(format!("{} ↔ {}",u.name,b.name));
                 ui.checkbox(&mut self.enrollment_confirmed,"Both entries are the same physical keyboard.");
                 let ready=!self.busy&&self.recovery_allows_setup()&&self.enrollment_confirmed&&(!self.adding_board||!self.enrollment_alias.trim().is_empty());
                 if bench::primary(ui,"Enroll, start & enable at login",ready){self.enroll_selected();}
-                ui.label(RichText::new("Starts the selected read-only owner now and at sign-in.").small().color(MUTED));
-            }else{ui.label(RichText::new("Choose one USB and one matching Bluetooth entry to link.").small().color(MUTED));}
+                ui.label(RichText::new("Starts the selected read-only owner now and at sign-in.").small().color(bench::dim()));
+            }else{ui.label(RichText::new("Choose one USB and one matching Bluetooth entry to link.").small().color(bench::dim()));}
         });
         if self.errors.iter().any(|e|e.contains("firmware speaks v0.4")&&e.contains("this tool speaks v0.3")){
             connection_view::warning(ui,"This board uses Rynk 0.4","The read-only handshake found newer firmware. Use the separate matching beta rather than resetting or flashing this keyboard.",&[]);
@@ -1591,7 +1593,7 @@ fn training_panel(ui: &mut egui::Ui, state: &mut TrainingState, keymap: Option<&
                 ui.label(RichText::new(format!("Train {}", hit.face)).font(bench::display(16.)));
             }
             ui.label(RichText::new(if state.pending { "Finding a route…" } else { "From the default layer" })
-                .font(bench::mono(10.)).color(MUTED));
+                .font(bench::mono(10.)).color(bench::dim()));
             training_view::route_picker(ui, state.routes.len(), &mut state.selected_route, false);
             if is_tap_hold {
                 for (label, branch) in [("Tap", "tap"), ("Hold", "hold")] {
@@ -1633,7 +1635,7 @@ fn training_panel(ui: &mut egui::Ui, state: &mut TrainingState, keymap: Option<&
                 "unknown_target_gesture" => "The key is reachable. Its gesture could not be resolved.",
                 _ => "Route unavailable for this key.",
             };
-            ui.label(RichText::new(message).color(MUTED));
+            ui.label(RichText::new(message).color(bench::dim()));
             if state.details && let Some(reason) = &state.reason {
                 ui.label(reason);
             }
@@ -1648,21 +1650,21 @@ fn training_overlay(ctx:&egui::Context,state:&TrainingState,active_layer:Option<
         .id(egui::Id::new("tmk-training-overlay")).default_pos(Pos2::new(790.,470.))
         .resizable(false).collapsible(false).open(&mut open).show(ctx,|ui|{
             ui.set_min_width(220.);ui.set_max_width(280.);
-            ui.label(RichText::new("REPORTED ACTIVE LAYER").font(bench::mono_bold(9.)).color(bench::FAINT));
+            ui.label(RichText::new("REPORTED ACTIVE LAYER").font(bench::mono_bold(9.)).color(bench::faint()));
             ui.label(RichText::new(active_layer.map(|layer|format!("L{layer}  {}",active_name.unwrap_or(""))).unwrap_or_else(||"—  not reported".into()))
-                .font(bench::display(16.)).color(ACCENT));
+                .font(bench::display(16.)).color(bench::accent()));
             if let Some(hit)=&state.hit {
                 ui.separator();
-                ui.label(RichText::new("TRAINING TARGET").font(bench::mono_bold(9.)).color(bench::FAINT));
-                ui.label(RichText::new(format!("{}  ·  L{} {}",compact(&hit.face),hit.layer,hit.layer_name)).font(bench::mono(11.)).color(INK));
+                ui.label(RichText::new("TRAINING TARGET").font(bench::mono_bold(9.)).color(bench::faint()));
+                ui.label(RichText::new(format!("{}  ·  L{} {}",compact(&hit.face),hit.layer,hit.layer_name)).font(bench::mono(11.)).color(bench::ink()));
                 if let Some(route)=state.routes.get(state.selected_route){
                     if let Some(steps)=route.get("steps").and_then(serde_json::Value::as_array){
-                        ui.label(RichText::new(format!("{} ordered steps",steps.len())).font(bench::mono(10.)).color(MUTED));
+                        ui.label(RichText::new(format!("{} ordered steps",steps.len())).font(bench::mono(10.)).color(bench::dim()));
                     }
                 }
             }
             ui.label(RichText::new("Read-only layer telemetry · no keypresses recorded")
-                .font(bench::mono(8.5)).color(bench::FAINT));
+                .font(bench::mono(8.5)).color(bench::faint()));
         });
     open
 }
@@ -1691,8 +1693,8 @@ fn activity_seconds(duration:Duration)->String {
 fn activity_track(ui:&mut egui::Ui,width:f32,duration:Duration,total:Duration,color:Color32) {
     let (rect,_)=ui.allocate_exact_size(Vec2::new(width,24.),egui::Sense::hover());
     let painter=ui.painter_at(rect);
-    painter.rect_filled(rect,4.,bench::CASE);
-    painter.rect_stroke(rect,4.,Stroke::new(1.0_f32,bench::ETCH_SOFT),egui::StrokeKind::Inside);
+    painter.rect_filled(rect,4.,bench::case());
+    painter.rect_stroke(rect,4.,Stroke::new(1.0_f32,bench::etch_soft()),egui::StrokeKind::Inside);
     let share=if total.is_zero(){0.0}else{(duration.as_secs_f32()/total.as_secs_f32()).clamp(0.0,1.0)};
     if share>0.0 {
         let fill=Rect::from_min_max(rect.min,Pos2::new(rect.left()+rect.width()*share,rect.bottom()));
@@ -1701,49 +1703,49 @@ fn activity_track(ui:&mut egui::Ui,width:f32,duration:Duration,total:Duration,co
     for tick in [0.25_f32,0.5,0.75] {
         let x=rect.left()+rect.width()*tick;
         painter.line_segment([Pos2::new(x,rect.top()+5.),Pos2::new(x,rect.bottom()-5.)],
-            Stroke::new(1.0_f32,Color32::from_rgba_unmultiplied(230,234,230,48)));
+            Stroke::new(1.0_f32,bench::ink().gamma_multiply(0.20)));
     }
     let label=if total.is_zero(){"—".to_owned()}else{format!("{} · {:.0}%",activity_seconds(duration),share*100.0)};
-    let text_color=if share>=0.56&&(color==ACCENT||color==bench::CYAN){bench::LIME_INK}else{bench::INK};
+    let text_color=if share>=0.56&&(color==bench::accent()||color==bench::cyan()){bench::accent_ink()}else{bench::bench::ink()};
     painter.text(rect.center(),egui::Align2::CENTER_CENTER,label,bench::mono_bold(9.),text_color);
 }
 impl Desktop {
     /// Summarize only layers the owner already reports while this GUI is open.
     /// The best-effort stream is not a complete key or layer event log.
     fn layer_activity(&self, ui: &mut egui::Ui) {
-        egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32,bench::ETCH_SOFT))
+        egui::Frame::new().fill(bench::plate()).stroke(Stroke::new(1.0_f32,bench::etch_soft()))
             .inner_margin(egui::Margin::same(12)).corner_radius(6).show(ui, |ui| {
                 ui.horizontal(|ui|{
                     ui.vertical(|ui|{
-                        ui.label(RichText::new("LAYER TIME").font(bench::mono_bold(12.)).color(ACCENT));
-                        ui.label(RichText::new("THIS SESSION · LOCAL SAMPLE").font(bench::mono(9.)).color(bench::FAINT));
+                        ui.label(RichText::new("LAYER TIME").font(bench::mono_bold(12.)).color(bench::accent()));
+                        ui.label(RichText::new("THIS SESSION · LOCAL SAMPLE").font(bench::mono(9.)).color(bench::faint()));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                        ui.label(RichText::new("NO KEY LOG").font(bench::mono_bold(9.)).color(bench::DIM));
+                        ui.label(RichText::new("NO KEY LOG").font(bench::mono_bold(9.)).color(bench::dim()));
                     });
                 });
                 ui.add_space(7.);
                 let seconds = self.layer_usage.observed().as_secs();
                 ui.label(RichText::new(format!("About {seconds}s sampled while the workbench was open."))
-                    .font(FontId::proportional(12.)).color(MUTED));
+                    .font(FontId::proportional(12.)).color(bench::dim()));
                 let typing=self.layer_usage.typing();
                 let idle=self.layer_usage.idle();
                 let unclassified=self.layer_usage.unclassified();
                 let total=self.layer_usage.observed();
                 if total < Duration::from_millis(500) {
-                    ui.label(RichText::new("Waiting for reported layer samples…").font(bench::mono(11.)).color(bench::FAINT));
+                    ui.label(RichText::new("Waiting for reported layer samples…").font(bench::mono(11.)).color(bench::faint()));
                 }
                 ui.horizontal_wrapped(|ui| {
                     for (label,duration,color) in [
-                        ("TYPING",typing,ACCENT),
-                        ("IDLE",idle,bench::CYAN),
-                        ("UNCLASSIFIED",unclassified,bench::DIM),
+                        ("TYPING",typing,bench::accent()),
+                        ("IDLE",idle,bench::cyan()),
+                        ("UNCLASSIFIED",unclassified,bench::dim()),
                     ] {
-                        egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32,bench::ETCH_SOFT))
+                        egui::Frame::new().fill(bench::plate()).stroke(Stroke::new(1.0_f32,bench::etch_soft()))
                             .inner_margin(egui::Margin::symmetric(10,5)).corner_radius(4).show(ui,|ui|{
                                 ui.horizontal(|ui|{
                                     ui.label(RichText::new(label).font(bench::mono_bold(9.)).color(color));
-                                    ui.label(RichText::new(activity_seconds(duration)).font(bench::mono_bold(12.)).color(INK));
+                                    ui.label(RichText::new(activity_seconds(duration)).font(bench::mono_bold(12.)).color(bench::ink()));
                                 });
                             });
                     }
@@ -1751,7 +1753,7 @@ impl Desktop {
                 if total >= Duration::from_millis(500) {
                     if let Some(keymap) = self.layout.as_ref().and_then(|reply| reply.keymap.as_ref()) {
                         let column_names=["LAYER","TYPING","IDLE","UNKNOWN"];
-                        let column_colors=[bench::DIM,ACCENT,bench::CYAN,bench::DIM];
+                        let column_colors=[bench::dim(),bench::accent(),bench::cyan(),bench::dim()];
                         let available=ui.available_width();
                         let label_width=170.0_f32.min((available*0.28).max(112.0));
                         let cell_width=((available-label_width-ui.spacing().item_spacing.x*3.0)/3.0).max(72.0);
@@ -1768,11 +1770,11 @@ impl Desktop {
                             if elapsed.total().is_zero(){continue;}
                             let name=keymap.layer_names.get(layer).filter(|name|!name.is_empty()).map(String::as_str).unwrap_or("unnamed");
                             ui.horizontal(|ui| {
-                                ui.add_sized(Vec2::new(label_width,24.),egui::Label::new(RichText::new(format!("L{layer} · {name}")).font(bench::mono(10.5)).color(INK)).truncate());
+                                ui.add_sized(Vec2::new(label_width,24.),egui::Label::new(RichText::new(format!("L{layer} · {name}")).font(bench::mono(10.5)).color(bench::ink())).truncate());
                                 for (duration,denominator,color) in [
-                                    (elapsed.typing,typing,ACCENT),
-                                    (elapsed.idle,idle,bench::CYAN),
-                                    (elapsed.unclassified,unclassified,bench::DIM),
+                                    (elapsed.typing,typing,bench::accent()),
+                                    (elapsed.idle,idle,bench::cyan()),
+                                    (elapsed.unclassified,unclassified,bench::dim()),
                                 ] {
                                     activity_track(ui,cell_width,duration,denominator,color);
                                 }
@@ -1782,52 +1784,52 @@ impl Desktop {
                 }
                 if self.layer_usage.missed_intervals() > 0 {
                     ui.label(RichText::new(format!("{} long sample gaps excluded", self.layer_usage.missed_intervals()))
-                        .font(bench::mono(10.)).color(bench::FAINT));
+                        .font(bench::mono(10.)).color(bench::faint()));
                 }
                 ui.label(RichText::new("Layer time uses reported WPM and sleep state. Unclassified samples stay separate and long gaps are dropped.")
-                    .font(FontId::proportional(12.)).color(MUTED));
+                    .font(FontId::proportional(12.)).color(bench::dim()));
             });
     }
     fn agent_capabilities(&self, ui: &mut egui::Ui) {
         let title = self.agent_schema.as_ref()
             .map(|schema| format!("Agent tools · {} advertised", schema.operations.len()))
             .unwrap_or_else(|| "Agent tools · CLI schema unavailable".into());
-        egui::CollapsingHeader::new(RichText::new(title).font(bench::mono_bold(12.)).color(bench::DIM))
+        egui::CollapsingHeader::new(RichText::new(title).font(bench::mono_bold(12.)).color(bench::dim()))
             .id_salt("agent-capabilities")
             .default_open(false)
             .show(ui, |ui| {
                 ui.add_space(4.);
                 if let Some(schema) = &self.agent_schema {
                     ui.label(RichText::new(format!("Runtime contract · tmk schema --json · {} · wire {}",
-                        schema.schema, schema.wire_protocol)).font(bench::mono(11.)).color(ACCENT));
+                        schema.schema, schema.wire_protocol)).font(bench::mono(11.)).color(bench::accent()));
                     ui.label(RichText::new("Only the installed CLI registry determines which agent operations are available. This list describes package support, not a live device or permission to write.")
-                        .font(FontId::proportional(12.)).color(MUTED));
+                        .font(FontId::proportional(12.)).color(bench::dim()));
                     ui.add_space(4.);
                     for operation in &schema.operations {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(&operation.id).font(bench::mono_bold(11.)).color(ACCENT));
-                            ui.label(RichText::new(operation.argv.join(" ")).font(bench::mono(11.)).color(INK));
-                            ui.label(RichText::new(format!("{} · {}", operation.access, operation.scope)).font(bench::mono(10.)).color(MUTED));
+                            ui.label(RichText::new(&operation.id).font(bench::mono_bold(11.)).color(bench::accent()));
+                            ui.label(RichText::new(operation.argv.join(" ")).font(bench::mono(11.)).color(bench::ink()));
+                            ui.label(RichText::new(format!("{} · {}", operation.access, operation.scope)).font(bench::mono(10.)).color(bench::dim()));
                             if !operation.optional_flags.is_empty() {
-                                ui.label(RichText::new(format!("optional {}", operation.optional_flags.join(" "))).font(bench::mono(10.)).color(bench::FAINT));
+                                ui.label(RichText::new(format!("optional {}", operation.optional_flags.join(" "))).font(bench::mono(10.)).color(bench::faint()));
                             }
                         });
                     }
                     if !schema.unavailable.is_empty() {
                         ui.add_space(4.);
                         ui.label(RichText::new(format!("Unavailable in this package: {}", schema.unavailable.join(" · ")))
-                            .font(bench::mono(10.)).color(bench::FAINT));
+                            .font(bench::mono(10.)).color(bench::faint()));
                     }
                     if !schema.unimplemented.is_empty() {
                         ui.label(RichText::new(format!("Not implemented: {}", schema.unimplemented.join(" · ")))
-                            .font(bench::mono(10.)).color(bench::FAINT));
+                            .font(bench::mono(10.)).color(bench::faint()));
                     }
                     if !schema.note.is_empty() {
-                        ui.label(RichText::new(&schema.note).font(FontId::proportional(11.)).color(MUTED));
+                        ui.label(RichText::new(&schema.note).font(FontId::proportional(11.)).color(bench::dim()));
                     }
                 } else {
                     ui.label(RichText::new("No sibling `tmk` command returned a valid `tmk.agent.command-registry.v1` document. Agent operations are not guessed.")
-                        .font(FontId::proportional(12.)).color(MUTED));
+                        .font(FontId::proportional(12.)).color(bench::dim()));
                 }
             });
     }
@@ -1835,7 +1837,7 @@ impl Desktop {
     /// One accessible disclosure for technical detail: reported telemetry,
     /// management-link vs output truthfulness, lock state and safety notes.
     fn session_details(&mut self, ui: &mut egui::Ui, bound_owner: bool) {
-        egui::CollapsingHeader::new(RichText::new("Session details").font(bench::mono_bold(12.)).color(bench::DIM))
+        egui::CollapsingHeader::new(RichText::new("Session details").font(bench::mono_bold(12.)).color(bench::dim()))
             .id_salt("session-details")
             .default_open(false)
             .show(ui, |ui| {
@@ -1844,8 +1846,8 @@ impl Desktop {
                 let reported = |x: Option<String>| x.unwrap_or_else(|| "not reported".into());
                 egui::Grid::new("telemetry").num_columns(2).spacing([18., 6.]).show(ui, |ui| {
                     let mut row = |label: &str, value: String, accent: bool| {
-                        ui.label(RichText::new(label).font(bench::mono(11.)).color(bench::FAINT));
-                        ui.label(RichText::new(value).font(if accent { bench::mono_bold(13.) } else { bench::mono(13.) }).color(if accent { ACCENT } else { INK }));
+                        ui.label(RichText::new(label).font(bench::mono(11.)).color(bench::faint()));
+                        ui.label(RichText::new(value).font(if accent { bench::mono_bold(13.) } else { bench::mono(13.) }).color(if accent { bench::accent() } else { bench::ink() }));
                         ui.end_row();
                     };
                     row("Active layer", live.and_then(|s| s.layer_name.clone().or_else(|| s.layer.map(|n| format!("L{n}")))).unwrap_or_else(|| "not reported".into()), true);
@@ -1865,16 +1867,16 @@ impl Desktop {
                         .unwrap_or_else(|| "not reported".into()), false);
                 });
                 ui.add_space(6.);
-                ui.label(RichText::new("The link lamp is the management connection (USB/BLE). Where keystrokes go is separate and only shown when firmware reports it.").font(FontId::proportional(12.)).color(MUTED));
+                ui.label(RichText::new("The link lamp is the management connection (USB/BLE). Where keystrokes go is separate and only shown when firmware reports it.").font(FontId::proportional(12.)).color(bench::dim()));
                 if let Some(l) = self.layout.as_ref().and_then(|r| r.lock.as_ref()) {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(if l.unlocking { "Keyboard was unlocking at layout read" } else if l.locked { "Keyboard locked at layout read" } else { "Keyboard unlocked at layout read" }).font(FontId::proportional(12.)).color(MUTED));
+                        ui.label(RichText::new(if l.unlocking { "Keyboard was unlocking at layout read" } else if l.locked { "Keyboard locked at layout read" } else { "Keyboard unlocked at layout read" }).font(FontId::proportional(12.)).color(bench::dim()));
                         #[cfg(target_os="linux")]
                         if ui.link("Edit access").clicked() { self.edit_guide_open = true; }
                     });
                 }
                 if let Some(path) = &self.socket {
-                    ui.label(RichText::new(format!("Owner socket: {}", path.display())).font(bench::mono(11.)).color(bench::FAINT));
+                    ui.label(RichText::new(format!("Owner socket: {}", path.display())).font(bench::mono(11.)).color(bench::faint()));
                 }
                 ui.add_space(4.);
                 let note = if bound_owner {
@@ -1886,12 +1888,13 @@ impl Desktop {
                 } else {
                     "Read-only by default. The USB monitor is exclusive; stop Waybar before connecting here. Edits require an explicit bound USB owner and physical confirmation."
                 };
-                ui.label(RichText::new(note).font(FontId::proportional(12.)).color(MUTED));
+                ui.label(RichText::new(note).font(FontId::proportional(12.)).color(bench::dim()));
             });
     }
 }
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.theme.apply(ctx);
         #[cfg(all(feature="native-fixture-proof",not(feature="web")))] fixture_proof::begin();
         let backlog = self.drain();
         self.tick_auto_discovery(ctx);
@@ -1959,10 +1962,11 @@ impl eframe::App for Desktop {
         let mut show_wpm = false;
         let mode = if bound_owner { "Guarded edit" } else { "Read-only" };
         egui::TopBottomPanel::top("masthead")
-            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 8)))
+            .frame(egui::Frame::new().fill(bench::plate()).inner_margin(egui::Margin::symmetric(14, 8)))
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     bench::workbench_identity(ui, &board);
+                    self.theme.choose(ui);
                     ui.add_space(8.);
                     let live = transport.as_deref() == Some("ble");
                     bench::status_badge(ui, if live { bench::StatusIcon::Bluetooth } else { bench::StatusIcon::Usb },
@@ -1978,7 +1982,7 @@ impl eframe::App for Desktop {
                     if ui.button(format!("{mode} · Edit access")).clicked() { self.edit_guide_open = true; }
                     #[cfg(not(target_os="linux"))]
                     bench::etch(ui, mode);
-                    if has_board && km.is_some() && ui.selectable_label(self.practice_open, "Practice").clicked() {
+                    if has_board && km.is_some() && bench::tab(ui,"Practice",self.practice_open,28.).clicked() {
                         self.practice_open = !self.practice_open;
                         if self.practice_open { self.practice.begin(); } else { self.practice.clear(); }
                     }
@@ -1988,7 +1992,7 @@ impl eframe::App for Desktop {
                         show_wpm = true;
                     }
                     if has_board {
-                        let response=ui.selectable_label(self.device_rail,"Devices");
+                        let response=bench::tab(ui,"Devices",self.device_rail,28.);
                         #[cfg(all(feature="native-fixture-proof",not(feature="web")))] fixture_proof::record(ui,"button","Devices",&response,true);
                         if response.clicked(){self.device_rail=!self.device_rail;}
                     }
@@ -1997,7 +2001,7 @@ impl eframe::App for Desktop {
                     if update.update_available{
                         if let Some(latest)=update.latest_stable.as_ref(){
                             ui.horizontal_wrapped(|ui|{
-                                ui.label(RichText::new(format!("Update available: {} → {}",update.installed,latest)).strong().color(ACCENT));
+                                ui.label(RichText::new(format!("Update available: {} → {}",update.installed,latest)).strong().color(bench::accent()));
                                 ui.label("Run tmk update, then relaunch Workbench.");
                             });
                         }
@@ -2006,7 +2010,7 @@ impl eframe::App for Desktop {
             });
         // ---- Bench rail: boards + management link controls ----------------
         if self.device_rail || !has_board {
-        egui::SidePanel::left("devices").resizable(false).default_width(204.).frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32, bench::ETCH_SOFT)).inner_margin(egui::Margin::same(13))).show(ctx, |ui| {
+        egui::SidePanel::left("devices").resizable(false).default_width(204.).frame(egui::Frame::new().fill(bench::plate()).stroke(Stroke::new(1.0_f32, bench::etch_soft())).inner_margin(egui::Margin::same(13))).show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui,|ui|{
             if self.update_cli.is_some(){
                 ui.collapsing("Updates",|ui|{
@@ -2016,14 +2020,14 @@ impl eframe::App for Desktop {
                             if let Some(latest)=result.latest_stable.as_ref(){ui.label(format!("Latest stable {latest}"));}
                             else {ui.label(result.check_status.as_deref().unwrap_or("Update check unavailable"));}
                         }
-                        Some(Err(_))=>{ui.label(RichText::new("Update check unavailable").small().color(MUTED));}
+                        Some(Err(_))=>{ui.label(RichText::new("Update check unavailable").small().color(bench::dim()));}
                         None=>{}
                     }
                     if self.update_rx.is_some(){ui.label("Checking…");}
                     if ui.add_enabled(self.update_rx.is_none(),egui::Button::new("Check for updates")).clicked(){
                         if let Some(cli)=self.update_cli.clone(){self.update_rx=Some(tools_update_check(cli,false,ctx.clone()));}
                     }
-                    ui.label(RichText::new("Nothing installs automatically.").small().color(MUTED));
+                    ui.label(RichText::new("Nothing installs automatically.").small().color(bench::dim()));
                 });
                 ui.separator();
             }
@@ -2047,11 +2051,11 @@ impl eframe::App for Desktop {
                             "owner stopped"
                         });
                         let label=format!("{}{}\n{detail}",if pinned{"• "}else{""},name);
-                        if ui.add_enabled(!self.busy,egui::Button::new(RichText::new(label).font(FontId::proportional(12.)).color(if selected{ACCENT}else{INK}))
-                            .fill(if selected{bench::LIME_DEEP}else{bench::PLATE_RAISE}).stroke(if selected{Stroke::new(1.0_f32,ACCENT)}else{Stroke::new(1.0_f32,bench::ETCH_SOFT)}).min_size(Vec2::new(176.,40.))).clicked(){self.select_board(id);}
+                        if ui.add_enabled(!self.busy,egui::Button::new(RichText::new(label).font(FontId::proportional(12.)).color(if selected{bench::accent()}else{bench::ink()}))
+                            .fill(if selected{bench::accent_fill()}else{bench::raised()}).stroke(if selected{Stroke::new(1.0_f32,bench::accent())}else{Stroke::new(1.0_f32,bench::etch_soft())}).min_size(Vec2::new(176.,40.))).clicked(){self.select_board(id);}
                         if selected&&!pinned && bench::ghost(ui,"Pin in Waybar",!self.busy){self.owner_action(OwnerAction::Pin(id.clone()));}
                     }
-                    if !registry.service_available{ui.label(RichText::new("User service unavailable").font(FontId::proportional(11.)).color(ERR));}
+                    if !registry.service_available{ui.label(RichText::new("User service unavailable").font(FontId::proportional(11.)).color(bench::error()));}
                     if bench::ghost(ui,"Add another board",!self.busy&&registry.service_available&&has_profiles){self.add_board();}
                 }
                 if bench::ghost(ui,"Refresh boards",!self.busy&&!self.ephemeral_ble&&!self.ephemeral_usb){self.owner_action(OwnerAction::List);}
@@ -2059,7 +2063,7 @@ impl eframe::App for Desktop {
                     bench::etch(ui,"DETECTED USB");
                     let rows:Vec<_>=self.devices.iter().filter(|d|d.eligible_usb()).cloned().collect();
                     for d in rows{let same=self.selected.as_ref()==Some(&d)&&self.ephemeral_usb;let saved=self.registry.as_ref().is_some_and(|r|r.profiles.iter().any(|p|ProfileIdentity::from_state(p).is_ok_and(|p|p.product==d.name&&Some(p.serial)==d.usb_serial)));if !same&&bench::ghost(ui,&format!("Open {}",d.name),self.usb_presence_known()&&self.discovery_quiescent()&&discovery_refresh::unique_index(&self.devices,&d).is_some()&&(saved||self.can_inspect_usb(&d))){self.choose_usb(d);}}
-                    ui.label(RichText::new("Read only · switch viewer").small().color(MUTED));
+                    ui.label(RichText::new("Read only · switch viewer").small().color(bench::dim()));
                 }
                 ui.add_space(8.);ui.separator();ui.add_space(8.);
             }
@@ -2075,13 +2079,13 @@ impl eframe::App for Desktop {
                 } else {
                     "connecting…".into()
                 };
-                ui.label(RichText::new(link_state).font(bench::mono_bold(12.)).color(if connected{ACCENT}else{MUTED}));
-                ui.label(RichText::new(if self.owner_state.as_ref().is_some_and(|o|o.enabled){"starts at login"}else{"not enabled at login"}).font(bench::mono(10.)).color(bench::FAINT));
+                ui.label(RichText::new(link_state).font(bench::mono_bold(12.)).color(if connected{bench::accent()}else{bench::dim()}));
+                ui.label(RichText::new(if self.owner_state.as_ref().is_some_and(|o|o.enabled){"starts at login"}else{"not enabled at login"}).font(bench::mono(10.)).color(bench::faint()));
                 ui.add_space(6.);
                 if self.monitoring {
                     if bench::ghost(ui,"Disconnect viewer",true) { self.disconnect(); }
                     if reported_offline {
-                        ui.label(RichText::new("Waiting for the enrolled keyboard.").small().color(MUTED));
+                        ui.label(RichText::new("Waiting for the enrolled keyboard.").small().color(bench::dim()));
                         if self.helper.is_some() {
                             if bench::ghost(ui, "Check owner", !self.busy) { self.check_owner(); }
                         } else if bench::ghost(ui, "Reconnect to owner", !self.busy) {
@@ -2107,17 +2111,17 @@ impl eframe::App for Desktop {
             } else if self.ephemeral_ble||self.ephemeral_usb{
                 bench::etch(ui, if self.ephemeral_usb{"USB · SESSION"}else{"BLUETOOTH · SESSION"});
                 ui.add_space(4.);
-                if let Some(d)=self.selected.as_ref(){ui.label(RichText::new(&d.name).font(bench::display(13.)).color(INK));}
-                if let Some(serial)=self.ephemeral_serial.as_ref(){ui.label(RichText::new(serial).font(bench::mono(10.)).color(MUTED));}
-                ui.label(RichText::new(if self.busy{"Reading keyboard…"}else{"Read-only, this session."}).font(FontId::proportional(11.)).color(MUTED));
+                if let Some(d)=self.selected.as_ref(){ui.label(RichText::new(&d.name).font(bench::display(13.)).color(bench::ink()));}
+                if let Some(serial)=self.ephemeral_serial.as_ref(){ui.label(RichText::new(serial).font(bench::mono(10.)).color(bench::dim()));}
+                ui.label(RichText::new(if self.busy{"Reading keyboard…"}else{"Read-only, this session."}).font(FontId::proportional(11.)).color(bench::dim()));
                 if bench::ghost(ui,"Disconnect",true){self.disconnect();}
             } else if self.helper.is_some()&&self.registry.as_ref().is_some_and(|r|!r.profiles.is_empty())&&self.owner_state.is_none()&&!self.adding_board{
-                ui.label(RichText::new("Select an enrolled board above. Other owners keep running.").font(FontId::proportional(12.)).color(MUTED));
+                ui.label(RichText::new("Select an enrolled board above. Other owners keep running.").font(FontId::proportional(12.)).color(bench::dim()));
             } else if self.helper.is_some(){
-                ui.label(RichText::new("First setup").font(bench::display(14.)).color(INK));
-                ui.label(RichText::new("Choose a keyboard in the main panel.").font(FontId::proportional(11.)).color(MUTED));
+                ui.label(RichText::new("First setup").font(bench::display(14.)).color(bench::ink()));
+                ui.label(RichText::new("Choose a keyboard in the main panel.").font(FontId::proportional(11.)).color(bench::dim()));
             } else if self.launch_profile.is_some(){
-                ui.label(RichText::new("The installed owner helper is required for this profile. No direct connection attempted.").font(FontId::proportional(11.)).color(ERR));
+                ui.label(RichText::new("The installed owner helper is required for this profile. No direct connection attempted.").font(FontId::proportional(11.)).color(bench::error()));
             } else {
                 bench::etch(ui, "DEVICES");
                 ui.add_space(4.);
@@ -2131,21 +2135,21 @@ impl eframe::App for Desktop {
                     let active = self.selected.as_ref() == Some(&device);
                     let label = format!("{}\n{}", device.name, device.transport.to_uppercase());
                     let unique = self.devices.iter().filter(|x|x.name==device.name&&x.transport==device.transport).count() == 1;
-                    if ui.add_enabled(!self.busy && unique, egui::Button::new(RichText::new(label).font(FontId::proportional(12.)).color(if active{ACCENT}else{INK}))
-                        .fill(if active{bench::LIME_DEEP}else{bench::PLATE_RAISE}).min_size(Vec2::new(176., 40.))).clicked() {
+                    if ui.add_enabled(!self.busy && unique, egui::Button::new(RichText::new(label).font(FontId::proportional(12.)).color(if active{bench::accent()}else{bench::ink()}))
+                        .fill(if active{bench::accent_fill()}else{bench::raised()}).min_size(Vec2::new(176., 40.))).clicked() {
                         self.connect(device);
                     }
-                    if !unique { ui.label(RichText::new("Duplicate name; disconnect the other board first.").font(FontId::proportional(10.)).color(ERR)); }
+                    if !unique { ui.label(RichText::new("Duplicate name; disconnect the other board first.").font(FontId::proportional(10.)).color(bench::error())); }
                 }
                 if self.devices.is_empty() {
-                    ui.label(RichText::new(if self.busy { "Discovering devices…" } else { "No devices discovered." }).font(FontId::proportional(11.)).color(MUTED));
+                    ui.label(RichText::new(if self.busy { "Discovering devices…" } else { "No devices discovered." }).font(FontId::proportional(11.)).color(bench::dim()));
                 }
             }
             });
         });
         }
         // ---- Work surface: search · layers · plate · inspector · details --
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(18, 14))).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(bench::case()).inner_margin(egui::Margin::symmetric(18, 14))).show(ctx, |ui| {
             if self.needs_onboarding(){
                 egui::ScrollArea::vertical().show(ui,|ui|{ui.set_max_width(ui.available_width().min(1050.));self.show_onboarding(ui);connection_view::errors(ui,&self.errors);});
                 return;
@@ -2166,7 +2170,7 @@ impl eframe::App for Desktop {
                 if let Some(reply)=&self.layout {
                     if let (Some(v),Some(k))=(reply.layout.as_ref().and_then(|l|l.variants.get(self.variant)),reply.keymap.as_ref()) {
                         self.search.ensure_index(self.variant,v,k);
-                        if self.layout_stale {ui.label(RichText::new("Prior connection snapshot — Re-read layout to refresh search.").font(FontId::proportional(11.)).color(ERR));}
+                        if self.layout_stale {ui.label(RichText::new("Prior connection snapshot — Re-read layout to refresh search.").font(FontId::proportional(11.)).color(bench::error()));}
                         let found = centered_work_area(ui, 1540.0, |ui| search_view(ui, &mut self.search, false));
                         if let Some(hit)=found {
                             self.preview_layer=Some(hit.layer);
@@ -2203,7 +2207,7 @@ impl eframe::App for Desktop {
                 centered_work_area(ui, 1540.0, |ui| {
                 let live = self.status.as_ref().filter(|s| s.connected);
                 if let Some(reply) = self.layout.as_ref().filter(|_| live.is_some()) {
-                    if self.layout_stale { ui.label(RichText::new("Prior connection snapshot · Re-read layout to refresh").font(FontId::proportional(11.)).color(ERR)); }
+                    if self.layout_stale { ui.label(RichText::new("Prior connection snapshot · Re-read layout to refresh").font(FontId::proportional(11.)).color(bench::error())); }
                     if let Some(layout) = &reply.layout {
                         let max = layout.variants.len().saturating_sub(1);
                         self.variant = self.variant.min(max);
@@ -2272,18 +2276,18 @@ impl eframe::App for Desktop {
                                     let access = self.edit_access(edit_position);
                                     #[cfg(target_os="linux")]
                                     let edit_ready = access == edit_access::Access::Ready && edit_position.is_some() && !self.editor.active();
-                                    egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32,bench::ETCH_SOFT)).inner_margin(egui::Margin::same(12)).corner_radius(6).show(ui,|ui|{
+                                    egui::Frame::new().fill(bench::plate()).stroke(Stroke::new(1.0_f32,bench::etch_soft())).inner_margin(egui::Margin::same(12)).corner_radius(6).show(ui,|ui|{
                                         ui.horizontal(|ui|{
                                             inspector_cap(ui, &face_at(k,l,r,c));
                                             ui.add_space(10.);
                                             ui.vertical(|ui|{
-                                                ui.label(RichText::new(format!("{}  ·  L{} {}",face_at(k,l,r,c),l,layer_title(k,l))).font(bench::display(16.)).color(ACCENT));
+                                                ui.label(RichText::new(format!("{}  ·  L{} {}",face_at(k,l,r,c),l,layer_title(k,l))).font(bench::display(16.)).color(bench::accent()));
                                                 training_view::binding_details(ui, k, l, r, c);
                                                 #[cfg(target_os="linux")]
                                                 let safety_copy = access.message();
                                                 #[cfg(not(target_os="linux"))]
                                                 let safety_copy = "Editing is available in the Linux desktop Workbench.";
-                                                ui.label(RichText::new(safety_copy).font(FontId::proportional(11.)).color(MUTED));
+                                                ui.label(RichText::new(safety_copy).font(FontId::proportional(11.)).color(bench::dim()));
                                             });
                                             #[cfg(target_os="linux")]
                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2297,16 +2301,16 @@ impl eframe::App for Desktop {
                                     });
                                 }
                             } else {
-                                ui.label(RichText::new("Select a key on the board — or search any layer (Ctrl+F).").font(FontId::proportional(12.)).color(bench::FAINT));
+                                ui.label(RichText::new("Select a key on the board — or search any layer (Ctrl+F).").font(FontId::proportional(12.)).color(bench::faint()));
                             }
                         }
-                    } else { ui.label(RichText::new("Device did not return a layout.").font(FontId::proportional(12.)).color(MUTED)); }
+                    } else { ui.label(RichText::new("Device did not return a layout.").font(FontId::proportional(12.)).color(bench::dim())); }
                 } else {
-                    egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32,bench::ETCH_SOFT)).corner_radius(8).inner_margin(egui::Margin::same(22)).show(ui, |ui| {
+                    egui::Frame::new().fill(bench::plate()).stroke(Stroke::new(1.0_f32,bench::etch_soft())).corner_radius(8).inner_margin(egui::Margin::same(22)).show(ui, |ui| {
                         ui.set_min_width((ui.available_width()-12.).max(1.));
-                        ui.label(RichText::new("No live layout").font(bench::display(20.)).color(INK));
-                        ui.label(RichText::new("The board appears here when the selected device reports its actual geometry and keymap.").font(FontId::proportional(12.)).color(MUTED));
-                        ui.label(RichText::new(if self.busy { "Waiting for the read-only device response…" } else { "Connect a keyboard to search its keymap." }).font(FontId::proportional(12.)).color(ACCENT));
+                        ui.label(RichText::new("No live layout").font(bench::display(20.)).color(bench::ink()));
+                        ui.label(RichText::new("The board appears here when the selected device reports its actual geometry and keymap.").font(FontId::proportional(12.)).color(bench::dim()));
+                        ui.label(RichText::new(if self.busy { "Waiting for the read-only device response…" } else { "Connect a keyboard to search its keymap." }).font(FontId::proportional(12.)).color(bench::accent()));
                     });
                 }
                 let mut notices=self.errors.clone();
@@ -2472,7 +2476,7 @@ mod tests {
     fn test_viewer()->(Desktop,Receiver<Request>){
         let (tx,requests)=mpsc::channel();
         let (_events,rx)=event_channel();
-        let d=Desktop{update_cli:None,update_rx:None,update_result:None,tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],auto_discovery:discovery_refresh::Refresh::disabled(),errors:vec![],
+        let d=Desktop{theme:bench::ThemeUi::test_default(),update_cli:None,update_rx:None,update_result:None,tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],auto_discovery:discovery_refresh::Refresh::disabled(),errors:vec![],
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,

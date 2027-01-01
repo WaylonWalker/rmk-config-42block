@@ -81,7 +81,7 @@ impl Dialog{
         let mut action=None;
         let response=egui::Modal::new(egui::Id::new("guarded-key-editor"))
             .backdrop_color(Color32::from_black_alpha(155))
-            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1_f32,BORDER))
+            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1_f32,bench::etch()))
               .corner_radius(14).inner_margin(egui::Margin::same(20)))
             .show(ctx,|ui|{
                 ui.set_width(620.);ui.set_max_width(620.);
@@ -100,7 +100,7 @@ impl Dialog{
                 muted(ui,format!("{} / {} / USB",target.session.product,target.session.serial));
                 ui.label(RichText::new(format!("L{} {} · Row {} / Col {}",target.position.layer,self.layer_name,target.position.row,target.position.col)).monospace().small());
                 ui.add_space(10.);
-                egui::Frame::new().fill(CARD).stroke(Stroke::new(1_f32,BORDER)).inner_margin(egui::Margin::same(12)).corner_radius(8).show(ui,|ui|{
+                egui::Frame::new().fill(bench::raised()).stroke(Stroke::new(1_f32,bench::etch())).inner_margin(egui::Margin::same(12)).corner_radius(8).show(ui,|ui|{
                     ui.horizontal(|ui|{
                         ui.vertical(|ui|{muted(ui,"CURRENT ACTION");cap(ui,&hid_label(old),false);});
                         change_arrow(ui);
@@ -193,17 +193,17 @@ impl Dialog{
         action
     }
 }
-const CARD:Color32=bench::PLATE_RAISE;
-const BORDER:Color32=bench::ETCH;
+
+
 fn muted(ui:&mut egui::Ui,text:impl Into<String>){ui.label(RichText::new(text.into()).size(13.).color(MUTED));}
 fn button(ui:&mut egui::Ui,text:&str,enabled:bool,primary:bool)->bool{
     ui.add_enabled(enabled,egui::Button::new(RichText::new(text).strong().color(if primary&&enabled{BG}else{INK}))
-        .fill(if primary&&enabled{ACCENT}else{CARD}).min_size(Vec2::new(0.,38.))).clicked()
+        .fill(if primary&&enabled{ACCENT}else{bench::raised()}).min_size(Vec2::new(0.,38.))).clicked()
 }
 fn cap(ui:&mut egui::Ui,text:&str,selected:bool){
     let (r,_)=ui.allocate_exact_size(Vec2::new(82.,58.),egui::Sense::hover());
-    ui.painter().rect_filled(r,8.,if selected{bench::LIME_DEEP}else{PANEL});
-    ui.painter().rect_stroke(r,8.,Stroke::new(1.5_f32,if selected{ACCENT}else{BORDER}),egui::StrokeKind::Inside);
+    ui.painter().rect_filled(r,8.,if selected{bench::accent_fill()}else{PANEL});
+    ui.painter().rect_stroke(r,8.,Stroke::new(1.5_f32,if selected{ACCENT}else{bench::etch()}),egui::StrokeKind::Inside);
     let font=if text.chars().count()>5{12.}else if text.chars().count()>3{18.}else{30.};
     ui.painter().text(r.center(),Align2::CENTER_CENTER,text,FontId::proportional(font),if selected{ACCENT}else{INK});
 }

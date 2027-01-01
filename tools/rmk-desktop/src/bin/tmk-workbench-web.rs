@@ -160,12 +160,12 @@ impl BrowserWorkbench {
             ui.label(
                 RichText::new(face_at(&self.keymap, layer, row, col))
                     .font(bench::display(18.))
-                    .color(bench::LIME),
+                    .color(bench::accent()),
             );
             ui.label(
                 RichText::new(format!("L{layer} {}", layer_title(&self.keymap, layer)))
                     .font(bench::mono(12.))
-                    .color(bench::DIM),
+                    .color(bench::dim()),
             );
             if ui
                 .add(
@@ -194,7 +194,7 @@ impl eframe::App for BrowserWorkbench {
         egui::TopBottomPanel::top("browser_identity")
             .frame(
                 egui::Frame::new()
-                    .fill(bench::PLATE)
+                    .fill(bench::plate())
                     .inner_margin(egui::Margin::symmetric(12, 8)),
             )
             .show(ctx, |ui| {
@@ -250,7 +250,7 @@ impl eframe::App for BrowserWorkbench {
                     ui.vertical_centered(|ui| {
                         let (handle, _) =
                             ui.allocate_exact_size(egui::vec2(28., 3.), egui::Sense::hover());
-                        ui.painter().rect_filled(handle, 2., bench::ETCH);
+                        ui.painter().rect_filled(handle, 2., bench::etch());
                     });
                     egui::ScrollArea::vertical()
                         .id_salt("mobile-selected-content")
@@ -263,7 +263,7 @@ impl eframe::App for BrowserWorkbench {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(bench::CASE)
+                    .fill(bench::case())
                     .inner_margin(egui::Margin::symmetric(if touch { 8 } else { 18 }, 8)),
             )
             .show(ctx, |ui| {

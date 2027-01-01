@@ -350,7 +350,7 @@ impl History {
         bench::panel(egui::Margin::same(12)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("WPM over time").font(bench::display(17.)).color(bench::INK));
+                ui.label(RichText::new("WPM over time").font(bench::display(17.)).color(bench::ink()));
                 for (index, (label, _)) in RANGES.iter().enumerate() {
                     if ui.selectable_label(self.range.is_none() && self.preset == index, *label).clicked() {
                         self.preset = index;
@@ -366,7 +366,7 @@ impl History {
             let total = self.plot(range).total;
             ui.horizontal_wrapped(|ui| {
                 let average = total.average(self.include_idle).map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into());
-                ui.label(RichText::new(format!("{average} WPM average")).font(bench::display(22.)).color(bench::LIME));
+                ui.label(RichText::new(format!("{average} WPM average")).font(bench::display(22.)).color(bench::accent()));
                 bench::etch(ui, &format!("{} sampled", duration(total.duration() / 1000)));
                 if self.range.is_some() && bench::ghost(ui, "Reset range", true) { self.range = None; }
             });
@@ -378,7 +378,7 @@ impl History {
             } else {
                 "This session only. Saved history needs a verified keyboard identity."
             };
-            ui.label(RichText::new(note).font(bench::mono(10.)).color(bench::DIM));
+            ui.label(RichText::new(note).font(bench::mono(10.)).color(bench::dim()));
         }).response.rect
     }
 
@@ -413,7 +413,7 @@ impl History {
             frame.max - Vec2::new(8., 22.),
         );
         let painter = ui.painter();
-        painter.rect_filled(rect, 4., bench::CASE);
+        painter.rect_filled(rect, 4., bench::case());
         let high = (plot
             .bins
             .iter()
@@ -425,13 +425,13 @@ impl History {
             * 20.;
         for fraction in [0., 0.5, 1.] {
             let y = rect.bottom() - rect.height() * fraction;
-            painter.hline(rect.x_range(), y, Stroke::new(1_f32, bench::ETCH_SOFT));
+            painter.hline(rect.x_range(), y, Stroke::new(1_f32, bench::etch_soft()));
             painter.text(
                 Pos2::new(rect.left() - 5., y),
                 Align2::RIGHT_CENTER,
                 format!("{:.0}", high * fraction),
                 bench::mono(9.),
-                bench::DIM,
+                bench::dim(),
             );
         }
         let span = (range.1 - range.0) as f32;
@@ -447,9 +447,9 @@ impl History {
                 rect.bottom() - value / high * rect.height(),
             );
             if let Some(last) = previous {
-                painter.line_segment([last, point], Stroke::new(1.6_f32, bench::LIME));
+                painter.line_segment([last, point], Stroke::new(1.6_f32, bench::accent()));
             }
-            painter.circle_filled(point, 2., bench::LIME);
+            painter.circle_filled(point, 2., bench::accent());
             previous = Some(point);
         }
         for (fraction, align) in [
@@ -468,7 +468,7 @@ impl History {
                 align,
                 label,
                 bench::mono(9.),
-                bench::DIM,
+                bench::dim(),
             );
         }
         if plot.total.average(idle).is_none() {
@@ -481,7 +481,7 @@ impl History {
                     "No WPM samples in this range"
                 },
                 bench::mono(12.),
-                bench::DIM,
+                bench::dim(),
             );
         }
 
@@ -489,7 +489,7 @@ impl History {
             let offset = ((pointer.x - rect.left()) / rect.width() * span) as u64;
             let bin = (offset / plot.step) as usize;
             if let Some(value) = plot.bins.get(bin).and_then(|sample| sample.average(idle)) {
-                painter.vline(pointer.x, rect.y_range(), Stroke::new(1_f32, bench::ETCH));
+                painter.vline(pointer.x, rect.y_range(), Stroke::new(1_f32, bench::etch()));
                 response.clone().on_hover_text(format!(
                     "{value:.0} WPM · {} ago",
                     duration(now.saturating_sub(range.0 + offset) / 1000)
@@ -511,7 +511,7 @@ impl History {
                     Pos2::new(start.max(end), rect.bottom()),
                 ),
                 0.,
-                bench::LIME.gamma_multiply(0.18),
+                bench::accent().gamma_multiply(0.18),
             );
             if response.drag_stopped() {
                 self.drag_start = None;

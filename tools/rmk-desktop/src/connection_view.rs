@@ -3,9 +3,9 @@
 use eframe::egui::{self,Color32,FontId,Pos2,Rect,RichText,Shape,Stroke,Vec2};
 use crate::bench;
 use std::time::Duration;
-const WARM:Color32=Color32::from_rgb(235,190,111);
-const WARM_BG:Color32=Color32::from_rgb(50,42,30);
-const OUTLINE:Color32=Color32::from_rgb(103,115,122);
+fn warm()->Color32{bench::error()}
+fn warm_bg()->Color32{bench::accent_fill()}
+fn outline()->Color32{bench::key_edge()}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Kind{Usb,Bluetooth}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -18,8 +18,8 @@ impl Signal{
         Self::Unknown=>"Availability unknown",Self::Reading=>"Reading keyboard",
         Self::Live=>"Live management connection",Self::Offline=>"Keyboard offline",
     }}
-    fn color(self)->Color32{match self{Self::Ready|Self::Live=>bench::LIME,Self::Busy|Self::Recovery|Self::Unknown=>WARM,
-        Self::Detected|Self::Reading|Self::Scanning|Self::Checking=>bench::CYAN,_=>bench::DIM}}
+    fn color(self)->Color32{match self{Self::Ready|Self::Live=>bench::accent(),Self::Busy|Self::Recovery|Self::Unknown=>warm(),
+        Self::Detected|Self::Reading|Self::Scanning|Self::Checking=>bench::cyan(),_=>bench::dim()}}
     fn inserted(self)->bool{matches!(self,Self::Detected|Self::Checking|Self::Ready|Self::Busy|Self::Recovery|Self::Unknown|Self::Reading|Self::Live)}
 }
 #[derive(Clone,Copy)]
@@ -50,7 +50,7 @@ pub fn motion_toggle(ui:&mut egui::Ui){
         ui.ctx().data_mut(|d|d.insert_temp(id,value));
     }
 }
-pub fn frame()->egui::Frame{egui::Frame::new().fill(bench::PLATE).stroke(Stroke::new(1.,bench::ETCH_SOFT)).corner_radius(12).inner_margin(16)}
+pub fn frame()->egui::Frame{egui::Frame::new().fill(bench::plate()).stroke(Stroke::new(1.,bench::etch_soft())).corner_radius(12).inner_margin(16)}
 fn label_status(ui:&mut egui::Ui,signal:Signal){
     ui.horizontal(|ui|{
         let (r,_)=ui.allocate_exact_size(Vec2::splat(9.),egui::Sense::hover());
@@ -59,8 +59,8 @@ fn label_status(ui:&mut egui::Ui,signal:Signal){
     });
 }
 pub fn heading(ui:&mut egui::Ui,title:&str,sub:&str){
-    ui.horizontal_wrapped(|ui|{let _response=ui.label(RichText::new(title).font(bench::display(30.)).color(bench::INK));#[cfg(all(feature="native-fixture-proof",not(feature="web")))] crate::fixture_proof::record(ui,"heading",title,&_response,true);ui.add_space(6.);motion_toggle(ui);});
-    ui.label(RichText::new(sub).size(14.).color(bench::DIM));
+    ui.horizontal_wrapped(|ui|{let _response=ui.label(RichText::new(title).font(bench::display(30.)).color(bench::ink()));#[cfg(all(feature="native-fixture-proof",not(feature="web")))] crate::fixture_proof::record(ui,"heading",title,&_response,true);ui.add_space(6.);motion_toggle(ui);});
+    ui.label(RichText::new(sub).size(14.).color(bench::dim()));
     ui.add_space(12.);
 }
 pub fn illustration(ui:&mut egui::Ui,kind:Kind,signal:Signal,id:&str,height:f32){
@@ -83,51 +83,51 @@ pub fn illustration(ui:&mut egui::Ui,kind:Kind,signal:Signal,id:&str,height:f32)
     if animate{ui.ctx().request_repaint_after(Duration::from_millis(33));}
     if !visible{return}
     let p=ui.painter_at(rect);
-    p.rect_filled(rect,10.,bench::CASE);
-    p.rect_stroke(rect,10.,Stroke::new(1.,bench::ETCH_SOFT),egui::StrokeKind::Inside);
+    p.rect_filled(rect,10.,bench::case());
+    p.rect_stroke(rect,10.,Stroke::new(1.,bench::etch_soft()),egui::StrokeKind::Inside);
     // A restrained baseline of registration dots, not a schematic or board.
-    let dot=Color32::from_rgb(40,46,50);
+    let dot=bench::key();
     let mut y=rect.top()+16.;
     while y<rect.bottom()-12.{let mut x=rect.left()+16.;while x<rect.right()-10.{p.circle_filled(Pos2::new(x,y),0.8,dot);x+=24.;}y+=24.;}
     let scale=((rect.width()-28.)/280.).min((rect.height()-20.)/126.).clamp(0.15,1.55);
     let center=rect.center();
     let pt=|x:f32,y:f32|center+Vec2::new(x*scale,y*scale);
     let boxr=|x:f32,y:f32,w:f32,h:f32|Rect::from_center_size(pt(x,y),Vec2::new(w*scale,h*scale));
-    let edge=Stroke::new((1.45*scale).max(1.),OUTLINE);
+    let edge=Stroke::new((1.45*scale).max(1.),outline());
     let accent=Stroke::new((2.*scale).max(1.2),signal.color());
     match kind{
         Kind::Usb=>{
             // Generic USB-C connector and port only. No CAD geometry or
             // implication the physical board has this exact port position.
             let port=boxr(82.,0.,93.,82.);
-            p.rect_filled(port,12.*scale,bench::PLATE_RAISE);p.rect_stroke(port,12.*scale,edge,egui::StrokeKind::Inside);
+            p.rect_filled(port,12.*scale,bench::raised());p.rect_stroke(port,12.*scale,edge,egui::StrokeKind::Inside);
             let slot=boxr(39.,0.,13.,28.);
-            p.rect_filled(slot,6.*scale,bench::CASE);p.rect_stroke(slot,6.*scale,edge,egui::StrokeKind::Inside);
-            p.line_segment([pt(39.,-7.),pt(39.,7.)],Stroke::new(2.*scale,OUTLINE));
-            for i in 0..3 {p.line_segment([pt(68.+i as f32*13.,-23.),pt(68.+i as f32*13.,23.)],Stroke::new(1.*scale,bench::ETCH));}
+            p.rect_filled(slot,6.*scale,bench::case());p.rect_stroke(slot,6.*scale,edge,egui::StrokeKind::Inside);
+            p.line_segment([pt(39.,-7.),pt(39.,7.)],Stroke::new(2.*scale,outline()));
+            for i in 0..3 {p.line_segment([pt(68.+i as f32*13.,-23.),pt(68.+i as f32*13.,23.)],Stroke::new(1.*scale,bench::etch()));}
             let tip=26.-(1.-progress)*44.;let body=boxr(tip-31.,0.,46.,36.);
             let metal=boxr(tip-2.,0.,14.,22.);
             let cable=vec![pt(-132.,37.),pt(-117.,37.),pt(-105.,32.),pt(-100.,22.),pt(-100.,9.),pt(tip-56.,0.)];
-            p.add(Shape::line(cable.clone(),Stroke::new(11.*scale,Color32::from_rgb(15,17,19))));
-            p.add(Shape::line(cable,Stroke::new(7.*scale,OUTLINE)));
-            p.rect_filled(metal,6.*scale,Color32::from_rgb(121,137,142));p.rect_stroke(metal,6.*scale,edge,egui::StrokeKind::Inside);
-            p.rect_filled(body,8.*scale,bench::PLATE_RAISE);p.rect_stroke(body,8.*scale,accent,egui::StrokeKind::Inside);
-            for i in 0..3{p.line_segment([pt(tip-44.+i as f32*5.,-10.),pt(tip-44.+i as f32*5.,10.)],Stroke::new(1.*scale,bench::ETCH));}
+            p.add(Shape::line(cable.clone(),Stroke::new(11.*scale,bench::case())));
+            p.add(Shape::line(cable,Stroke::new(7.*scale,outline())));
+            p.rect_filled(metal,6.*scale,bench::dim());p.rect_stroke(metal,6.*scale,edge,egui::StrokeKind::Inside);
+            p.rect_filled(body,8.*scale,bench::raised());p.rect_stroke(body,8.*scale,accent,egui::StrokeKind::Inside);
+            for i in 0..3{p.line_segment([pt(tip-44.+i as f32*5.,-10.),pt(tip-44.+i as f32*5.,10.)],Stroke::new(1.*scale,bench::etch()));}
             if signal.inserted(){p.circle_filled(pt(111.,-26.),3.2*scale,signal.color());}
-            else{p.line_segment([pt(tip+13.,0.),pt(29.,0.)],Stroke::new(1.2*scale,bench::DIM));}
+            else{p.line_segment([pt(tip+13.,0.),pt(29.,0.)],Stroke::new(1.2*scale,bench::dim()));}
         }
         Kind::Bluetooth=>{
             let left=boxr(-91.,0.,63.,82.);let right=boxr(91.,0.,63.,82.);
-            for r in [left,right]{p.rect_filled(r,12.*scale,bench::PLATE_RAISE);p.rect_stroke(r,12.*scale,edge,egui::StrokeKind::Inside);}
-            p.rect_filled(boxr(-91.,-5.,44.,45.),7.*scale,bench::CASE);
+            for r in [left,right]{p.rect_filled(r,12.*scale,bench::raised());p.rect_stroke(r,12.*scale,edge,egui::StrokeKind::Inside);}
+            p.rect_filled(boxr(-91.,-5.,44.,45.),7.*scale,bench::case());
             p.rect_stroke(boxr(91.,0.,41.,30.),5.*scale,edge,egui::StrokeKind::Inside);
-            p.line_segment([pt(72.,13.),pt(110.,13.)],Stroke::new(1.1*scale,OUTLINE));
-            p.circle_filled(pt(-91.,27.),3.*scale,bench::DIM);
+            p.line_segment([pt(72.,13.),pt(110.,13.)],Stroke::new(1.1*scale,outline()));
+            p.circle_filled(pt(-91.,27.),3.*scale,bench::dim());
             let bluetooth=vec![pt(-12.,-12.),pt(13.,12.),pt(0.,25.),pt(0.,-25.),pt(13.,-12.),pt(-12.,12.)];
-            p.circle_filled(pt(0.,0.),34.*scale,bench::CASE);
+            p.circle_filled(pt(0.,0.),34.*scale,bench::case());
             p.circle_stroke(pt(0.,0.),34.*scale,accent);
             p.add(Shape::line(bluetooth,accent));
-            for i in 0..3{let y=-14.+i as f32*14.;let col=if progress>i as f32/3.{if signal.inserted(){signal.color()}else{bench::CYAN.gamma_multiply(0.7)}}else{bench::ETCH};
+            for i in 0..3{let y=-14.+i as f32*14.;let col=if progress>i as f32/3.{if signal.inserted(){signal.color()}else{bench::cyan().gamma_multiply(0.7)}}else{bench::etch()};
                 p.circle_filled(pt(-45.,y),2.2*scale,col);p.circle_filled(pt(45.,y),2.2*scale,col);}
         }
     }
@@ -138,20 +138,20 @@ pub fn connection_card(ui:&mut egui::Ui,kind:Kind,signal:Signal,id:&str,title:&s
         let height=if ui.ctx().screen_rect().height()<650.{100.}else{146.};
         illustration(ui,kind,signal,id,height);
         ui.add_space(7.);
-        ui.label(RichText::new(title).font(bench::display(22.)).color(bench::INK));
-        ui.label(RichText::new(description).size(13.).color(bench::DIM));
+        ui.label(RichText::new(title).font(bench::display(22.)).color(bench::ink()));
+        ui.label(RichText::new(description).size(13.).color(bench::dim()));
         label_status(ui,signal);
         ui.add_space(8.);
         contents(ui);
     });});
 }
 pub fn warning(ui:&mut egui::Ui,title:&str,description:&str,details:&[String]){
-    ui.push_id(("setup-notice",title),|ui|{egui::Frame::new().fill(WARM_BG).stroke(Stroke::new(1.,WARM.gamma_multiply(0.5))).inner_margin(12).corner_radius(10).show(ui,|ui|{
+    ui.push_id(("setup-notice",title),|ui|{egui::Frame::new().fill(warm_bg()).stroke(Stroke::new(1.,warm().gamma_multiply(0.5))).inner_margin(12).corner_radius(10).show(ui,|ui|{
         ui.set_min_width(ui.available_width());
-        let _response=ui.label(RichText::new(title).font(bench::display(16.)).color(WARM));
+        let _response=ui.label(RichText::new(title).font(bench::display(16.)).color(warm()));
         #[cfg(all(feature="native-fixture-proof",not(feature="web")))] crate::fixture_proof::record(ui,"warning",title,&_response,true);
-        ui.label(RichText::new(description).size(13.).color(bench::INK));
-        if !details.is_empty(){ui.collapsing("Technical details",|ui|{for d in details{ui.label(RichText::new(d).font(bench::mono(11.)).color(bench::DIM));}});}
+        ui.label(RichText::new(description).size(13.).color(bench::ink()));
+        if !details.is_empty(){ui.collapsing("Technical details",|ui|{for d in details{ui.label(RichText::new(d).font(bench::mono(11.)).color(bench::dim()));}});}
     });});
 }
 pub fn issue_copy(raw:&str)->(&'static str,&'static str){
@@ -172,17 +172,17 @@ pub fn errors(ui:&mut egui::Ui,details:&[String]){
     if let Some(last)=details.iter().rev().find(|e|issue_copy(e).0=="Previous edit needs verification").or_else(||details.last()){let (title,desc)=issue_copy(last);ui.add_space(8.);warning(ui,title,desc,details);}
 }
 pub fn board_panel(ui:&mut egui::Ui,selected:bool,id:impl std::hash::Hash,contents:impl FnOnce(&mut egui::Ui)){
-    ui.push_id(id,|ui|{egui::Frame::new().fill(if selected{bench::LIME_DEEP}else{bench::PLATE_RAISE})
-        .stroke(Stroke::new(1.,if selected{bench::LIME}else{bench::ETCH_SOFT})).corner_radius(8).inner_margin(9).show(ui,|ui|{
+    ui.push_id(id,|ui|{egui::Frame::new().fill(if selected{bench::accent_fill()}else{bench::raised()})
+        .stroke(Stroke::new(1.,if selected{bench::accent()}else{bench::etch_soft()})).corner_radius(8).inner_margin(9).show(ui,|ui|{
             ui.set_min_width(ui.available_width());contents(ui);
         });});
 }
 pub fn board_identity(ui:&mut egui::Ui,name:&str,detail:&str,identity:&str,selected:bool,saved:bool){
-    let _response=ui.label(RichText::new(name).font(bench::display(14.)).color(if selected{bench::LIME}else{bench::INK}));
+    let _response=ui.label(RichText::new(name).font(bench::display(14.)).color(if selected{bench::accent()}else{bench::ink()}));
     #[cfg(all(feature="native-fixture-proof",not(feature="web")))] crate::fixture_proof::record(ui,"board",name,&_response,true);
-    ui.label(RichText::new(detail).size(11.).color(bench::DIM));
-    if saved{ui.label(RichText::new("Saved on this computer").size(10.).color(bench::INK));}
-    ui.collapsing("Identity",|ui|{ui.label(RichText::new(identity).font(bench::mono(10.)).color(bench::DIM));});
+    ui.label(RichText::new(detail).size(11.).color(bench::dim()));
+    if saved{ui.label(RichText::new("Saved on this computer").size(10.).color(bench::ink()));}
+    ui.collapsing("Identity",|ui|{ui.label(RichText::new(identity).font(bench::mono(10.)).color(bench::dim()));});
 }
 #[cfg(test)]
 mod tests{

@@ -264,7 +264,7 @@ impl PanelState {
 
     pub(super) fn show(&mut self, ui: &mut egui::Ui, schema: Option<&AgentSchema>, cli: Option<&Path>) {
         let title = RichText::new("Maintenance · first-flash review")
-            .font(super::bench::mono_bold(12.0)).color(super::bench::DIM);
+            .font(super::bench::mono_bold(12.0)).color(super::bench::dim());
         egui::CollapsingHeader::new(title)
             .id_salt("maintenance-first-flash")
             .default_open(false)
@@ -276,7 +276,7 @@ impl PanelState {
                     if let Some(tag) = &self.release_tag {
                         ui.label(RichText::new(tag).font(super::bench::mono(11.0)).color(super::INK));
                     } else {
-                        ui.label(RichText::new(EXPECTED_RELEASE).font(super::bench::mono(11.0)).color(super::bench::DIM));
+                        ui.label(RichText::new(EXPECTED_RELEASE).font(super::bench::mono(11.0)).color(super::bench::dim()));
                     }
                 });
                 ui.label(RichText::new("Choose the exact physical model yourself. A matching controller or bootloader label does not establish the keyboard or its wiring.")
@@ -403,7 +403,7 @@ impl PanelState {
                         });
                         if let Some(path) = &self.saved_snapshot {
                             ui.label(RichText::new(format!("Reviewed snapshot · {} · create-only; existing files are not replaced", path.display()))
-                                .font(super::bench::mono(10.0)).color(super::bench::DIM));
+                                .font(super::bench::mono(10.0)).color(super::bench::dim()));
                         }
                     }
 
@@ -432,7 +432,7 @@ impl PanelState {
                         let digest = plan.get("uf2_sha256").and_then(Value::as_str).unwrap_or("—");
                         let bytes = plan.get("uf2_bytes").and_then(Value::as_u64).unwrap_or(0);
                         let candidate = plan.get("candidate_id").and_then(Value::as_str).unwrap_or("—");
-                        egui::Frame::new().fill(super::bench::LIME_DEEP)
+                        egui::Frame::new().fill(super::bench::accent_fill())
                             .stroke(egui::Stroke::new(1.0_f32, super::ACCENT))
                             .inner_margin(egui::Margin::same(9)).corner_radius(5).show(ui, |ui| {
                                 ui.label(RichText::new("REVIEWED · READ ONLY · NO TRANSFER")
@@ -493,7 +493,7 @@ impl PanelState {
         ui.horizontal_wrapped(|ui| {
             for id in capabilities {
                 let state = schema.map(|schema| capability_state(schema, id)).unwrap_or("schema unavailable");
-                let color = if state == "ready" { super::ACCENT } else { super::bench::DIM };
+                let color = if state == "ready" { super::ACCENT } else { super::bench::dim() };
                 ui.label(RichText::new(format!("{id} · {state}"))
                     .font(super::bench::mono(10.0)).color(color));
             }
@@ -530,7 +530,7 @@ fn capability_state(schema: &AgentSchema, id: &str) -> &'static str {
 fn status_label(ui: &mut egui::Ui, schema: &AgentSchema, id: &str) {
     let label = capability_state(schema, id);
     ui.label(RichText::new(label).font(super::bench::mono(10.0)).color(
-        if label == "ready" { super::ACCENT } else { super::bench::DIM },
+        if label == "ready" { super::ACCENT } else { super::bench::dim() },
     ));
 }
 

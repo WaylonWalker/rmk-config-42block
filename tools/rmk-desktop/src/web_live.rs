@@ -334,7 +334,7 @@ impl LivePanel {
                 return;
             }
         };
-        ui.label(RichText::new(status).color(crate::bench::DIM));
+        ui.label(RichText::new(status).color(crate::bench::dim()));
         ui.separator();
     }
 }
