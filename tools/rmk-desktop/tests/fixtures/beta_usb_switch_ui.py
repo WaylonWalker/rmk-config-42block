@@ -111,7 +111,21 @@ def run(mode):
                     wait_for(lambda:not visible(win,image,"Shortblock managed",True) and not visible(win,image,"shortblock_9",True))
                     assert visible(win,image,"Shortblock")
                     screen(win,OUT/"wide-explicit-collapsed.png")
-                    subprocess.run(["xdotool","key","Return"],check=True)
+                    # A pointer click does not guarantee keyboard focus.
+                    # Navigate with actual Tab events, and verify the icon's
+                    # rendered focus accent before Enter. Exact audited
+                    # Graphite icon x21..40 y14..33: collapsed screenshot
+                    # had 0 accent pixels, expanded active icon had 58.
+                    def focused_icon_pixels():
+                        p=OUT/"wide-keyboard-focus.png";screen(win,p)
+                        assert cmd("identify","-format","%wx%h",str(p)).decode()=="1120x900"
+                        return float(cmd("convert",str(p),"-crop","20x20+21+14","+repage","-fill","black","+opaque","#d5f25a","-fill","white","-opaque","#d5f25a","-colorspace","Gray","-format","%[fx:mean*w*h]","info:").decode())
+                    for _ in range(40):
+                        if focused_icon_pixels()>20:break
+                        subprocess.run(["xdotool","key","--clearmodifiers","Tab"],check=True)
+                        time.sleep(.12)
+                    assert focused_icon_pixels()>20, "Sidebar icon was not keyboard focusable"
+                    subprocess.run(["xdotool","key","--clearmodifiers","Return"],check=True)
                     wait_for(lambda:visible(win,image,"Shortblock managed",True) and visible(win,image,"shortblock_9",True))
                     screen(win,OUT/"wide-keyboard-expanded.png")
                     assert alive(oldpid)
