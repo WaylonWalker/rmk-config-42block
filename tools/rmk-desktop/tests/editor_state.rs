@@ -254,3 +254,11 @@ fn allocated_layer_candidate_tokens_are_exact_and_non_stranding(){
     let i=Editor::default().request_preview(s,"Transparent",1).unwrap();
     assert_eq!(i.wire().unwrap().candidate_name,"Transparent");
 }
+
+#[test]
+fn existing_base_momentary_route_offers_only_ordinary_replacement_for_owner_review(){
+    let mut s=selection();s.position.layer=0;s.old=json!({"Single":{"LayerOn":2}});
+    assert!(Editor::default().request_preview(s.clone(),"B",1).is_ok());
+    assert!(Editor::default().request_preview(s.clone(),"LayerOn:3",1).is_err());
+    assert!(Editor::default().request_preview(s,"Transparent",1).is_err());
+}

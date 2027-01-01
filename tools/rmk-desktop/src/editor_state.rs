@@ -42,7 +42,7 @@ pub fn exact_candidate(action:&Value)->Option<String>{
     (replacement(&name).as_ref()==Some(action)).then_some(name)
 }
 pub fn editable_old(action:&Value,layer:u8)->bool{
-    exact_hid(action).is_some()||(layer>0&&action==&json!("Transparent"))
+    exact_hid(action).is_some()||(layer>0&&action==&json!("Transparent"))||(layer==0&&exact_candidate(action).is_some_and(|name|name.starts_with("LayerOn:")))
 }
 pub fn candidate_allowed(target:&Selection,name:&str)->bool{
     if name=="Transparent"{return target.position.layer>0&&exact_hid(&target.old).is_some()}

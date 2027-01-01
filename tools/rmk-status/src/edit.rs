@@ -28,6 +28,26 @@ pub(super) struct Preview {
     token:String, deadline:Instant, position:Position, old:KeyAction,new:KeyAction,
     challenge:Vec<(u8,u8)>,
     layer_proof:Option<Value>,
+    exact_inverse:bool,
+}
+pub(super) struct UndoReceipt{position:Position,created:KeyAction,previous:KeyAction,expected_snapshot:Value}
+impl UndoReceipt{
+    fn matches(&self,p:Position,old:KeyAction,new:KeyAction)->bool{
+        self.position==p&&exact(self.created,old)&&exact(self.previous,new)
+    }
+}
+// Backend-private receipt; generated from the exact pre-write checked map,
+// not the GUI request. The bound owner keeps it only after verified success.
+pub(super) fn new_momentary_undo(p:&Preview)->Option<UndoReceipt>{
+    if p.position.layer!=0||!ordinary(p.old)||!matches!(p.new,KeyAction::Single(Action::LayerOn(_))){return None}
+    let mut expected_snapshot=p.layer_proof.clone()?;
+    let rows=usize::try_from(expected_snapshot["rows"].as_u64()?).ok()?;
+    let cols=usize::try_from(expected_snapshot["cols"].as_u64()?).ok()?;
+    let index=(usize::from(p.position.layer)*rows+usize::from(p.position.row))*cols+usize::from(p.position.col);
+    let at=expected_snapshot["actions"].as_array_mut()?.get_mut(index)?;
+    if *at!=json!(p.old){return None}
+    *at=json!(p.new);
+    Some(UndoReceipt{position:p.position,created:p.new,previous:p.old,expected_snapshot})
 }
 pub(super) struct ApplyResult { pub reply:Value, pub reconnect:bool }
 
@@ -64,7 +84,7 @@ pub(super) fn bound_replacement(name:&str)->Option<KeyAction>{
 #[derive(Clone)]
 pub(super) struct LayerSnapshot {
     rows:u8,cols:u8,layers:u8,default_layer:u8,current_layer:u8,actions:Vec<KeyAction>,
-    indirect_empty:bool,
+    indirect_empty:bool,physical_positions:Vec<(u8,u8)>,
 }
 impl LayerSnapshot{
     fn at(&self,p:Position)->Option<KeyAction>{
@@ -72,20 +92,24 @@ impl LayerSnapshot{
         self.actions.get((usize::from(p.layer)*usize::from(self.rows)+usize::from(p.row))*usize::from(self.cols)+usize::from(p.col)).copied()
     }
 }
-fn layer_proof(p:Position,new:KeyAction,g:&Guard,s:&LayerSnapshot)->Result<Value,String>{
-    if !s.indirect_empty||s.default_layer!=0||s.current_layer!=0||s.layers!=g.num_layers||
+fn layer_proof(p:Position,new:KeyAction,g:&Guard,s:&LayerSnapshot,allow_exact_inverse:bool)->Result<Value,String>{
+    let physical:std::collections::BTreeSet<_>=s.physical_positions.iter().copied().collect();
+    if physical.len()!=s.physical_positions.len()||!physical.contains(&(p.row,p.col))||physical.iter().any(|&(r,c)|r>=s.rows||c>=s.cols)||
+        !s.indirect_empty||s.default_layer!=0||s.current_layer!=0||s.layers!=g.num_layers||
         s.at(p).is_none_or(|old|!exact(old,g.old))||
         s.actions.len()!=usize::from(s.rows)*usize::from(s.cols)*usize::from(s.layers){
         return Err("Layer edits require a complete simple keymap, no macros/Morse and inactive layers".into())
     }
     // Only a momentary hold route from base, or transparent/HID in a
     // nondefault allocated slot. Never remove/replace a layer hold route.
-    let target=match (p.layer,g.old,new){
-        (0,old,KeyAction::Single(Action::LayerOn(n))) if ordinary(old)&&n>0&&n<s.layers=>Some(n),
-        (l,KeyAction::Transparent,new) if l>0&&ordinary(new)=>None,
-        (l,old,KeyAction::Transparent) if l>0&&ordinary(old)=>None,
+    let (target,remove)=match (p.layer,g.old,new){
+        (0,old,KeyAction::Single(Action::LayerOn(n))) if ordinary(old)&&n>0&&n<s.layers=>(Some(n),None),
+        (0,KeyAction::Single(Action::LayerOn(n)),new) if ordinary(new)&&n>0&&n<s.layers=>(None,Some(n)),
+        (l,KeyAction::Transparent,new) if l>0&&ordinary(new)=>(None,None),
+        (l,old,KeyAction::Transparent) if l>0&&ordinary(old)=>(None,None),
         _=>return Err("Only base momentary layer holds and allocated transparent/HID slots are supported".into())
     };
+    let mut alternate=0;
     // Require the current board to be a simple HID/transparent/momentary
     // map. Unknown nested, sticky, tap-hold, toggle or default-layer actions
     // are not inferred or modified by this first layer-edit policy.
@@ -95,16 +119,22 @@ fn layer_proof(p:Position,new:KeyAction,g:&Guard,s:&LayerSnapshot)->Result<Value
         match a{
             KeyAction::No|KeyAction::Transparent|KeyAction::Single(Action::Key(KeyCode::Hid(_)))=>{},
             KeyAction::Single(Action::LayerOn(n)) if l==0&&n>0&&n<s.layers=>{
+                if !physical.contains(&(r,c))||g.lock.key_positions.iter().any(|&(kr,kc)|kr==r&&kc==c){return Err("Momentary route is nonphysical or overlaps protected challenge".into())}
                 for higher in 1..s.layers{
                     if s.at(Position{layer:higher,..q})!=Some(KeyAction::Transparent){return Err("Existing momentary hold route is covered; layer edits refused".into())}
                 }
-                if p.row==r&&p.col==c{return Err("Existing momentary hold position is protected on every layer".into())}
+                if p.row==r&&p.col==c{
+                    if !(p.layer==0&&remove==Some(n)){return Err("Existing momentary hold position is protected on every layer".into())}
+                }else if remove==Some(n){alternate+=1;}
             },
             _=>return Err("Complex or ambiguous keymap action; layer edits refused".into())
         }
     }}}
     let base=s.at(Position{layer:0,..p}).ok_or("Missing base action")?;
-    if !ordinary(base){return Err("Layer edit requires an ordinary HID base position".into())}
+    if remove.is_some(){
+        if alternate==0&&!allow_exact_inverse{return Err("Cannot remove the last verified hold; restore an unchanged same-session creation exactly or keep another verified hold".into())}
+        if !matches!(base,KeyAction::Single(Action::LayerOn(n)) if Some(n)==remove){return Err("Momentary route changed".into())}
+    }else if !ordinary(base){return Err("Layer edit requires an ordinary HID base position".into())}
     if target.is_some(){
         // Keep all higher layer slots transparent at the hold coordinate; we
         // never edit that physical route in a subsequent higher layer.
@@ -127,7 +157,7 @@ fn layer_proof(p:Position,new:KeyAction,g:&Guard,s:&LayerSnapshot)->Result<Value
         if refs.iter().any(|a|[fork.trigger,fork.positive_output,fork.negative_output].contains(a)){return Err("Layer action or fallthrough is referenced by a fork".into())}
     }
     Ok(json!({"rows":s.rows,"cols":s.cols,"layers":s.layers,"default":s.default_layer,"current":s.current_layer,
-        "actions":s.actions,"combos":g.combos,"forks":g.forks}))
+        "actions":s.actions,"physical_positions":s.physical_positions,"combos":g.combos,"forks":g.forks}))
 }
 fn needs_layer_proof(old:KeyAction,new:KeyAction)->bool{
     matches!(old,KeyAction::Transparent|KeyAction::Single(Action::LayerOn(_)))||
@@ -209,6 +239,8 @@ impl EditLink for Client {
             let count=usize::from(caps.num_layers)*usize::from(caps.num_rows)*usize::from(caps.num_cols);
             if caps.is_split||caps.num_encoders!=0||caps.num_layers<2||caps.num_layers>8||count==0||count>256||
                 caps.max_macros>32||caps.max_morses>32||!caps.bulk_transfer_supported{return Err("Layer snapshot exceeds first safe editor scope".into())}
+            let layout=self.get_layout().await.map_err(|e|e.to_string())?;
+            let physical_positions=layout.variants.get(layout.default_variant as usize).ok_or("Missing default physical layout")?.keys.iter().map(|k|(k.row,k.col)).collect();
             let default_layer=self.get_default_layer().await.map_err(|e|e.to_string())?;
             let current_layer=self.get_current_layer().await.map_err(|e|e.to_string())?;
             let actions=self.read_all_keymap().await.map_err(|e|e.to_string())?;
@@ -219,7 +251,7 @@ impl EditLink for Client {
                 let m=self.get_macro(i).await.map_err(|e|e.to_string())?;
                 if !m.as_bytes().is_empty(){return Err("Macro configuration exists; layer edits are unavailable".into())}
             }
-            Ok(LayerSnapshot{rows:caps.num_rows,cols:caps.num_cols,layers:caps.num_layers,default_layer,current_layer,actions,indirect_empty:true})
+            Ok(LayerSnapshot{rows:caps.num_rows,cols:caps.num_cols,layers:caps.num_layers,default_layer,current_layer,actions,indirect_empty:true,physical_positions})
         }).await.map_err(|_|"Layer snapshot read timed out".to_string())?
     }
     async fn read_key(&self,p:Position)->Result<KeyAction,String> {required(self.get_key(p.layer,p.row,p.col)).await}
@@ -359,16 +391,25 @@ pub(super) async fn read_only_layer_plan<L:EditLink>(link:&L,p:Position,expected
 }
 
 pub(super) async fn preview<L:EditLink>(link:&L,p:Position,new:KeyAction)->Result<(Preview,Value),String> {
-    preview_policy(link,p,new,false).await
+    preview_policy(link,p,new,false,None).await
 }
 pub(super) async fn preview_bound<L:EditLink>(link:&L,p:Position,new:KeyAction)->Result<(Preview,Value),String>{
-    preview_policy(link,p,new,true).await
+    preview_policy(link,p,new,true,None).await
 }
-async fn preview_policy<L:EditLink>(link:&L,p:Position,new:KeyAction,bound:bool)->Result<(Preview,Value),String>{
+pub(super) async fn preview_bound_with_undo<L:EditLink>(link:&L,p:Position,new:KeyAction,undo:Option<&UndoReceipt>)->Result<(Preview,Value),String>{
+    preview_policy(link,p,new,true,undo).await
+}
+async fn preview_policy<L:EditLink>(link:&L,p:Position,new:KeyAction,bound:bool,undo:Option<&UndoReceipt>)->Result<(Preview,Value),String>{
     let g=link.guard(p).await?;
+    let mut exact_inverse=false;
     let proof=if bound&&needs_layer_proof(g.old,new){
         validate_prerequisites(p,&g)?;
-        Some(layer_proof(p,new,&g,&link.layer_snapshot().await?)?)
+        let snapshot=link.layer_snapshot().await?;
+        if let Some(receipt)=undo.filter(|r|r.matches(p,g.old,new)){
+            let candidate=layer_proof(p,new,&g,&snapshot,true)?;
+            if candidate==receipt.expected_snapshot{exact_inverse=true;Some(candidate)}
+            else{Some(layer_proof(p,new,&g,&snapshot,false)?)}
+        }else{Some(layer_proof(p,new,&g,&snapshot,false)?)}
     }else{validate(p,new,&g)?;None};
     let time=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e|e.to_string())?.as_nanos();
     let token=format!("{time:x}-{:x}",NEXT_TOKEN.fetch_add(1,Ordering::Relaxed));
@@ -377,7 +418,7 @@ async fn preview_policy<L:EditLink>(link:&L,p:Position,new:KeyAction,bound:bool)
         "position":p,"old_action":g.old,"new_action":new,"challenge":challenge,
         "write_attempted":false,
         "instruction":"Confirm this token, then hold all reported physical challenge coordinates simultaneously. No change has been made."});
-    Ok((Preview{token,deadline:Instant::now()+PREVIEW_TTL,position:p,old:g.old,new,challenge,layer_proof:proof},value))
+    Ok((Preview{token,deadline:Instant::now()+PREVIEW_TTL,position:p,old:g.old,new,challenge,layer_proof:proof,exact_inverse},value))
 }
 pub(super) async fn make_preview(client:&Client,p:Position,new:KeyAction)->Result<(Preview,Value),String> {
     preview(client,p,new).await
@@ -426,7 +467,7 @@ pub(super) async fn apply<L:EditLink>(link:&L,p:Preview,cancelled:impl Fn()->boo
     if challenge(&g.lock)!=p.challenge {return fail("Physical challenge changed after preview".into(),false)}
     if let Some(expected)=p.layer_proof.as_ref(){
         if let Err(e)=validate_prerequisites(p.position,&g){return fail(e,!g.lock.locked||g.lock.unlocking)}
-        let result=match link.layer_snapshot().await {Ok(s)=>layer_proof(p.position,p.new,&g,&s),Err(e)=>Err(e)};
+        let result=match link.layer_snapshot().await {Ok(s)=>layer_proof(p.position,p.new,&g,&s,p.exact_inverse),Err(e)=>Err(e)};
         match result{Ok(actual) if &actual==expected=>{},Ok(_)=>return fail("Layer snapshot changed after preview".into(),false),Err(e)=>return fail(e,false)}
     }else if let Err(e)=validate(p.position,p.new,&g) {return fail(e,!g.lock.locked||g.lock.unlocking)}
     if cancelled() {return fail("Edit cancelled before write".into(),false)}
@@ -440,7 +481,7 @@ pub(super) async fn apply<L:EditLink>(link:&L,p:Preview,cancelled:impl Fn()->boo
         if let Some(expected)=p.layer_proof.as_ref(){
             let fresh=link.guard(p.position).await?;
             if !fresh.storage||!fresh.physical||fresh.lock.locked||fresh.lock.unlocking||challenge(&fresh.lock)!=p.challenge{return Err("Layer key or physical challenge changed before write".into())}
-            if &layer_proof(p.position,p.new,&fresh,&link.layer_snapshot().await?)?!=expected{return Err("Layer snapshot changed during challenge".into())}
+            if &layer_proof(p.position,p.new,&fresh,&link.layer_snapshot().await?,p.exact_inverse)?!=expected{return Err("Layer snapshot changed during challenge".into())}
         }
         if cancelled() {return Err("Edit cancelled before write".into())}
         write_attempted=true;
@@ -549,7 +590,7 @@ mod tests {
         for a in actions.iter_mut().take(16){*a=hid("A")}
         let i=(usize::from(p.layer)*4+usize::from(p.row))*4+usize::from(p.col);
         actions[i]=old;
-        *f.layer.borrow_mut()=Some(LayerSnapshot{rows:4,cols:4,layers:4,default_layer:0,current_layer:0,actions,indirect_empty:true});
+        *f.layer.borrow_mut()=Some(LayerSnapshot{rows:4,cols:4,layers:4,default_layer:0,current_layer:0,actions,indirect_empty:true,physical_positions:(0..4).flat_map(|r|(0..4).map(move|c|(r,c))).collect()});
         f
     }
     #[tokio::test]
@@ -606,6 +647,50 @@ mod tests {
         during.change_on_layer_read.set(3);let result=apply(&during,p,||false).await;assert_eq!(result.reply["write_attempted"],false);assert_eq!(during.writes.get(),0);assert!(during.locked.get());
         let cancelled=simple_layer_fixture(base,hid("A"));let (p,_)=preview_bound(&cancelled,base,hold).await.unwrap();
         assert_eq!(apply(&cancelled,p,||true).await.reply["write_attempted"],false);assert_eq!(cancelled.writes.get(),0);
+    }
+    #[tokio::test]
+    async fn bound_momentary_removal_requires_another_physical_same_target_hold(){
+        let base=Position{layer:0,..POS};let hold=bound_replacement("LayerOn:2").unwrap();
+        let last=simple_layer_fixture(base,hold);
+        assert!(preview_bound(&last,base,hid("B")).await.is_err());
+        let alt=simple_layer_fixture(base,hold);
+        alt.layer.borrow_mut().as_mut().unwrap().actions[5]=hold;
+        let (p,v)=preview_bound(&alt,base,hid("B")).await.unwrap();assert_eq!(v["write_attempted"],false);
+        let result=apply(&alt,p,||false).await;assert_eq!(result.reply["ok"],true);assert_eq!(alt.writes.get(),1);assert!(alt.locked.get());
+        let wrong=simple_layer_fixture(base,hold);
+        wrong.layer.borrow_mut().as_mut().unwrap().actions[5]=bound_replacement("LayerOn:3").unwrap();
+        assert!(preview_bound(&wrong,base,hid("B")).await.is_err());
+        let hole=simple_layer_fixture(base,hold);
+        hole.layer.borrow_mut().as_mut().unwrap().actions[5]=hold;
+        hole.layer.borrow_mut().as_mut().unwrap().physical_positions.retain(|&p|p!=(1,1));
+        assert!(preview_bound(&hole,base,hid("B")).await.is_err());
+        let challenge=simple_layer_fixture(base,hold);challenge.layer.borrow_mut().as_mut().unwrap().actions[2]=hold;
+        assert!(preview_bound(&challenge,base,hid("B")).await.is_err());
+        let covered=simple_layer_fixture(base,hold);covered.layer.borrow_mut().as_mut().unwrap().actions[5]=hold;
+        covered.layer.borrow_mut().as_mut().unwrap().actions[21]=hid("C");
+        assert!(preview_bound(&covered,base,hid("B")).await.is_err());
+    }
+    #[tokio::test]
+    async fn exact_inverse_receipt_only_restores_recent_unchanged_hold_creation(){
+        let base=Position{layer:0,..POS};let hold=bound_replacement("LayerOn:2").unwrap();
+        let f=simple_layer_fixture(base,hid("A"));
+        let (create,_)=preview_bound(&f,base,hold).await.unwrap();
+        let receipt=new_momentary_undo(&create).unwrap();
+        assert_eq!(apply(&f,create,||false).await.reply["ok"],true);
+        let now=simple_layer_fixture(base,hold);
+        assert!(preview_bound(&now,base,hid("A")).await.is_err());
+        assert!(preview_bound_with_undo(&now,base,hid("B"),Some(&receipt)).await.is_err());
+        let (inverse,_)=preview_bound_with_undo(&now,base,hid("A"),Some(&receipt)).await.unwrap();
+        assert!(inverse.exact_inverse);
+        let result=apply(&now,inverse,||false).await;assert_eq!(result.reply["ok"],true);
+        assert_eq!(now.writes.get(),1);assert!(now.locked.get());
+        let changed=simple_layer_fixture(base,hold);changed.layer.borrow_mut().as_mut().unwrap().actions[0]=hid("Z");
+        assert!(preview_bound_with_undo(&changed,base,hid("A"),Some(&receipt)).await.is_err());
+        let during=simple_layer_fixture(base,hold);
+        let (inverse,_)=preview_bound_with_undo(&during,base,hid("A"),Some(&receipt)).await.unwrap();
+        during.change_on_layer_read.set(3);
+        assert_eq!(apply(&during,inverse,||false).await.reply["write_attempted"],false);
+        assert_eq!(during.writes.get(),0);assert!(during.locked.get());
     }
     #[tokio::test]
     async fn ordinary_legacy_preview_cannot_admit_new_layer_types(){

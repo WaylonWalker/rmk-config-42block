@@ -129,7 +129,7 @@ impl Dialog{
                                     }
                                 }
                             });
-                            muted(ui,"Hold activates an existing layer only while pressed. Its physical button stays transparent on upper layers.");
+                            muted(ui,"Hold activates an existing layer only while pressed. Keep its physical button transparent on upper layers. Restore a just-created hold to its exact previous key in the same unchanged session, or keep another verified hold for that layer.");
                         }
                         let q=self.query.trim().to_ascii_lowercase();
                         let mut names:Vec<String>=(b'A'..=b'Z').map(|v|(v as char).to_string()).collect();
@@ -183,6 +183,7 @@ impl Dialog{
                     Phase::Complete=>{
                         receipt(ui,"Change acknowledged");receipt(ui,"Exact action read back");receipt(ui,"Lock verified");
                         muted(ui,"Verified in this session; persistence across reboot has not been tested.");
+                        if self.candidate.as_deref().is_some_and(|n|n.starts_with("LayerOn:")){muted(ui,format!("To undo this newly created hold, reselect it and choose {} in this same unchanged session. Do not disconnect or edit another key first.",candidate_label(&old)));}
                         if button(ui,"Close",true,true){self.close();}
                     }
                     Phase::Uncertain(message)=>{
