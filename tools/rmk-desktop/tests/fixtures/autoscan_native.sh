@@ -116,7 +116,7 @@ PY
   return 1
 }
 stage=select-usb
-click_text 'autoscan.?sam.*fixture.one'
+click_text 'autoscan.?sam'
 stage=open-read-only
 click_text '^Read.only$'
 for i in $(seq 1 30); do
@@ -237,6 +237,8 @@ grep -qi 'Workshop Sam' "$out/current.txt"
 verify_memory "Workshop Sam Offline"
 import -window root "$out/renamed-after-reopen.png"
 click_sidebar_word Forget
+verify_memory "Workshop Sam Offline"
+click_sidebar_word locally
 for i in $(seq 1 20); do
   if python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["boards"]==[]' "$memory" 2>/dev/null; then break; fi
   sleep .2

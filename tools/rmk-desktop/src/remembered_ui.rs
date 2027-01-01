@@ -9,7 +9,7 @@ use std::{sync::mpsc::{self,Receiver,SyncSender,TryRecvError},thread};
 enum Work{Remember(Identity),Forget(Identity),Rename(Identity,String)}
 struct RenameDraft{identity:Identity,label:String,focus:bool}
 struct Reply{mutation:bool,result:Result<Vec<RememberedBoard>,String>}
-pub(super)struct Client{tx:Option<SyncSender<Work>>,rx:Receiver<Reply>,records:Vec<RememberedBoard>,pending:usize,rename_draft:Option<RenameDraft>,pub error:Option<String>}
+pub(super)struct Client{tx:Option<SyncSender<Work>>,rx:Receiver<Reply>,records:Vec<RememberedBoard>,pending:usize,rename_draft:Option<RenameDraft>,forget_draft:Option<Identity>,pub error:Option<String>}
 impl Client{
     pub(super)fn new(ctx:egui::Context)->Self{
         let(tx,requests)=mpsc::sync_channel::<Work>(8);let(events,rx)=mpsc::sync_channel(9);
@@ -25,9 +25,9 @@ impl Client{
             }
         });
         let error=worker.as_ref().err().map(|_|"Local remembered boards worker unavailable".to_owned());
-        Self{tx:worker.ok().map(|_|tx),rx,records:vec![],pending:0,rename_draft:None,error}
+        Self{tx:worker.ok().map(|_|tx),rx,records:vec![],pending:0,rename_draft:None,forget_draft:None,error}
     }
-    #[cfg(test)]pub(super)fn disabled()->Self{let(_,rx)=mpsc::sync_channel(1);Self{tx:None,rx,records:vec![],pending:0,rename_draft:None,error:None}}
+    #[cfg(test)]pub(super)fn disabled()->Self{let(_,rx)=mpsc::sync_channel(1);Self{tx:None,rx,records:vec![],pending:0,rename_draft:None,forget_draft:None,error:None}}
     pub(super)fn records(&self)->&[RememberedBoard]{&self.records}
     pub(super)fn busy(&self)->bool{self.pending>0}
     fn submit(&mut self,work:Work)->bool{
@@ -35,9 +35,9 @@ impl Client{
         else{self.error=Some("Could not update local remembered boards. Try again.".into());false}
     }
     pub(super)fn remember(&mut self,id:Identity){let _=self.submit(Work::Remember(id));}
-    pub(super)fn forget(&mut self,id:Identity){if self.rename_draft.as_ref().is_some_and(|d|d.identity==id){self.rename_draft=None;}let _=self.submit(Work::Forget(id));}
+    pub(super)fn forget(&mut self,id:Identity){if self.rename_draft.as_ref().is_some_and(|d|d.identity==id){self.rename_draft=None;}if self.forget_draft.as_ref()==Some(&id){self.forget_draft=None;}let _=self.submit(Work::Forget(id));}
     fn begin_rename(&mut self,record:&RememberedBoard){
-        self.rename_draft=Some(RenameDraft{identity:record.identity.clone(),label:record.label.clone().unwrap_or_else(||record.identity.product.clone()),focus:true});
+        self.forget_draft=None;self.rename_draft=Some(RenameDraft{identity:record.identity.clone(),label:record.label.clone().unwrap_or_else(||record.identity.product.clone()),focus:true});
     }
     fn save_rename(&mut self)->bool{
         if self.busy(){return false}
@@ -68,10 +68,41 @@ impl Client{
             if cancel{self.rename_draft=None;}else if save{let _=self.save_rename();}
         });
     }
+    /// Contextual local actions. The explicit confirmation returns an intent
+    /// to Desktop, which cancels any pending auto-remember/replug as before.
+    /// It never edits owner registry, pairing, or firmware.
+    fn begin_forget(&mut self,record:&RememberedBoard){
+        self.rename_draft=None;
+        self.forget_draft=Some(record.identity.clone());
+    }
+    fn confirm_forget(&mut self,record:&RememberedBoard)->bool{
+        if self.busy()||self.forget_draft.as_ref()!=Some(&record.identity){return false}
+        self.forget_draft=None;true
+    }
+    pub(super)fn draw_actions(&mut self,ui:&mut egui::Ui,record:&RememberedBoard,managed:bool)->bool{
+        ui.push_id((&record.identity,"board-actions"),|ui|{
+            if self.forget_draft.as_ref()==Some(&record.identity){
+                ui.label(egui::RichText::new("Forget this saved board?").strong().size(12.));
+                ui.label(egui::RichText::new(if managed{"Only its local nickname/record is removed. Managed owner and Bluetooth pairing stay."}else{"Only the local record is removed. Device, Bluetooth pairing and configuration stay."}).size(11.).color(crate::bench::DIM));
+                let mut confirm=false;
+                ui.horizontal_wrapped(|ui|{
+                    confirm=ui.add_enabled(!self.busy(),egui::Button::new("Forget locally").small()).clicked();
+                    if ui.small_button("Cancel").clicked(){self.forget_draft=None;}
+                });
+                return confirm&&self.confirm_forget(record)
+            }
+            let renaming=self.rename_draft.as_ref().is_some_and(|d|d.identity==record.identity);
+            if renaming{self.draw_rename(ui,record);return false}
+            ui.horizontal_wrapped(|ui|{
+                self.draw_rename(ui,record);
+                if ui.add_enabled(!self.busy(),egui::Button::new("Forget").small()).on_hover_text("Remove only this local saved record.").clicked(){self.begin_forget(record);}
+            });false
+        }).inner
+    }
     pub(super)fn poll(&mut self){
         loop{match self.rx.try_recv(){
             Ok(reply)=>{if reply.mutation{self.pending=self.pending.saturating_sub(1);}
-                match reply.result{Ok(records)=>{if self.rename_draft.as_ref().is_some_and(|d|!records.iter().any(|r|r.identity==d.identity)){self.rename_draft=None;}self.records=records;self.error=None;},Err(e)=>self.error=Some(e)}
+                match reply.result{Ok(records)=>{if self.rename_draft.as_ref().is_some_and(|d|!records.iter().any(|r|r.identity==d.identity)){self.rename_draft=None;}if self.forget_draft.as_ref().is_some_and(|id|!records.iter().any(|r|r.identity==*id)){self.forget_draft=None;}self.records=records;self.error=None;},Err(e)=>self.error=Some(e)}
             }
             Err(TryRecvError::Empty)=>break,
             Err(TryRecvError::Disconnected)=>{self.tx=None;self.pending=0;break}
@@ -109,13 +140,23 @@ pub(super)fn unique_memory<'a>(records:&'a[RememberedBoard],d:&Device)->Option<&
         let (tx,requests)=mpsc::sync_channel(8);let(_,rx)=mpsc::sync_channel(1);
         let id=Identity::usb("shortblock","rynk:s").unwrap();
         let rec=RememberedBoard{identity:id.clone(),label:None};
-        let mut c=Client{tx:Some(tx),rx,records:vec![rec.clone()],pending:0,rename_draft:None,error:None};
+        let mut c=Client{tx:Some(tx),rx,records:vec![rec.clone()],pending:0,rename_draft:None,forget_draft:None,error:None};
         c.begin_rename(&rec);c.rename_draft.as_mut().unwrap().label="  Workshop Sam  ".into();
         assert!(requests.try_recv().is_err());
         assert!(c.save_rename());assert!(matches!(requests.try_recv(),Ok(Work::Rename(ref actual,ref label)) if actual==&id&&label=="Workshop Sam"));
         assert!(c.rename_draft.is_none());c.pending=0;
         c.begin_rename(&rec);c.rename_draft.as_mut().unwrap().label=" ".into();assert!(!c.save_rename());assert!(requests.try_recv().is_err());
         c.rename_draft=None;assert!(requests.try_recv().is_err());
+    }
+    #[test]fn forget_intent_is_exact_and_never_submitted_without_desktop_confirmation(){
+        let (tx,requests)=mpsc::sync_channel(8);let(_,rx)=mpsc::sync_channel(1);
+        let id=Identity::usb("sam","rynk:a").unwrap();let other=Identity::usb("sam","rynk:b").unwrap();
+        let a=RememberedBoard{identity:id.clone(),label:None};let b=RememberedBoard{identity:other,label:None};
+        let mut c=Client{tx:Some(tx),rx,records:vec![a.clone(),b.clone()],pending:0,rename_draft:None,forget_draft:None,error:None};
+        c.begin_forget(&a);assert!(!c.confirm_forget(&b));assert!(requests.try_recv().is_err());
+        assert!(c.confirm_forget(&a));assert!(requests.try_recv().is_err()); // only Desktop handles returned intent
+        c.forget(id.clone());assert!(matches!(requests.try_recv(),Ok(Work::Forget(x)) if x==id));
+        assert!(!c.confirm_forget(&a));
     }
     #[test]fn only_verified_runtime_identity_and_no_cross_link_dedup(){
         let usb=Device{name:"shortblock".into(),transport:"usb".into(),usb_serial:Some("rynk:s".into()),..Default::default()};

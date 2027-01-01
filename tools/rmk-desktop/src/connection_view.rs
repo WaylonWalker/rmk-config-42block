@@ -1,0 +1,203 @@
+//! Native setup presentation only. Animation is decorative and never
+//! determines discovery, trust, ownership, permission or connection state.
+use eframe::egui::{self,Color32,FontId,Pos2,Rect,RichText,Shape,Stroke,Vec2};
+use crate::bench;
+use std::time::Duration;
+const WARM:Color32=Color32::from_rgb(235,190,111);
+const WARM_BG:Color32=Color32::from_rgb(50,42,30);
+const OUTLINE:Color32=Color32::from_rgb(103,115,122);
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Kind{Usb,Bluetooth}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Signal{Waiting,Scanning,Checking,Detected,Ready,Busy,Recovery,Unknown,Reading,Live,Offline}
+impl Signal{
+    pub fn label(self)->&'static str{match self{
+        Self::Waiting=>"Waiting for a keyboard",Self::Scanning=>"Looking for keyboards",Self::Checking=>"Checking availability",
+        Self::Detected=>"Detected · not opened",Self::Ready=>"Ready to open",
+        Self::Busy=>"Connection in use",Self::Recovery=>"Connection needs attention",
+        Self::Unknown=>"Availability unknown",Self::Reading=>"Reading keyboard",
+        Self::Live=>"Verified live connection",Self::Offline=>"Keyboard offline",
+    }}
+    fn color(self)->Color32{match self{Self::Ready|Self::Live=>bench::LIME,Self::Busy|Self::Recovery|Self::Unknown=>WARM,
+        Self::Detected|Self::Reading|Self::Scanning|Self::Checking=>bench::CYAN,_=>bench::DIM}}
+    fn inserted(self)->bool{matches!(self,Self::Detected|Self::Checking|Self::Ready|Self::Busy|Self::Recovery|Self::Unknown|Self::Reading|Self::Live)}
+}
+#[derive(Clone,Copy)]
+struct Transition{signal:Signal,from:f32,at:f64}
+const MOTION_TIME:f64=1.05;
+fn ease(t:f32)->f32{t*t*(3.-2.*t)}
+fn target(s:Signal)->f32{if s.inserted(){1.}else{0.}}
+/// The waiting illustration approaches a port without showing an inserted
+/// connection. The actual detected/read/live distinction is always text.
+fn sample(t:Transition,now:f64,motion:bool)->(f32,bool){
+    let elapsed=(now-t.at).max(0.);
+    if !motion||elapsed>=MOTION_TIME{return (target(t.signal),false)}
+    let phase=(elapsed/MOTION_TIME)as f32;
+    let progress=if !t.signal.inserted()&&t.from==0.{0.52*(std::f32::consts::PI*phase).sin()}else{
+        t.from+(target(t.signal)-t.from)*ease(phase)
+    };
+    (progress.clamp(0.,1.),true)
+}
+fn reduced(ui:&egui::Ui)->bool{
+    let setting=ui.ctx().data(|d|d.get_temp::<bool>(egui::Id::new("setup-reduced-motion"))).unwrap_or(false);
+    setting||std::env::var("TMK_REDUCE_MOTION").ok().as_deref()==Some("1")||ui.ctx().style().animation_time<=0.
+}
+pub fn motion_toggle(ui:&mut egui::Ui){
+    let forced=std::env::var("TMK_REDUCE_MOTION").ok().as_deref()==Some("1")||ui.ctx().style().animation_time<=0.;
+    let id=egui::Id::new("setup-reduced-motion");
+    let mut value=forced||ui.ctx().data(|d|d.get_temp::<bool>(id)).unwrap_or(false);
+    if ui.add_enabled(!forced,egui::Checkbox::new(&mut value,"Reduce motion")).on_hover_text("Pause setup illustrations. Connection detection continues.").changed(){
+        ui.ctx().data_mut(|d|d.insert_temp(id,value));
+    }
+}
+pub fn frame()->egui::Frame{egui::Frame::new().fill(bench::PLATE).stroke(Stroke::new(1.,bench::ETCH_SOFT)).corner_radius(12).inner_margin(16)}
+fn label_status(ui:&mut egui::Ui,signal:Signal){
+    ui.horizontal(|ui|{
+        let (r,_)=ui.allocate_exact_size(Vec2::splat(9.),egui::Sense::hover());
+        ui.painter().circle_filled(r.center(),3.5,signal.color());
+        ui.label(RichText::new(signal.label()).font(bench::mono_bold(11.)).color(signal.color()));
+    });
+}
+pub fn heading(ui:&mut egui::Ui,title:&str,sub:&str){
+    ui.horizontal_wrapped(|ui|{ui.label(RichText::new(title).font(bench::display(30.)).color(bench::INK));ui.add_space(6.);motion_toggle(ui);});
+    ui.label(RichText::new(sub).size(14.).color(bench::DIM));
+    ui.add_space(12.);
+}
+pub fn illustration(ui:&mut egui::Ui,kind:Kind,signal:Signal,id:&str,height:f32){
+    let width=ui.available_width().max(1.);
+    let (rect,_)=ui.allocate_exact_size(Vec2::new(width,height),egui::Sense::hover());
+    let visible=ui.is_rect_visible(rect);
+    let now=ui.ctx().input(|i|i.time);
+    let motion=visible&&!reduced(ui)&&ui.ctx().input(|i|i.focused);
+    let state_id=ui.id().with(("guided-illustration",id));
+    let t=ui.ctx().data_mut(|d|{
+        let mut t=d.get_temp::<Transition>(state_id).unwrap_or(Transition{signal,from:0.,at:now});
+        if t.signal!=signal{
+            let (from,_)=sample(t,now,motion);
+            t=Transition{signal,from,at:now};
+        }
+        if !motion{t.at=now-MOTION_TIME;t.from=target(signal);}
+        d.insert_temp(state_id,t);t
+    });
+    let (progress,animate)=sample(t,now,motion);
+    if animate{ui.ctx().request_repaint_after(Duration::from_millis(33));}
+    if !visible{return}
+    let p=ui.painter_at(rect);
+    p.rect_filled(rect,10.,bench::CASE);
+    p.rect_stroke(rect,10.,Stroke::new(1.,bench::ETCH_SOFT),egui::StrokeKind::Inside);
+    // A restrained baseline of registration dots, not a schematic or board.
+    let dot=Color32::from_rgb(40,46,50);
+    let mut y=rect.top()+16.;
+    while y<rect.bottom()-12.{let mut x=rect.left()+16.;while x<rect.right()-10.{p.circle_filled(Pos2::new(x,y),0.8,dot);x+=24.;}y+=24.;}
+    let scale=((rect.width()-28.)/280.).min((rect.height()-20.)/126.).clamp(0.15,1.55);
+    let center=rect.center();
+    let pt=|x:f32,y:f32|center+Vec2::new(x*scale,y*scale);
+    let boxr=|x:f32,y:f32,w:f32,h:f32|Rect::from_center_size(pt(x,y),Vec2::new(w*scale,h*scale));
+    let edge=Stroke::new((1.45*scale).max(1.),OUTLINE);
+    let accent=Stroke::new((2.*scale).max(1.2),signal.color());
+    match kind{
+        Kind::Usb=>{
+            // Generic USB-C connector and port only. No CAD geometry or
+            // implication the physical board has this exact port position.
+            let port=boxr(82.,0.,93.,82.);
+            p.rect_filled(port,12.*scale,bench::PLATE_RAISE);p.rect_stroke(port,12.*scale,edge,egui::StrokeKind::Inside);
+            let slot=boxr(39.,0.,13.,28.);
+            p.rect_filled(slot,6.*scale,bench::CASE);p.rect_stroke(slot,6.*scale,edge,egui::StrokeKind::Inside);
+            p.line_segment([pt(39.,-7.),pt(39.,7.)],Stroke::new(2.*scale,OUTLINE));
+            for i in 0..3 {p.line_segment([pt(68.+i as f32*13.,-23.),pt(68.+i as f32*13.,23.)],Stroke::new(1.*scale,bench::ETCH));}
+            let tip=26.-(1.-progress)*44.;let body=boxr(tip-31.,0.,46.,36.);
+            let metal=boxr(tip-2.,0.,14.,22.);
+            let cable=vec![pt(-132.,37.),pt(-117.,37.),pt(-105.,32.),pt(-100.,22.),pt(-100.,9.),pt(tip-56.,0.)];
+            p.add(Shape::line(cable.clone(),Stroke::new(11.*scale,Color32::from_rgb(15,17,19))));
+            p.add(Shape::line(cable,Stroke::new(7.*scale,OUTLINE)));
+            p.rect_filled(metal,6.*scale,Color32::from_rgb(121,137,142));p.rect_stroke(metal,6.*scale,edge,egui::StrokeKind::Inside);
+            p.rect_filled(body,8.*scale,bench::PLATE_RAISE);p.rect_stroke(body,8.*scale,accent,egui::StrokeKind::Inside);
+            for i in 0..3{p.line_segment([pt(tip-44.+i as f32*5.,-10.),pt(tip-44.+i as f32*5.,10.)],Stroke::new(1.*scale,bench::ETCH));}
+            if signal.inserted(){p.circle_filled(pt(111.,-26.),3.2*scale,signal.color());}
+            else{p.line_segment([pt(tip+13.,0.),pt(29.,0.)],Stroke::new(1.2*scale,bench::DIM));}
+        }
+        Kind::Bluetooth=>{
+            let left=boxr(-91.,0.,63.,82.);let right=boxr(91.,0.,63.,82.);
+            for r in [left,right]{p.rect_filled(r,12.*scale,bench::PLATE_RAISE);p.rect_stroke(r,12.*scale,edge,egui::StrokeKind::Inside);}
+            p.rect_filled(boxr(-91.,-5.,44.,45.),7.*scale,bench::CASE);
+            p.rect_stroke(boxr(91.,0.,41.,30.),5.*scale,edge,egui::StrokeKind::Inside);
+            p.line_segment([pt(72.,13.),pt(110.,13.)],Stroke::new(1.1*scale,OUTLINE));
+            p.circle_filled(pt(-91.,27.),3.*scale,bench::DIM);
+            let bluetooth=vec![pt(-12.,-12.),pt(13.,12.),pt(0.,25.),pt(0.,-25.),pt(13.,-12.),pt(-12.,12.)];
+            p.circle_filled(pt(0.,0.),34.*scale,bench::CASE);
+            p.circle_stroke(pt(0.,0.),34.*scale,accent);
+            p.add(Shape::line(bluetooth,accent));
+            for i in 0..3{let y=-14.+i as f32*14.;let col=if progress>i as f32/3.{if signal.inserted(){signal.color()}else{bench::CYAN.gamma_multiply(0.7)}}else{bench::ETCH};
+                p.circle_filled(pt(-45.,y),2.2*scale,col);p.circle_filled(pt(45.,y),2.2*scale,col);}
+        }
+    }
+}
+pub fn connection_card(ui:&mut egui::Ui,kind:Kind,signal:Signal,id:&str,title:&str,description:&str,contents:impl FnOnce(&mut egui::Ui)){
+    frame().show(ui,|ui|{
+        ui.set_min_width(ui.available_width());
+        illustration(ui,kind,signal,id,146.);
+        ui.add_space(7.);
+        ui.label(RichText::new(title).font(bench::display(22.)).color(bench::INK));
+        ui.label(RichText::new(description).size(13.).color(bench::DIM));
+        label_status(ui,signal);
+        ui.add_space(8.);
+        contents(ui);
+    });
+}
+pub fn warning(ui:&mut egui::Ui,title:&str,description:&str,details:&[String]){
+    egui::Frame::new().fill(WARM_BG).stroke(Stroke::new(1.,WARM.gamma_multiply(0.5))).inner_margin(12).corner_radius(10).show(ui,|ui|{
+        ui.set_min_width(ui.available_width());
+        ui.label(RichText::new(title).font(bench::display(16.)).color(WARM));
+        ui.label(RichText::new(description).size(13.).color(bench::INK));
+        if !details.is_empty(){ui.collapsing("Technical details",|ui|{for d in details{ui.label(RichText::new(d).font(bench::mono(11.)).color(bench::DIM));}});}
+    });
+}
+pub fn issue_copy(raw:&str)->(&'static str,&'static str){
+    let v=raw.to_ascii_lowercase();
+    if v.contains("permission")||v.contains("access denied")||v.contains("errno 13"){
+        ("USB access needs permission","Review USB permissions, then check this keyboard again. No device settings changed.")
+    }else if v.contains("busy")||v.contains("in use")||v.contains("errno 16")||v.contains("already exists"){
+        ("Connection already in use","Close the other configurator or select the saved board. Workbench will not stop another app automatically.")
+    }else if v.contains("protocol version")||v.contains("version mismatch"){
+        ("Firmware uses a different protocol","Use a compatible Workbench version. Do not reset the keyboard to fix this.")
+    }else if v.contains("disconnect")||v.contains("offline")||v.contains("not found"){
+        ("Keyboard not available","Check the USB data cable or system Bluetooth connection, then select the keyboard again.")
+    }else{("Connection needs attention","Check the selected keyboard and try again. Technical details are available below.")}
+}
+pub fn errors(ui:&mut egui::Ui,details:&[String]){
+    if let Some(last)=details.last(){let (title,desc)=issue_copy(last);ui.add_space(8.);warning(ui,title,desc,details);}
+}
+pub fn board_panel(ui:&mut egui::Ui,selected:bool,contents:impl FnOnce(&mut egui::Ui)){
+    egui::Frame::new().fill(if selected{bench::LIME_DEEP}else{bench::PLATE_RAISE})
+        .stroke(Stroke::new(1.,if selected{bench::LIME}else{bench::ETCH_SOFT})).corner_radius(8).inner_margin(9).show(ui,|ui|{
+            ui.set_min_width(ui.available_width());contents(ui);
+        });
+}
+pub fn board_identity(ui:&mut egui::Ui,name:&str,detail:&str,identity:&str,selected:bool,saved:bool){
+    ui.label(RichText::new(name).font(bench::display(14.)).color(if selected{bench::LIME}else{bench::INK}));
+    ui.label(RichText::new(detail).size(11.).color(bench::DIM));
+    if saved{ui.label(RichText::new("Saved on this computer").size(10.).color(bench::INK));}
+    ui.collapsing("Identity",|ui|{ui.label(RichText::new(identity).font(bench::mono(10.)).color(bench::DIM));});
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn motion_finite_and_reduced_exact_endpoints(){
+        let t=Transition{signal:Signal::Waiting,from:0.,at:0.};
+        assert_eq!(sample(t,0.,false),(0.,false));
+        assert_eq!(sample(t,2.,true),(0.,false));
+        assert!(sample(t,0.5,true).0<1.);
+        let t=Transition{signal:Signal::Detected,from:0.,at:1.};
+        assert_eq!(sample(t,1.,true),(0.,true));
+        assert_eq!(sample(t,1.1,false),(1.,false));
+        assert_eq!(sample(t,3.,true),(1.,false));
+        let t=Transition{signal:Signal::Offline,from:1.,at:1.};
+        assert_eq!(sample(t,3.,true),(0.,false));
+    }
+    #[test]fn labels_never_call_discovery_verified_connection(){
+        assert_eq!(Signal::Detected.label(),"Detected · not opened");assert_eq!(Signal::Ready.label(),"Ready to open");
+        assert_ne!(Signal::Ready.label(),Signal::Live.label());assert!(!Signal::Waiting.inserted());
+        assert_eq!(issue_copy("Permission denied").0,"USB access needs permission");
+        assert_eq!(issue_copy("interface busy errno 16").0,"Connection already in use");
+    }
+}
