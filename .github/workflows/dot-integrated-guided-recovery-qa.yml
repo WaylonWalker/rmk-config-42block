@@ -1,0 +1,1056 @@
+name: Exact guarded challenge-fence beta package plus actual native matrix
+on:
+  push:
+    branches: [dot/tmk-a57-fenced-combined-portable-qa-20270101]
+permissions:
+  contents: read
+jobs:
+  archive:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    env:
+      SOURCE_COMMIT: a57a6d6cfe71c03468b9b4fb14c4ad906139361f
+      SOURCE_TREE: 8c3b65c9bf6cc731b48b57885cc3dea07186ccbb
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify immutable source parent
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD^^{tree})" = "$SOURCE_TREE"
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            tools/rmk-desktop -> target
+            tools/rmk-status -> target
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev 
+      - name: Build only exact ordinary binaries (no experimental features)
+        run: |
+          (cd tools/rmk-status && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu)
+          (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop)
+          sha256sum tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop > "$RUNNER_TEMP/ordinary-desktop.sha256"
+          sha256sum tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status > "$RUNNER_TEMP/ordinary-status.sha256"
+      - name: Test exact portable wrapper boundary and managed handoff fixtures
+        run: |
+          bash -n tools/rmk-desktop/standalone-beta/tmk-rmk-owner
+          bash tools/rmk-desktop/standalone-beta/test-wrapper.sh
+          python3 tools/rmk-install/test-owner.py
+          python3 tools/rmk-install/test-take-control.py
+      - name: Verify ELF portable glibc floor, no firmware outputs
+        run: |
+          set -euo pipefail
+          for binary in tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status; do
+            floor=$(readelf --version-info "$binary" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/^GLIBC_//' | sort -Vu | tail -1)
+            test -n "$floor"
+            printf '%s requires maximum GLIBC_%s\n' "$binary" "$floor"
+            ceiling=2.35
+            [[ "$binary" != */rmk-status ]] || ceiling=2.34
+            test "$(printf '%s\n%s\n' "$floor" "$ceiling" | sort -V | tail -1)" = "$ceiling"
+          done
+      - name: Assemble standalone archive without installer or service mutation
+        run: |
+          set -euo pipefail
+          tag="tmk-workbench-beta-${SOURCE_COMMIT:0:12}"
+          mkdir -p "$RUNNER_TEMP/archive/$tag" "$RUNNER_TEMP/deliver"
+          out="$RUNNER_TEMP/archive/$tag"
+          install -m 755 tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$out/rmk-desktop"
+          install -m 755 tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status "$out/rmk-status"
+          install -m 755 tools/rmk-desktop/standalone-beta/start-workbench.sh "$out/start-workbench.sh"
+          install -m 755 tools/rmk-desktop/standalone-beta/tmk-rmk-owner "$out/tmk-rmk-owner"
+          install -m 755 tools/rmk-install/tmk-rmk-owner "$out/owner-inspect-source"
+          install -m 644 tools/rmk-install/tmk-rmk-owner.service tools/rmk-install/tmk-rmk-owner@.service "$out/"
+          printf '%s\n' "$SOURCE_COMMIT" > "$out/SOURCE-COMMIT"
+          python3 - <<'PY' > "$out/VERSION"
+          import re,pathlib
+          a=re.search(r'^version = "([^"]+)"',pathlib.Path('tools/rmk-desktop/Cargo.toml').read_text(),re.M).group(1)
+          b=re.search(r'^version = "([^"]+)"',pathlib.Path('tools/rmk-status/Cargo.toml').read_text(),re.M).group(1)
+          assert a==b
+          print(a)
+          PY
+          install -m 644 tools/rmk-desktop/KEY-COURSE.md "$out/KEY-COURSE.md"
+          install -m 644 tools/rmk-status/MATRIX-CHECK-SAM.md "$out/MATRIX-CHECK-SAM.md"
+          install -m 644 docs/SAM-GUARDED-USB-EDIT-BETA.md docs/SAM-GUARDED-EXISTING-LAYERS.md docs/GUARDED-COMBO-REFERENCE-DETAILS.md docs/SELECTED-USB-STALE-LEASE-RECOVERY.md "$out/"
+          install -m 644 tools/rmk-desktop/docs/wayland-workspace-responsiveness.md "$out/WAYLAND-RESPONSIVENESS.md"
+          install -m 644 tools/rmk-desktop/docs/assembly-guide-candidate.md "$out/ASSEMBLY-GUIDE.md"
+          install -m 644 docs/SAM-ADVANCED-PRESERVE-COMBO.md docs/SAM-MOMENTARY-UNDO.md "$out/"
+          install -m 644 tools/rmk-install/TAKE-CONTROL.md docs/DIRECT-EDIT-TEARDOWN.md "$out/"
+          install -m 644 tools/rmk-desktop/docs/AUTO-DISCOVERY.md "$out/AUTO-DISCOVERY.md"
+          cat > "$out/README.md" <<'EOF'
+          # Optional standalone Workbench beta (Linux x86_64, Rynk 0.4)
+          Built on ubuntu-22.04; both ELF binaries are checked for required glibc
+          symbols no newer than 2.35 (desktop) and 2.34 (status). Linux x86_64 needs glibc 2.35+ (check
+          getconf GNU_LIBC_VERSION), libdbus and a graphical runtime. Other systems
+          are not qualified. This separate folder does not install, replace the stable launcher,
+          enroll a board, enable services or flash firmware. No service changes occur by default. First-flash and factory-source beta
+          features are disabled. No firmware, installer or stable management is
+          included. Existing stable app remains available when this beta closes.
+          The separate, checksum-pinned read-only beta-local CLI is included.
+          
+          Extract into a new folder. Verify SHA256SUMS, then run:
+          
+              sha256sum -c SHA256SUMS
+              chmod +x start-workbench.sh rmk-desktop rmk-status tmk-rmk-owner owner-inspect-source
+              ./start-workbench.sh
+          
+          The launcher verifies every file and uses the exact sibling rmk-status.
+          Connection setup is guided, with passive discovery and recovery for a
+          previously explicitly opened exact USB board. An independently detected exact
+          USB board can open read only from an active managed viewer, closing only the
+          previous local viewer. Exact proven stale selected reservations offer reviewed
+          recovery; live or ambiguous reservations remain blocked. No automatic claim.
+          Saved local nicknames
+          and Forget affect only this computer, never firmware or Bluetooth.
+          Behaviors can inspect a compatible verified shared read-only owner.
+          A direct USB read-only session must first close cleanly before its
+          exact temporary reader opens; uncertain teardown blocks the action.
+          Ordinary combo add/edit/delete and paired key+combo review are available
+          only in a verified guarded USB session with physical confirmation.
+          Conservative single-slot Morse, sticky, and fork edits likewise require
+          exact guarded USB identity, reviewed before/after, physical unlock,
+          one admitted setter, checked readback, and verified relock. Unsupported
+          values or uncertain closure remain blocked. Macro inspection shows
+          summary counts only; this package does not edit or expose macro bodies.
+          Use the game and manual diagnostics: only this focused window observes
+          logical key events, not hardware scan events or global input. Reports
+          are local and explicit. SAM physical population/thumb mapping remains
+          HOLD. Corrected PortaJohn guide uses reviewed CAD-derived registered key
+          centers/yaw and outline; electrical matrix/schematic remain distinct.
+          SAM/Wyatt/Shortblock geometry or physical compatibility is not certified.
+          
+          Optional guarded editing: explicitly choose your exact USB descriptor
+          and serial, preview the one allowed action, physically hold the reported
+          unlock challenge, then require acknowledged readback and relock. Existing
+          allocated-layer slots and limited momentary layer holds only; no layer
+          creation, toggles, arbitrary macros or protected edits. Supported
+          ordinary base HID edits can review both choices for affected combos:
+          keep matching physical keys or keep matching the original values.
+          Choose and confirm the reviewed option explicitly; only the admitted
+          bounded key+combo transaction is attempted. Exact live identity,
+          complete readback, rollback/uncertainty fencing and verified relock
+          remain required. Quick Edit can collect up to eight admitted ordinary key
+          changes locally, then review the exact full changes and affected combo
+          policy before one explicit guarded apply. No setter runs while drafting.
+          Standalone ordinary combo add/edit/delete likewise
+          requires a guarded USB owner and review. No background write, no
+          automatic retry. Physical operation remains HOLD. Narrow MO reversal
+          requires another verified same-layer physical hold or exact inverse
+          of a just-created hold in the same bound owner session; no removal of
+          the last route otherwise.
+          See SAM-MOMENTARY-UNDO.md. Legacy name-only/unbound write mode and legacy
+          edit client flags remain disabled. No firmware change or flash.
+          
+          Optional lease recovery: inspect only your selected exact USB reservation.
+          Archive a proven stale reservation only after explicit review. Never stop
+          another owner or alter its enrollment; do not archive a live reservation.
+          The wrapper permits inspection, exact selected cooperative Take control,
+          and explicitly reviewed selected-lease archive. Read only USB discovery
+          and same-board replug do not silently claim an unknown board. In Edit,
+          Take control is optional and only for our currently verified exact
+          managed read-only USB owner. It gracefully asks that owner to yield,
+          starts a matching packaged 0.4 temporary bound editor, and restores
+          only the original managed read-only service after verified closure.
+          Older owner or firmware versions may fail the fresh protocol/identity
+          check; no write then occurs. Close the selected external configurator
+          manually if needed. Never force a competing app or automatically
+          retry writes. A closure uncertainty remains fenced until explicit
+          recheck. See TAKE-CONTROL.md, DIRECT-EDIT-TEARDOWN.md, AUTO-DISCOVERY.md.
+          owner-inspect-source is an internal helper, not a user entry point. Unit
+          templates are reference bytes, not installed. Generic owner mutation
+          commands remain unavailable in this portable beta.
+          
+          Optional human-only raw firmware matrix diagnostic: see MATRIX-CHECK-SAM.md.
+          It is separate from GUI manual evidence and requires an interactive
+          terminal, exact USB selection, shared physical lease, explicit consent,
+          device-reported physical unlock, bounded sampling and verified relock.
+          No automatic GUI capture or programmable background matrix stream.
+          Firmware-reported scan evidence is not electrical continuity proof.
+          
+          Native Wayland pacing has synthetic compositor evidence, not a physical
+          Hyprland/NVIDIA qualification. All hardware operations remain beta HOLD
+          for physical qualification; current stable app/firmware are untouched.
+          The archive name is source-commit-pinned, not an installed version upgrade.
+          VERSION records the unchanged binary Cargo package version; the beta
+          channel label describes Rynk 0.4 support, not a stable version increment.
+          
+          Optional CLI: place the exact extracted folder beneath your own
+          ${XDG_DATA_HOME:-$HOME/.local/share}/ticklemykeys/rmk/beta/releases/
+          (not the stable releases or stable current path). Then run its
+          explicit tmk path, not a global tmk on PATH. Use tmk --help, schema
+          --json, skill show. Device, layer, event, inventory and behavior
+          inspection are read-only with exact selection; management, firmware,
+          unlock, enrollment, config writes, service mutation and skill install
+          are refused. The source-candidate documents BETA-CLI.md and
+          BEHAVIOR-CLI.md describe this boundary. This build-only archive now
+          contains their CLI; their future-package notes are source history.
+          Not physically qualified; keep serials and keymaps local.
+          EOF
+          install -m 644 tools/rmk-install/BETA-CLI.md tools/rmk-install/BEHAVIOR-CLI.md "$out/"
+          python3 tools/rmk-install/stage_beta_cli.py --directory "$out"
+          (cd "$out"; sha256sum -c SHA256SUMS)
+          test "$(find "$out" -type f | wc -l)" = 32
+          expected=(README.md SOURCE-COMMIT VERSION rmk-desktop rmk-status start-workbench.sh tmk-rmk-owner owner-inspect-source tmk-rmk-owner.service tmk-rmk-owner@.service KEY-COURSE.md MATRIX-CHECK-SAM.md SAM-GUARDED-USB-EDIT-BETA.md SAM-GUARDED-EXISTING-LAYERS.md GUARDED-COMBO-REFERENCE-DETAILS.md SELECTED-USB-STALE-LEASE-RECOVERY.md WAYLAND-RESPONSIVENESS.md ASSEMBLY-GUIDE.md SAM-ADVANCED-PRESERVE-COMBO.md SAM-MOMENTARY-UNDO.md TAKE-CONTROL.md DIRECT-EDIT-TEARDOWN.md AUTO-DISCOVERY.md BETA-CLI.md BEHAVIOR-CLI.md tmk tmk-beta-owner-read tmk-agent-source keymap_inventory.py KEYMAP-INVENTORY.md BETA-CLI-MANIFEST.json SHA256SUMS)
+          diff -u <(printf '%s\n' "${expected[@]}" | LC_ALL=C sort) <(find "$out" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
+          test -z "$(find "$out" -type l -print)"
+          file "$out/rmk-desktop" "$out/rmk-status"
+          tar --sort=name -C "$RUNNER_TEMP/archive" -czf "$RUNNER_TEMP/deliver/$tag.tar.gz" "$tag"
+          (cd "$RUNNER_TEMP/deliver"; sha256sum "$tag.tar.gz" > "$tag.tar.gz.sha256"; sha256sum -c "$tag.tar.gz.sha256")
+          mkdir "$RUNNER_TEMP/verify"
+          tar -xzf "$RUNNER_TEMP/deliver/$tag.tar.gz" --directory "$RUNNER_TEMP/verify"
+          (cd "$RUNNER_TEMP/verify/$tag"; sha256sum -c SHA256SUMS; test "$(cat SOURCE-COMMIT)" = "$SOURCE_COMMIT")
+          cmp "$RUNNER_TEMP/ordinary-desktop.sha256" <(sha256sum tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop)
+          cmp "$RUNNER_TEMP/ordinary-status.sha256" <(sha256sum tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status)
+          cmp "$out/rmk-desktop" tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop
+          cmp "$out/rmk-status" tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status
+      - name: Verify extracted package helper refusal and exact source parity
+        run: |
+          set -euo pipefail
+          tag="tmk-workbench-beta-${SOURCE_COMMIT:0:12}"
+          out="$RUNNER_TEMP/verify/$tag"
+          cmp tools/rmk-desktop/standalone-beta/tmk-rmk-owner "$out/tmk-rmk-owner"
+          cmp tools/rmk-install/tmk-rmk-owner "$out/owner-inspect-source"
+          fresh=$(mktemp -d)
+          trap 'rm -rf "$fresh"' EXIT
+          export HOME="$fresh/home" XDG_CONFIG_HOME="$fresh/config" XDG_RUNTIME_DIR="$fresh/run"
+          mkdir -m 700 "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"
+          mkdir "$fresh/mock"
+          cat > "$fresh/mock/systemctl" <<'MOCK'
+          #!/bin/sh
+          [ "$1" = --user ] || { printf '%s\n' "unexpected non-user systemctl" >> "$HOME/service-write-attempt"; exit 98; }
+          shift
+          case "$1" in
+            show-environment|show|is-active|is-enabled) exit 1 ;;
+            *) printf '%s\n' "$*" >> "$HOME/service-write-attempt"; exit 97 ;;
+          esac
+          MOCK
+          chmod 755 "$fresh/mock/systemctl"
+          export PATH="$fresh/mock:$PATH"
+          "$out/tmk-rmk-owner" list | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["profiles"]==[] and d["error"] is None'
+          for op in start stop restart enroll pin recover-stale service-stop run; do
+            if "$out/tmk-rmk-owner" "$op" > "$fresh/refused.json"; then exit 1; fi
+            python3 -c 'import json,sys; assert "no configuration or service change" in json.load(open(sys.argv[1]))["error"]' "$fresh/refused.json"
+          done
+          "$out/tmk-rmk-owner" inspect-take-control --profile board-aaaaaaaaaaaa --expected-device tmk-sam --expected-serial rynk:fixture --expected-socket "$XDG_RUNTIME_DIR/tmk-rmk/board-aaaaaaaaaaaa.sock" --expected-generation 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["state"]=="blocked" and d["profile_id"]=="board-aaaaaaaaaaaa" and d["serial"]=="rynk:fixture" and "owner_token" not in d'
+          test ! -e "$XDG_CONFIG_HOME/ticklemykeys"
+          test ! -e "$HOME/service-write-attempt"
+          # Actual archive members, not synthetic status binaries: assert
+          # the explicit package-local CLI admits itself and no management.
+          export XDG_DATA_HOME="$fresh/data"
+          bank="$XDG_DATA_HOME/ticklemykeys/rmk/beta/releases"
+          mkdir -m 700 "$XDG_DATA_HOME"; mkdir -p "$bank"
+          stable="$XDG_DATA_HOME/ticklemykeys/rmk"
+          mkdir -p "$stable/releases/v0.3.1"; printf unchanged > "$stable/releases/v0.3.1/sentinel"
+          ln -s releases/v0.3.1 "$stable/current"
+          cp -a "$out" "$bank/$tag"
+          installed="$bank/$tag"
+          cmp "$installed/owner-inspect-source" tools/rmk-install/tmk-rmk-owner
+          cmp "$installed/tmk-agent-source" tools/rmk-install/tmk
+          cmp "$installed/tmk" tools/rmk-install/beta_cli.py
+          cmp "$installed/tmk-beta-owner-read" tools/rmk-install/beta_cli.py
+          (cd "$installed"; sha256sum -c SHA256SUMS)
+          "$installed/tmk" --version-json | python3 -c 'import json,sys,os; v=json.load(sys.stdin); assert v["source_commit"]==os.environ["SOURCE_COMMIT"] and v["wire_protocol"]=="0.4"'
+          "$installed/tmk" schema --json > "$fresh/schema.json"
+          python3 - "$installed/tmk" "$fresh/schema.json" <<'PY'
+          import json,sys
+          d=json.load(open(sys.argv[2])); ids={v["id"] for v in d["operations"]}
+          assert {"devices","status","behaviors.inspect","behaviors.inspect-usb","behaviors.usb-devices","inventory","macro.references","config.inspect-layer","config.inspect-binding"}<=ids
+          assert not {"upgrade","uninstall","restart","config.write","config.plan","firmware.verify-device","skill.install.confirm"}&ids
+          assert all(v["argv"][0]==sys.argv[1] for v in d["operations"])
+          assert not any(v.startswith("factory.") for v in ids)
+          PY
+          "$installed/tmk" skill show | grep -q 'temporary read-only lease'
+          if "$installed/tmk" factory new "$fresh/should-not-exist.json" >"$fresh/factory-refusal.out" 2>"$fresh/factory-refusal.err"; then exit 1; fi
+          test ! -e "$fresh/should-not-exist.json"
+          if python3 -B "$installed/tmk-agent-source" factory new "$fresh/should-not-exist.json" >"$fresh/internal-factory-refusal.out" 2>"$fresh/internal-factory-refusal.err"; then exit 1; fi
+          test ! -e "$fresh/should-not-exist.json"
+          for op in upgrade rollback uninstall restart; do
+            if "$installed/tmk" "$op" --yes >"$fresh/refusal.out" 2>"$fresh/refusal.err"; then exit 1; fi
+          done
+          if "$installed/tmk-beta-owner-read" start --profile default; then exit 1; fi
+          test "$(readlink "$stable/current")" = releases/v0.3.1
+          test "$(cat "$stable/releases/v0.3.1/sentinel")" = unchanged
+          test ! -e "$HOME/service-write-attempt"
+          test ! -e "$XDG_CONFIG_HOME/ticklemykeys"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: exact-reviewed-standalone-workbench-build-only
+          path: ${{ runner.temp }}/deliver/
+          if-no-files-found: error
+          retention-days: 3
+
+
+  native:
+    needs: archive
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      SOURCE_COMMIT: a57a6d6cfe71c03468b9b4fb14c4ad906139361f
+      SOURCE_TREE: 8c3b65c9bf6cc731b48b57885cc3dea07186ccbb
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify immutable source parent
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD^^{tree})" = "$SOURCE_TREE"
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            tools/rmk-desktop -> target
+            tools/rmk-status -> target
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr ffmpeg
+      - name: Exact default native and owner tests
+        id: native_tests
+        run: |
+          (cd tools/rmk-status && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu)
+          (cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu)
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: exact-reviewed-standalone-workbench-build-only
+          path: ${{ runner.temp }}/portable-archive
+      - name: Verify and use exact extracted ordinary package binaries for all actual fixtures
+        id: portable_binaries
+        run: |
+          set -euo pipefail
+          tag="tmk-workbench-beta-${SOURCE_COMMIT:0:12}"
+          bank="$RUNNER_TEMP/portable-archive"
+          mkdir -p native-package-proof "$RUNNER_TEMP/extracted"
+          (cd "$bank"; sha256sum -c "$tag.tar.gz.sha256")
+          python3 - "$bank/$tag.tar.gz" "$tag" <<'PY'
+          import sys,tarfile
+          p,tag=sys.argv[1:]
+          with tarfile.open(p,"r:gz") as f:
+              members=f.getmembers()
+              assert len(members)==33 and len({m.name for m in members})==33
+              assert sum(m.isdir() for m in members)==1
+              assert all((m.isdir() and m.name==tag) or (m.isfile() and m.name.startswith(tag+"/") and m.name.count("/")==1) for m in members)
+          PY
+          tar -xzf "$bank/$tag.tar.gz" -C "$RUNNER_TEMP/extracted"
+          pkg="$RUNNER_TEMP/extracted/$tag"
+          (cd "$pkg"; sha256sum -c SHA256SUMS; test "$(cat SOURCE-COMMIT)" = "$SOURCE_COMMIT")
+          mkdir -p tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release tools/rmk-status/target/x86_64-unknown-linux-gnu/release
+          install -m755 "$pkg/rmk-desktop" tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop
+          install -m755 "$pkg/rmk-status" tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status
+          cp "$bank/$tag.tar.gz.sha256" native-package-proof/ARCHIVE-SHA256
+          printf '%s\n' "$SOURCE_COMMIT" > native-package-proof/SOURCE-COMMIT
+          (cd "$pkg"; sha256sum rmk-desktop rmk-status) > native-package-proof/PACKAGE-BINARIES-SHA256
+          cmp "$pkg/rmk-desktop" tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop
+          cmp "$pkg/rmk-status" tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status
+          tesseract --version | head -1
+          convert -version | head -1
+      - name: Actual focused key course menu, gates and 11 controls (synthetic)
+        if: (success() || failure()) && steps.native_tests.outcome == 'success' && steps.portable_binaries.outcome == 'success'
+        run: |
+          bash tools/rmk-desktop/tests/fixtures/key_course_polish.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop key-course-proof
+          printf '%s\n' "$SOURCE_COMMIT" > key-course-proof/SOURCE-COMMIT
+          (cd key-course-proof; sha256sum *.png > SHA256SUMS)
+      - name: Actual WPM plot with synthetic wall history
+        if: (success() || failure()) && steps.native_tests.outcome == 'success' && steps.portable_binaries.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p wpm-proof
+          temp=$(mktemp -d)
+          export HOME="$temp/home" XDG_STATE_HOME="$temp/state" XDG_CONFIG_HOME="$temp/config" XDG_RUNTIME_DIR="$temp/run"
+          mkdir -p "$HOME" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
+          socket="$XDG_RUNTIME_DIR/tmk-rmk/editor.sock"
+          bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+          backend="$PWD/tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status"
+          fixtures="$PWD/tools/rmk-desktop/tests/fixtures"
+          events="$PWD/wpm-proof/fake-owner-events.txt"
+          python3 - <<'PY'
+          import pathlib,os,time,json
+          root=pathlib.Path(os.environ["XDG_STATE_HOME"])/"tmk-workbench/wpm-v1"/b"rynk:ci-fixture".hex()
+          root.mkdir(parents=True)
+          anchor=int(time.time()*1000)//5000*5000
+          typing={285000:(5000,0,18),280000:(5000,0,18),200000:(5000,0,32),195000:(5000,0,32),30000:(5000,0,42),25000:(5000,0,42),20000:(2000,1000,28)}
+          for age in range(5000,300000,5000):
+              if 125000<=age<=150000: continue
+              time_ms=anchor-age
+              t,i,w=typing.get(age,(0,5000,0))
+              path=root/f"{time_ms//86400000}.jsonl"
+              with path.open("a") as f: f.write(json.dumps([time_ms,dict(typing_ms=t,idle_ms=i,wpm_ms=t*w)])+"\n")
+          print("Synthetic known idle, 32s observed typing, one missing interval and partial bucket; no real input.")
+          PY
+          python3 "$fixtures/editor_fake_owner.py" "$socket" "$events" >wpm-proof/fake-owner.log 2>&1 &
+          owner=$!
+          trap 'kill $owner 2>/dev/null || true; wait $owner 2>/dev/null || true; rm -rf "$temp"' EXIT
+          for _ in $(seq 1 50); do test -S "$socket" && break; sleep .1; done
+          test -S "$socket"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+            "$1" --backend "$2" --socket "$3" >wpm-proof/native.log 2>&1 &
+            app=$!
+            trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+            sleep 5
+            kill -0 "$app"
+            win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}")
+            test -n "$win"
+            xdotool windowsize --sync "$win" 1120 900
+            xdotool windowfocus --sync "$win"
+            python3 "$4/click_fixture_text.py" "$win" wpm-proof/entry.png "WPM history"
+            sleep 1
+            import -window "$win" wpm-proof/typing-time.png
+            convert wpm-proof/typing-time.png -resize 220% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null >wpm-proof/typing-time-ocr.txt
+            grep -qi "Typing time" wpm-proof/typing-time-ocr.txt
+            grep -qi "32s" wpm-proof/typing-time-ocr.txt
+            python3 "$4/click_fixture_text.py" "$win" wpm-proof/toggle-include-idle.png "Include idle"
+            sleep 1
+            import -window "$win" wpm-proof/wall-clock.png
+            convert wpm-proof/wall-clock.png -resize 220% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null >wpm-proof/wall-clock-ocr.txt
+            grep -qi "Wall clock" wpm-proof/wall-clock-ocr.txt
+            ! grep -qx preview "$5"; ! grep -qx apply "$5"
+            kill -0 "$app"
+          ' _ "$bin" "$backend" "$socket" "$fixtures" "$events"
+          git rev-parse HEAD^ > wpm-proof/SOURCE-COMMIT
+          printf '%s\n' 'Real native GUI, synthetic aggregate fixture, no physical keys or hardware write.' > wpm-proof/README.txt
+          (cd wpm-proof && sha256sum *.png > SHA256SUMS)
+      - name: Actual native managed owner read-only recovery matrix
+        if: (success() || failure()) && steps.native_tests.outcome == 'success' && steps.portable_binaries.outcome == 'success'
+        run: |
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash tools/rmk-desktop/tests/fixtures/recovery_matrix_native.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$RUNNER_TEMP/recovery"
+      - name: Actual native guided connection
+        if: (success() || failure()) && steps.native_tests.outcome == 'success' && steps.portable_binaries.outcome == 'success'
+        run: |
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x1000x24" bash tools/rmk-desktop/tests/fixtures/guided_setup_qa.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$RUNNER_TEMP/guided"
+      - name: Actual native direct-read transition and failed prior release (synthetic only)
+        if: (success() || failure()) && steps.native_tests.outcome == 'success' && steps.portable_binaries.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          desktop="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+          fixtures="$PWD/tools/rmk-desktop/tests/fixtures"
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          for outcome in clean nonzero; do
+            temp="$scratch/$outcome"
+            mkdir -p "$temp/bin" "$temp/runtime" "$temp/home" "$temp/data" "$temp/config" "$temp/cache"
+            chmod 700 "$temp/runtime" "$temp/home"
+            install -m 755 "$fixtures/behavior_reader_backend.py" "$temp/bin/rmk-status"
+            ln -s rmk-status "$temp/bin/tmk-rmk-owner"
+            env HOME="$temp/home" XDG_DATA_HOME="$temp/data" XDG_CONFIG_HOME="$temp/config" XDG_CACHE_HOME="$temp/cache" XDG_RUNTIME_DIR="$temp/runtime" \
+                TMK_READER_FIXTURE_LOG="$temp/events.txt" TMK_READER_FAIL="$outcome" LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 \
+                xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+                  temp="$2"; fixture_dir="$3"; outcome="$4"; log="$temp/events.txt"
+                  "$1" --backend "$temp/bin/rmk-status" >"$temp/native.log" 2>&1 & app=$!
+                  trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+                  sleep 5
+                  win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}")
+                  test -n "$win"; xdotool windowfocus --sync "$win"
+                  click(){ echo "Click $2 ($outcome)"; python3 "$fixture_dir/click_fixture_text.py" "$win" "$temp/$1.png" "$2"; sleep 1; }
+                  check(){ import -window "$win" "$temp/current.png"; convert "$temp/current.png" -resize 200% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null >"$temp/ocr.txt"; grep -Eqi "$1" "$temp/ocr.txt" || { cat "$temp/ocr.txt"; cat "$log"; return 1; }; }
+                  wait_event(){ for _ in $(seq 1 100); do grep -qx "$1" "$log" 2>/dev/null && return 0; sleep .15; done; cat "$log"; cat "$temp/native.log"; return 1; }
+                  click board "tmk-sam"
+                  sleep 2
+                  click direct "Read only"
+                  wait_event direct-open
+                  sleep 1
+                  click behaviors "Behaviors"
+                  if [ "$outcome" = clean ]; then
+                    wait_event behavior-read
+                    python3 -c "import sys; l=open(sys.argv[1]).read().splitlines(); assert l.index(\"direct-clean\") < l.index(\"reader-open\") < l.index(\"behavior-read\")" "$log"
+                    check "Combo timeout"
+                    click back "Back to keyboard"
+                    check "Read only"
+                    click close "Close inspection"
+                    wait_event reader-closed
+                    test -z "$(find "$temp/runtime/tmk-rmk" -type s -print -quit)"
+                  else
+                    wait_event direct-uncertain
+                    sleep 1
+                    ! grep -qx reader-open "$log"
+                    ! grep -qx behavior-read "$log"
+                    check "closure not verified|previous read-only connection"
+                  fi
+                  ! grep -q unexpected "$log"
+                  kill -0 "$app"
+                ' _ "$desktop" "$temp" "$fixtures" "$outcome"
+          done
+
+      - name: Actual native guided rename, cancel and local forget persistence
+        if: (success() || failure()) && steps.native_tests.outcome == 'success' && steps.portable_binaries.outcome == 'success'
+        run: |
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1440x1000x24" bash tools/rmk-desktop/tests/fixtures/autoscan_native.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$RUNNER_TEMP/autoscan"
+      - name: Actual native first-class combo add edit delete with synthetic owner only
+        if: (success() || failure()) && steps.native_tests.outcome == 'success' && steps.portable_binaries.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p combo-native-proof
+          temp=$(mktemp -d)
+          export HOME="$temp/home" XDG_STATE_HOME="$temp/state" XDG_CONFIG_HOME="$temp/config" XDG_RUNTIME_DIR="$temp/run"
+          mkdir -p "$HOME" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
+          socket="$XDG_RUNTIME_DIR/tmk-rmk/editor.sock"
+          bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+          backend="$PWD/tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status"
+          fixtures="$PWD/tools/rmk-desktop/tests/fixtures"
+          log="$PWD/combo-native-proof/fake-owner-events.txt"
+          python3 "$fixtures/behavior_fake_combo_owner.py" "$socket" "$log" >combo-native-proof/fake-owner.log 2>&1 &
+          owner=$!
+          trap 'kill $owner 2>/dev/null || true; wait $owner 2>/dev/null || true; rm -rf "$temp"' EXIT
+          for _ in $(seq 1 50); do test -S "$socket" && break; sleep .1; done
+          test -S "$socket"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+            fixtures="$4"; log="$5"
+            "$1" --backend "$2" --socket "$3" >combo-native-proof/native.log 2>&1 &
+            app=$!
+            trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+            sleep 6
+            kill -0 "$app"
+            win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}")
+            test -n "$win"
+            xdotool windowsize --sync "$win" 1120 900
+            xdotool windowfocus --sync "$win"
+            click() { python3 "$fixtures/click_fixture_text.py" "$win" "combo-native-proof/$1.png" "$2"; sleep 1; }
+            wait_event() { for i in $(seq 1 50); do grep -qx "$1" "$log" && return 0; sleep .2; done; cat "$log"; return 1; }
+            click behavior-entry "Behaviors"
+            click combo-entry "Edit combos"
+            click add-slot "Add combo 0"
+            click add-draft "Review combo"
+            wait_event preview:add
+            ! grep -qx apply:add "$log"
+            import -window "$win" combo-native-proof/add-review.png
+            click add-confirm "hold keys"
+            wait_event apply:add
+            click add-complete "Read fresh combo table"
+            sleep 2
+            click edit-slot "Edit combo 0"
+            click scope-change "All layers"
+            click edit-draft "Review combo"
+            wait_event preview:edit
+            ! grep -qx apply:edit "$log"
+            import -window "$win" combo-native-proof/edit-review.png
+            convert combo-native-proof/edit-review.png -resize 220% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null >combo-native-proof/edit-review-ocr.txt
+            grep -qi "Base layer" combo-native-proof/edit-review-ocr.txt
+            grep -qi "All layers" combo-native-proof/edit-review-ocr.txt
+            click edit-confirm "hold keys"
+            wait_event apply:edit
+            click edit-complete "Read fresh combo table"
+            sleep 2
+            click delete-slot "Edit combo 0"
+            click delete-draft "Review deletion"
+            wait_event preview:delete
+            ! grep -qx apply:delete "$log"
+            import -window "$win" combo-native-proof/delete-review.png
+            click delete-confirm "hold keys"
+            wait_event apply:delete
+            sleep 1
+            import -window "$win" combo-native-proof/verified.png
+            for mode in add edit delete; do test "$(grep -cx preview:$mode "$log")" = 1; test "$(grep -cx apply:$mode "$log")" = 1; done
+            cat "$log";kill -0 "$app"
+          ' _ "$bin" "$backend" "$socket" "$fixtures" "$log"
+          git rev-parse HEAD^ > combo-native-proof/SOURCE-COMMIT
+          (cd combo-native-proof && sha256sum *.png > SHA256SUMS)
+      - name: Actual native paired key and combo choice with synthetic owner only
+        if: (success() || failure()) && steps.native_tests.outcome == 'success' && steps.portable_binaries.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p paired-native-proof
+          temp=$(mktemp -d)
+          export HOME="$temp/home" XDG_STATE_HOME="$temp/state" XDG_CONFIG_HOME="$temp/config" XDG_RUNTIME_DIR="$temp/run"
+          mkdir -p "$HOME" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
+          socket="$XDG_RUNTIME_DIR/tmk-rmk/editor.sock"
+          bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+          backend="$PWD/tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status"
+          fixtures="$PWD/tools/rmk-desktop/tests/fixtures"
+          log="$PWD/paired-native-proof/fake-owner-events.txt"
+          TMK_PAIRED_FIXTURE=1 python3 "$fixtures/behavior_fake_combo_owner.py" "$socket" "$log" >paired-native-proof/fake-owner.log 2>&1 &
+          owner=$!
+          trap 'kill $owner 2>/dev/null || true; wait $owner 2>/dev/null || true; rm -rf "$temp"' EXIT
+          for _ in $(seq 1 50); do test -S "$socket" && break; sleep .1; done
+          test -S "$socket"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+            fixtures="$4"; log="$5"
+            "$1" --backend "$2" --socket "$3" >paired-native-proof/native.log 2>&1 &
+            app=$!
+            trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+            sleep 6
+            kill -0 "$app"
+            win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}")
+            test -n "$win"
+            xdotool windowsize --sync "$win" 1120 900
+            xdotool windowfocus --sync "$win"
+            click() { python3 "$fixtures/click_fixture_text.py" "$win" "paired-native-proof/$1.png" "$2"; sleep 1; }
+            wait_event() { for i in $(seq 1 50); do grep -qx "$1" "$log" && return 0; sleep .2; done; cat "$log"; return 1; }
+            python3 "$fixtures/click_fixture_text.py" "$win" paired-native-proof/select-key.png A --exact-case; sleep 1
+            click edit-key "Edit this key"
+            python3 "$fixtures/click_fixture_text.py" "$win" paired-native-proof/choose-f.png F --exact-case; sleep 1
+            click pair-review "Review both combo options"
+            wait_event preview:paired
+            ! grep -q "^apply:paired:" "$log"
+            # The actual consent labels must remain visible after real resize and
+            # detail scroll. Scroll only the details (no interaction with choice).
+            xdotool windowsize --sync "$win" 900 700; sleep .4
+            import -window "$win" paired-native-proof/review-before-scroll.png
+            xdotool mousemove --window "$win" 120 260 click --repeat 9 --delay 75 5; sleep .5
+            import -window "$win" paired-native-proof/review.png
+            for f in review-before-scroll review; do
+              convert "paired-native-proof/$f.png" -crop 500x200+0+0 +repage -resize 300% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null >"paired-native-proof/$f-ocr.txt"
+              grep -qi "Keep same physical keys" "paired-native-proof/$f-ocr.txt"
+              grep -qi "Keep matching original key values" "paired-native-proof/$f-ocr.txt"
+              convert "paired-native-proof/$f.png" -crop 280x180+15+210 +repage rgb:- >"paired-native-proof/$f-detail.rgb"
+            done
+            ! cmp -s paired-native-proof/review-before-scroll-detail.rgb paired-native-proof/review-detail.rgb
+            click choose-choice "Keep same physical keys"
+            ! grep -q "^apply:paired:" "$log"
+            click pair-confirm "keep physical keys"
+            wait_event apply:paired:preserve_physical
+            sleep 2
+            import -window "$win" paired-native-proof/verified.png
+            grep -qi "Key change verified" <(convert paired-native-proof/verified.png -resize 220% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null)
+            test "$(grep -cx preview:paired "$log")" = 1
+            test "$(grep -cx apply:paired:preserve_physical "$log")" = 1
+            cat "$log";kill -0 "$app"
+          ' _ "$bin" "$backend" "$socket" "$fixtures" "$log"
+          git rev-parse HEAD^ > paired-native-proof/SOURCE-COMMIT
+          (cd paired-native-proof && sha256sum *.png > SHA256SUMS)
+      - name: Actual native paired original-value choice with synthetic owner only
+        if: (success() || failure()) && steps.native_tests.outcome == 'success' && steps.portable_binaries.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p paired-values-native-proof
+          temp=$(mktemp -d)
+          export HOME="$temp/home" XDG_STATE_HOME="$temp/state" XDG_CONFIG_HOME="$temp/config" XDG_RUNTIME_DIR="$temp/run"
+          mkdir -p "$HOME" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
+          socket="$XDG_RUNTIME_DIR/tmk-rmk/editor.sock"
+          bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+          backend="$PWD/tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status"
+          fixtures="$PWD/tools/rmk-desktop/tests/fixtures"
+          log="$PWD/paired-values-native-proof/fake-owner-events.txt"
+          TMK_PAIRED_FIXTURE=1 python3 "$fixtures/behavior_fake_combo_owner.py" "$socket" "$log" >paired-values-native-proof/fake-owner.log 2>&1 &
+          owner=$!
+          trap 'kill $owner 2>/dev/null || true; wait $owner 2>/dev/null || true; rm -rf "$temp"' EXIT
+          for _ in $(seq 1 50); do test -S "$socket" && break; sleep .1; done
+          test -S "$socket"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+            fixtures="$4"; log="$5"
+            "$1" --backend "$2" --socket "$3" >paired-values-native-proof/native.log 2>&1 &
+            app=$!
+            trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+            sleep 6
+            kill -0 "$app"
+            win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}")
+            test -n "$win"
+            xdotool windowsize --sync "$win" 1120 900
+            xdotool windowfocus --sync "$win"
+            click() { python3 "$fixtures/click_fixture_text.py" "$win" "paired-values-native-proof/$1.png" "$2"; sleep 1; }
+            wait_event() { for i in $(seq 1 50); do grep -qx "$1" "$log" && return 0; sleep .2; done; cat "$log"; return 1; }
+            python3 "$fixtures/click_fixture_text.py" "$win" paired-values-native-proof/select-key.png A --exact-case; sleep 1
+            click edit-key "Edit this key"
+            python3 "$fixtures/click_fixture_text.py" "$win" paired-values-native-proof/choose-f.png F --exact-case; sleep 1
+            click pair-review "Review both combo options"
+            wait_event preview:paired
+            ! grep -q "^apply:paired:" "$log"
+            # The actual consent labels must remain visible after real resize and
+            # detail scroll. Scroll only the details (no interaction with choice).
+            xdotool windowsize --sync "$win" 820 580; sleep .4
+            import -window "$win" paired-values-native-proof/review-before-scroll.png
+            xdotool mousemove --window "$win" 120 260 click --repeat 9 --delay 75 5; sleep .5
+            import -window "$win" paired-values-native-proof/review.png
+            for f in review-before-scroll review; do
+              convert "paired-values-native-proof/$f.png" -crop 500x200+0+0 +repage -resize 300% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null >"paired-values-native-proof/$f-ocr.txt"
+              grep -qi "Keep same physical keys" "paired-values-native-proof/$f-ocr.txt"
+              grep -qi "Keep matching original key values" "paired-values-native-proof/$f-ocr.txt"
+              convert "paired-values-native-proof/$f.png" -crop 280x180+15+210 +repage rgb:- >"paired-values-native-proof/$f-detail.rgb"
+            done
+            ! cmp -s paired-values-native-proof/review-before-scroll-detail.rgb paired-values-native-proof/review-detail.rgb
+            click choose-choice "Keep matching original key values"
+            ! grep -q "^apply:paired:" "$log"
+            click pair-confirm "keep original values"
+            wait_event apply:paired:preserve_values
+            sleep 2
+            import -window "$win" paired-values-native-proof/verified.png
+            grep -qi "Key change verified" <(convert paired-values-native-proof/verified.png -resize 220% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null)
+            test "$(grep -cx preview:paired "$log")" = 1
+            test "$(grep -cx apply:paired:preserve_values "$log")" = 1
+            cat "$log";kill -0 "$app"
+          ' _ "$bin" "$backend" "$socket" "$fixtures" "$log"
+          git rev-parse HEAD^ > paired-values-native-proof/SOURCE-COMMIT
+          (cd paired-values-native-proof && sha256sum *.png > SHA256SUMS)
+      - name: Actual native sticky slot structured edit with synthetic owner only
+        if: (success() || failure()) && steps.native_tests.outcome == 'success' && steps.portable_binaries.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p extended-native-proof
+          temp=$(mktemp -d)
+          export HOME="$temp/home" XDG_STATE_HOME="$temp/state" XDG_CONFIG_HOME="$temp/config" XDG_RUNTIME_DIR="$temp/run"
+          mkdir -p "$HOME" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
+          socket="$XDG_RUNTIME_DIR/tmk-rmk/editor.sock"
+          bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+          backend="$PWD/tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status"
+          fixtures="$PWD/tools/rmk-desktop/tests/fixtures"
+          log="$PWD/extended-native-proof/fake-owner-events.txt"
+          TMK_EXTENDED_FIXTURE=sticky python3 "$fixtures/behavior_fake_combo_owner.py" "$socket" "$log" >extended-native-proof/fake-owner.log 2>&1 &
+          owner=$!
+          trap 'kill $owner 2>/dev/null || true; wait $owner 2>/dev/null || true; rm -rf "$temp"' EXIT
+          for _ in $(seq 1 50); do test -S "$socket" && break; sleep .1; done
+          test -S "$socket"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+            fixtures="$4"; log="$5"
+            "$1" --backend "$2" --socket "$3" >extended-native-proof/native.log 2>&1 &
+            app=$!
+            trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+            sleep 6
+            kill -0 "$app"
+            win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}")
+            test -n "$win"
+            xdotool windowsize --sync "$win" 1120 900
+            xdotool windowfocus --sync "$win"
+            click() { python3 "$fixtures/click_fixture_text.py" "$win" "extended-native-proof/$1.png" "$2"; sleep 1; }
+            wait_event() { for i in $(seq 1 50); do grep -qx "$1" "$log" && return 0; sleep .2; done; cat "$log"; return 1; }
+            click behavior-entry "Behaviors"
+            click sticky-tab "Sticky"
+            click edit-slot "Edit this slot"
+            wait_event inspect:extended
+            click old-release "After next key release"
+            click new-release "After next key press"
+            click review "Review behavior change"
+            wait_event preview:extended
+            ! grep -qx apply:extended "$log"
+            import -window "$win" extended-native-proof/review.png
+            convert extended-native-proof/review.png -resize 220% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null >extended-native-proof/review-ocr.txt
+            grep -qi "After next key release" extended-native-proof/review-ocr.txt
+            grep -qi "After next key press" extended-native-proof/review-ocr.txt
+            click confirm "Confirm reviewed behavior"
+            wait_event apply:extended
+            sleep 2
+            import -window "$win" extended-native-proof/verified.png
+            grep -qi "Behavior change verified" <(convert extended-native-proof/verified.png -resize 220% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null)
+            test "$(grep -cx preview:extended "$log")" = 1
+            test "$(grep -cx apply:extended "$log")" = 1
+            cat "$log";kill -0 "$app"
+          ' _ "$bin" "$backend" "$socket" "$fixtures" "$log"
+          git rev-parse HEAD^ > extended-native-proof/SOURCE-COMMIT
+          (cd extended-native-proof && sha256sum *.png > SHA256SUMS)
+      - name: Actual native Morse slot structured edit with synthetic owner only
+        if: (success() || failure()) && steps.native_tests.outcome == 'success' && steps.portable_binaries.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p morse-native-proof
+          temp=$(mktemp -d)
+          export HOME="$temp/home" XDG_STATE_HOME="$temp/state" XDG_CONFIG_HOME="$temp/config" XDG_RUNTIME_DIR="$temp/run"
+          mkdir -p "$HOME" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
+          socket="$XDG_RUNTIME_DIR/tmk-rmk/editor.sock"
+          bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+          backend="$PWD/tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status"
+          fixtures="$PWD/tools/rmk-desktop/tests/fixtures"
+          log="$PWD/morse-native-proof/fake-owner-events.txt"
+          TMK_EXTENDED_FIXTURE=morse python3 "$fixtures/behavior_fake_combo_owner.py" "$socket" "$log" >morse-native-proof/fake-owner.log 2>&1 &
+          owner=$!
+          trap 'kill $owner 2>/dev/null || true; wait $owner 2>/dev/null || true; rm -rf "$temp"' EXIT
+          for _ in $(seq 1 50); do test -S "$socket" && break; sleep .1; done
+          test -S "$socket"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+            fixtures="$4"; log="$5"
+            "$1" --backend "$2" --socket "$3" >morse-native-proof/native.log 2>&1 &
+            app=$!
+            trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+            sleep 6
+            kill -0 "$app"
+            win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}")
+            test -n "$win"
+            xdotool windowsize --sync "$win" 1120 900
+            xdotool windowfocus --sync "$win"
+            click() { python3 "$fixtures/click_fixture_text.py" "$win" "morse-native-proof/$1.png" "$2"; sleep 1; }
+            wait_event() { for i in $(seq 1 50); do grep -qx "$1" "$log" && return 0; sleep .2; done; cat "$log"; return 1; }
+            click behavior-entry "Behaviors"
+            click morse-tab "Morse"
+            click edit-slot "Edit this slot"
+            wait_event inspect:extended
+            python3 "$fixtures/click_fixture_text.py" "$win" morse-native-proof/old-pattern.png Tap --after-label Step; sleep 1
+            python3 "$fixtures/click_fixture_text.py" "$win" morse-native-proof/new-pattern.png Hold --popup-from morse-native-proof/old-pattern.png; sleep 1
+            click review "Review behavior change"
+            wait_event preview:extended
+            ! grep -qx apply:extended "$log"
+            import -window "$win" morse-native-proof/review.png
+            convert morse-native-proof/review.png -resize 220% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null >morse-native-proof/review-ocr.txt
+            grep -Ei "^Tap[[:space:][:punct:]7]+A$" morse-native-proof/review-ocr.txt
+            grep -Ei "^Hold[[:space:][:punct:]7]+A$" morse-native-proof/review-ocr.txt
+            click confirm "Confirm reviewed behavior"
+            wait_event apply:extended
+            sleep 2
+            import -window "$win" morse-native-proof/verified.png
+            grep -qi "Behavior change verified" <(convert morse-native-proof/verified.png -resize 220% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null)
+            test "$(grep -cx preview:extended "$log")" = 1
+            test "$(grep -cx apply:extended "$log")" = 1
+            cat "$log";kill -0 "$app"
+          ' _ "$bin" "$backend" "$socket" "$fixtures" "$log"
+          git rev-parse HEAD^ > morse-native-proof/SOURCE-COMMIT
+          (cd morse-native-proof && sha256sum *.png > SHA256SUMS)
+      - name: Actual native fork slot structured edit with synthetic owner only
+        if: (success() || failure()) && steps.native_tests.outcome == 'success' && steps.portable_binaries.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p fork-native-proof
+          temp=$(mktemp -d)
+          export HOME="$temp/home" XDG_STATE_HOME="$temp/state" XDG_CONFIG_HOME="$temp/config" XDG_RUNTIME_DIR="$temp/run"
+          mkdir -p "$HOME" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
+          socket="$XDG_RUNTIME_DIR/tmk-rmk/editor.sock"
+          bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+          backend="$PWD/tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status"
+          fixtures="$PWD/tools/rmk-desktop/tests/fixtures"
+          log="$PWD/fork-native-proof/fake-owner-events.txt"
+          TMK_EXTENDED_FIXTURE=fork python3 "$fixtures/behavior_fake_combo_owner.py" "$socket" "$log" >fork-native-proof/fake-owner.log 2>&1 &
+          owner=$!
+          trap 'kill $owner 2>/dev/null || true; wait $owner 2>/dev/null || true; rm -rf "$temp"' EXIT
+          for _ in $(seq 1 50); do test -S "$socket" && break; sleep .1; done
+          test -S "$socket"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+            fixtures="$4"; log="$5"
+            "$1" --backend "$2" --socket "$3" >fork-native-proof/native.log 2>&1 &
+            app=$!
+            trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+            sleep 6
+            kill -0 "$app"
+            win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}")
+            test -n "$win"
+            xdotool windowsize --sync "$win" 1120 900
+            xdotool windowfocus --sync "$win"
+            click() { python3 "$fixtures/click_fixture_text.py" "$win" "fork-native-proof/$1.png" "$2"; sleep 1; }
+            wait_event() { for i in $(seq 1 50); do grep -qx "$1" "$log" && return 0; sleep .2; done; cat "$log"; return 1; }
+            click behavior-entry "Behaviors"
+            click fork-tab "Forks"
+            click edit-slot "Edit this slot"
+            wait_event inspect:extended
+            python3 "$fixtures/click_fixture_text.py" "$win" fork-native-proof/old-output.png C --after-label "Positive output"; sleep 1
+            python3 "$fixtures/click_fixture_text.py" "$win" fork-native-proof/new-output.png F --popup-from fork-native-proof/old-output.png; sleep 1
+            click review "Review behavior change"
+            wait_event preview:extended
+            ! grep -qx apply:extended "$log"
+            import -window "$win" fork-native-proof/review.png
+            convert fork-native-proof/review.png -resize 220% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null >fork-native-proof/review-ocr.txt
+            # OCR sometimes omits the small arrow in the font; require exact
+            # action letters, side-specific cards and the fixture typed draft.
+            convert fork-native-proof/review.png -crop 535x190+20+145 +repage -resize 350% -colorspace Gray png:- | tesseract stdin stdout --psm 6 2>/dev/null >fork-native-proof/before-ocr.txt
+            convert fork-native-proof/review.png -crop 535x190+564+145 +repage -resize 350% -colorspace Gray png:- | tesseract stdin stdout --psm 6 2>/dev/null >fork-native-proof/after-ocr.txt
+            grep -q "^Before$" fork-native-proof/before-ocr.txt
+            grep -q "^After$" fork-native-proof/after-ocr.txt
+            grep -Ei "^A[[:space:][:punct:]7]*C$" fork-native-proof/before-ocr.txt
+            grep -Ei "^A[[:space:][:punct:]7]*F$" fork-native-proof/after-ocr.txt
+            click confirm "Confirm reviewed behavior"
+            wait_event apply:extended
+            sleep 2
+            import -window "$win" fork-native-proof/verified.png
+            grep -qi "Behavior change verified" <(convert fork-native-proof/verified.png -resize 220% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null)
+            test "$(grep -cx preview:extended "$log")" = 1
+            test "$(grep -cx apply:extended "$log")" = 1
+            cat "$log";kill -0 "$app"
+          ' _ "$bin" "$backend" "$socket" "$fixtures" "$log"
+          git rev-parse HEAD^ > fork-native-proof/SOURCE-COMMIT
+          (cd fork-native-proof && sha256sum *.png > SHA256SUMS)
+      - name: Actual exact USB switch, mismatch, stale and live reservation recovery (portable default)
+        if: (success() || failure()) && steps.native_tests.outcome == 'success' && steps.portable_binaries.outcome == 'success'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/d347-fixtures" usb-recovery-proof
+          git show HEAD^:tools/rmk-desktop/tests/fixtures/beta_usb_switch_backend.py > "$RUNNER_TEMP/d347-fixtures/beta_usb_switch_backend.py"
+          git show HEAD^:tools/rmk-desktop/tests/fixtures/click_fixture_text.py > "$RUNNER_TEMP/d347-fixtures/click_fixture_text.py"
+          cp tools/rmk-desktop/tests/fixtures/beta_usb_switch_ui.py "$RUNNER_TEMP/d347-fixtures/"
+          pkg="$RUNNER_TEMP/extracted/tmk-workbench-beta-${SOURCE_COMMIT:0:12}"
+          export LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8
+          xvfb-run -a -s '-screen 0 1280x900x24' python3 "$RUNNER_TEMP/d347-fixtures/beta_usb_switch_ui.py" "$pkg/rmk-desktop" "$PWD/usb-recovery-proof"
+          printf '%s\n' "$SOURCE_COMMIT" > usb-recovery-proof/SOURCE-COMMIT
+          (cd usb-recovery-proof; sha256sum *.png > SHA256SUMS)
+      - name: Actual native draft four successive keys and exact apply with synthetic owner
+        if: (success() || failure()) && steps.native_tests.outcome == 'success' && steps.portable_binaries.outcome == 'success'
+        run: |
+          set -euo pipefail
+          mkdir -p batch-native-proof
+          temp=$(mktemp -d)
+          trap 'rm -rf "$temp"' EXIT
+          for mode in physical new_reachable; do
+            scratch="$temp/$mode"
+            mkdir -p "$scratch/home" "$scratch/state" "$scratch/config" "$scratch/run"
+            chmod 700 "$scratch/run"
+            export HOME="$scratch/home" XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" XDG_RUNTIME_DIR="$scratch/run"
+            socket="$XDG_RUNTIME_DIR/tmk-rmk/editor.sock"
+            pkg="$RUNNER_TEMP/extracted/tmk-workbench-beta-${SOURCE_COMMIT:0:12}"
+            bin="$pkg/rmk-desktop"
+            backend="$pkg/rmk-status"
+            fixtures="$PWD/tools/rmk-desktop/tests/fixtures"
+            proof="$PWD/batch-native-proof/$mode"; mkdir -p "$proof"
+            log="$proof/events.txt"
+            TMK_BATCH_FIXTURE="$mode" python3 "$fixtures/behavior_fake_batch_owner.py" "$socket" "$log" >"$proof/owner.log" 2>&1 &
+            owner=$!
+            for _ in $(seq 1 50); do test -S "$socket" && break; sleep .1; done
+            test -S "$socket"
+            env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1440x1000x24" bash -ec '
+              bin="$1"; socket="$2"; fixtures="$3"; proof="$4"; log="$5"; mode="$6"; backend="$7"
+              "$bin" --backend "$backend" --socket "$socket" >"$proof/native.log" 2>&1 &
+              app=$!
+              trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+              sleep 6; kill -0 "$app"
+              win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}");test -n "$win"
+              xdotool windowsize --sync "$win" 1340 920; xdotool windowfocus --sync "$win"
+              click(){ python3 "$fixtures/click_batch_text.py" "$win" "$proof/$1.png" "$2" "${@:3}"; sleep .6; }
+              check(){ convert "$proof/$1.png" -resize 200% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null >"$proof/$1.ocr"; grep -Eqi "$2" "$proof/$1.ocr" || { cat "$proof/$1.ocr"; return 1; }; }
+              wait_event(){ for i in $(seq 1 80); do grep -qx "$1" "$log" && return 0; sleep .2; done; cat "$log"; return 1; }
+              click enable "Edit keys"
+              for item in W:Up A:Left S:Down D:Right; do
+                old="${item%:*}"; new="${item#*:}"
+                if [[ "$old" = W || "$old" = A ]];then
+                  click "select-$old" "$old" --exact-case
+                else
+                  import -window "$win" "$proof/select-$old.png"
+                  python3 -c "import json,sys,subprocess; a=json.load(open(sys.argv[1]+\"/select-W.png.click.json\")); b=json.load(open(sys.argv[1]+\"/select-A.png.click.json\")); delta=b[0]-a[0]; assert 35<=delta<=150 and abs(a[1]-b[1])<8; x=a[0]+delta*int(sys.argv[3]); subprocess.run([\"xdotool\",\"mousemove\",\"--window\",sys.argv[2],str(x),str(a[1]),\"click\",\"1\"],check=True)" "$proof" "$win" "$( [ "$old" = S ] && echo 2 || echo 3 )"
+                  sleep .6
+                fi
+                xdotool key "$new"; sleep .4
+                import -window "$win" "$proof/capture-$old.png"
+                xdotool key Return; sleep .6
+                import -window "$win" "$proof/draft-$old.png"
+                ! grep -q "^preview:\|^apply:" "$log"
+              done
+              check draft-D "4 of 8 keys"
+              click review "Review changes"; wait_event preview:batch
+              ! grep -q "^apply:" "$log"
+              import -window "$win" "$proof/review.png"
+              check review "4 key changes"
+              if [ "$mode" = new_reachable ]; then
+                click choose-values "Keep matching original key values"
+                import -window "$win" "$proof/values.png";check values "shortcut will now be usable"
+              fi
+              ! grep -q "^apply:" "$log"
+              click apply "Apply all changes"
+              choice=preserve_physical; if [ "$mode" = new_reachable ];then choice=preserve_values;fi
+              wait_event "apply:batch:$choice"
+              sleep .6;import -window "$win" "$proof/verified.png";check verified "Changes verified"
+              test "$(grep -cx preview:batch "$log")" = 1;test "$(grep -cx "apply:batch:$choice" "$log")" = 1
+              kill -0 "$app"
+            ' _ "$bin" "$socket" "$fixtures" "$proof" "$log" "$mode" "$backend"
+            kill "$owner" 2>/dev/null || true;wait "$owner" 2>/dev/null || true
+          done
+          printf '%s\n' "$SOURCE_COMMIT" > batch-native-proof/SOURCE-COMMIT
+          (cd batch-native-proof; find . -type f -name '*.png' -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+      - name: Verify actual ordinary fixture binaries remain exact
+        if: always()
+        run: |
+          test -f native-package-proof/PACKAGE-BINARIES-SHA256
+          expected=$(awk '$2=="rmk-desktop"{print $1}' native-package-proof/PACKAGE-BINARIES-SHA256)
+          test "$expected" = "$(sha256sum tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop | cut -d' ' -f1)"
+          expected=$(awk '$2=="rmk-status"{print $1}' native-package-proof/PACKAGE-BINARIES-SHA256)
+          test "$expected" = "$(sha256sum tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status | cut -d' ' -f1)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: integrated-guided-recovery-synthetic
+          path: |
+            ${{ runner.temp }}/guided/
+            ${{ runner.temp }}/autoscan/
+            ${{ runner.temp }}/recovery/
+            native-package-proof/
+            key-course-proof/
+            wpm-proof/
+            usb-recovery-proof/
+            batch-native-proof/
+            combo-native-proof/
+            paired-native-proof/
+            paired-values-native-proof/
+            extended-native-proof/
+            morse-native-proof/
+            fork-native-proof/
+          if-no-files-found: warn
+          retention-days: 7
+
+
+  factory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      SOURCE_COMMIT: a57a6d6cfe71c03468b9b4fb14c4ad906139361f
+      SOURCE_TREE: 8c3b65c9bf6cc731b48b57885cc3dea07186ccbb
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify immutable source parent
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD^^{tree})" = "$SOURCE_TREE"
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            tools/rmk-desktop -> target
+            tools/rmk-status -> target
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr ffmpeg
+      - name: Exact first-flash and factory-source feature tests, separate from ordinary package
+        run: |
+          (cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --features first-flash-beta --bin rmk-desktop)
+          (cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --features factory-source-beta --bin rmk-desktop)
+          (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --features factory-source-beta,first-flash-beta --bin rmk-desktop)
+          install -m755 tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$RUNNER_TEMP/factory-combined-feature-desktop"
+          # Independently qualified selected fixture is source-factory only. Keep both
+          # features compiled but use exactly its prior feature scope for actual UI.
+          (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --features factory-source-beta --bin rmk-desktop)
+          install -m755 tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$RUNNER_TEMP/factory-feature-desktop"
+      - name: Actual selected-only factory host feature fixture (synthetic)
+        run: |
+          mkdir -p "$RUNNER_TEMP/factory-fixture"
+          git show HEAD^:tools/rmk-desktop/tests/fixtures/factory_selected_host.sh > "$RUNNER_TEMP/factory-fixture/factory_selected_host.sh"
+          git show HEAD^:tools/rmk-desktop/tests/fixtures/click_fixture_text.py > "$RUNNER_TEMP/factory-fixture/click_fixture_text.py"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x1024x24" bash "$RUNNER_TEMP/factory-fixture/factory_selected_host.sh" "$RUNNER_TEMP/factory-feature-desktop" "$RUNNER_TEMP/factory-selected"
+          printf '%s\n' "$SOURCE_COMMIT" > "$RUNNER_TEMP/factory-selected/SOURCE-COMMIT"
+          (cd "$RUNNER_TEMP/factory-selected"; sha256sum *.png > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: integrated-factory-source-feature-only
+          path: ${{ runner.temp }}/factory-selected/
+          if-no-files-found: warn
+          retention-days: 7
+
+  cli:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact runtime source and QA-only child
+        run: |
+          test "$(git rev-parse HEAD^)" = a57a6d6cfe71c03468b9b4fb14c4ad906139361f
+          test "$(git rev-parse HEAD^^{tree})" = 8c3b65c9bf6cc731b48b57885cc3dea07186ccbb
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - name: Actual installed per-tag CLI synthetic Unix owner qualification
+        run: python3 -B tools/rmk-install/test_beta_cli_package.py -v
+      - name: Existing behavior CLI and beta terminal regression fixtures
+        run: |
+          python3 -B tools/rmk-install/test_behavior_cli.py -v
+          python3 -B tools/rmk-install/test_beta_cli_ux.py -v
+          python3 -B tools/rmk-install/test_cli.py -v
+          (cd tools/rmk-install && python3 -B -m unittest -v test_factory_cli test_cli)
+          python3 -B tools/rmk-install/tmk skill show > "$RUNNER_TEMP/source-tmk-skill.txt"
+          test -s "$RUNNER_TEMP/source-tmk-skill.txt"

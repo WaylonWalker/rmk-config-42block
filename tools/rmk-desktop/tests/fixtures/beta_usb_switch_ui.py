@@ -29,6 +29,17 @@ def visible(win,p,phrase,rail=False):
         if norm(phrase) in norm(text):
             p.with_suffix(".ocr.txt").write_text("\n---\n".join(seen));return True
     p.with_suffix(".ocr.txt").write_text("\n---\n".join(seen));return False
+def recovery_button(win,p,activate=False):
+    # Frozen 1120x900 actual native fixture screenshot: lime button lies in
+    # exact USB card. OCR the rendered button itself before clicking; whole
+    # page OCR misses dark-on-lime text in the actual archived screenshot.
+    screen(win,p)
+    if cmd("identify","-format","%wx%h",str(p)).decode()!="1120x900":return False
+    crop=cmd("convert",str(p),"-crop","400x36+240+690","+repage","-resize","400%","-colorspace","Gray","-threshold","55%","png:-")
+    label=cmd("tesseract","stdin","stdout","--psm","7",input=crop,stderr=subprocess.DEVNULL,env={**os.environ,"OMP_THREAD_LIMIT":"1"}).decode().strip()
+    if label!="Recover & open":return False
+    if activate:subprocess.run(["xdotool","mousemove","--window",win,"302","708","click","1"],check=True)
+    return True
 def click(win,p,phrase):
     subprocess.run([sys.executable,str(HERE/"click_fixture_text.py"),win,str(p),phrase],check=True,timeout=30)
 def run(mode):
@@ -75,9 +86,9 @@ def run(mode):
                     assert not (root/"archive-receipt").exists()
                     assert not (root/"new-viewer.pid").exists()
                     if mode=="stale":
-                        wait_for(lambda:visible(win,image,"Recover & open"),25)
+                        wait_for(lambda:recovery_button(win,image),25)
                         screen(win,OUT/(mode+"-recovery.png"))
-                        click(win,image,"Recover & open")
+                        assert recovery_button(win,image,True)
                         wait_for(lambda:(root/"archive-receipt").exists())
                         wait_for(lambda:(root/"new-viewer.pid").exists())
                         wait_for(lambda:visible(win,image,"tmk-sam") and visible(win,image,"USB read-only",True),18)
