@@ -38,3 +38,17 @@ The baseline produced an ANR dialog during the first 11-second workspace hide, a
 The baseline produced an ANR dialog in **10 of 10** regular hidden-workspace intervals and in each of the quiet, burst, fullscreen and hidden-startup intervals. All ten workspace returns committed after 53–95 ms. The separate quiet, burst, fullscreen and hidden-startup returns were 89, 80, 97 and 81 ms, respectively. Both compositor close requests exited 0 within 122 ms.
 
 The baseline Workbench consumed 0.27–0.55% of one logical CPU during regular hidden dwells and 0.18% while quiet. Those low values accompany the observed stall. Under the burst, 947 status frames were written to the synthetic socket. Both launches issued a read-only watch and layout request and the socket received zero unexpected commands.
+
+## Packaged candidate matrix
+
+The candidate produced **zero observed ANR dialogs in 14 hidden intervals**. All ten regular workspace returns committed in 17–31 ms. The quiet, burst, fullscreen and hidden-startup returns were 29, 22, 56 and 24 ms. Both compositor closes exited 0 within 121 ms.
+
+| Hidden scenario | Baseline ANR intervals | Candidate ANR intervals | Candidate Workbench CPU |
+| --- | ---: | ---: | ---: |
+| 10 workspace hides with 20 Hz target telemetry | 10/10 | 0/10 | 3.94–4.54% |
+| Quiet workspace dwell | 1/1 | 0/1 | 1.18% |
+| Workspace dwell during 500 Hz target burst | 1/1 | 0/1 | 47.71% |
+| Fullscreen coverage | 1/1 | 0/1 | 4.27% |
+| Startup on hidden workspace | 1/1 | 0/1 | 3.54% |
+
+The original candidate launcher printed its native Wayland nonblocking swap interval marker. Both Workbench builds reported `xwayland=false` and loaded NVIDIA EGL 620.85.02. Both candidate launches issued a synthetic owner watch and layout request with zero unexpected commands. The candidate burst wrote 5,244 frames in about 11 seconds. The candidate stayed responsive during the burst, with a substantial hidden CPU cost at that artificial load.
