@@ -1892,6 +1892,17 @@ impl Desktop {
             });
     }
 }
+fn explicitly_viewing(manual:Option<usize>, search:Option<usize>, viewing:Option<usize>, candidate:usize)->bool{
+    (manual.is_some()||search.is_some())&&viewing==Some(candidate)
+}
+#[cfg(test)]
+#[test]
+fn follow_live_highlight_is_distinct_from_selected_manual_layer(){
+    assert!(!explicitly_viewing(None,None,Some(0),0));
+    assert!(explicitly_viewing(Some(1),None,Some(1),1));
+    assert!(!explicitly_viewing(Some(1),Some(2),Some(2),1));
+    assert!(explicitly_viewing(Some(1),Some(2),Some(2),2));
+}
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.theme.apply(ctx);
@@ -2233,7 +2244,7 @@ impl eframe::App for Desktop {
                                         self.search.previewing = false;
                                     }
                                     for i in 0..keymap.layers.min(256) {
-                                        if layer_chip(ui, &layer_title(keymap, i), viewing == Some(i), active == Some(i), false) {
+                                        if layer_chip(ui, &layer_title(keymap, i), explicitly_viewing(self.preview_layer, search_preview.map(|(l,_,_)|l), viewing, i), active == Some(i), false) {
                                             self.preview_layer = Some(i);
                                             self.selected_key = None;
                                             self.search.previewing = false;

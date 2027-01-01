@@ -565,5 +565,9 @@ pub(crate) fn search_view(ui: &mut egui::Ui, state: &mut SearchState, touch: boo
 
 pub(crate) fn layer_chip(ui: &mut egui::Ui, label: &str, selected: bool, live: bool, touch: bool) -> bool {
     let label = if live { format!("• {label}") } else { label.into() };
-    bench::tab(ui,&label,selected,if touch{44.}else{28.}).clicked()
+    let height=if touch{44.}else{28.};
+    if live&&!selected {
+        let text=RichText::new(&label).font(bench::mono_bold(11.)).color(bench::accent());
+        ui.add(egui::Button::new(text).fill(bench::raised()).stroke(Stroke::new(1.5,bench::accent())).min_size(Vec2::new(0.,height))).clicked()
+    } else {bench::tab(ui,&label,selected,height).clicked()}
 }
