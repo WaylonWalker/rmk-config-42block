@@ -36,7 +36,7 @@ def click_label(win,path,label,timeout=20):
             # buttons sometimes share a TSV line. Never click a label twice.
             for i in range(len(line)-len(wanted)+1):
                 selected=line[i:i+len(wanted)]
-                if [r["text"] for r in selected]==wanted:
+                if [r["text"].strip("‘’'\"") for r in selected]==wanted:
                     matches.append(selected)
         if len(matches)==1:
             selected=matches[0]
