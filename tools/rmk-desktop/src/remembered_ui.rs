@@ -2,13 +2,14 @@
 //! never calls transport, owner, enrollment, firmware, or edit commands.
 #![cfg(target_os="linux")]
 use super::{Device,Status};
-use crate::remembered_boards::{Identity,Link,RememberedBoard,RememberedBoards};
+use crate::remembered_boards::{Identity,Link,RememberedBoard,RememberedBoards,normalize_label};
 use eframe::egui;
 use std::{sync::mpsc::{self,Receiver,SyncSender,TryRecvError},thread};
 
-enum Work{Remember(Identity),Forget(Identity)}
+enum Work{Remember(Identity),Forget(Identity),Rename(Identity,String)}
+struct RenameDraft{identity:Identity,label:String,focus:bool}
 struct Reply{mutation:bool,result:Result<Vec<RememberedBoard>,String>}
-pub(super)struct Client{tx:Option<SyncSender<Work>>,rx:Receiver<Reply>,records:Vec<RememberedBoard>,pending:usize,pub error:Option<String>}
+pub(super)struct Client{tx:Option<SyncSender<Work>>,rx:Receiver<Reply>,records:Vec<RememberedBoard>,pending:usize,rename_draft:Option<RenameDraft>,pub error:Option<String>}
 impl Client{
     pub(super)fn new(ctx:egui::Context)->Self{
         let(tx,requests)=mpsc::sync_channel::<Work>(8);let(events,rx)=mpsc::sync_channel(9);
@@ -17,28 +18,60 @@ impl Client{
             if events.send(Reply{mutation:false,result:load()}).is_err(){return}ctx.request_repaint();
             while let Ok(work)=requests.recv(){
                 let result=RememberedBoards::load().and_then(|mut s|{
-                    match work{Work::Remember(id)=>s.remember_verified(id)?,Work::Forget(id)=>{s.forget(&id)?;}}
+                    match work{Work::Remember(id)=>s.remember_verified(id)?,Work::Forget(id)=>{s.forget(&id)?;},Work::Rename(id,label)=>s.rename(&id,&label)?}
                     Ok(s.records().to_vec())
                 });
                 if events.send(Reply{mutation:true,result}).is_err(){break}ctx.request_repaint();
             }
         });
         let error=worker.as_ref().err().map(|_|"Local remembered boards worker unavailable".to_owned());
-        Self{tx:worker.ok().map(|_|tx),rx,records:vec![],pending:0,error}
+        Self{tx:worker.ok().map(|_|tx),rx,records:vec![],pending:0,rename_draft:None,error}
     }
-    #[cfg(test)]pub(super)fn disabled()->Self{let(_,rx)=mpsc::sync_channel(1);Self{tx:None,rx,records:vec![],pending:0,error:None}}
+    #[cfg(test)]pub(super)fn disabled()->Self{let(_,rx)=mpsc::sync_channel(1);Self{tx:None,rx,records:vec![],pending:0,rename_draft:None,error:None}}
     pub(super)fn records(&self)->&[RememberedBoard]{&self.records}
     pub(super)fn busy(&self)->bool{self.pending>0}
-    fn submit(&mut self,work:Work){
-        if self.tx.as_ref().is_some_and(|tx|tx.try_send(work).is_ok()){self.pending=self.pending.saturating_add(1);}
-        else{self.error=Some("Could not update local remembered boards. Try again.".into());}
+    fn submit(&mut self,work:Work)->bool{
+        if self.tx.as_ref().is_some_and(|tx|tx.try_send(work).is_ok()){self.pending=self.pending.saturating_add(1);true}
+        else{self.error=Some("Could not update local remembered boards. Try again.".into());false}
     }
-    pub(super)fn remember(&mut self,id:Identity){self.submit(Work::Remember(id));}
-    pub(super)fn forget(&mut self,id:Identity){self.submit(Work::Forget(id));}
+    pub(super)fn remember(&mut self,id:Identity){let _=self.submit(Work::Remember(id));}
+    pub(super)fn forget(&mut self,id:Identity){if self.rename_draft.as_ref().is_some_and(|d|d.identity==id){self.rename_draft=None;}let _=self.submit(Work::Forget(id));}
+    fn begin_rename(&mut self,record:&RememberedBoard){
+        self.rename_draft=Some(RenameDraft{identity:record.identity.clone(),label:record.label.clone().unwrap_or_else(||record.identity.product.clone()),focus:true});
+    }
+    fn save_rename(&mut self)->bool{
+        if self.busy(){return false}
+        let Some(d)=self.rename_draft.as_ref()else{return false};
+        let Ok(label)=normalize_label(&d.label)else{return false};let id=d.identity.clone();
+        if self.submit(Work::Rename(id,label)){self.rename_draft=None;true}else{false}
+    }
+    /// Same explicit local editor for detected, live, offline and matching
+    /// managed-profile rows. Typing is a local draft, never a storage write.
+    pub(super)fn draw_rename(&mut self,ui:&mut egui::Ui,record:&RememberedBoard){
+        ui.push_id(&record.identity,|ui|{
+            let active=self.rename_draft.as_ref().is_some_and(|d|d.identity==record.identity);
+            if !active{
+                if ui.add_enabled(!self.busy(),egui::Button::new("Rename").small()).on_hover_text("Set a nickname on this computer only.").clicked(){self.begin_rename(record);}
+                return
+            }
+            let busy=self.busy();let mut save=false;let mut cancel=false;
+            if let Some(draft)=self.rename_draft.as_mut(){
+                let response=ui.add(egui::TextEdit::singleline(&mut draft.label).hint_text("Local nickname").char_limit(64).desired_width(158.));
+                if draft.focus{response.request_focus();draft.focus=false;}
+                let valid=normalize_label(&draft.label).is_ok();
+                if !valid{ui.small("1–64 printable characters");}
+                ui.horizontal(|ui|{
+                    save=ui.add_enabled(valid&&!busy,egui::Button::new("Save").small()).clicked();
+                    cancel=ui.small_button("Cancel").clicked();
+                });
+            }
+            if cancel{self.rename_draft=None;}else if save{let _=self.save_rename();}
+        });
+    }
     pub(super)fn poll(&mut self){
         loop{match self.rx.try_recv(){
             Ok(reply)=>{if reply.mutation{self.pending=self.pending.saturating_sub(1);}
-                match reply.result{Ok(records)=>{self.records=records;self.error=None;},Err(e)=>self.error=Some(e)}
+                match reply.result{Ok(records)=>{if self.rename_draft.as_ref().is_some_and(|d|!records.iter().any(|r|r.identity==d.identity)){self.rename_draft=None;}self.records=records;self.error=None;},Err(e)=>self.error=Some(e)}
             }
             Err(TryRecvError::Empty)=>break,
             Err(TryRecvError::Disconnected)=>{self.tx=None;self.pending=0;break}
@@ -72,6 +105,18 @@ pub(super)fn unique_memory<'a>(records:&'a[RememberedBoard],d:&Device)->Option<&
 #[cfg(test)]mod tests{
     use super::*;
     fn status(product:&str,transport:&str,serial:&str)->Status{Status{connected:true,device:Some(product.into()),transport:Some(transport.into()),direct_serial:Some(serial.into()),..Default::default()}}
+    #[test]fn rename_only_explicit_save_and_exact_identity(){
+        let (tx,requests)=mpsc::sync_channel(8);let(_,rx)=mpsc::sync_channel(1);
+        let id=Identity::usb("shortblock","rynk:s").unwrap();
+        let rec=RememberedBoard{identity:id.clone(),label:None};
+        let mut c=Client{tx:Some(tx),rx,records:vec![rec.clone()],pending:0,rename_draft:None,error:None};
+        c.begin_rename(&rec);c.rename_draft.as_mut().unwrap().label="  Workshop Sam  ".into();
+        assert!(requests.try_recv().is_err());
+        assert!(c.save_rename());assert!(matches!(requests.try_recv(),Ok(Work::Rename(ref actual,ref label)) if actual==&id&&label=="Workshop Sam"));
+        assert!(c.rename_draft.is_none());c.pending=0;
+        c.begin_rename(&rec);c.rename_draft.as_mut().unwrap().label=" ".into();assert!(!c.save_rename());assert!(requests.try_recv().is_err());
+        c.rename_draft=None;assert!(requests.try_recv().is_err());
+    }
     #[test]fn only_verified_runtime_identity_and_no_cross_link_dedup(){
         let usb=Device{name:"shortblock".into(),transport:"usb".into(),usb_serial:Some("rynk:s".into()),..Default::default()};
         let ble=Device{name:"shortblock_2".into(),transport:"ble".into(),ble_id:Some("\"os-id\"".into()),paired:Some(true),..Default::default()};

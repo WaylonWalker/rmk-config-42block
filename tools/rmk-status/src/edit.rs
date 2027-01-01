@@ -535,22 +535,26 @@ fn combo_reference_reason(g:&Guard,new:KeyAction)->String{
     reason
 }
 pub(super) async fn preview<L:EditLink>(link:&L,p:Position,new:KeyAction)->Result<(Preview,Value),String> {
-    preview_policy(link,p,new,false,None,false).await
+    preview_policy(link,p,new,false,None,false,false).await
 }
 pub(super) async fn preview_bound<L:EditLink>(link:&L,p:Position,new:KeyAction)->Result<(Preview,Value),String>{
-    preview_policy(link,p,new,true,None,false).await
+    preview_policy(link,p,new,true,None,false,false).await
 }
 pub(super) async fn preview_bound_with_undo<L:EditLink>(link:&L,p:Position,new:KeyAction,undo:Option<&UndoReceipt>)->Result<(Preview,Value),String>{
-    preview_policy(link,p,new,true,undo,false).await
+    preview_policy(link,p,new,true,undo,false,false).await
 }
 pub(super) async fn preview_bound_detailed<L:EditLink>(link:&L,p:Position,new:KeyAction)->Result<(Preview,Value),String>{
     preview_bound(link,p,new).await
 }
 pub(super) async fn preview_combo_preserve<L:EditLink>(link:&L,p:Position,new:KeyAction)->Result<(Preview,Value),String>{
-    preview_policy(link,p,new,true,None,true).await
+    preview_policy(link,p,new,true,None,true,false).await
 }
-async fn preview_policy<L:EditLink>(link:&L,p:Position,new:KeyAction,bound:bool,undo:Option<&UndoReceipt>,preserve_combo:bool)->Result<(Preview,Value),String>{
+pub(super) async fn preview_auto_combo<L:EditLink>(link:&L,p:Position,new:KeyAction)->Result<(Preview,Value),String>{
+    preview_policy(link,p,new,true,None,false,true).await
+}
+async fn preview_policy<L:EditLink>(link:&L,p:Position,new:KeyAction,bound:bool,undo:Option<&UndoReceipt>,preserve_combo:bool,auto_review:bool)->Result<(Preview,Value),String>{
     let g=link.guard(p).await?;
+    if auto_review&&(p.layer!=0||!ordinary(g.old)||!ordinary(new)){return Err("Automatic combo review requires an ordinary base key and ordinary replacement".into())}
     let mut exact_inverse=false;
     let mut combo_proof=None;
     let mut instruction=String::from("Confirm this token, then hold all reported physical challenge coordinates simultaneously. No change has been made.");
@@ -568,7 +572,11 @@ async fn preview_policy<L:EditLink>(link:&L,p:Position,new:KeyAction,bound:bool,
         }else{Some(layer_proof(p,new,&g,&snapshot,false)?)}
     }else{
         if let Err(reason)=validate(p,new,&g){
-            return Err(if bound&&reason=="Old or replacement action is referenced by a combo; edit refused"{combo_reference_reason(&g,new)}else{reason});
+            if auto_review&&reason=="Old or replacement action is referenced by a combo; edit refused"{
+                let (review_proof,review)=combo_preserve_effect(p,new,&g,&link.combo_map().await?)
+                    .map_err(|e|format!("Combo effects cannot be safely reviewed; no write attempted. {e}"))?;
+                combo_proof=Some(review_proof);instruction=review;
+            }else{return Err(if bound&&reason=="Old or replacement action is referenced by a combo; edit refused"{combo_reference_reason(&g,new)}else{reason});}
         }
         None
     };
@@ -927,6 +935,27 @@ mod tests {
         assert_eq!(f.writes.get(),0);assert_eq!(f.polls.get(),0);
         let result=apply(&f,preview,||false).await;
         assert_eq!(result.reply["ok"],true,"{}",result.reply);assert_eq!(f.writes.get(),1);assert!(f.locked.get());
+    }
+    #[tokio::test]
+    async fn automatic_review_uses_normal_path_or_same_advanced_proof_without_writes(){
+        let (f,p)=combo_restore_fixture();
+        let (auto,receipt)=preview_auto_combo(&f,p,hid("W")).await.unwrap();
+        let (explicit,expected)=preview_combo_preserve(&f,p,hid("W")).await.unwrap();
+        assert_eq!(auto.combo_proof,explicit.combo_proof);
+        assert_eq!(receipt["instruction"],expected["instruction"]);
+        assert_eq!(f.writes.get(),0);assert_eq!(f.polls.get(),0);
+        let result=apply(&f,auto,||false).await;
+        assert_eq!(result.reply["ok"],true);assert_eq!(f.writes.get(),1);assert!(f.locked.get());
+        let (f,p)=combo_restore_fixture();
+        let (plain,receipt)=preview_auto_combo(&f,p,hid("B")).await.unwrap();
+        assert!(plain.combo_proof.is_none());
+        assert!(receipt["instruction"].as_str().unwrap().starts_with("Confirm this token"));
+        assert_eq!(f.writes.get(),0);assert_eq!(f.polls.get(),0);
+        let (bad,p)=combo_restore_fixture();
+        bad.combo.borrow_mut().as_mut().unwrap().1.actions[17]=hid("Y");
+        assert!(preview_auto_combo(&bad,p,hid("W")).await.err().unwrap().contains("Combo effects cannot be safely reviewed"));
+        assert_eq!(bad.writes.get(),0);assert_eq!(bad.polls.get(),0);
+        assert!(preview_auto_combo(&bad,Position{layer:1,..p},hid("W")).await.is_err());
     }
     #[tokio::test]
     async fn advanced_preserve_rejects_reset_output_overlap_duplicates_and_nontransparent_layers(){

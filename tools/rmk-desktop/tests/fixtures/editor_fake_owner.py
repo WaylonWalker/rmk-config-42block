@@ -65,12 +65,15 @@ def handle(conn):
             if wire.get("version")!=1 or req.get("session")!=session or req.get("capture_id")!=capture or req.get("position")!=pos or req.get("expected_old")!=hid(old):
                 send(f,reject("fixture mismatch"));return
             if op=="preview":
-                if req.get("candidate_name")!="B" or old!="A" or pending is not None:
+                if req.get("candidate_name") not in ("B","AutoComboReview:B") or old!="A" or pending is not None:
                     send(f,reject("fixture candidate mismatch"));return
                 pending=(req["request_id"],capture)
                 note("preview")
                 send(f,envelope(req,dict(ok=True,stage="preview",position=pos,old_action=hid("A"),new_action=hid("B"),
-                      token="abc-1",expires_in_seconds=60,challenge=[[0,1],[0,2]],write_attempted=False)))
+                      token="abc-1",expires_in_seconds=60,challenge=[[0,1],[0,2]],write_attempted=False,
+                      instruction=("Review affected live combos. Their definitions will remain unchanged. This changes one key only. Synthetic combo A + W → C. reachable → unreachable."
+                                   if os.environ.get("TMK_FIXTURE_COMBO_REVIEW")=="1" and req.get("candidate_name")=="AutoComboReview:B"
+                                   else "Confirm this token, then hold all reported physical challenge coordinates simultaneously. No change has been made."))))
             elif op=="apply":
                 if pending!=(req.get("preview_request_id"),capture) or req.get("token")!="abc-1" or req.get("expected_new")!=hid("B") or req["request_id"]<=pending[0]:
                     send(f,reject("fixture apply mismatch"));return

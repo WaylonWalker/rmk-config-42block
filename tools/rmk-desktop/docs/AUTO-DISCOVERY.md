@@ -59,3 +59,18 @@ a successful transport snapshot; unavailable scans are not proof of offline.
 See remembered-boards.md for atomic storage rules. The actual native synthetic
 fixture isolates XDG_CONFIG_HOME, verifies no file from passive detection and
 one exact record after explicit read and automatic reconnect.
+
+## Local nickname
+Every remembered record (live, detected, offline; or an exact remembered
+USB identity also shown as a managed profile) exposes Rename and explicit
+Save/Cancel. The draft is bounded to 64 characters; the same storage validator
+limits UTF-8 bytes, strips only surrounding whitespace, rejects controls and
+hidden formatting. Typing or cancelling never writes. Save queues a single
+atomic local rename through the memory worker; product, Rynk serial, transport
+and BLE OS identity remain unchanged. A managed owner alias, enrollment and
+service remain untouched. The active header and disconnected banner may show
+the exact verified record's local nickname; protocol and geometry matching use
+the real product, never the display label. Forget removes only this local
+record, not current viewer/owner/pairing. The synthetic native test covers
+nickname persistence after replug and process reopening and Forget persistence
+after a later app reopen and passive discovery.

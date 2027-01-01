@@ -59,7 +59,7 @@ fn valid_serial(serial: &str) -> bool {
     serial.strip_prefix("rynk:").is_some_and(|s| !s.is_empty() && s.len() <= 27
         && !s.eq_ignore_ascii_case("rmk") && s.bytes().all(|c| c.is_ascii_graphic()))
 }
-fn normalize_label(label: &str) -> Result<String, String> {
+pub(crate) fn normalize_label(label: &str) -> Result<String, String> {
     // Bound bytes before decoding/counting and reject hidden formatting;
     // keep ordinary Unicode names and trim surrounding whitespace only.
     if label.len() > 256 || !label.chars().all(display_safe) {

@@ -106,7 +106,8 @@ impl BoundState {
         match req {
             gate::Request::Preview(req)=>{
                 let preserve=req.candidate_name.strip_prefix("ComboPreserve:");
-                let Some(new)= (if let Some(name)=preserve{edit::replacement(name)}else{edit::bound_replacement(&req.candidate_name)}) else {
+                let automatic=req.candidate_name.strip_prefix("AutoComboReview:");
+                let Some(new)= (if let Some(name)=preserve.or(automatic){edit::replacement(name)}else{edit::bound_replacement(&req.candidate_name)}) else {
                     self.invalidate();return (edit::rejected("Replacement is not allowed"),false)
                 };
                 let allowed=serde_json::to_value(new).ok();
@@ -115,7 +116,7 @@ impl BoundState {
                 };
                 let p=ticket.position();
                 let position=edit::Position{layer:p.layer,row:p.row,col:p.col};
-                let actual=if preserve.is_some(){edit::preview_combo_preserve(link,position,new).await}else{edit::preview_bound_with_undo(link,position,new,self.undo.as_ref()).await};
+                let actual=if preserve.is_some(){edit::preview_combo_preserve(link,position,new).await}else if automatic.is_some(){edit::preview_auto_combo(link,position,new).await}else{edit::preview_bound_with_undo(link,position,new,self.undo.as_ref()).await};
                 let (pending,reply)=match actual {Ok((p,v))=>(Some(p),v),Err(e)=>(None,edit::rejected(e))};
                 if cancelled(){self.invalidate();return (edit::rejected("Preview client disconnected"),false)}
                 match self.gate.finish_preview(&ticket,&reply,now()) {
