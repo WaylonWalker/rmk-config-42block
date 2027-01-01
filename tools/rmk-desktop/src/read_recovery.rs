@@ -15,6 +15,7 @@ impl<K>Default for ReadRecovery<K>{fn default()->Self{Self{key:None,retries_star
 impl<K:PartialEq>ReadRecovery<K>{
     pub(super)fn reset(&mut self){*self=Self::default();}
     pub(super)fn pending(&self)->bool{self.due.is_some()}
+    pub(super)fn next_deadline(&self)->Option<Instant>{self.due}
     pub(super)fn exhausted(&self)->bool{self.exhausted}
     pub(super)fn failed(&mut self,key:K,now:Instant)->RecoveryState{
         if self.key.as_ref()!=Some(&key){self.reset();self.key=Some(key);}
@@ -64,10 +65,12 @@ impl DiagnosticLimiter{
     #[test]fn two_bounded_delays_without_flood_postponement(){
         let mut r:ReadRecovery<(u64,&str)>=ReadRecovery::default();let t=Instant::now();let k=(1,"exact");
         assert_eq!(r.failed(k,t),RecoveryState::Pending);
+        assert_eq!(r.next_deadline(),Some(t+Duration::from_millis(350)));
         assert_eq!(r.failed(k,t+Duration::from_millis(200)),RecoveryState::Pending);
         assert!(!r.take_due(&k,t+Duration::from_millis(349)));
         assert!(r.take_due(&k,t+Duration::from_millis(350)));
         assert!(!r.take_due(&k,t+Duration::from_millis(351)));
+        assert_eq!(r.next_deadline(),None);
         assert_eq!(r.failed(k,t+Duration::from_secs(1)),RecoveryState::Pending);
         assert!(r.take_due(&k,t+Duration::from_millis(2100)));
         assert_eq!(r.failed(k,t+Duration::from_secs(3)),RecoveryState::Exhausted);
