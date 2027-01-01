@@ -28,7 +28,7 @@ impl Binding {
         self.serial.strip_prefix("rynk:").is_some_and(|s|!s.is_empty()&&s.len()<=27&&!s.eq_ignore_ascii_case("rmk")&&s.bytes().all(|b|b.is_ascii_graphic()))&&
         self.instance.len()==32&&self.instance.bytes().all(|b|b.is_ascii_hexdigit())&&self.generation>0&&self.capture_id>0
     }
-    fn same_session(&self,other:&Self)->bool {
+    pub(crate) fn same_session(&self,other:&Self)->bool {
         self.valid()&&other.valid()&&self.product==other.product&&self.serial==other.serial&&
         self.vendor_id==other.vendor_id&&self.product_id==other.product_id&&
         self.instance==other.instance&&self.generation==other.generation
@@ -69,23 +69,23 @@ pub struct Proof {
     pub review:Review,
     before_binding:Binding,before_context:Value,before_table:Value,after_table:Value,candidate:Combo,
 }
-fn exact(a:&KeyAction,b:&KeyAction)->bool {json!(a)==json!(b)}
-fn ordinary(action:&KeyAction)->bool {
+pub(crate) fn exact(a:&KeyAction,b:&KeyAction)->bool {json!(a)==json!(b)}
+pub(crate) fn ordinary(action:&KeyAction)->bool {
     let KeyAction::Single(Action::Key(KeyCode::Hid(h)))=action else{return false};
     let name=json!(h); let Some(name)=name.as_str() else{return false};
     (name.len()==1&&name.as_bytes()[0].is_ascii_uppercase())||
     name.strip_prefix("Kc").is_some_and(|s|s.len()==1&&s.as_bytes()[0].is_ascii_digit())||HID_NAMES.contains(&name)
 }
-fn permitted_output(action:&KeyAction,limits:&Limits)->bool{
+pub(crate) fn permitted_output(action:&KeyAction,limits:&Limits)->bool{
     ordinary(action)||matches!(action,KeyAction::Single(Action::User(n)) if limits.ble_enabled&&*n<limits.num_ble_profiles)
 }
-fn empty(combo:&Combo)->bool{combo.actions.is_empty()&&exact(&combo.output,&KeyAction::No)&&combo.layer.is_none()}
-fn context(s:&Snapshot)->Value {
+pub(crate) fn empty(combo:&Combo)->bool{combo.actions.is_empty()&&exact(&combo.output,&KeyAction::No)&&combo.layer.is_none()}
+pub(crate) fn context(s:&Snapshot)->Value {
     // Serialize complete KeyAction rather than its intentionally approximate PartialEq.
     json!({"limits":s.limits,"challenge":s.challenge,"physical":s.physical,"actions":s.actions,
         "current_layer":s.current_layer,"default_layer":s.default_layer,"indirect_empty":s.indirect_empty})
 }
-fn validate_snapshot(s:&Snapshot)->Result<(),String>{
+pub(crate) fn validate_snapshot(s:&Snapshot)->Result<(),String>{
     let l=&s.limits;
     if !s.binding.valid()||!s.locked||s.unlocking||!l.storage_enabled{return Err("Fresh exact locked USB owner and persistent storage required".into())}
     let per=usize::from(l.rows)*usize::from(l.cols);
@@ -125,7 +125,7 @@ fn validate_snapshot(s:&Snapshot)->Result<(),String>{
     }
     Ok(())
 }
-fn effect(s:&Snapshot,combo:&Combo)->Result<Effect,String>{
+pub(crate) fn effect(s:&Snapshot,combo:&Combo)->Result<Effect,String>{
     if empty(combo){return Ok(Effect{triggers:vec![],reachable:false,empty:true,layer:None,output:json!(KeyAction::No)})}
     if combo.layer.is_some_and(|l|l!=0)||combo.actions.iter().any(|a|!ordinary(a))||!permitted_output(&combo.output,&s.limits){
         return Err("Selected combo has unsupported layer, trigger or output".into())
@@ -140,7 +140,7 @@ fn effect(s:&Snapshot,combo:&Combo)->Result<Effect,String>{
     let reachable=triggers.iter().all(|t|t.coordinates.len()==1);
     Ok(Effect{triggers,reachable,empty:false,layer:combo.layer,output:json!(combo.output)})
 }
-fn checked_draft(s:&Snapshot,d:&Draft)->Result<Combo,String>{
+pub(crate) fn checked_draft(s:&Snapshot,d:&Draft)->Result<Combo,String>{
     if d.triggers.is_empty(){
         return if exact(&d.output,&KeyAction::No)&&d.layer.is_none(){Ok(Combo::empty())}
         else{Err("Deletion requires a canonical empty combo".into())}
