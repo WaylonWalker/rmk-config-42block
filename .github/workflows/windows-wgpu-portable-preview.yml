@@ -1,0 +1,84 @@
+name: Build-only Windows WGPU passive portable preview
+on:
+  push:
+    branches: [dot/tmk-windows-wgpu-portable-20270101]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  windows-package:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Verify no application source change since qualified exact A/B
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin 6ecce1c16d7d35252b040dc2979f22c8b454ca93
+          test "$(git rev-parse FETCH_HEAD)" = "6ecce1c16d7d35252b040dc2979f22c8b454ca93"
+          test -z "$(git diff --name-only FETCH_HEAD HEAD -- tools/rmk-status tools/rmk-desktop)"
+      - name: Locked native build and tests
+        working-directory: tools/rmk-desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          cargo +stable test --locked --release --target x86_64-pc-windows-msvc --features windows-wgpu-lab
+          cargo +stable build --locked --release --target x86_64-pc-windows-msvc --features windows-wgpu-lab --bin rmk-desktop
+      - name: Verify previous exact native status and renderer proof, stage package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/rmk-install/research/windows-wgpu-preview/package.py prepare
+      - name: PE imports and no-device CLI smoke
+        run: |
+          python tools/rmk-install/research/windows-wgpu-preview/package.py audit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/rmk-install/research/windows-wgpu-preview/package.py smoke
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Resolve exact Windows WGPU notice closure and verify pinned legal texts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p portable-preview
+          python - <<'PY'
+          import hashlib,json,pathlib,runpy,subprocess,sys
+          base=pathlib.Path("tools/rmk-install")
+          for item in json.loads((base/"upstream-notices.json").read_text()):
+              path=base/item["path"]
+              assert path.resolve().is_relative_to((base/"licenses").resolve())
+              blob=subprocess.check_output(["git","show","HEAD:"+path.as_posix()])
+              assert hashlib.sha1(f"blob {len(blob)}\0".encode()+blob).hexdigest()==item["git_blob_sha1"]
+              path.write_bytes(blob)
+          m=runpy.run_path("tools/rmk-install/make-notices.py")
+          def metadata_windows(crate):
+              cmd=["cargo","+stable","metadata","--locked","--format-version","1","--filter-platform","x86_64-pc-windows-msvc","--manifest-path",str(pathlib.Path(crate)/"Cargo.toml")]
+              if crate.endswith("rmk-desktop"):cmd+=["--features","windows-wgpu-lab"]
+              return json.loads(subprocess.check_output(cmd,text=True))
+          m["main"].__globals__["metadata"]=metadata_windows
+          m["main"].__globals__["TARGET"]="x86_64-pc-windows-msvc/windows-wgpu-lab"
+          sys.argv=["make-notices.py","portable-preview/THIRD-PARTY-NOTICES.txt"]
+          m["main"]()
+          text=pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+          assert "(normal dependency closure: 0)" in text,"Missing normal dependency notices; distribution hold"
+          PY
+      - name: Actual packaged native renderer qualification
+        run: python tools/rmk-install/research/windows-wgpu-preview/gui_probe.py
+      - name: Assemble deterministic checksummed unsigned research archive
+        run: python tools/rmk-install/research/windows-wgpu-preview/package.py finish
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-wgpu-passive-preview-build-only
+          path: windows-dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: windows-wgpu-packaged-native-proof
+          path: gui-proof/
+          if-no-files-found: warn
