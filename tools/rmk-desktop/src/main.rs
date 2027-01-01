@@ -3436,10 +3436,15 @@ impl eframe::App for Desktop {
             // and is only a configured-output guide, never physical input.
             let challenge = if !self.layout_stale && self.status.as_ref().is_some_and(|s|s.connected) {
                 self.layout.as_ref().and_then(|reply| {
+                    let status=self.status.as_ref()?;
+                    if !reply.connected||reply.device!=status.device||reply.transport!=status.transport{return None}
+                    let exact=if let Some(serial)=status.owner_identity.as_ref(){
+                        status.session_generation.is_some()&&reply.owner_identity.as_ref()==Some(serial)&&reply.session_generation==status.session_generation
+                    }else{reply.owner_identity.is_none()&&status.direct_serial.as_ref().is_some_and(|serial|reply.direct_serial.as_ref()==Some(serial))};
+                    if !exact{return None}
                     let variant=reply.layout.as_ref()?.variants.get(self.variant)?;
                     let map=reply.keymap.as_ref()?;
-                    let layer=self.status.as_ref()?.layer?;
-                    Some(key_course::Challenge::from_map(variant,map,layer))
+                    Some(key_course::Challenge::from_map_product(variant,map,status.layer?,status.device.as_deref()))
                 }).unwrap_or_default()
             } else {key_course::Challenge::default()};
             if self.game.draw(ctx,challenge) {self.game_open=false;self.game.clear();ctx.request_repaint();}
