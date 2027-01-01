@@ -37,6 +37,8 @@ mod take_control;
 #[cfg(target_os="linux")]
 mod behavior_inspector;
 #[cfg(target_os="linux")]
+mod behavior_visual;
+#[cfg(target_os="linux")]
 mod combo_editor;
 #[cfg(target_os="linux")]
 mod extended_editor;
@@ -3386,7 +3388,8 @@ impl eframe::App for Desktop {
             let current=self.status.as_ref().and_then(behavior_inspector::Identity::from_status);
             self.behavior_panel.observe(current.as_ref());
             if self.behavior_panel.open{
-                match self.behavior_panel.show(ctx,live.is_some()){
+                let behavior_layout=if self.layout_stale{None}else{self.layout.as_ref()};
+                match self.behavior_panel.show(ctx,live.is_some(),behavior_layout,self.variant){
                     Some(behavior_inspector::Action::Close)=>self.behavior_panel.close(),
                     Some(behavior_inspector::Action::Read)=>self.read_behavior_panel(),
                     Some(behavior_inspector::Action::EditCombos)=>if let Some(s)=live{if let Some(request)=self.combo_panel.begin(s){self.send_combo_request(request);}},
