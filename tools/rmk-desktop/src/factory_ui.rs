@@ -116,12 +116,28 @@ struct Event{
     elapsed_ms:Option<u64>,reason:Option<String>,
 }
 #[derive(Default)]
-struct Progress{last:u32,recipe:Option<String>,terminal:Option<String>}
+struct Progress{last:u32,last_stage:Option<String>,recipe:Option<String>,terminal:Option<String>}
 impl Progress{
     fn accept(&mut self,e:&Event)->Result<(),String>{
         need(e.schema=="tmk.factory-progress.v1"&&e.source_sha==SOURCE&&!e.flash_authority
             &&self.last<64&&e.sequence==self.last+1&&self.terminal.is_none(),"Invalid or stale factory progress")?;
         need(matches!(e.stage.as_str(),"validating_project"|"preparing_source"|"source_prepared"|"validating_source"|"source_validated"|"checking_toolchain"|"toolchain_verified"|"checking_cache"|"cache_locked"|"invalidating_root"|"compiling"|"verifying_output"|"ready_source_only"|"ready_project_only"|"held"|"cancelled"),"Unknown factory progress stage")?;
+        let prior=self.last_stage.as_deref();
+        let transition=matches!(e.stage.as_str(),"held"|"cancelled")||matches!((prior,e.stage.as_str()),
+            (None,"validating_project"|"validating_source")|
+            (Some("validating_project"),"preparing_source"|"ready_project_only")|
+            (Some("preparing_source"),"source_prepared")|
+            (Some("source_prepared"),"validating_source")|
+            (Some("validating_source"),"source_validated")|
+            (Some("source_validated"),"checking_toolchain")|
+            (Some("checking_toolchain"),"toolchain_verified")|
+            (Some("toolchain_verified"),"checking_cache")|
+            (Some("checking_cache"),"cache_locked")|
+            (Some("cache_locked"),"invalidating_root"|"compiling")|
+            (Some("invalidating_root"),"compiling")|
+            (Some("compiling"),"verifying_output")|
+            (Some("verifying_output"),"ready_source_only"));
+        need(transition,"Unexpected factory progress transition")?;
         if let Some(d)=&e.recipe_sha256{
             need(sha(d)&&self.recipe.as_ref().is_none_or(|old|old==d),"Recipe changed during build")?;
             self.recipe=Some(d.clone());
@@ -131,7 +147,8 @@ impl Progress{
         need(e.elapsed_ms.is_none()||e.stage=="ready_source_only","Unexpected timing field")?;
         need(if matches!(e.stage.as_str(),"held"|"cancelled"){e.reason.as_ref().is_some_and(|r|matches!(r.as_str(),"validation_or_build_failed"|"user_interrupt"))}else{e.reason.is_none()},"Invalid progress outcome")?;
         if matches!(e.stage.as_str(),"ready_source_only"|"ready_project_only"|"held"|"cancelled"){self.terminal=Some(e.stage.clone())}
-        self.last=e.sequence;Ok(())
+        if matches!(e.stage.as_str(),"ready_project_only"|"ready_source_only"){need(self.recipe.is_some(),"Terminal progress lacks recipe identity")?;}
+        self.last=e.sequence;self.last_stage=Some(e.stage.clone());Ok(())
     }
     fn receipt(&self,r:&Value,kind:Kind)->Result<String,String>{
         let digest=match kind{Kind::Validate=>r.get("project_sha256"),_=>r.pointer("/inputs/project_sha256")}.and_then(Value::as_str).ok_or("Missing build recipe receipt".to_owned())?;
@@ -372,9 +389,10 @@ mod tests{
     fn event(n:u32,stage:&str)->Event{Event{schema:"tmk.factory-progress.v1".into(),sequence:n,stage:stage.into(),source_sha:SOURCE.into(),recipe_sha256:Some("1".repeat(64)),flash_authority:false,
         root_rebuild_forced:None,indeterminate:None,network_may_be_required:None,elapsed_ms:None,reason:None}}
     #[test]fn stale_or_mutated_progress_refused(){let mut p=Progress::default();assert!(p.accept(&event(1,"validating_source")).is_ok());assert!(p.accept(&event(1,"compiling")).is_err());
-        let mut e=event(2,"compiling");e.indeterminate=Some(true);e.network_may_be_required=Some(false);assert!(p.accept(&e).is_ok());let mut changed=event(3,"verifying_output");changed.recipe_sha256=Some("2".repeat(64));assert!(p.accept(&changed).is_err());}
-    #[test]fn terminal_receipt_requires_exact_identity(){let mut p=Progress::default();p.accept(&event(1,"ready_project_only")).unwrap();assert!(p.receipt(&json!({"project_sha256":"2".repeat(64),"flash_authority":false,"status":"validated","complete_requested":true}),Kind::Validate).is_err());
-        assert!(p.receipt(&json!({"project_sha256":"1".repeat(64),"flash_authority":false,"status":"validated","complete_requested":true}),Kind::Validate).is_ok());assert!(p.accept(&event(2,"checking_cache")).is_err());}
+        let mut skipped=event(2,"compiling");skipped.indeterminate=Some(true);skipped.network_may_be_required=Some(false);assert!(p.accept(&skipped).is_err());
+        let mut changed=event(2,"source_validated");changed.recipe_sha256=Some("2".repeat(64));assert!(p.accept(&changed).is_err());}
+    #[test]fn terminal_receipt_requires_exact_identity(){let mut p=Progress::default();p.accept(&event(1,"validating_project")).unwrap();p.accept(&event(2,"ready_project_only")).unwrap();assert!(p.receipt(&json!({"project_sha256":"2".repeat(64),"flash_authority":false,"status":"validated","complete_requested":true}),Kind::Validate).is_err());
+        assert!(p.receipt(&json!({"project_sha256":"1".repeat(64),"flash_authority":false,"status":"validated","complete_requested":true}),Kind::Validate).is_ok());assert!(p.accept(&event(3,"checking_cache")).is_err());}
     #[test]fn incomplete_draft_roundtrips_and_catalog_stays_hold(){let draft=Draft::default();let dir=fresh_workspace().unwrap();let path=dir.join("draft.json");save_draft(&path,&draft).unwrap();assert_eq!(load_draft(&path).unwrap(),draft);
         assert!(save_draft(&path,&draft).is_err());assert!(draft.body().is_err());let mut d=Draft::synthetic();d.diy=false;assert!(d.body().is_err());fs::remove_dir_all(dir).unwrap();}
 }
