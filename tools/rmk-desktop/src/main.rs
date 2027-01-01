@@ -3389,9 +3389,13 @@ impl eframe::App for Desktop {
             self.behavior_panel.observe(current.as_ref());
             if self.behavior_panel.open{
                 let behavior_layout=if self.layout_stale{None}else{self.layout.as_ref()};
-                match self.behavior_panel.show(ctx,live.is_some(),behavior_layout,self.variant){
+                let behavior_access=self.edit_access(None);
+                let behavior_can_read=self.behavior_read_allowed();
+                match self.behavior_panel.show(ctx,live.is_some(),behavior_layout,self.variant,current.as_ref(),behavior_access,behavior_can_read){
                     Some(behavior_inspector::Action::Close)=>self.behavior_panel.close(),
                     Some(behavior_inspector::Action::Read)=>self.read_behavior_panel(),
+                    Some(behavior_inspector::Action::Devices)=>{self.behavior_panel.close();self.device_rail=true;},
+                    Some(behavior_inspector::Action::OpenEditGuide)=>{self.behavior_panel.close();self.edit_guide_open=true;},
                     Some(behavior_inspector::Action::EditCombos)=>if let Some(s)=live{if let Some(request)=self.combo_panel.begin(s){self.send_combo_request(request);}},
                     Some(behavior_inspector::Action::EditExtended(kind,index))=>if let Some(s)=live{if let Some(request)=self.combo_panel.begin_extended(s,kind,index){self.send_combo_request(request);}},
                     None=>{}

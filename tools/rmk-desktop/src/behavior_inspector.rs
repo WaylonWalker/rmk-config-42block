@@ -1,10 +1,11 @@
 //! First-class read-only behavior browser for the exact selected owner.
 //! No edits, unlocking, macro contents, exports or analytics.
-use super::{Status,LayoutReply,bench,BG,PANEL,INK,MUTED,ACCENT,ERR,valid_owner_serial};
-use crate::{behavior_visual as visual,portable::{Variant,Keymap}};
+use super::{Status,LayoutReply,bench,BG,PANEL,INK,MUTED,ACCENT,valid_owner_serial};
+use crate::{behavior_visual as visual,edit_access::Access,portable::{Variant,Keymap}};
 use eframe::egui::{self,RichText};
 use serde::Deserialize;
 use serde_json::Value;
+const UNSUPPORTED_SUMMARY:&str="The selected owner reports an unsupported behavior summary format";
 
 #[derive(Clone,Debug,PartialEq,Eq,Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -43,7 +44,9 @@ struct MacroRow{slot:u8,configured:bool,encoded_bytes:usize,operations:usize,tex
 impl Snapshot{
     pub(crate) fn parse(raw:&str)->Result<Self,String>{
         if raw.len()>1_048_576{return Err("Behavior reply exceeds its read bound".into())}
-        let s:Self=serde_json::from_str(raw).map_err(|_|"Behavior information unavailable from the selected owner".to_string())?;
+        let value:Value=serde_json::from_str(raw).map_err(|_|"Behavior information unavailable from the selected owner".to_string())?;
+        if value.get("schema").and_then(Value::as_str).is_some_and(|v|v!="tmk.behaviors.v1"){return Err(UNSUPPORTED_SUMMARY.into())}
+        let s:Self=serde_json::from_value(value).map_err(|_|"Behavior information unavailable from the selected owner".to_string())?;
         if s.schema!="tmk.behaviors.v1"||!s.connected||![&s.combos,&s.macros,&s.morse,&s.sticky,&s.forks].iter().all(|v|v.valid())||
             !valid_rows(&s.combos,Tab::Combos)||!valid_rows(&s.morse,Tab::Morse)||!valid_rows(&s.sticky,Tab::Sticky)||!valid_rows(&s.forks,Tab::Forks)||
             s.timings.as_ref().is_some_and(|t|!timing_valid(t)){
@@ -94,7 +97,7 @@ impl Tab{
     const ALL:[Self;5]=[Self::Combos,Self::Macros,Self::Morse,Self::Sticky,Self::Forks];
     fn name(self)->&'static str{match self{Self::Combos=>"Combos",Self::Macros=>"Macros",Self::Morse=>"Morse",Self::Sticky=>"Sticky",Self::Forks=>"Forks"}}
 }
-pub(crate) enum Action{Close,Read,EditCombos,EditExtended(crate::extended_editor::Kind,u8)}
+pub(crate) enum Action{Close,Read,Devices,OpenEditGuide,EditCombos,EditExtended(crate::extended_editor::Kind,u8)}
 #[derive(Default)]
 pub(crate) struct Panel{pub(crate) open:bool,seq:u64,pending:Option<(u64,Identity)>,snapshot:Option<Snapshot>,error:Option<String>,tab:Tab}
 impl Panel{
@@ -124,14 +127,14 @@ impl Panel{
             Err(e)=>self.error=Some(e)
         }
     }
-    pub(crate) fn show(&mut self,ctx:&egui::Context,combo_edit_available:bool,layout:Option<&LayoutReply>,variant_index:usize)->Option<Action>{
+    pub(crate) fn show(&mut self,ctx:&egui::Context,combo_edit_available:bool,layout:Option<&LayoutReply>,variant_index:usize,current:Option<&Identity>,access:Access,can_read:bool)->Option<Action>{
         let mut action=None;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(20))).show(ctx,|ui|{
             ui.horizontal(|ui|{
                 ui.heading(RichText::new("Keyboard behavior").font(bench::display(25.)).color(INK));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                     if ui.button("Back to keyboard").clicked(){action=Some(Action::Close);}
-                    if ui.add_enabled(!self.is_pending(),egui::Button::new("Read again")).clicked(){action=Some(Action::Read);}
+                    if ui.add_enabled(!self.is_pending()&&can_read,egui::Button::new("Read again")).clicked(){action=Some(Action::Read);}
                 });
             });
             ui.label(RichText::new("Live selected owner · inspection only").color(MUTED));
@@ -139,14 +142,27 @@ impl Panel{
             ui.horizontal_wrapped(|ui|for tab in Tab::ALL{if ui.selectable_label(self.tab==tab,tab.name()).clicked(){self.tab=tab;}});
             ui.separator();
             if self.is_pending(){ui.spinner();ui.label(RichText::new("Reading keyboard behavior…").color(ACCENT));return}
-            if let Some(e)=&self.error{ui.label(RichText::new(e).color(ERR));return}
-            let Some(s)=&self.snapshot else{ui.label("Read the selected keyboard to see its behavior.");return};
+            if let Some(e)=&self.error{
+                let geometry=current.zip(layout).and_then(|(id,r)|identity_geometry(id,r,variant_index));
+                action=recovery_card(ui,access,can_read,e,geometry.map(|(v,_)|(v,current.map(|id|id.product.as_str()).unwrap_or(""))));
+                return
+            }
+            let Some(s)=&self.snapshot else{
+                action=recovery_card(ui,access,can_read,"No current behavior read",None);
+                return
+            };
             ui.label(RichText::new(format!("{} · {} · {}",s.identity.product,s.identity.serial,s.identity.transport.to_uppercase())).color(MUTED).small());
             let sec=match self.tab{Tab::Combos=>&s.combos,Tab::Macros=>&s.macros,Tab::Morse=>&s.morse,Tab::Sticky=>&s.sticky,Tab::Forks=>&s.forks};
             if sec.state!="available"{
-                ui.add_space(12.);
-                ui.heading(if sec.state=="unsupported"{"Not available on this firmware"}else{"Could not read this behavior"});
-                ui.label(RichText::new(sec.reason.as_deref().unwrap_or("Behavior unavailable")).color(MUTED));
+                let reason=sec.reason.as_deref().unwrap_or("Behavior unavailable");
+                if sec.state=="unsupported"{
+                    ui.add_space(8.);
+                    egui::Frame::new().fill(PANEL).corner_radius(8).inner_margin(egui::Margin::same(12)).show(ui,|ui|{
+                        ui.heading("Not available on this firmware");
+                        ui.label(RichText::new("There are no supported slots for this behavior in the current read.").color(MUTED));
+                        egui::CollapsingHeader::new("Details").show(ui,|ui|{ui.label(RichText::new(reason).color(MUTED));});
+                    });
+                }else{action=recovery_card(ui,access,can_read,reason,None);}
                 return
             }
             let configured=sec.rows.iter().filter(|row|self.tab==Tab::Sticky||row["configured"].as_bool()==Some(true)).count();
@@ -169,7 +185,23 @@ impl Panel{
                     Tab::Sticky=>{}
                 }
             });
-            if !combo_edit_available&&self.tab!=Tab::Macros{ui.label(RichText::new("Open a guarded USB session to edit.").small().color(MUTED));}
+            if !combo_edit_available&&self.tab!=Tab::Macros{
+                ui.horizontal_wrapped(|ui|{
+                    ui.label(RichText::new(match access{Access::ConnectUsb=>"Plug in this keyboard to edit.",Access::Offline=>"Choose your keyboard to edit.",_=>"Read only · open Edit to change behavior."}).small().color(MUTED));
+                    match access{
+                        Access::ConnectUsb=>if ui.button("Connect by USB").clicked(){action=Some(Action::OpenEditGuide);},
+                        Access::ReadOnly|Access::Refresh|Access::DefaultLayout|Access::Relock=>if ui.button("Open editor").clicked(){action=Some(Action::OpenEditGuide);},
+                        Access::Offline=>if ui.button("Choose keyboard").clicked(){action=Some(Action::Devices);},
+                        _=>{}
+                    }
+                });
+                if access==Access::ConnectUsb{
+                    if let Some((variant,_))=layout.and_then(|r|matching_geometry(s,r,variant_index)){
+                        visual::mini_board(ui,variant,&s.identity.product,&visual::ChordMap::default());
+                        ui.label(RichText::new("USB port location not verified.").small().color(MUTED));
+                    }
+                }
+            }
             if self.tab==Tab::Macros{
                 ui.label(RichText::new(format!("{} bytes total storage · owner reads slots only to count steps",s.macro_space_bytes)).color(MUTED).small());
             }
@@ -261,12 +293,43 @@ impl Panel{
         });action
     }
 }
+fn recovery_card(ui:&mut egui::Ui,access:Access,can_read:bool,reason:&str,geometry:Option<(&Variant,&str)>)->Option<Action>{
+    let mut action=None;
+    ui.add_space(12.);
+    egui::Frame::new().fill(PANEL).corner_radius(10).inner_margin(egui::Margin::same(16)).show(ui,|ui|{
+        let (title,detail)=if access==Access::Offline{("Keyboard disconnected","Choose the exact keyboard to continue.")}
+        else if reason==UNSUPPORTED_SUMMARY{("Behavior format not supported","The selected owner uses a different summary format. Use matching Workbench or refresh the connection. No firmware change is needed to try again.")}
+        else{("Behavior read unavailable","The selected owner did not return a complete summary. Refresh this read, or open the connection guide.")};
+        ui.heading(RichText::new(title).color(INK));ui.label(RichText::new(detail).color(MUTED));
+        if access==Access::ConnectUsb{
+            if let Some((v,product))=geometry{visual::mini_board(ui,v,product,&visual::ChordMap::default());}
+            ui.label(RichText::new("For editing, connect this keyboard with a USB data cable. Port location not verified.").small().color(MUTED));
+        }
+        ui.add_space(8.);
+        ui.horizontal_wrapped(|ui|{
+            if access==Access::Offline{
+                if bench::primary(ui,"Choose keyboard",true){action=Some(Action::Devices);}
+            }else if bench::primary(ui,"Refresh",can_read){action=Some(Action::Read);}
+            match access{
+                Access::ConnectUsb=>if ui.button("Connect by USB").clicked(){action=Some(Action::OpenEditGuide);},
+                Access::ReadOnly|Access::Refresh|Access::DefaultLayout|Access::Relock=>if ui.button("Open editor").clicked(){action=Some(Action::OpenEditGuide);},
+                _=>{}
+            }
+            if !can_read&&access!=Access::Offline&&ui.button("Choose keyboard").clicked(){action=Some(Action::Devices);}
+        });
+        egui::CollapsingHeader::new("Details").show(ui,|ui|{ui.label(RichText::new(reason).color(MUTED));});
+    });
+    action
+}
 fn matching_geometry<'a>(s:&Snapshot,r:&'a LayoutReply,index:usize)->Option<(&'a Variant,&'a Keymap)>{
+    identity_geometry(&s.identity,r,index)
+}
+fn identity_geometry<'a>(id:&Identity,r:&'a LayoutReply,index:usize)->Option<(&'a Variant,&'a Keymap)>{
     // Layout is an independently captured read. Do not draw stale or foreign
     // geometry when the behavior owner or its session changed.
-    if !r.connected||r.device.as_ref()!=Some(&s.identity.product)||r.transport.as_ref()!=Some(&s.identity.transport)||
-        r.owner_identity.as_ref()!=Some(&s.identity.serial)||r.session_generation!=Some(s.identity.generation)||
-        r.edit_session.as_ref().map(|e|e.instance.as_str())!=s.identity.instance.as_deref(){return None}
+    if !r.connected||r.device.as_ref()!=Some(&id.product)||r.transport.as_ref()!=Some(&id.transport)||
+        r.owner_identity.as_ref()!=Some(&id.serial)||r.session_generation!=Some(id.generation)||
+        r.edit_session.as_ref().map(|e|e.instance.as_str())!=id.instance.as_deref(){return None}
     Some((r.layout.as_ref()?.variants.get(index)?,r.keymap.as_ref()?))
 }
 fn layer_caption(row:&Value,map:Option<&Keymap>)->String{
@@ -297,6 +360,11 @@ mod tests{
         "macros":{"state":"available","slots":1,"rows":[{"slot":0,"configured":true,"encoded_bytes":2,"operations":1,"text_steps":1}]},
         "morse":{"state":"unsupported","slots":0,"rows":[],"reason":"No slots"},"sticky":{"state":"unavailable","slots":1,"rows":[],"reason":"Read failed"},
         "forks":{"state":"unsupported","slots":0,"rows":[],"reason":"No slots"},"timings":null,"macro_space_bytes":16,"macro_writable":true})}
+    #[test]
+    fn unknown_summary_format_is_not_mislabeled_as_disconnected(){
+        let mut v=sample();v["schema"]=serde_json::json!("tmk.behaviors.v0");
+        assert_eq!(Snapshot::parse(&v.to_string()).unwrap_err(),UNSUPPORTED_SUMMARY);
+    }
     #[test]
     fn strict_summary_rejects_private_macro_payload_and_partial_slots(){
         let mut v=sample();assert!(Snapshot::parse(&v.to_string()).is_ok());
