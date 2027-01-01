@@ -49,9 +49,11 @@ if program == "tmk-rmk-owner":
     elif args == ["status"]: emit(dict(configured=False,service_available=True,active=False,enabled=False,error=None))
     elif args == ["inspect-serial-lease","--device",product,"--serial",serial]:
         emit(dict(product=product,serial=serial,state="live" if lease.exists() else "absent",reason="CI fixture, no hardware"))
-    else: event("unexpected-helper");sys.exit(9)
-elif args == ["--list"]:
+    else: event("unexpected-helper "+repr(args));sys.exit(9)
+elif args in (["--list"], ["--list","--transport","usb"]):
     emit(dict(devices=[dict(name=product,transport="usb",usb_serial=serial)],errors=[]))
+elif args == ["--list","--transport","ble"]:
+    emit(dict(devices=[],errors=[]))
 elif args == ["--transport","usb","--device",product,"--exact-device","--selected-usb-serial",serial,"--layout"]:
     if lease.exists(): event("unexpected-double-claim");sys.exit(9)
     emit(layout())
@@ -77,4 +79,4 @@ elif len(args) in (2,3) and args[0]=="--socket":
     elif args[2]=="--behaviors": event("behavior-read");emit(behaviors())
     else: event("unexpected-socket-command");sys.exit(9)
 else:
-    event("unexpected-backend");sys.exit(9)
+    event("unexpected-backend "+repr(args));sys.exit(9)
