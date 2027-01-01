@@ -1,0 +1,19 @@
+name: Cooperative same-board handoff teardown QA
+on:
+  push:
+    branches: [dot/tmk-cooperative-take-control-teardown-qa-20270101]
+permissions:
+  contents: read
+jobs:
+  fake-owner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Existing owner and uncertain cleanup regressions
+        working-directory: tools/rmk-install
+        run: |
+          python3 -B test-owner.py -v
+          python3 -B test-take-control.py -v
