@@ -424,6 +424,40 @@ async fn refresh(client: &Client, status: &mut Status, labels: &[String]) -> Res
     Ok(())
 }
 
+/// Periodic reads must not hold layer topics behind slower telemetry requests.
+/// Buffer only the newest status event of each kind to avoid replacing a
+/// report already displayed to subscribers with an older refresh response.
+async fn refresh_live(
+    client: &Client, status: &mut Status, labels: &[String], mut report: impl FnMut(&Status),
+) -> Result<(), String> {
+    let mut snapshot = status.clone();
+    let mut received = Vec::with_capacity(6);
+    {
+        let refresh = refresh(client, &mut snapshot, labels);
+        tokio::pin!(refresh);
+        loop {
+            tokio::select! {
+                result = &mut refresh => { result?; break; }
+                topic = client.next_topic() => {
+                    if matches!(topic, TopicEvent::LayerChange(_) | TopicEvent::BatteryStatusChange(_)
+                        | TopicEvent::ConnectionChange(_) | TopicEvent::WpmUpdate(_)
+                        | TopicEvent::SleepState(_) | TopicEvent::LedIndicatorChange(_)) {
+                        status.topic(topic.clone(), labels);
+                        report(status);
+                        let kind = std::mem::discriminant(&topic);
+                        received.retain(|event| std::mem::discriminant(event) != kind);
+                        received.push(topic);
+                    }
+                }
+            }
+        }
+    }
+    for topic in received { snapshot.topic(topic, labels); }
+    *status = snapshot;
+    report(status);
+    Ok(())
+}
+
 fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
@@ -575,8 +609,7 @@ async fn session<D:RynkDevice>(
                     emit(&status,opt,last);
                 }
                 _ = tick.tick() => {
-                    refresh(&client,&mut status,labels).await?;
-                    emit(&status,opt,last);
+                    refresh_live(&client, &mut status, labels, |status| emit(status, opt, last)).await?;
                 }
             }
         }

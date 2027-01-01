@@ -7,6 +7,20 @@
     "commit": "357ec559547a709292ce95663c8834aefffebd3c"
   },
   "runtime_rule": "Runtime tmk schema --json is authoritative. Merged source and integration drafts are unreleased; conditional operations may be unavailable. Proposed argv is not runnable until runtime advertised.",
+  "browser": {
+    "transport": "webhid",
+    "wire_protocol": "0.3",
+    "requires_secure_context": true,
+    "requires_browser_device_selection": true,
+    "offline_demo": true,
+    "reads": [
+      "active_layer",
+      "battery",
+      "connection_status"
+    ],
+    "device_writes": false,
+    "native_owner_bridge": false
+  },
   "legacy": {
     "version": "v0.3.1",
     "commands": [
@@ -299,12 +313,13 @@
         "--row INDEX",
         "--col INDEX",
         "--limit COUNT",
-        "--paths"
+        "--paths",
+        "--gesture tap|hold"
       ],
       "path_guidance_draft": {
         "state": "merged-source-51-unreleased",
         "flag": "--paths",
-        "meaning": "bounded candidate momentary layer access, not full route verification"
+        "meaning": "bounded candidate routes from the reported default layer with ordered steps and alternatives; conditional and not physically verified"
       }
     },
     {
@@ -657,6 +672,53 @@
       "scope": "explicit-file-and-mounted-usb-bootloader",
       "state": "merged-source-66-conditional-unreleased",
       "output": "read-only reviewed candidate snapshot and exact local UF2 evidence, re-observed candidate; no physical model inference, bootloader/runtime continuity, recovery proof, flash token, hardware transfer or write"
+    },
+    {
+      "id": "update",
+      "argv": [
+        "tmk",
+        "update"
+      ],
+      "state": "v0.3.2-candidate-unreleased",
+      "access": "explicit-confirmation",
+      "scope": "package",
+      "output": "verified stable tools upgrade"
+    },
+    {
+      "id": "rollback",
+      "argv": [
+        "tmk",
+        "rollback"
+      ],
+      "state": "v0.3.2-candidate-unreleased",
+      "access": "explicit-confirmation",
+      "scope": "package",
+      "output": "reverified cached release rollback"
+    },
+    {
+      "id": "doctor",
+      "argv": [
+        "tmk",
+        "doctor",
+        "--json"
+      ],
+      "state": "v0.3.2-candidate-unreleased",
+      "access": "read",
+      "scope": "package",
+      "output": "local installation diagnostics"
+    },
+    {
+      "id": "restart",
+      "argv": [
+        "tmk",
+        "restart",
+        "--profile",
+        "ID"
+      ],
+      "state": "v0.3.2-candidate-unreleased",
+      "access": "explicit-confirmation",
+      "scope": "enrolled-profile",
+      "output": "selected verified read-only owner restart"
     }
   ],
   "wire_constraints": {

@@ -1,26 +1,37 @@
+mod analytics;
+mod bench;
+mod case_reference;
+mod maintenance;
+mod portable;
+mod practice;
+mod training_view;
+mod wpm_history;
 #[cfg(target_os="linux")]
 mod editor_state;
 #[cfg(target_os="linux")]
 mod editor_transport;
 #[cfg(target_os="linux")]
 mod editor_dialog;
-use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Shape, Stroke, Vec2};
+#[cfg(target_os="linux")]
+mod edit_access;
+use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Stroke, Vec2};
 use serde::Deserialize;
+use portable::*;
 use std::{
     io::{BufRead, BufReader, Read},
     path::PathBuf,
-    process::{Child, Command, Stdio},
-    sync::{Arc, atomic::{AtomicU64, Ordering}, mpsc::{self, Receiver, Sender}},
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::{Arc, atomic::{AtomicU64, Ordering}, mpsc::{self, Receiver, Sender, SyncSender}},
     thread,
     time::{Duration, Instant},
 };
 
-const BG: Color32 = Color32::from_rgb(17, 19, 22);
-const PANEL: Color32 = Color32::from_rgb(24, 27, 31);
-const INK: Color32 = Color32::from_rgb(232, 234, 231);
-const MUTED: Color32 = Color32::from_rgb(149, 159, 163);
-const ACCENT: Color32 = Color32::from_rgb(213, 242, 90);
-const ERR: Color32 = Color32::from_rgb(255, 151, 126);
+const BG: Color32 = bench::CASE;
+const PANEL: Color32 = bench::PLATE;
+const INK: Color32 = bench::INK;
+const MUTED: Color32 = bench::DIM;
+const ACCENT: Color32 = bench::LIME;
+const ERR: Color32 = bench::ERR;
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 struct Device {
@@ -58,6 +69,59 @@ struct Discovery {
     devices: Vec<Device>,
     #[serde(default)]
     errors: Vec<String>,
+}
+#[derive(Clone, Debug, Deserialize)]
+struct AgentCapability {
+    id: String,
+    #[serde(default)]
+    argv: Vec<String>,
+    #[serde(default)]
+    access: String,
+    #[serde(default)]
+    scope: String,
+    #[serde(default)]
+    optional_flags: Vec<String>,
+}
+#[derive(Clone, Debug, Deserialize)]
+struct AgentSchema {
+    schema: String,
+    #[serde(default)]
+    wire_protocol: String,
+    #[serde(default)]
+    operations: Vec<AgentCapability>,
+    #[serde(default)]
+    unavailable: Vec<String>,
+    #[serde(default)]
+    unimplemented: Vec<String>,
+    #[serde(default)]
+    note: String,
+}
+fn load_agent_cli() -> Option<(PathBuf, AgentSchema)> {
+    let mut candidates = Vec::new();
+    if let Some(path) = std::env::var_os("TMK_CLI") { candidates.push(PathBuf::from(path)); }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() { candidates.push(parent.join("tmk")); }
+    }
+    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../rmk-install/tmk"));
+    let probe_epoch = AtomicU64::new(0);
+    for path in candidates {
+        if !path.is_file() { continue; }
+        let Ok(output) = capture(&path, &["schema", "--json"], Duration::from_secs(2), &probe_epoch, 0)
+            else { continue };
+        if output.len() > 128 * 1024 { continue; }
+        let Ok(schema) = serde_json::from_str::<AgentSchema>(&output) else { continue; };
+        if schema.schema != "tmk.agent.command-registry.v1" || schema.operations.is_empty()
+            || schema.operations.len() > 128 || schema.operations.iter().any(|op|op.id.is_empty() || op.argv.is_empty())
+        { continue; }
+        let mut ids = std::collections::HashSet::new();
+        if schema.operations.iter().any(|op|!ids.insert(op.id.as_str())) { continue; }
+        return Some((path, schema));
+    }
+    None
+}
+#[cfg(test)]
+fn load_agent_schema() -> Option<AgentSchema> {
+    load_agent_cli().map(|(_, schema)| schema)
 }
 #[derive(Clone,Default,Debug,Deserialize)]
 struct OwnerState{
@@ -205,56 +269,6 @@ struct Lock {
     locked: bool,
     unlocking: bool,
 }
-#[derive(Deserialize)]
-struct Layout {
-    default_variant: usize,
-    variants: Vec<Variant>,
-}
-#[derive(Deserialize)]
-struct Variant {
-    name: String,
-    keys: Vec<Key>,
-}
-#[derive(Deserialize)]
-struct Key {
-    row: usize,
-    col: usize,
-    rect: Geometry,
-    #[serde(default)]
-    r: f32,
-    rect2: Option<Geometry>,
-}
-#[derive(Clone, Copy, Deserialize)]
-struct Geometry {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-}
-#[derive(Deserialize)]
-struct Keymap {
-    rows: usize,
-    cols: usize,
-    layers: usize,
-    labels: Vec<String>,
-    #[serde(default)]
-    actions: Vec<serde_json::Value>,
-    #[serde(default)]
-    layer_names: Vec<String>,
-}
-impl Keymap {
-    fn index(&self, layer: usize, row: usize, col: usize) -> Option<usize> {
-        if layer >= self.layers || row >= self.rows || col >= self.cols { return None; }
-        layer.checked_mul(self.rows)?.checked_add(row)?.checked_mul(self.cols)?.checked_add(col)
-    }
-    fn label(&self, layer: usize, row: usize, col: usize) -> Option<&str> {
-        self.labels.get(self.index(layer,row,col)?).map(String::as_str)
-    }
-    fn action(&self, layer: usize, row: usize, col: usize) -> Option<&serde_json::Value> {
-        self.actions.get(self.index(layer,row,col)?)
-    }
-}
-
 #[derive(Clone)]
 enum Target {
     Direct(Device),
@@ -294,6 +308,18 @@ enum Event {
     InvalidStatus(u64,String),
     Error(u64, String),
     Ended(u64),
+    Route(u64,Result<serde_json::Value,String>),
+    AgentSchema(Option<(PathBuf, AgentSchema)>),
+}
+
+// Preserve owner and identity transitions in order while limiting the
+// snapshots a stalled window can queue.
+const EVENT_QUEUE_LIMIT: usize = 256;
+const FRAME_EVENT_LIMIT: usize = 64;
+const FRAME_EVENT_BUDGET: Duration = Duration::from_millis(4);
+
+fn event_channel() -> (SyncSender<Event>, Receiver<Event>) {
+    mpsc::sync_channel(EVENT_QUEUE_LIMIT)
 }
 
 // A single serial worker owns all backend process lifetimes. No second USB
@@ -308,32 +334,96 @@ fn capture_guarded(backend:&PathBuf,args:&[&str],timeout:Duration,epoch:&AtomicU
     let mut child = Command::new(backend).args(args)
         .stdin(if ephemeral{Stdio::piped()}else{Stdio::null()}).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().map_err(|e| format!("Cannot start rmk-status: {e}"))?;
-    let stdout = child.stdout.take().ok_or("Missing backend stdout")?;
-    let stderr = child.stderr.take().ok_or("Missing backend stderr")?;
-    let read = |mut r: Box<dyn Read + Send>| -> std::io::Result<Vec<u8>> {
-        let mut b = Vec::new();
-        r.read_to_end(&mut b)?;
-        Ok(b)
-    };
-    let out = thread::spawn(move || read(Box::new(stdout)));
-    let err = thread::spawn(move || read(Box::new(stderr)));
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if started.elapsed() < timeout && current() => thread::sleep(Duration::from_millis(30)),
-            Ok(None) => { finish_child(&mut child); break None; }
-            Err(e) => { finish_child(&mut child); return Err(e.to_string()); }
+    let (status, bytes, errors) = match read_capture(&mut child, timeout, current) {
+        Ok(result) => result,
+        Err(error) => {
+            finish_child(&mut child);
+            return Err(error);
         }
     };
-    let bytes = out.join().map_err(|_| "Backend reader failed")?.map_err(|e| e.to_string())?;
-    let errors = err.join().map_err(|_| "Backend reader failed")?.map_err(|e| e.to_string())?;
-    let Some(status) = status else { return Err(if !current() { "Request cancelled".into() } else { "rmk-status request timed out".into() }); };
     if !status.success() {
         return Err(format!("rmk-status {status}: {}", String::from_utf8_lossy(&errors).trim()));
     }
     String::from_utf8(bytes).map_err(|e| format!("Backend output is not UTF-8: {e}"))
 }
+
+#[cfg(target_os = "linux")]
+fn read_capture(
+    child: &mut Child, timeout: Duration, current: impl Fn() -> bool,
+) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), String> {
+    use std::io::{self, ErrorKind};
+    use std::os::fd::AsRawFd;
+
+    fn nonblocking(pipe: &impl AsRawFd) -> Result<(), String> {
+        let fd = pipe.as_raw_fd();
+        // The pipe is owned here and remains open throughout both calls.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            return Err(io::Error::last_os_error().to_string());
+        }
+        Ok(())
+    }
+
+    fn drain(pipe: &mut impl Read, output: &mut Vec<u8>, limit: usize) -> Result<(), String> {
+        let mut chunk = [0; 8192];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => return Ok(()),
+                Ok(n) if output.len() + n <= limit => output.extend_from_slice(&chunk[..n]),
+                Ok(_) => return Err("Backend response exceeded its size limit".into()),
+                Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(()),
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+    }
+
+    let mut stdout = child.stdout.take().ok_or("Missing backend stdout")?;
+    let mut stderr = child.stderr.take().ok_or("Missing backend stderr")?;
+    nonblocking(&stdout)?;
+    nonblocking(&stderr)?;
+    let (mut output, mut errors) = (Vec::new(), Vec::new());
+    let start = Instant::now();
+    loop {
+        if !current() { return Err("Request cancelled".into()); }
+        let status = child.try_wait().map_err(|e| e.to_string())?;
+        drain(&mut stdout, &mut output, 8 * 1024 * 1024)?;
+        drain(&mut stderr, &mut errors, 128 * 1024)?;
+        // Descendants can inherit the pipes. Once the requested child exits,
+        // drain available output and drop the pipes without waiting for EOF.
+        if let Some(status) = status { return Ok((status, output, errors)); }
+        if start.elapsed() >= timeout { return Err("rmk-status request timed out".into()); }
+        thread::sleep(Duration::from_millis(15));
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_capture(
+    child: &mut Child, timeout: Duration, current: impl Fn() -> bool,
+) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), String> {
+    let stdout = child.stdout.take().ok_or("Missing backend stdout")?;
+    let stderr = child.stderr.take().ok_or("Missing backend stderr")?;
+    let read = |mut pipe: Box<dyn Read + Send>| -> std::io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    let out = thread::spawn(move || read(Box::new(stdout)));
+    let err = thread::spawn(move || read(Box::new(stderr)));
+    let started = Instant::now();
+    let status = loop {
+        if !current() { return Err("Request cancelled".into()); }
+        match child.try_wait().map_err(|e| e.to_string())? {
+            Some(status) => break status,
+            None if started.elapsed() < timeout => thread::sleep(Duration::from_millis(30)),
+            None => return Err("rmk-status request timed out".into()),
+        }
+    };
+    let output = out.join().map_err(|_| "Backend reader failed")?.map_err(|e| e.to_string())?;
+    let errors = err.join().map_err(|_| "Backend reader failed")?.map_err(|e| e.to_string())?;
+    Ok((status, output, errors))
+}
+
 fn finish_child(c:&mut Child){
     let pipe=c.stdin.take();let had_pipe=pipe.is_some();drop(pipe);
     if had_pipe{
@@ -357,7 +447,7 @@ fn verify_empty_owner(helper:&PathBuf,epoch:&AtomicU64,generation:u64)->Result<(
     if !registry.profiles.is_empty()||owner.configured||owner.active{return Err("A keyboard owner is already configured or in use. Refresh boards and select its owner.".into())}
     Ok(())
 }
-fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, epoch: Arc<AtomicU64>,latest_refresh:Arc<AtomicU64>) {
+fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Event>, epoch: Arc<AtomicU64>,latest_refresh:Arc<AtomicU64>,ctx:egui::Context) {
     let mut child = None;
     loop {
         match requests.recv_timeout(Duration::from_millis(150)) {
@@ -446,11 +536,17 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: Sender<Event>, 
                         let stdout = c.stdout.take().expect("piped stdout");
                         let stderr = c.stderr.take().expect("piped stderr");
                         let tx = events.clone();
+                        let status_ctx=ctx.clone();
                         thread::spawn(move || {
                             for line in BufReader::new(stdout).lines() {
                                 match line {
                                     Ok(line) => match serde_json::from_str::<Status>(&line) {
-                                        Ok(s) => { if tx.send(Event::Status(generation, s)).is_err() { break; } }
+                                        Ok(s) => {
+                                            if tx.send(Event::Status(generation, s)).is_err() { break; }
+                                            // Wake egui as soon as the owner publishes a new layer/status.
+                                            // The regular frame timer remains for local sample accounting.
+                                            status_ctx.request_repaint();
+                                        }
                                         Err(e) => { let _ = tx.send(Event::InvalidStatus(generation, format!("Invalid status JSON: {e}"))); break; }
                                     },
                                     Err(e) => { let _ = tx.send(Event::InvalidStatus(generation,format!("Status stream I/O or UTF-8 error: {e}"))); break; }
@@ -524,7 +620,38 @@ impl SharedIdentity {
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct ToolsUpdate {
+    installed: String,
+    latest_stable: Option<String>,
+    update_available: bool,
+    #[serde(default)]
+    check_status: Option<String>,
+}
+
+// The separate CLI owns all release-index policy and the daily cache.
+// No package installation, hardware writes or owner restart on startup.
+fn tools_update_check(cli: PathBuf, cached: bool, ctx:egui::Context) -> Receiver<Result<ToolsUpdate,String>> {
+    let (tx,rx)=mpsc::channel();
+    thread::spawn(move || {
+        let mut args=vec!["update","--check","--json"];
+        if cached{args.push("--cached");}
+        let epoch=AtomicU64::new(1);
+        let result=capture_guarded(&cli,&args,Duration::from_secs(20),&epoch,1,None)
+            .and_then(|out|{
+                if out.len()>4096{return Err("Update response too large".into());}
+                serde_json::from_str::<ToolsUpdate>(&out).map_err(|_|"Invalid update response".into())
+            });
+        let _=tx.send(result);
+        ctx.request_repaint();
+    });
+    rx
+}
+
 struct Desktop {
+    update_cli:Option<PathBuf>,
+    update_rx:Option<Receiver<Result<ToolsUpdate,String>>>,
+    update_result:Option<Result<ToolsUpdate,String>>,
     tx: Sender<Request>,
     rx: Receiver<Event>,
     worker: Option<thread::JoinHandle<()>>,
@@ -554,6 +681,19 @@ struct Desktop {
     refresh_seq:u64,
     pending_refresh:Option<u64>,
     status: Option<Status>,
+    layer_usage: analytics::LayerUsage,
+    wpm_history: wpm_history::History,
+    status_received: Option<Instant>,
+    device_rail: bool,
+    practice_open: bool,
+    practice: practice::Practice,
+    agent_cli: Option<PathBuf>,
+    agent_schema: Option<AgentSchema>,
+    route_tx:SyncSender<Event>,
+    latest_route:Arc<AtomicU64>,
+    route_seq:u64,
+    training:TrainingState,
+    maintenance: maintenance::PanelState,
     layout: Option<LayoutReply>,
     layout_error: Option<String>,
     layout_stale: bool,
@@ -566,28 +706,47 @@ struct Desktop {
     #[cfg(target_os="linux")]
     editor:editor_dialog::Dialog,
     #[cfg(target_os="linux")]
+    edit_guide_open: bool,
+    #[cfg(target_os="linux")]
     editor_layout_revision:u64,
     #[cfg(target_os="linux")]
     editor_highlight:Option<(editor_state::Selection,serde_json::Value)>,
 }
 impl Desktop {
-    fn new(backend: PathBuf, socket: Option<PathBuf>, profile:Option<String>) -> Self {
+    fn new(backend: PathBuf, socket: Option<PathBuf>, profile:Option<String>,ctx:egui::Context) -> Self {
         let helper=if socket.is_none(){find_owner_helper(&backend)}else{None};
+        let update_cli=if socket.is_none(){
+            backend.parent().map(|p|p.join("tmk")).filter(|p|p.is_absolute()&&p.is_file())
+        }else{None};
+        let update_rx=update_cli.as_ref().map(|p|tools_update_check(p.clone(),true,ctx.clone()));
         let (tx, requests) = mpsc::channel();
-        let (events, rx) = mpsc::channel();
+        let (events, rx) = event_channel();
+        let route_tx=events.clone();
+        let schema_tx = events.clone();
+        let schema_ctx = ctx.clone();
+        thread::spawn(move || {
+            let schema = load_agent_cli();
+            let _ = schema_tx.send(Event::AgentSchema(schema));
+            schema_ctx.request_repaint();
+        });
         let epoch = Arc::new(AtomicU64::new(0));
         let worker_epoch = Arc::clone(&epoch);
         let latest_refresh=Arc::new(AtomicU64::new(0));
         let worker_refresh=Arc::clone(&latest_refresh);
-        let worker = Some(thread::spawn(move || worker(backend, requests, events, worker_epoch,worker_refresh)));
-        let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), errors: Vec::new(),
+        let latest_route=Arc::new(AtomicU64::new(0));
+        let worker = Some(thread::spawn(move || worker(backend, requests, events, worker_epoch,worker_refresh,ctx)));
+        let mut this = Self { update_cli,update_rx,update_result:None,tx, rx, worker, epoch, generation: 0, devices: Vec::new(), errors: Vec::new(),
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
-            status: None, layout: None, layout_error: None, layout_stale: false, busy: false,
+            status: None, layer_usage: analytics::LayerUsage::default(), wpm_history: wpm_history::History::default(), status_received: None, device_rail: false, practice_open: false, practice: practice::Practice::default(), agent_cli: None, agent_schema: None,
+            route_tx,latest_route,route_seq:0,training:TrainingState::default(),
+            maintenance: maintenance::PanelState::default(), layout: None, layout_error: None, layout_stale: false, busy: false,
             monitoring: false, variant: 0, preview_layer: None, search: SearchState::default(), selected_key: None,
             #[cfg(target_os="linux")]
             editor:editor_dialog::Dialog::default(),
+            #[cfg(target_os="linux")]
+            edit_guide_open: false,
             #[cfg(target_os="linux")]
             editor_layout_revision:0,
             #[cfg(target_os="linux")]
@@ -600,11 +759,16 @@ impl Desktop {
         this
     }
     fn reset_session(&mut self) {
+        self.latest_route.fetch_add(1,Ordering::AcqRel);
+        self.training=TrainingState::default();
+        self.layer_usage.reset();
+        self.wpm_history.reset_observation();
         #[cfg(target_os="linux")] {self.editor.observe(None);self.editor_highlight=None;}
         self.ephemeral_ble=false;self.ephemeral_serial=None;
         self.generation += 1;
         self.epoch.store(self.generation, Ordering::Release);
         self.status = None;
+        self.status_received = None;
         self.shared_identity=None;
         self.announced_owner=None;
         self.pending_refresh=None;
@@ -618,6 +782,37 @@ impl Desktop {
         self.selected_key = None;
         self.busy = false;
         self.monitoring = false;
+    }
+    fn request_training_route(&mut self,hit:SearchHit,gesture:Option<String>){
+        self.route_seq=self.route_seq.wrapping_add(1).max(1);
+        let id=self.route_seq;self.latest_route.store(id,Ordering::Release);
+        self.training.hit=Some(hit.clone());
+        self.training.query=self.search.query.clone();
+        self.training.gesture=gesture.clone();
+        self.training.routes.clear();self.training.reason=None;self.training.selected_route=0;
+        self.training.status="unknown".into();self.training.pending=false;
+        let Some(profile)=self.selected_profile.clone() else {
+            self.training.reason=Some("Route planning needs a selected enrolled owner profile.".into());return
+        };
+        let Some(cli)=self.agent_cli.clone() else {
+            self.training.reason=Some("The installed agent CLI was not found; route planning is unavailable.".into());return
+        };
+        let supported=self.agent_schema.as_ref().is_some_and(|schema|schema.operations.iter().any(|op|
+            op.id=="find"&&op.optional_flags.iter().any(|flag|flag.starts_with("--paths"))));
+        if !supported {
+            self.training.reason=Some("The installed agent CLI does not advertise `find --paths` in tmk schema --json.".into());return
+        }
+        self.training.pending=true;
+        let mut args=vec!["find".to_owned(),"--profile".into(),profile,"--layer".into(),hit.layer.to_string(),
+            "--row".into(),hit.row.to_string(),"--col".into(),hit.col.to_string(),"--paths".into(),"--json".into()];
+        if let Some(gesture)=gesture {args.extend(["--gesture".into(),gesture]);}
+        let latest=Arc::clone(&self.latest_route);let sender=self.route_tx.clone();
+        thread::spawn(move||{
+            let refs=args.iter().map(String::as_str).collect::<Vec<_>>();
+            let result=capture_guarded(&cli,&refs,Duration::from_secs(20),&latest,id,None)
+                .and_then(|output|serde_json::from_str::<serde_json::Value>(&output).map_err(|e|format!("Invalid route JSON: {e}")));
+            let _=sender.send(Event::Route(id,result));
+        });
     }
     fn owner_action(&mut self,action:OwnerAction){
         let Some(helper)=self.helper.clone() else{return};
@@ -838,7 +1033,7 @@ impl Desktop {
     fn show_onboarding(&mut self,ui:&mut egui::Ui){
                 ui.heading(RichText::new("Connect your keyboard").size(32.).strong().color(INK));
                 ui.add_space(12.);
-                ui.label("Use Bluetooth right away, or link USB once for automatic switching.");
+                ui.label("Use Bluetooth for this session, or link the keyboard once for automatic switching.");
                 let recovery=self.owner_state.as_ref().and_then(|s|s.socket_recovery.clone());
                 let blocked=self.owner_state.as_ref().and_then(|s|s.error.as_deref()).is_some_and(|e|e.contains("Selected owner socket already exists"));
                 if self.first_run_recovery()&&(blocked||recovery.is_some()){
@@ -860,7 +1055,7 @@ impl Desktop {
                     if ui.add_enabled(!self.busy,egui::Button::new("Check owner")).clicked(){self.check_owner();}
                 }else if self.owner_state.as_ref().is_some_and(|s|s.service_available){
                     if ui.add_enabled(!self.busy,egui::Button::new("Scan devices")).clicked(){self.discover();}
-                    ui.add_space(8.);ui.label(RichText::new("1 / Choose Bluetooth").size(20.).strong());
+                    ui.add_space(8.);ui.label(RichText::new("Bluetooth for this session").size(20.).strong());
                     ui.label(RichText::new("Pair and connect in system Bluetooth settings. Compatible Rynk keyboards appear here.").color(MUTED));
                     for (i,d) in self.devices.iter().enumerate().filter(|(_,d)|d.eligible_ble()){
                         let text=format!("{}\n{}",d.name,d.ble_id.as_deref().unwrap_or(""));
@@ -872,13 +1067,12 @@ impl Desktop {
                         let chosen=self.enrollment_ble.and_then(|i|self.devices.get(i)).filter(|d|d.eligible_ble()).or_else(||if eligible.len()==1{eligible.first().copied()}else{None}).cloned();
                         if ui.add_enabled(!self.busy&&chosen.is_some(),egui::Button::new(RichText::new("Use Bluetooth now").color(BG).strong().size(17.)).fill(ACCENT).min_size(Vec2::new(260.,44.))).clicked(){if let Some(d)=chosen.clone(){self.connect_paired_ble(d);}}
                         if let Some(d)=chosen.as_ref(){ui.label(RichText::new(format!("{} · read-only, this session",d.name)).color(INK));}
-                        ui.label(RichText::new("No USB or setup needed to read layout and status.").color(MUTED));
+
                     }
                     ui.separator();
-                    ui.label(RichText::new("OPTIONAL / AUTO SWITCHING").small().strong().color(MUTED));
+                    ui.label(RichText::new("Set up automatic switching").size(20.).strong());
                     if self.adding_board{ui.label(RichText::new("Existing boards keep running. Link a new board once using USB; temporary Bluetooth reading is for first setup only.").small().color(MUTED));}
-                    ui.add_space(8.);ui.label(RichText::new("2 / Connect USB once").size(20.).strong());
-                    ui.label(RichText::new("Leave Bluetooth connected, plug in a USB data cable, then scan again.").color(MUTED));
+                    ui.label(RichText::new("Keep Bluetooth connected and scan with a USB data cable plugged in.").color(MUTED));
                     for (i,d) in self.devices.iter().enumerate().filter(|(_,d)|d.eligible_usb()){
                         let text=format!("{} · {}",d.name,d.usb_serial.as_deref().unwrap_or(""));
                         if ui.selectable_label(self.enrollment_usb==Some(i),text).clicked(){self.enrollment_usb=Some(i);self.enrollment_confirmed=false;}
@@ -890,12 +1084,25 @@ impl Desktop {
                     if self.adding_board{
                         ui.label("Board label");ui.text_edit_singleline(&mut self.enrollment_alias);
                     }
-                    ui.label(RichText::new("3 / Review and link").size(20.).strong());
-                    if let (Some(u),Some(b))=(self.enrollment_usb.and_then(|i|self.devices.get(i)),self.enrollment_ble.and_then(|i|self.devices.get(i))){ui.label(RichText::new(format!("{} ↔ {}",u.name,b.name)).small().color(INK));}
-                    ui.checkbox(&mut self.enrollment_confirmed,"Both entries are the same physical keyboard.");
-                    if ui.add_enabled(!self.busy&&self.recovery_allows_setup()&&self.enrollment_usb.is_some()&&self.enrollment_ble.is_some()&&self.enrollment_confirmed&&(!self.adding_board||!self.enrollment_alias.trim().is_empty()),
-                        egui::Button::new("Enroll, start & enable at login")).clicked(){self.enroll_selected();}
-                    ui.label(RichText::new("Starts the read-only owner now and at sign-in. After it is live, unplug USB.").color(MUTED));
+                    if let (Some(usb), Some(ble)) = (
+                        self.enrollment_usb.and_then(|i| self.devices.get(i)),
+                        self.enrollment_ble.and_then(|i| self.devices.get(i)),
+                    ) {
+                        ui.label(RichText::new("Review the link").font(bench::display(16.)).color(INK));
+                        ui.label(RichText::new(format!("{} ↔ {}", usb.name, ble.name)).small().color(INK));
+                        ui.checkbox(&mut self.enrollment_confirmed, "Both entries are the same physical keyboard.");
+                        let ready = !self.busy && self.recovery_allows_setup()
+                            && self.enrollment_confirmed
+                            && (!self.adding_board || !self.enrollment_alias.trim().is_empty());
+                        if ui.add_enabled(ready, egui::Button::new("Enroll, start & enable at login")).clicked() {
+                            self.enroll_selected();
+                        }
+                        ui.label(RichText::new("Starts the read-only owner now and at sign-in. Unplug USB after it is live.").color(MUTED));
+                    } else if self.devices.iter().any(Device::eligible_usb)
+                        && self.devices.iter().any(Device::eligible_ble)
+                    {
+                        ui.label(RichText::new("Select the USB and Bluetooth entries for the same keyboard.").color(MUTED));
+                    }
                 } else{
                     ui.label(RichText::new(if self.busy{"Checking owner service…"}else{"Automatic owner service unavailable. Check setup."}).color(MUTED));
                     if ui.add_enabled(!self.busy,egui::Button::new("Retry owner check")).clicked(){self.check_owner();}
@@ -1022,6 +1229,50 @@ impl Desktop {
         }
     }
     #[cfg(target_os="linux")]
+    fn bound_edit_owner(&self) -> bool {
+        self.helper.is_none() && self.status.as_ref().is_some_and(|status| {
+            status.connected && status.transport.as_deref() == Some("usb")
+                && status.guarded_single_hid_enabled == Some(true)
+                && status.edit_session.as_ref().is_some_and(|session| {
+                    session.valid()
+                        && self.socket.as_ref().and_then(|path| path.to_str()) == Some(session.socket.as_str())
+                        && status.owner_identity.as_deref() == Some(session.serial.as_str())
+                        && status.device.as_deref() == Some(session.product.as_str())
+                        && status.session_generation == Some(session.generation)
+                })
+        })
+    }
+
+    #[cfg(target_os="linux")]
+    fn edit_access(&self, position: Option<editor_state::Position>) -> edit_access::Access {
+        use edit_access::Access;
+        let Some(status) = self.status.as_ref().filter(|status| status.connected) else {
+            return Access::Offline;
+        };
+        if status.transport.as_deref() != Some("usb") { return Access::ConnectUsb; }
+        if !self.bound_edit_owner() { return Access::ReadOnly; }
+        if self.pending_refresh.is_some() { return Access::Reading; }
+        let Some(reply) = self.layout.as_ref().filter(|_| !self.layout_stale) else { return Access::Refresh; };
+        match &reply.lock {
+            Some(lock) if lock.unlocking || !lock.locked => return Access::Relock,
+            None => return Access::Refresh,
+            _ => {}
+        }
+        if !reply.layout.as_ref().is_some_and(|layout| layout.default_variant == self.variant) {
+            return Access::DefaultLayout;
+        }
+        if let Some(position) = position {
+            if !reply.keymap.as_ref().and_then(|map| map.action(
+                position.layer.into(), position.row.into(), position.col.into(),
+            )).is_some_and(|action| editor_state::exact_hid(action).is_some()) {
+                return Access::UnsupportedKey;
+            }
+            if self.editor_selection(position).is_none() { return Access::Refresh; }
+        }
+        Access::Ready
+    }
+
+    #[cfg(target_os="linux")]
     fn editor_selection(&self,pos:editor_state::Position)->Option<editor_state::Selection>{
         if self.helper.is_some()||self.layout_stale||self.pending_refresh.is_some()||
             self.editor_layout_revision==0||self.editor_layout_revision==u64::MAX{return None}
@@ -1104,8 +1355,11 @@ impl Desktop {
         self.selected = None;
         let _ = self.tx.send(Request::Stop);
     }
-    fn drain(&mut self) {
-        while let Ok(event) = self.rx.try_recv() {
+    fn drain(&mut self) -> bool {
+        self.maintenance.drain();
+        let started = Instant::now();
+        for _ in 0..FRAME_EVENT_LIMIT {
+            let Ok(event) = self.rx.try_recv() else { return false };
             match event {
                 Event::Devices(g, result) if g == self.generation => {
                     self.busy = false;
@@ -1137,8 +1391,12 @@ impl Desktop {
                 Event::SharedLayout(g,id,result) if g==self.generation=>self.apply_shared_layout(id,result),
                 #[cfg(target_os="linux")]
                 Event::Edit(g,id,result) if g==self.generation=>self.receive_edit(id,result),
-                Event::Status(g,status) if g==self.generation && self.socket.is_some()=>self.apply_shared_status(status),
+                Event::Status(g,status) if g==self.generation && self.socket.is_some() => {
+                    self.status_received = Some(Instant::now());
+                    self.apply_shared_status(status);
+                }
                 Event::Status(g, status) if g == self.generation => {
+                    self.status_received = Some(Instant::now());
                     self.busy = false;
                     if self.ephemeral_ble && (!status.connected||self.ephemeral_serial.is_none()||status.direct_serial!=self.ephemeral_serial||self.layout.as_ref().and_then(|r|r.device.as_ref())!=status.device.as_ref()){
                         self.stop_mismatch(status.error.unwrap_or("Paired Bluetooth session ended or identity changed; select again".into()));
@@ -1170,389 +1428,516 @@ impl Desktop {
                         "Shared owner unavailable or subscription closed. Reconnect to retry.".into()
                     } else { "Status monitor exited. Reconnect to retry.".into() }));
                 }
+                Event::AgentSchema(Some((path, schema))) => {
+                    self.agent_cli = Some(path);
+                    self.agent_schema = Some(schema);
+                }
+                Event::Route(id,result) if self.latest_route.load(Ordering::Acquire)==id=>{
+                    self.training.pending=false;
+                    match result {
+                        Err(error)=>{self.training.status="unknown".into();self.training.reason=Some(error);}
+                        Ok(value)=>{
+                            let Some((hit_layer,hit_row,hit_col))=self.training.hit.as_ref().map(|hit|(hit.layer,hit.row,hit.col)) else{continue};
+                            let matched=value.get("matches").and_then(serde_json::Value::as_array).and_then(|items|items.first());
+                            if matched.and_then(|item|item.get("layer")).and_then(serde_json::Value::as_u64)!=Some(hit_layer as u64)||
+                               matched.and_then(|item|item.get("row")).and_then(serde_json::Value::as_u64)!=Some(hit_row as u64)||
+                               matched.and_then(|item|item.get("col")).and_then(serde_json::Value::as_u64)!=Some(hit_col as u64){
+                                self.training.status="unknown".into();self.training.reason=Some("Route planner returned a different physical binding.".into());continue
+                            }
+                            let path=matched.and_then(|item|item.get("access_path"));
+                            self.training.status=path.and_then(|item|item.get("status")).and_then(serde_json::Value::as_str).unwrap_or("unknown").into();
+                            self.training.reason=path.and_then(|item|item.get("reason")).and_then(serde_json::Value::as_str).map(str::to_owned);
+                            self.training.routes=matched.and_then(|item|item.get("access_paths")).and_then(serde_json::Value::as_array)
+                                .cloned().unwrap_or_default();
+                            if self.training.routes.is_empty()&&self.training.status=="candidate"{
+                                if let Some(path)=path{self.training.routes.push(path.clone());}
+                            }
+                            self.training.selected_route=0;
+                        }
+                    }
+                }
                 _ => {}
             }
+            if started.elapsed() >= FRAME_EVENT_BUDGET {
+                return true;
+            }
         }
+        true
     }
 }
+
 impl Drop for Desktop {
     fn drop(&mut self) {
         self.epoch.fetch_add(1, Ordering::AcqRel);
         let _ = self.tx.send(Request::Shutdown);
+        let (_, closed) = event_channel();
+        // Unblock a background sender before joining the worker.
+        drop(std::mem::replace(&mut self.rx, closed));
         if let Some(w) = self.worker.take() { let _ = w.join(); }
     }
 }
 
-fn compact(s: &str) -> String {
-    if s.chars().count() <= 10 { s.to_string() } else {
-        format!("{}…", s.chars().take(9).collect::<String>())
-    }
-}
-// Pinned RMK 357ec559 rmk-types serde enums, not debug-string parsing.
-// Unknown or newly introduced actions keep their raw debug text as fallback.
-fn hid_label(name: &str) -> String {
-    if let Some(n)=name.strip_prefix("Kc").filter(|s| s.len()==1 && s.bytes().all(|c|c.is_ascii_digit())) { return n.into(); }
-    match name {
-        "No"=>"—", "Escape"=>"Esc", "Backspace"=>"Bksp", "Enter"=>"Enter",
-        "Space"=>"Space", "Minus"=>"-", "Equal"=>"=", "LeftBracket"=>"[", "RightBracket"=>"]",
-        "Backslash"=>"\\", "Semicolon"=>";", "Quote"=>"'", "Grave"=>"`", "Comma"=>",", "Dot"=>".", "Slash"=>"/",
-        "CapsLock"=>"Caps", "Delete"=>"Del", "Insert"=>"Ins", "PageUp"=>"PgUp", "PageDown"=>"PgDn",
-        "PrintScreen"=>"PrtSc", "ScrollLock"=>"ScrLk", "NumLock"=>"NumLk",
-        _=>name,
-    }.into()
-}
-fn mod_label(v: &serde_json::Value) -> Option<String> {
-    let fields=[("left_ctrl","LCtrl"),("left_shift","LShift"),("left_alt","LAlt"),("left_gui","LGui"),
-        ("right_ctrl","RCtrl"),("right_shift","RShift"),("right_alt","RAlt"),("right_gui","RGui")];
-    let object=v.as_object()?;
-    if !fields.iter().all(|(name,_)|object.get(*name).and_then(|x|x.as_bool()).is_some()) { return None; }
-    Some(fields.iter().filter(|(name,_)|object.get(*name).and_then(|x|x.as_bool())==Some(true))
-        .map(|(_,label)|*label).collect::<Vec<_>>().join("+"))
-}
-fn action_label(v: &serde_json::Value) -> Option<String> {
-    if v.as_str()==Some("No") { return Some("—".into()); }
-    if let Some(k)=v.get("Key") {
-        if let Some(n)=k.get("Hid").and_then(|x|x.as_str()) {return Some(hid_label(n));}
-        for kind in ["Consumer","SystemControl"] {
-            if let Some(n)=k.get(kind).and_then(|x|x.as_str()) {return Some(n.into());}
-        }
-    }
-    if let Some(m)=v.get("Modifier") { return mod_label(m); }
-    if let Some(a)=v.get("KeyWithModifier").and_then(|x|x.as_array()).filter(|a|a.len()==2) {
-        return Some(format!("{}+{}",mod_label(&a[1])?,hid_label(a[0].as_str()?)));
-    }
-    for (tag,prefix) in [("LayerOn","MO"),("LayerOff","OFF"),("LayerToggle","TG"),("DefaultLayer","DF"),
-        ("LayerToggleOnly","TO"),("OneShotLayer","OSL"),("PersistentDefaultLayer","PDF"),("TriggerMacro","M"),("User","U")] {
-        if let Some(n)=v.get(tag).and_then(|x|x.as_u64()) { return Some(format!("{prefix}{n}")); }
-    }
-    if let Some(n)=v.get("Special").and_then(|x|x.as_str()) { return Some(n.into()); }
-    None
-}
-fn key_action_label(v: &serde_json::Value) -> Option<String> {
-    match v.as_str() { Some("No")=>return Some("—".into()), Some("Transparent")=>return Some("Trns".into()), _=>{} }
-    if let Some(a)=v.get("Single").or_else(||v.get("Tap")) { return action_label(a); }
-    if let Some(a)=v.get("TapHold").and_then(|x|x.as_array()).filter(|a|a.len()==3) {
-        return Some(format!("{}/{}", action_label(&a[0])?,action_label(&a[1])?));
-    }
-    if let Some(n)=v.get("Morse").and_then(|x|x.as_u64()) {return Some(format!("Morse{n}"));}
-    if let Some(a)=v.get("Sticky").and_then(|x|x.as_array()).filter(|a|a.len()==2) {
-        return Some(format!("S:{}",action_label(&a[0])?));
-    }
-    None
-}
-#[derive(Clone,Debug,PartialEq,Eq)]
-struct SearchHit {
-    layer: usize, row: usize, col: usize,
-    face: String, layer_name: String, raw_label: String,
-    rank: u8,
-}
-fn layer_title(keymap:&Keymap, layer:usize)->String {
-    keymap.layer_names.get(layer).filter(|s|!s.is_empty())
-        .cloned().unwrap_or_else(||format!("L{layer}"))
-}
-fn face_at(keymap:&Keymap,layer:usize,row:usize,col:usize)->String {
-    keymap.action(layer,row,col).and_then(key_action_label)
-        .unwrap_or_else(||keymap.label(layer,row,col).unwrap_or("—").into())
-}
-// Index only actual positions from the selected layout. Cache the index by
-// layout/variant and filter only when the query changes.
-struct SearchEntry {
-    hit:SearchHit, face_lower:String, raw_lower:String, layer_lower:String,
-    tokens:Vec<String>, chords:Vec<Vec<String>>,
-}
 #[derive(Default)]
-struct SearchState {
-    query:String, previous_query:Option<String>, cursor:usize,
-    variant:Option<usize>, index:Vec<SearchEntry>, hits:Vec<SearchHit>,
+struct TrainingState {
+    hit:Option<SearchHit>,
+    query:String,
+    status:String,
+    reason:Option<String>,
+    routes:Vec<serde_json::Value>,
+    selected_route:usize,
+    pending:bool,
+    overlay:bool,
+    gesture:Option<String>,
+    details: bool,
 }
-fn alias(term:&str)->&str {
-    match term {
-        "return"=>"enter", "spacebar"=>"space", "escape"=>"esc", "backspace"=>"bksp",
-        "control"=>"ctrl", "super"|"command"|"cmd"|"win"=>"gui", "option"=>"alt", _=>term,
-    }
+fn route_marks(training: &TrainingState) -> Vec<RouteMark> {
+    training_view::route_marks(training.routes.get(training.selected_route))
 }
-fn hid_tokens(name:&str)->Vec<String> {
-    let mut t=vec![name.to_ascii_lowercase(),hid_label(name).to_ascii_lowercase()];
-    match name {
-        "KpPlus"=>t.push("+".into()),"KpAsterisk"=>t.push("*".into()),
-        "KpMinus"=>t.push("-".into()),"KpSlash"=>t.push("/".into()),_=>{}
-    }
-    if let Some(n)=name.strip_prefix("Kp").filter(|s|s.len()==1&&s.bytes().all(|b|b.is_ascii_digit())) {t.push(n.into());}
-    t
-}
-fn modifiers(v:&serde_json::Value)->Vec<String> {
-    [("left_ctrl","lctrl","ctrl"),("left_shift","lshift","shift"),("left_alt","lalt","alt"),("left_gui","lgui","gui"),
-     ("right_ctrl","rctrl","ctrl"),("right_shift","rshift","shift"),("right_alt","ralt","alt"),("right_gui","rgui","gui")]
-        .iter().flat_map(|(name,side,generic)|if v.get(*name).and_then(|v|v.as_bool())==Some(true) {
-            vec![(*side).into(),(*generic).into()]
-        } else {Vec::new()}).collect()
-}
-fn index_action(v:&serde_json::Value,tokens:&mut Vec<String>,chords:&mut Vec<Vec<String>>) {
-    if let Some(n)=v.get("Key").and_then(|x|x.get("Hid")).and_then(|x|x.as_str()) {tokens.extend(hid_tokens(n));}
-    if let Some(m)=v.get("Modifier") {tokens.extend(modifiers(m));}
-    if let Some(a)=v.get("KeyWithModifier").and_then(|x|x.as_array()).filter(|a|a.len()==2) {
-        if let Some(n)=a[0].as_str() {
-            let mut parts=hid_tokens(n);parts.extend(modifiers(&a[1]));
-            tokens.extend(parts.iter().cloned());chords.push(parts);
-        }
-    }
-}
-fn action_index(v:&serde_json::Value)->(Vec<String>,Vec<Vec<String>>) {
-    let mut tokens=Vec::new();let mut chords=Vec::new();
-    if let Some(a)=v.get("Single").or_else(||v.get("Tap")) {index_action(a,&mut tokens,&mut chords);}
-    if let Some(a)=v.get("TapHold").and_then(|x|x.as_array()).filter(|a|a.len()==3) {
-        index_action(&a[0],&mut tokens,&mut chords);index_action(&a[1],&mut tokens,&mut chords);
-    }
-    if let Some(a)=v.get("Sticky").and_then(|x|x.as_array()).filter(|a|a.len()==2) {index_action(&a[0],&mut tokens,&mut chords);}
-    (tokens,chords)
-}
-fn build_search_index(variant:&Variant,keymap:&Keymap)->Vec<SearchEntry> {
-    let mut positions:Vec<_>=variant.keys.iter().map(|k|(k.row,k.col)).collect();
-    positions.sort_unstable();positions.dedup();
-    let mut out=Vec::new();
-    for layer in 0..keymap.layers.min(256) {
-        let name=layer_title(keymap,layer);
-        for &(row,col) in &positions {
-            let Some(raw)=keymap.label(layer,row,col) else {continue;};
-            let face=face_at(keymap,layer,row,col);
-            let (tokens,chords)=keymap.action(layer,row,col).map(action_index).unwrap_or_default();
-            out.push(SearchEntry{face_lower:face.to_ascii_lowercase(),raw_lower:raw.to_ascii_lowercase(),
-                layer_lower:name.to_ascii_lowercase(),tokens,chords,
-                hit:SearchHit{layer,row,col,face,layer_name:name.clone(),raw_label:raw.into(),rank:2}});
-        }
-    }
-    out
-}
-fn filter_search(index:&[SearchEntry],query:&str)->Vec<SearchHit> {
-    let q=query.trim().to_ascii_lowercase();
-    if q.is_empty(){return Vec::new();}
-    let terms:Vec<_>=q.split_whitespace().collect();
-    let mut out=Vec::new();
-    for e in index {
-        let h=&e.hit;
-        let layer_number=format!("l{}",h.layer);
-        let one=|term:&str| {
-            let term=alias(term);
-            if term.len()==1 {e.face_lower==term||e.tokens.iter().any(|t|t==term)}
-            else {e.face_lower.contains(term)||e.raw_lower.contains(term)||e.tokens.iter().any(|t|t==term)}
-        };
-        let action_matches=|term:&str| {
-            if term.contains('+')&&term!="+" {
-                let (prefix,plus)=term.strip_suffix("++").map_or((term,false),|x|(x,true));
-                let mut parts:Vec<_>=prefix.split('+').map(alias).collect();
-                if plus {parts.push("+");}
-                // Components must coexist in one typed chord, not merely
-                // occur separately in a tap-hold action.
-                !parts.iter().any(|p|p.is_empty())&&e.chords.iter().any(|chord|parts.iter().all(|p|chord.iter().any(|c|c.as_str()==*p)))
-            } else {one(term)}
-        };
-        let matches=terms.iter().all(|&term| {
-            if let Some(v)=term.strip_prefix("layer:") {
-                if let Ok(n)=v.parse::<usize>() {h.layer==n}
-                else if let Some(n)=v.strip_prefix('l').and_then(|n|n.parse::<usize>().ok()) {h.layer==n}
-                else {!v.is_empty()&&e.layer_lower.contains(v)}
-            } else if let Some(v)=term.strip_prefix("key:") {!v.is_empty()&&action_matches(v)}
-            else if let Some(v)=term.strip_prefix("row:") {v.parse::<usize>().ok()==Some(h.row)}
-            else if let Some(v)=term.strip_prefix("col:") {v.parse::<usize>().ok()==Some(h.col)}
-            else {action_matches(term)||(term.len()>1&&(e.layer_lower.contains(term)||layer_number==term))}
-        });
-        if matches {
-            let mut h=h.clone();h.rank=if e.face_lower==q {0}else if e.face_lower.starts_with(&q){1}else{2};
-            out.push(h);
-        }
-    }
-    out.sort_by_key(|h|(h.layer,h.rank,h.row,h.col));out
-}
-impl SearchState {
-    fn ensure_index(&mut self,variant:usize,geometry:&Variant,keymap:&Keymap) {
-        if self.variant!=Some(variant) {
-            self.index=build_search_index(geometry,keymap);
-            self.variant=Some(variant);self.previous_query=None;self.cursor=0;
-        }
-    }
-    fn refresh(&mut self) {
-        if self.previous_query.as_ref()!=Some(&self.query) {
-            self.hits=filter_search(&self.index,&self.query);
-            self.previous_query=Some(self.query.clone());self.cursor=0;
-        }
-    }
-}
-// Upstream Rynk layout Key.rect/r are final geometry. The optional pivot is editor metadata only, never applied again.
-fn geometry_points(g: Geometry, degrees: f32, anchor: (f32, f32)) -> Option<[Pos2; 4]> {
-    if ![g.x, g.y, g.w, g.h, degrees].iter().all(|v| v.is_finite() && v.abs() < 1000.0)
-        || g.w <= 0.0 || g.h <= 0.0 { return None; }
-    let (sin, cos) = degrees.to_radians().sin_cos();
-    let (cx, cy) = anchor;
-    Some([(-g.w / 2., -g.h / 2.), (g.w / 2., -g.h / 2.),
-          (g.w / 2., g.h / 2.), (-g.w / 2., g.h / 2.)].map(|(x, y)| {
-        let x = x + g.x - cx; let y = y + g.y - cy;
-        Pos2::new(cx + x * cos - y * sin, cy + x * sin + y * cos)
-    }))
-}
-fn keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Option<&Keymap>, layer: usize, selected: Option<(usize,usize)>, matches: &[(usize,usize)], jump:bool) -> Option<(usize,usize)> {
-    let keys: Vec<_> = variant.keys.iter().filter_map(|key| {
-        let a = (key.rect.x, key.rect.y);
-        let polygon = geometry_points(key.rect, key.r, a)?;
-        let polygon2 = key.rect2.and_then(|g| geometry_points(g, key.r, a));
-        Some((key, polygon, polygon2))
-    }).collect();
-    if keys.is_empty() || keys.len() != variant.keys.len() {
-        ui.label(RichText::new("Device returned invalid or empty key geometry.").color(ERR));
-        return None;
-    }
-    let mut picked=None;
-    let mut bounds = Rect::NOTHING;
-    for (_, a, b) in &keys {
-        for p in a.iter().chain(b.iter().flatten()) { bounds.extend_with(*p); }
-    }
-    let width = ui.available_width().max(1.0);
-    let scale = ((width - 30.0).max(1.) / bounds.width().max(0.1)).min(52.0);
-    let height = bounds.height() * scale + 36.0;
-    let (space, _) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
-    if jump {ui.scroll_to_rect(space,Some(egui::Align::Center));}
-    let p = ui.painter_at(space);
-    let origin = space.center() - bounds.center().to_vec2() * scale;
-    let map = |xy: Pos2| origin + xy.to_vec2() * scale;
-    for (key, a, b) in keys {
-        let label = keymap.and_then(|k| k.label(layer, key.row, key.col)).unwrap_or("—");
-        let raw = keymap.and_then(|k| k.action(layer,key.row,key.col));
-        let face = raw.and_then(key_action_label).unwrap_or_else(||label.into());
-        let pos=(key.row,key.col);
-        let focused=selected==Some(pos);
-        let matched=matches.contains(&pos);
-        let shape = |r: [Pos2; 4]| {
-            let center = r.iter().fold(Vec2::ZERO, |a, p| a + p.to_vec2()) / 4.0;
-            let pts: Vec<Pos2> = r.map(|p| map((center + (p.to_vec2()-center)*0.92).to_pos2())).to_vec();
-            let (fill,stroke)=if focused {(Color32::from_rgb(70,86,37),Stroke::new(2.5,ACCENT))}
-                else if matched {(Color32::from_rgb(49,59,35),Stroke::new(1.5,ACCENT))}
-                else {(Color32::from_rgb(42,47,50),Stroke::new(1.,Color32::from_rgb(70,77,79)))};
-            Shape::convex_polygon(pts,fill,stroke)
-        };
-        p.add(shape(a));
-        if let Some(b) = b { p.add(shape(b)); }
-        let center = map(Pos2::new(key.rect.x, key.rect.y));
-        let face=compact(&face);
-        let max_font=(key.rect.w*scale*0.8)/(face.chars().count().max(1) as f32*0.64);
-        let font=(scale*0.24).min(max_font).clamp(6.,13.);
-        p.text(center, egui::Align2::CENTER_CENTER, face, FontId::monospace(font), INK);
-        let key_box = Rect::from_points(&a.map(map));
-        let response=ui.interact(key_box,ui.id().with((key.row,key.col)),egui::Sense::click())
-            .on_hover_text(format!("Row {} · Col {}\n{}{}",key.row,key.col,label,
-                raw.map(|v|format!("\n{v}")).unwrap_or_default()));
-        if response.clicked() {picked=Some(pos);}
-    }
-    picked
-}
-fn search_view(ui:&mut egui::Ui,state:&mut SearchState)->Option<SearchHit> {
-    let ctx=ui.ctx().clone();
-    let field_id=egui::Id::new("cross-layer-search");
-    let focused=ctx.memory(|m|m.has_focus(field_id));
-    let (jump,next,prev,clear,focus)=ctx.input_mut(|i|(
-        focused&&i.consume_key(egui::Modifiers::NONE,egui::Key::Enter),
-        focused&&i.consume_key(egui::Modifiers::NONE,egui::Key::ArrowDown),
-        focused&&i.consume_key(egui::Modifiers::NONE,egui::Key::ArrowUp),
-        focused&&i.consume_key(egui::Modifiers::NONE,egui::Key::Escape),
-        i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND,egui::Key::F))
-    ));
-    let mut chosen=None;
-    egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12)).corner_radius(8).show(ui,|ui|{
-        ui.horizontal(|ui|{
-            ui.label(RichText::new("FIND ANY KEY").small().strong().color(ACCENT));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                ui.label(RichText::new("Ctrl+F · Up/Down · Enter").small().color(MUTED));
-            });
-        });
-        if clear {state.query.clear();}
-        ui.horizontal(|ui|{
-            let response=ui.add(egui::TextEdit::singleline(&mut state.query)
-                .id(field_id).hint_text("Search all layers… e.g. return, layer:symbols, key:a")
-                .desired_width((ui.available_width()-58.).max(100.)));
-            if focus {response.request_focus();}
-            if ui.add_enabled(!state.query.is_empty(),egui::Button::new("Clear")).clicked() {state.query.clear();response.request_focus();}
-        });
-        state.refresh();
-        let hits=&state.hits;
-        if state.query.trim().is_empty() {
-            ui.label(RichText::new("Action, key face, layer, or matrix coordinates · Try ctrl+a or row:3 col:4").small().color(MUTED));
-        } else {
-            ui.label(RichText::new(format!("{} matches across {} layers",hits.len(),
-                hits.iter().map(|h|h.layer).collect::<std::collections::BTreeSet<_>>().len())).small().color(MUTED));
-            if hits.is_empty() {ui.label("No matching keys. Try fewer search terms.");}
-            else {
-                state.cursor=state.cursor.min(hits.len()-1);
-                if next {state.cursor=(state.cursor+1).min(hits.len()-1);}
-                if prev {state.cursor=state.cursor.saturating_sub(1);}
-                if jump {chosen=Some(hits[state.cursor].clone());}
-                let mut rows=Vec::with_capacity(hits.len()+256);
-                let mut last_layer=None;
-                for (i,h) in hits.iter().enumerate() {
-                    if last_layer!=Some(h.layer){rows.push((i,true));last_layer=Some(h.layer);}
-                    rows.push((i,false));
-                }
-                // Virtualize every result, not only the first N keys.
-                let mut area=egui::ScrollArea::vertical().id_salt("search-results").max_height(125.);
-                if next||prev {
-                    if let Some(row)=rows.iter().position(|&(i,heading)|i==state.cursor&&!heading) {
-                        area=area.vertical_scroll_offset((row.saturating_sub(2) as f32)*(24.+ui.spacing().item_spacing.y));
+
+fn training_panel(ui: &mut egui::Ui, state: &mut TrainingState, keymap: Option<&Keymap>, is_tap_hold: bool) -> (Option<String>, bool) {
+    let mut replan = None;
+    let mut close = false;
+    bench::panel(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if let Some(hit) = &state.hit {
+                ui.label(RichText::new(format!("Train {}", hit.face)).font(bench::display(16.)));
+            }
+            ui.label(RichText::new(if state.pending { "Finding a route…" } else { "From the default layer" })
+                .font(bench::mono(10.)).color(MUTED));
+            training_view::route_picker(ui, state.routes.len(), &mut state.selected_route, false);
+            if is_tap_hold {
+                for (label, branch) in [("Tap", "tap"), ("Hold", "hold")] {
+                    if ui.selectable_label(state.gesture.as_deref() == Some(branch), label).clicked() {
+                        replan = Some(branch.into());
                     }
                 }
-                area.show_rows(ui,24.,rows.len(),|ui,range|{
-                    for row in range {
-                        let (i,heading)=rows[row];let hit=&hits[i];
-                        if heading {
-                            ui.add_sized([ui.available_width(),24.],egui::Label::new(RichText::new(format!("L{}  {}",hit.layer,hit.layer_name)).small().strong().color(ACCENT)));
-                        } else {
-                            ui.push_id(i,|ui|{
-                                let text=format!("{:<12} R{} C{}  ·  {}",compact(&hit.face),hit.row,hit.col,hit.raw_label);
-                                let r=ui.add_sized([ui.available_width(),24.],egui::Button::new(RichText::new(text).monospace()).selected(i==state.cursor));
-                                if r.clicked(){state.cursor=i;chosen=Some(hit.clone());}
-                                r.on_hover_text(&hit.raw_label);
-                            });
-                        }
+            }
+            ui.checkbox(&mut state.overlay, "Floating overlay")
+                .on_hover_text("Shows the reported layer without recording keystrokes.");
+            if !state.routes.is_empty() || state.reason.is_some() {
+                ui.toggle_value(&mut state.details, "Details");
+            }
+            if ui.button("Close").clicked() { close = true; }
+        });
+        if let Some(route) = state.routes.get(state.selected_route) {
+            training_view::steps(ui, route, keymap, false);
+            if state.details {
+                ui.label("Candidate route. Physical execution hasn’t been verified.");
+                if let (Some(hit), Some(map)) = (&state.hit, keymap) {
+                    if let Some(raw) = map.label(hit.layer, hit.row, hit.col) {
+                        ui.label(RichText::new(raw).font(bench::mono(11.)));
                     }
-                });
+                }
+                if let Some(assumptions) = route["assumptions"].as_array() {
+                    for assumption in assumptions.iter().filter_map(serde_json::Value::as_str) {
+                        ui.label(assumption);
+                    }
+                }
+                if route["steps"].as_array().is_some_and(|steps|
+                    steps.iter().any(|step| step["target_action"] == "macro_trigger"))
+                {
+                    ui.label("This key runs a macro. Its body isn’t shown.");
+                }
+            }
+        } else if !state.pending {
+            let message = match state.status.as_str() {
+                "not_found_within_model" => "No route found in the supported model.",
+                "unknown_target_gesture" => "The key is reachable. Its gesture could not be resolved.",
+                _ => "Route unavailable for this key.",
+            };
+            ui.label(RichText::new(message).color(MUTED));
+            if state.details && let Some(reason) = &state.reason {
+                ui.label(reason);
             }
         }
     });
-    chosen
+    (replan, close)
 }
-fn metric(ui: &mut egui::Ui, title: &str, value: String) {
-    egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(14)).corner_radius(10).show(ui, |ui| {
-        ui.set_min_width(118.);
-        ui.label(RichText::new(title).size(11.).color(MUTED));
-        ui.label(RichText::new(value).size(25.).strong().color(INK));
-    });
+fn training_overlay(ctx:&egui::Context,state:&TrainingState,active_layer:Option<usize>,active_name:Option<&str>)->bool{
+    if !state.overlay{return false}
+    let mut open=true;
+    egui::Window::new("TMK · TRAINING")
+        .id(egui::Id::new("tmk-training-overlay")).default_pos(Pos2::new(790.,470.))
+        .resizable(false).collapsible(false).open(&mut open).show(ctx,|ui|{
+            ui.set_min_width(220.);ui.set_max_width(280.);
+            ui.label(RichText::new("REPORTED ACTIVE LAYER").font(bench::mono_bold(9.)).color(bench::FAINT));
+            ui.label(RichText::new(active_layer.map(|layer|format!("L{layer}  {}",active_name.unwrap_or(""))).unwrap_or_else(||"—  not reported".into()))
+                .font(bench::display(16.)).color(ACCENT));
+            if let Some(hit)=&state.hit {
+                ui.separator();
+                ui.label(RichText::new("TRAINING TARGET").font(bench::mono_bold(9.)).color(bench::FAINT));
+                ui.label(RichText::new(format!("{}  ·  L{} {}",compact(&hit.face),hit.layer,hit.layer_name)).font(bench::mono(11.)).color(INK));
+                if let Some(route)=state.routes.get(state.selected_route){
+                    if let Some(steps)=route.get("steps").and_then(serde_json::Value::as_array){
+                        ui.label(RichText::new(format!("{} ordered steps",steps.len())).font(bench::mono(10.)).color(MUTED));
+                    }
+                }
+            }
+            ui.label(RichText::new("Read-only layer telemetry · no keypresses recorded")
+                .font(bench::mono(8.5)).color(bench::FAINT));
+        });
+    open
+}
+
+/// Keep the keyboard work surface readable on very wide monitors. The child
+/// stays full-width at normal window sizes and gains balanced side margins on
+/// ultrawide displays.
+fn centered_work_area<R>(ui: &mut egui::Ui, max_width: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let available = ui.available_width();
+    let width = available.min(max_width);
+    let side = ((available - width) * 0.5).max(0.0);
+    ui.horizontal(|ui| {
+        ui.add_space(side);
+        ui.vertical(|ui| {
+            ui.set_min_width(width);
+            ui.set_max_width(width);
+            add(ui)
+        }).inner
+    }).inner
+}
+fn activity_seconds(duration:Duration)->String {
+    if duration.is_zero(){"0s".into()}
+    else if duration.as_secs()==0{"<1s".into()}
+    else {format!("{}s",duration.as_secs())}
+}
+fn activity_track(ui:&mut egui::Ui,width:f32,duration:Duration,total:Duration,color:Color32) {
+    let (rect,_)=ui.allocate_exact_size(Vec2::new(width,24.),egui::Sense::hover());
+    let painter=ui.painter_at(rect);
+    painter.rect_filled(rect,4.,bench::CASE);
+    painter.rect_stroke(rect,4.,Stroke::new(1.0_f32,bench::ETCH_SOFT),egui::StrokeKind::Inside);
+    let share=if total.is_zero(){0.0}else{(duration.as_secs_f32()/total.as_secs_f32()).clamp(0.0,1.0)};
+    if share>0.0 {
+        let fill=Rect::from_min_max(rect.min,Pos2::new(rect.left()+rect.width()*share,rect.bottom()));
+        painter.rect_filled(fill,4.,color);
+    }
+    for tick in [0.25_f32,0.5,0.75] {
+        let x=rect.left()+rect.width()*tick;
+        painter.line_segment([Pos2::new(x,rect.top()+5.),Pos2::new(x,rect.bottom()-5.)],
+            Stroke::new(1.0_f32,Color32::from_rgba_unmultiplied(230,234,230,48)));
+    }
+    let label=if total.is_zero(){"—".to_owned()}else{format!("{} · {:.0}%",activity_seconds(duration),share*100.0)};
+    let text_color=if share>=0.56&&(color==ACCENT||color==bench::CYAN){bench::LIME_INK}else{bench::INK};
+    painter.text(rect.center(),egui::Align2::CENTER_CENTER,label,bench::mono_bold(9.),text_color);
+}
+impl Desktop {
+    /// Summarize only layers the owner already reports while this GUI is open.
+    /// The best-effort stream is not a complete key or layer event log.
+    fn layer_activity(&self, ui: &mut egui::Ui) {
+        egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32,bench::ETCH_SOFT))
+            .inner_margin(egui::Margin::same(12)).corner_radius(6).show(ui, |ui| {
+                ui.horizontal(|ui|{
+                    ui.vertical(|ui|{
+                        ui.label(RichText::new("LAYER TIME").font(bench::mono_bold(12.)).color(ACCENT));
+                        ui.label(RichText::new("THIS SESSION · LOCAL SAMPLE").font(bench::mono(9.)).color(bench::FAINT));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                        ui.label(RichText::new("NO KEY LOG").font(bench::mono_bold(9.)).color(bench::DIM));
+                    });
+                });
+                ui.add_space(7.);
+                let seconds = self.layer_usage.observed().as_secs();
+                ui.label(RichText::new(format!("About {seconds}s sampled while the workbench was open."))
+                    .font(FontId::proportional(12.)).color(MUTED));
+                let typing=self.layer_usage.typing();
+                let idle=self.layer_usage.idle();
+                let unclassified=self.layer_usage.unclassified();
+                let total=self.layer_usage.observed();
+                if total < Duration::from_millis(500) {
+                    ui.label(RichText::new("Waiting for reported layer samples…").font(bench::mono(11.)).color(bench::FAINT));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    for (label,duration,color) in [
+                        ("TYPING",typing,ACCENT),
+                        ("IDLE",idle,bench::CYAN),
+                        ("UNCLASSIFIED",unclassified,bench::DIM),
+                    ] {
+                        egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32,bench::ETCH_SOFT))
+                            .inner_margin(egui::Margin::symmetric(10,5)).corner_radius(4).show(ui,|ui|{
+                                ui.horizontal(|ui|{
+                                    ui.label(RichText::new(label).font(bench::mono_bold(9.)).color(color));
+                                    ui.label(RichText::new(activity_seconds(duration)).font(bench::mono_bold(12.)).color(INK));
+                                });
+                            });
+                    }
+                });
+                if total >= Duration::from_millis(500) {
+                    if let Some(keymap) = self.layout.as_ref().and_then(|reply| reply.keymap.as_ref()) {
+                        let column_names=["LAYER","TYPING","IDLE","UNKNOWN"];
+                        let column_colors=[bench::DIM,ACCENT,bench::CYAN,bench::DIM];
+                        let available=ui.available_width();
+                        let label_width=170.0_f32.min((available*0.28).max(112.0));
+                        let cell_width=((available-label_width-ui.spacing().item_spacing.x*3.0)/3.0).max(72.0);
+                        ui.add_space(7.);
+                        ui.horizontal(|ui| {
+                            ui.add_sized(Vec2::new(label_width,18.),egui::Label::new(RichText::new(column_names[0]).font(bench::mono_bold(9.)).color(column_colors[0])));
+                            for (index,denominator) in [typing,idle,unclassified].into_iter().enumerate() {
+                                ui.add_sized(Vec2::new(cell_width,18.),egui::Label::new(RichText::new(format!("{} · {}",column_names[index+1],activity_seconds(denominator)))
+                                    .font(bench::mono_bold(9.)).color(column_colors[index+1])));
+                            }
+                        });
+                        for layer in 0..keymap.layers.min(256) {
+                            let elapsed=self.layer_usage.layer(layer);
+                            if elapsed.total().is_zero(){continue;}
+                            let name=keymap.layer_names.get(layer).filter(|name|!name.is_empty()).map(String::as_str).unwrap_or("unnamed");
+                            ui.horizontal(|ui| {
+                                ui.add_sized(Vec2::new(label_width,24.),egui::Label::new(RichText::new(format!("L{layer} · {name}")).font(bench::mono(10.5)).color(INK)).truncate());
+                                for (duration,denominator,color) in [
+                                    (elapsed.typing,typing,ACCENT),
+                                    (elapsed.idle,idle,bench::CYAN),
+                                    (elapsed.unclassified,unclassified,bench::DIM),
+                                ] {
+                                    activity_track(ui,cell_width,duration,denominator,color);
+                                }
+                            });
+                        }
+                    }
+                }
+                if self.layer_usage.missed_intervals() > 0 {
+                    ui.label(RichText::new(format!("{} long sample gaps excluded", self.layer_usage.missed_intervals()))
+                        .font(bench::mono(10.)).color(bench::FAINT));
+                }
+                ui.label(RichText::new("Layer time uses reported WPM and sleep state. Unclassified samples stay separate and long gaps are dropped.")
+                    .font(FontId::proportional(12.)).color(MUTED));
+            });
+    }
+    fn agent_capabilities(&self, ui: &mut egui::Ui) {
+        let title = self.agent_schema.as_ref()
+            .map(|schema| format!("Agent tools · {} advertised", schema.operations.len()))
+            .unwrap_or_else(|| "Agent tools · CLI schema unavailable".into());
+        egui::CollapsingHeader::new(RichText::new(title).font(bench::mono_bold(12.)).color(bench::DIM))
+            .id_salt("agent-capabilities")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.add_space(4.);
+                if let Some(schema) = &self.agent_schema {
+                    ui.label(RichText::new(format!("Runtime contract · tmk schema --json · {} · wire {}",
+                        schema.schema, schema.wire_protocol)).font(bench::mono(11.)).color(ACCENT));
+                    ui.label(RichText::new("Only the installed CLI registry determines which agent operations are available. This list describes package support, not a live device or permission to write.")
+                        .font(FontId::proportional(12.)).color(MUTED));
+                    ui.add_space(4.);
+                    for operation in &schema.operations {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(&operation.id).font(bench::mono_bold(11.)).color(ACCENT));
+                            ui.label(RichText::new(operation.argv.join(" ")).font(bench::mono(11.)).color(INK));
+                            ui.label(RichText::new(format!("{} · {}", operation.access, operation.scope)).font(bench::mono(10.)).color(MUTED));
+                            if !operation.optional_flags.is_empty() {
+                                ui.label(RichText::new(format!("optional {}", operation.optional_flags.join(" "))).font(bench::mono(10.)).color(bench::FAINT));
+                            }
+                        });
+                    }
+                    if !schema.unavailable.is_empty() {
+                        ui.add_space(4.);
+                        ui.label(RichText::new(format!("Unavailable in this package: {}", schema.unavailable.join(" · ")))
+                            .font(bench::mono(10.)).color(bench::FAINT));
+                    }
+                    if !schema.unimplemented.is_empty() {
+                        ui.label(RichText::new(format!("Not implemented: {}", schema.unimplemented.join(" · ")))
+                            .font(bench::mono(10.)).color(bench::FAINT));
+                    }
+                    if !schema.note.is_empty() {
+                        ui.label(RichText::new(&schema.note).font(FontId::proportional(11.)).color(MUTED));
+                    }
+                } else {
+                    ui.label(RichText::new("No sibling `tmk` command returned a valid `tmk.agent.command-registry.v1` document. Agent operations are not guessed.")
+                        .font(FontId::proportional(12.)).color(MUTED));
+                }
+            });
+    }
+
+    /// One accessible disclosure for technical detail: reported telemetry,
+    /// management-link vs output truthfulness, lock state and safety notes.
+    fn session_details(&mut self, ui: &mut egui::Ui, bound_owner: bool) {
+        egui::CollapsingHeader::new(RichText::new("Session details").font(bench::mono_bold(12.)).color(bench::DIM))
+            .id_salt("session-details")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.add_space(4.);
+                let live = self.status.as_ref().filter(|s| s.connected);
+                let reported = |x: Option<String>| x.unwrap_or_else(|| "not reported".into());
+                egui::Grid::new("telemetry").num_columns(2).spacing([18., 6.]).show(ui, |ui| {
+                    let mut row = |label: &str, value: String, accent: bool| {
+                        ui.label(RichText::new(label).font(bench::mono(11.)).color(bench::FAINT));
+                        ui.label(RichText::new(value).font(if accent { bench::mono_bold(13.) } else { bench::mono(13.) }).color(if accent { ACCENT } else { INK }));
+                        ui.end_row();
+                    };
+                    row("Active layer", live.and_then(|s| s.layer_name.clone().or_else(|| s.layer.map(|n| format!("L{n}")))).unwrap_or_else(|| "not reported".into()), true);
+                    row("Typing WPM", live.and_then(|s| s.wpm).map(|n| n.to_string()).unwrap_or_else(|| "not reported".into()), false);
+                    row("Battery", live.and_then(|s| s.battery_percent).map(|n| format!("{n}%")).unwrap_or_else(|| "not reported".into()), false);
+                    row("Charge", reported(live.and_then(|s| s.charge_state.clone())), false);
+                    row("Output profile", live.and_then(|s| s.profile).map(|n| format!("BT{n} (reported)")).unwrap_or_else(|| "not reported".into()), false);
+                    row("Receiving host", "not reported by firmware".into(), false);
+                    row("Link transport", reported(live.and_then(|s| s.active_transport.clone())), false);
+                    row("Preferred", reported(live.and_then(|s| s.preferred_transport.clone())), false);
+                    row("Connected / bonded", format!("{} / {}",
+                        live.and_then(|s| s.connected_profiles).map(|n| n.to_string()).unwrap_or_else(|| "—".into()),
+                        live.and_then(|s| s.bonded_profiles).map(|n| n.to_string()).unwrap_or_else(|| "—".into())), false);
+                    row("Sleep", live.and_then(|s| s.sleeping).map(|v| if v { "asleep".into() } else { "awake".into() }).unwrap_or_else(|| "not reported".into()), false);
+                    row("Caps / Num / Scroll", live.and_then(|s| s.leds.as_ref()).map(|l| format!("{} / {} / {}",
+                        if l.caps_lock { "on" } else { "off" }, if l.num_lock { "on" } else { "off" }, if l.scroll_lock { "on" } else { "off" }))
+                        .unwrap_or_else(|| "not reported".into()), false);
+                });
+                ui.add_space(6.);
+                ui.label(RichText::new("The link lamp is the management connection (USB/BLE). Where keystrokes go is separate and only shown when firmware reports it.").font(FontId::proportional(12.)).color(MUTED));
+                if let Some(l) = self.layout.as_ref().and_then(|r| r.lock.as_ref()) {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(if l.unlocking { "Keyboard was unlocking at layout read" } else if l.locked { "Keyboard locked at layout read" } else { "Keyboard unlocked at layout read" }).font(FontId::proportional(12.)).color(MUTED));
+                        #[cfg(target_os="linux")]
+                        if ui.link("Edit access").clicked() { self.edit_guide_open = true; }
+                    });
+                }
+                if let Some(path) = &self.socket {
+                    ui.label(RichText::new(format!("Owner socket: {}", path.display())).font(bench::mono(11.)).color(bench::FAINT));
+                }
+                ui.add_space(4.);
+                let note = if bound_owner {
+                    "Manual identity-bound USB owner. Select a physical key to check edit eligibility. No automatic owner start, stop or mode change. Edits require a fresh locked capture and explicit physical confirmation."
+                } else if self.socket.is_some() {
+                    "An enrolled owner follows the same physical keyboard across USB and paired Bluetooth. Once LIVE, you can unplug USB. Search and layout refresh automatically. Waybar can subscribe too. This viewer never starts a direct device connection or replaces the owner."
+                } else if self.ephemeral_ble {
+                    "Bluetooth, this session only. Read-only: no enrollment, automatic reconnect, background owner or keymap changes."
+                } else {
+                    "Read-only by default. The USB monitor is exclusive; stop Waybar before connecting here. Edits require an explicit bound USB owner and physical confirmation."
+                };
+                ui.label(RichText::new(note).font(FontId::proportional(12.)).color(MUTED));
+            });
+    }
 }
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.drain();
+        let backlog = self.drain();
+        if let Some(rx)=self.update_rx.as_ref(){
+            match rx.try_recv(){
+                Ok(result)=>{self.update_result=Some(result);self.update_rx=None;}
+                Err(mpsc::TryRecvError::Disconnected)=>{self.update_result=Some(Err("Update check unavailable".into()));self.update_rx=None;}
+                Err(mpsc::TryRecvError::Empty)=>{}
+            }
+        }
+        let usage_key = self.status.as_ref().filter(|status| status.connected).map(|status| format!(
+            "{}|{}|{}|{}", self.generation, status.device.as_deref().unwrap_or(""),
+            status.owner_identity.as_deref().unwrap_or("direct"), status.session_generation.unwrap_or(0)));
+        let usage_layer = self.status.as_ref().filter(|status| status.connected).and_then(|status| status.layer);
+        let usage_wpm=self.status.as_ref().filter(|status|status.connected).and_then(|status|status.wpm);
+        let usage_sleeping=self.status.as_ref().filter(|status|status.connected).and_then(|status|status.sleeping);
+        let now = Instant::now();
+        self.layer_usage.observe(usage_key.as_deref(), usage_layer, usage_wpm, usage_sleeping, now);
+        let serial = self.status.as_ref().filter(|status| status.connected)
+            .and_then(|status| status.owner_identity.as_deref().or(status.direct_serial.as_deref()))
+            .filter(|serial| valid_owner_serial(serial))
+            .or_else(|| self.expected_profile.as_ref().map(|profile| profile.serial.as_str()));
+        // An unchanged value stays current while the owner watch is live.
+        // Older owners deliberately deduplicate identical periodic reports.
+        let wpm = if usage_sleeping == Some(true) { Some(0) } else { usage_wpm };
+        self.wpm_history.observe(serial.or(usage_key.as_deref()), serial, wpm, now);
         #[cfg(target_os="linux")]
         let mut open_edit=None;
         #[cfg(target_os="linux")]
-        let bound_owner=self.helper.is_none()&&self.status.as_ref().is_some_and(|s|s.connected&&s.guarded_single_hid_enabled==Some(true)&&s.edit_session.as_ref().is_some_and(|e|e.valid()&&
-            self.socket.as_ref().and_then(|p|p.to_str())==Some(e.socket.as_str())&&s.transport.as_deref()==Some("usb")));
+        let bound_owner = self.bound_edit_owner();
         #[cfg(not(target_os="linux"))]
         let bound_owner=false;
-        ctx.request_repaint_after(Duration::from_millis(150));
-        egui::TopBottomPanel::top("masthead").frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(18))).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("tmk").size(31.).strong().color(ACCENT));
-                ui.separator();
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("DEVICE WORKBENCH").small().strong().color(INK));
-                    ui.label(RichText::new(if bound_owner { "RYNK / BOUND USB / GUARDED" } else if self.socket.is_some() { "RYNK / SHARED / READ-ONLY" } else { "RYNK / READ-ONLY" }).monospace().small().color(MUTED));
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (label, color) = if self.status.as_ref().is_some_and(|s| s.connected) { ("●  LIVE", ACCENT) }
-                        else if self.busy { ("●  WORKING", MUTED) } else { ("○  OFFLINE", MUTED) };
-                    ui.label(RichText::new(label).monospace().strong().color(color));
-                });
-            });
+        ctx.request_repaint_after(Duration::from_millis(if backlog { 8 } else { 150 }));
+        // ---- Instrument rail: identity · viewing/live · link lamp ---------
+        let connected = self.status.as_ref().is_some_and(|s| s.connected);
+        let live_layer = self.status.as_ref().filter(|s| s.connected).and_then(|s| s.layer);
+        let km = self.layout.as_ref().and_then(|r| r.keymap.as_ref());
+        let name_of = |i: usize| km.and_then(|k| k.layer_names.get(i)).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("L{i}"));
+        let active_layer_label = live_layer.map(|i| {
+            let name = name_of(i);
+            if name == format!("L{i}") { name } else { format!("L{i} {name}") }
         });
-        egui::SidePanel::left("devices").resizable(false).default_width(238.).frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(16))).show(ctx, |ui| {
+        let reported_offline = self.status.as_ref().is_some_and(|status| !status.connected);
+        let board = self.selected.as_ref().map(|d| d.name.clone())
+            .or_else(|| self.status.as_ref().and_then(|s| s.device.clone()))
+            .unwrap_or_else(|| if self.socket.is_some() { "Shared keyboard".into() } else { "No board selected".into() });
+        let transport = self.status.as_ref().and_then(|status| status.transport.clone());
+        let battery = self.status.as_ref().filter(|status| status.connected)
+            .and_then(|status| status.battery_percent).map(|percent| format!("{percent}%"));
+        let freshness = if !connected {
+            if self.busy { "Working".into() } else { "OFFLINE".into() }
+        } else {
+            match self.status_received.map(|time| time.elapsed().as_secs()) {
+                Some(0..=3) => "Just now".into(),
+                Some(seconds @ 4..=59) => format!("{seconds}s ago"),
+                Some(seconds) => format!("{}m ago", seconds / 60),
+                None => "No report yet".into(),
+            }
+        };
+        let has_board = connected && self.layout.as_ref().is_some_and(|reply| reply.layout.is_some());
+        if !has_board && self.practice_open {
+            self.practice_open = false;
+            self.practice.clear();
+        }
+        let mut show_wpm = false;
+        let mode = if bound_owner { "Guarded edit" } else { "Read-only" };
+        egui::TopBottomPanel::top("masthead")
+            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 8)))
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    bench::workbench_identity(ui, &board);
+                    ui.add_space(8.);
+                    let live = transport.as_deref() == Some("ble");
+                    bench::status_badge(ui, if live { bench::StatusIcon::Bluetooth } else { bench::StatusIcon::Usb },
+                        if connected && live { "BLE live" } else if connected && transport.as_deref() == Some("usb") { "USB live" } else { "Management" },
+                        connected, "Management connection. The keyboard can send keystrokes to a different host.");
+                    bench::status_badge(ui, bench::StatusIcon::Layer, active_layer_label.as_deref().unwrap_or("Layer —"),
+                        connected && live_layer.is_some(), "Active layer reported by the keyboard.");
+                    bench::status_badge(ui, bench::StatusIcon::Battery, battery.as_deref().unwrap_or("Battery —"),
+                        false, "Battery percentage reported by the keyboard.");
+                    bench::status_badge(ui, bench::StatusIcon::Freshness, &freshness,
+                        false, "Time since the last owner status report.");
+                    #[cfg(target_os="linux")]
+                    if ui.button(format!("{mode} · Edit access")).clicked() { self.edit_guide_open = true; }
+                    #[cfg(not(target_os="linux"))]
+                    bench::etch(ui, mode);
+                    if has_board && km.is_some() && ui.selectable_label(self.practice_open, "Practice").clicked() {
+                        self.practice_open = !self.practice_open;
+                        if self.practice_open { self.practice.begin(); } else { self.practice.clear(); }
+                    }
+                    if (has_board || self.expected_profile.is_some()) && ui.button("WPM history").clicked() {
+                        self.practice_open = false;
+                        self.practice.clear();
+                        show_wpm = true;
+                    }
+                    if has_board && ui.selectable_label(self.device_rail, "Devices").clicked() {
+                        self.device_rail = !self.device_rail;
+                    }
+                });
+                if let Some(Ok(update))=self.update_result.as_ref(){
+                    if update.update_available{
+                        if let Some(latest)=update.latest_stable.as_ref(){
+                            ui.horizontal_wrapped(|ui|{
+                                ui.label(RichText::new(format!("Update available: {} → {}",update.installed,latest)).strong().color(ACCENT));
+                                ui.label("Run tmk update, then relaunch Workbench.");
+                            });
+                        }
+                    }
+                }
+            });
+        // ---- Bench rail: boards + management link controls ----------------
+        if self.device_rail || !has_board {
+        egui::SidePanel::left("devices").resizable(false).default_width(204.).frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32, bench::ETCH_SOFT)).inner_margin(egui::Margin::same(13))).show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui,|ui|{
+            if self.update_cli.is_some(){
+                ui.collapsing("Updates",|ui|{
+                    match self.update_result.as_ref(){
+                        Some(Ok(result))=>{
+                            ui.label(format!("Installed {}",result.installed));
+                            if let Some(latest)=result.latest_stable.as_ref(){ui.label(format!("Latest stable {latest}"));}
+                            else {ui.label(result.check_status.as_deref().unwrap_or("Update check unavailable"));}
+                        }
+                        Some(Err(_))=>{ui.label(RichText::new("Update check unavailable").small().color(MUTED));}
+                        None=>{}
+                    }
+                    if self.update_rx.is_some(){ui.label("Checking…");}
+                    if ui.add_enabled(self.update_rx.is_none(),egui::Button::new("Check for updates")).clicked(){
+                        if let Some(cli)=self.update_cli.clone(){self.update_rx=Some(tools_update_check(cli,false,ctx.clone()));}
+                    }
+                    ui.label(RichText::new("Nothing installs automatically.").small().color(MUTED));
+                });
+                ui.separator();
+            }
             if self.helper.is_some(){
-                ui.label(RichText::new("01 / YOUR BOARDS").small().strong().color(MUTED));
+                bench::etch(ui, "BOARDS");
+                ui.add_space(4.);
                 if let Some(registry)=self.registry.clone(){
                     let has_profiles=!registry.profiles.is_empty();
                     for p in registry.profiles{
@@ -1562,207 +1947,311 @@ impl eframe::App for Desktop {
                         let name=p.alias.as_deref().or(p.device.as_deref()).unwrap_or("Board");
                         let live=if selected{self.status.as_ref().filter(|s|s.connected).and_then(|s|s.transport.as_deref()).map(str::to_uppercase)}else{None};
                         let service_active=if selected{self.owner_state.as_ref().map(|s|s.active).unwrap_or(p.active)}else{p.active};
-                        let detail=live.as_deref().unwrap_or(if service_active{"Owner running"}else{"Owner stopped"});
-                        let label=format!("{}{}\n{detail}",if pinned{"★ "}else{""},name);
-                        if ui.add_enabled(!self.busy,egui::Button::new(label).selected(selected).min_size(Vec2::new(195.,42.))).clicked(){self.select_board(id);}
-                        if selected&&!pinned && ui.add_enabled(!self.busy,egui::Button::new("Pin in Waybar")).clicked(){self.owner_action(OwnerAction::Pin(id.clone()));}
+                        let detail = live.as_deref().unwrap_or(if selected && reported_offline {
+                            "keyboard offline"
+                        } else if service_active {
+                            "owner running"
+                        } else {
+                            "owner stopped"
+                        });
+                        let label=format!("{}{}\n{detail}",if pinned{"• "}else{""},name);
+                        if ui.add_enabled(!self.busy,egui::Button::new(RichText::new(label).font(FontId::proportional(12.)).color(if selected{ACCENT}else{INK}))
+                            .fill(if selected{bench::LIME_DEEP}else{bench::PLATE_RAISE}).stroke(if selected{Stroke::new(1.0_f32,ACCENT)}else{Stroke::new(1.0_f32,bench::ETCH_SOFT)}).min_size(Vec2::new(176.,40.))).clicked(){self.select_board(id);}
+                        if selected&&!pinned && bench::ghost(ui,"Pin in Waybar",!self.busy){self.owner_action(OwnerAction::Pin(id.clone()));}
                     }
-                    if !registry.service_available{ui.label(RichText::new("User service unavailable").small().color(ERR));}
-                    if ui.add_enabled(!self.busy&&registry.service_available&&has_profiles,egui::Button::new("Add another board")).clicked(){self.add_board();}
+                    if !registry.service_available{ui.label(RichText::new("User service unavailable").font(FontId::proportional(11.)).color(ERR));}
+                    if bench::ghost(ui,"Add another board",!self.busy&&registry.service_available&&has_profiles){self.add_board();}
                 }
-                if ui.add_enabled(!self.busy&&!self.ephemeral_ble,egui::Button::new("Refresh boards")).clicked(){self.owner_action(OwnerAction::List);}
-                ui.separator();ui.add_space(8.);
+                if bench::ghost(ui,"Refresh boards",!self.busy&&!self.ephemeral_ble){self.owner_action(OwnerAction::List);}
+                ui.add_space(8.);ui.separator();ui.add_space(8.);
             }
             if let Some(path) = self.socket.clone() {
-                ui.label(RichText::new("01 / SHARED OWNER").small().strong().color(MUTED));
-                ui.add_space(12.);
-                ui.label(RichText::new("USB or paired Bluetooth owner").small().strong().color(INK));
-                ui.label(RichText::new(path.display().to_string()).small().monospace().color(MUTED));
-                if let Some(owner)=self.owner_state.as_ref(){ui.label(RichText::new(if owner.enabled{"Starts at login"}else{"Not enabled at login"}).small().color(MUTED));}
+                bench::etch(ui, "MANAGEMENT LINK");
+                ui.add_space(4.);
+                let link_state = if connected {
+                    format!("{} · live", transport.as_deref().unwrap_or("link").to_uppercase())
+                } else if !self.monitoring {
+                    "viewer stopped".into()
+                } else if reported_offline {
+                    "keyboard offline".into()
+                } else {
+                    "connecting…".into()
+                };
+                ui.label(RichText::new(link_state).font(bench::mono_bold(12.)).color(if connected{ACCENT}else{MUTED}));
+                ui.label(RichText::new(if self.owner_state.as_ref().is_some_and(|o|o.enabled){"starts at login"}else{"not enabled at login"}).font(bench::mono(10.)).color(bench::FAINT));
+                ui.add_space(6.);
                 if self.monitoring {
-                    if ui.button("Disconnect viewer").clicked() { self.disconnect(); }
-                    if ui.add_enabled(!self.busy, egui::Button::new("Re-read layout")).clicked() { self.clear_layout(); self.refresh_shared(); }
+                    if bench::ghost(ui,"Disconnect viewer",true) { self.disconnect(); }
+                    if reported_offline {
+                        ui.label(RichText::new("Waiting for the enrolled keyboard.").small().color(MUTED));
+                        if self.helper.is_some() {
+                            if bench::ghost(ui, "Check owner", !self.busy) { self.check_owner(); }
+                        } else if bench::ghost(ui, "Reconnect to owner", !self.busy) {
+                            self.connect_shared();
+                        }
+                    } else if bench::ghost(ui,"Re-read layout",connected && !self.busy) {
+                        self.clear_layout();
+                        self.refresh_shared();
+                    }
                 } else {
                     if self.helper.is_some(){
                         // An ended subscription doesn't prove whether the
                         // daemon is alive. Recheck instead of trusting cached
                         // active=true forever; explicit start is idempotent.
-                        if ui.add_enabled(!self.busy,egui::Button::new("Check owner")).clicked(){self.check_owner();}
-                        if ui.add_enabled(!self.busy,egui::Button::new("Start & enable at login")).clicked(){self.start_owner();}
-                        ui.label(RichText::new("If the saved board is wrong, stop and correct its enrollment using the owner helper. This viewer never replaces it.").small().color(MUTED));
-                    } else if ui.button("Reconnect to owner").clicked() { self.connect_shared(); }
-                    ui.label(RichText::new("Reconnect to your configured local owner. The viewer never starts a direct device connection.").small().color(MUTED));
-                    
+                        if bench::ghost(ui,"Check owner",!self.busy){self.check_owner();}
+                        if bench::primary(ui,"Start & enable at login",!self.busy){self.start_owner();}
+                    } else if bench::primary(ui,"Reconnect to owner",true) { self.connect_shared(); }
                 }
                 if self.helper.is_some()&&self.expected_profile.is_some(){
-                    if ui.add_enabled(!self.busy&&self.owner_state.as_ref().is_some_and(|s|s.active),
-                        egui::Button::new("Restart selected owner")).clicked(){self.restart_owner();}
-                    ui.label(RichText::new("After upgrading, restart this read-only owner to load the new backend. Other owners and login enablement stay unchanged.").small().color(MUTED));
+                    if bench::ghost(ui,"Restart selected owner",!self.busy&&self.owner_state.as_ref().is_some_and(|s|s.active)){self.restart_owner();}
                 }
-                if let Some(d) = &self.selected {
-                    ui.add_space(12.);
-                    ui.label(RichText::new(format!("{} · {}", d.name, d.transport.to_uppercase())).strong().color(INK));
-                } else if let Some(owner) = self.status.as_ref().and_then(|s| s.device.as_ref()) {
-                    ui.label(RichText::new(format!("Owner selected: {owner}")).color(MUTED));
-                }
-                ui.add_space(14.);
-                ui.separator();
-                ui.label(RichText::new(if bound_owner {"Manual identity-bound USB owner. Select a physical key to check edit eligibility. No automatic owner start, stop or mode change."} else {"An enrolled owner follows the same physical keyboard across USB and paired Bluetooth. Once LIVE, you can unplug USB. Search and layout refresh automatically. Waybar can subscribe too."}).small().color(MUTED));
+                let _ = path; // socket path lives in Session details
             } else if self.ephemeral_ble{
-                ui.label(RichText::new("BLUETOOTH / THIS SESSION ONLY").small().strong().color(ACCENT));
-                if let Some(d)=self.selected.as_ref(){ui.label(&d.name);}
-                if let Some(serial)=self.ephemeral_serial.as_ref(){ui.label(RichText::new(serial).small().monospace());}
-                ui.label("Read-only. No enrollment, automatic reconnect, background owner or keymap changes.");
-                if ui.button("Disconnect").clicked(){self.disconnect();}
+                bench::etch(ui, "BLUETOOTH · SESSION");
+                ui.add_space(4.);
+                if let Some(d)=self.selected.as_ref(){ui.label(RichText::new(&d.name).font(bench::display(13.)).color(INK));}
+                if let Some(serial)=self.ephemeral_serial.as_ref(){ui.label(RichText::new(serial).font(bench::mono(10.)).color(MUTED));}
+                ui.label(RichText::new("Read-only, this session.").font(FontId::proportional(11.)).color(MUTED));
+                if bench::ghost(ui,"Disconnect",true){self.disconnect();}
             } else if self.helper.is_some()&&self.registry.as_ref().is_some_and(|r|!r.profiles.is_empty())&&self.owner_state.is_none()&&!self.adding_board{
-                ui.label("Select an enrolled board above. All other owners remain running.");
+                ui.label(RichText::new("Select an enrolled board above. Other owners keep running.").font(FontId::proportional(12.)).color(MUTED));
             } else if self.helper.is_some(){
-                ui.label(RichText::new("First setup").strong().color(INK));
-                ui.label(RichText::new("Choose a keyboard in the main panel.").small().color(MUTED));
+                ui.label(RichText::new("First setup").font(bench::display(14.)).color(INK));
+                ui.label(RichText::new("Choose a keyboard in the main panel.").font(FontId::proportional(11.)).color(MUTED));
             } else if self.launch_profile.is_some(){
-                ui.label(RichText::new("The installed owner helper is required for this profile. No direct connection attempted.").color(ERR));
+                ui.label(RichText::new("The installed owner helper is required for this profile. No direct connection attempted.").font(FontId::proportional(11.)).color(ERR));
             } else {
-            ui.label(RichText::new("01 / DEVICES").small().strong().color(MUTED));
-            ui.add_space(12.);
-            let scan = ui.add_enabled(!self.busy, egui::Button::new("Scan devices"));
-            if scan.clicked() { self.discover(); }
-            if self.monitoring && ui.button("Disconnect").clicked() { self.disconnect(); }
-            if let Some(d) = self.selected.clone() {
-                if ui.add_enabled(!self.busy, egui::Button::new("Re-read layout")).clicked() { self.connect(d); }
-            }
-            ui.add_space(12.);
-            for device in self.devices.clone() {
-                let active = self.selected.as_ref() == Some(&device);
-                let label = format!("{}\n{}", device.name, device.transport.to_uppercase());
-                let unique = self.devices.iter().filter(|x|x.name==device.name&&x.transport==device.transport).count() == 1;
-                if ui.add_enabled(!self.busy && unique, egui::Button::new(label).selected(active).min_size(Vec2::new(195., 48.))).clicked() {
-                    self.connect(device);
+                bench::etch(ui, "DEVICES");
+                ui.add_space(4.);
+                if bench::primary(ui,"Scan devices",!self.busy) { self.discover(); }
+                if self.monitoring && bench::ghost(ui,"Disconnect",true) { self.disconnect(); }
+                if let Some(d) = self.selected.clone() {
+                    if bench::ghost(ui,"Re-read layout",!self.busy) { self.connect(d); }
                 }
-                if !unique { ui.label(RichText::new("Duplicate device name; disconnect the other board first.").small().color(ERR)); }
-            }
-            if self.devices.is_empty() {
-                ui.label(RichText::new(if self.busy { "Discovering devices…" } else { "No devices discovered." }).color(MUTED));
-            }
-            ui.add_space(14.);
-            ui.separator();
-            ui.label(RichText::new("USB monitor is exclusive. Stop Waybar before connecting here.").small().color(MUTED));
+                ui.add_space(8.);
+                for device in self.devices.clone() {
+                    let active = self.selected.as_ref() == Some(&device);
+                    let label = format!("{}\n{}", device.name, device.transport.to_uppercase());
+                    let unique = self.devices.iter().filter(|x|x.name==device.name&&x.transport==device.transport).count() == 1;
+                    if ui.add_enabled(!self.busy && unique, egui::Button::new(RichText::new(label).font(FontId::proportional(12.)).color(if active{ACCENT}else{INK}))
+                        .fill(if active{bench::LIME_DEEP}else{bench::PLATE_RAISE}).min_size(Vec2::new(176., 40.))).clicked() {
+                        self.connect(device);
+                    }
+                    if !unique { ui.label(RichText::new("Duplicate name; disconnect the other board first.").font(FontId::proportional(10.)).color(ERR)); }
+                }
+                if self.devices.is_empty() {
+                    ui.label(RichText::new(if self.busy { "Discovering devices…" } else { "No devices discovered." }).font(FontId::proportional(11.)).color(MUTED));
+                }
             }
             });
         });
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(24))).show(ctx, |ui| {
+        }
+        // ---- Work surface: search · layers · plate · inspector · details --
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(18, 14))).show(ctx, |ui| {
             if self.needs_onboarding(){
                 egui::ScrollArea::vertical().show(ui,|ui|{ui.set_max_width(560.);self.show_onboarding(ui);for e in &self.errors{ui.label(RichText::new(e).color(ERR));}});
                 return;
             }
-            let mut jump=false;
+            if self.practice_open {
+                if let Some(reply) = &self.layout
+                    && let Some(variant) = reply.layout.as_ref().and_then(|layout| layout.variants.get(self.variant))
+                    && let Some(map) = &reply.keymap
+                {
+                    let layer = live_layer.or(self.preview_layer).unwrap_or(0);
+                    self.practice.draw(ui, variant, map, layer, reply.device.as_deref());
+                    return;
+                }
+            }
+            let before_preview = self.search.preview().map(|hit| (hit.layer, hit.row, hit.col));
+            let mut training_hit=None;
             if self.status.as_ref().is_some_and(|s|s.connected) {
                 if let Some(reply)=&self.layout {
                     if let (Some(v),Some(k))=(reply.layout.as_ref().and_then(|l|l.variants.get(self.variant)),reply.keymap.as_ref()) {
                         self.search.ensure_index(self.variant,v,k);
-                        if self.layout_stale {ui.label(RichText::new("Prior connection snapshot — Re-read layout to refresh search.").small().color(ERR));}
-                        if let Some(hit)=search_view(ui,&mut self.search) {
-                            jump=true;
+                        if self.layout_stale {ui.label(RichText::new("Prior connection snapshot — Re-read layout to refresh search.").font(FontId::proportional(11.)).color(ERR));}
+                        let found = centered_work_area(ui, 1540.0, |ui| search_view(ui, &mut self.search, false));
+                        if let Some(hit)=found {
                             self.preview_layer=Some(hit.layer);
                             self.selected_key=Some((hit.layer,hit.row,hit.col));
+                            training_hit=Some(hit);
                         }
                         ui.add_space(8.);
                     }
                 }
             }
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                let live = self.status.as_ref().filter(|s| s.connected);
-                let title = self.selected.as_ref().map(|d| d.name.as_str()).unwrap_or(if self.socket.is_some() { "Shared keyboard" } else { "Find your keyboard" });
-                ui.heading(RichText::new(title).size(32.).strong().color(INK));
-                ui.label(RichText::new(if bound_owner {"Identity-bound USB owner · guarded edit requires a fresh capture and explicit confirmation."} else if self.socket.is_some() { "Read-only view of the local USB or Bluetooth owner · No direct device claim." } else if self.selected.is_some() { "Device overview · Nothing is written to the board." } else { "Connect a USB keyboard or an already-connected Bluetooth device." }).color(MUTED));
-                ui.add_space(18.);
-                ui.horizontal_wrapped(|ui| {
-                    metric(ui, "ACTIVE LAYER", live.and_then(|s| s.layer_name.clone().or_else(|| s.layer.map(|n| n.to_string()))).unwrap_or("—".into()));
-                    metric(ui, "TYPING / WPM", live.and_then(|s| s.wpm).map(|n| n.to_string()).unwrap_or("—".into()));
-                    metric(ui, "BATTERY", live.and_then(|s| s.battery_percent).map(|n| format!("{n}%")).unwrap_or("—".into()));
-                    metric(ui, "PROFILE", live.and_then(|s| s.profile).map(|n| format!("BT{n}")).unwrap_or("—".into()));
+            let return_to_board = training_hit.is_some();
+            if let Some(hit) = training_hit.filter(|_| self.selected_profile.is_some()) {
+                self.request_training_route(hit, None);
+            }
+            if let Some(hit)=self.training.hit.clone() {
+                let is_tap_hold=self.layout.as_ref().and_then(|reply|reply.keymap.as_ref())
+                    .and_then(|keymap|keymap.action(hit.layer,hit.row,hit.col)).is_some_and(|action|action.get("TapHold").is_some());
+                let map = self.layout.as_ref().and_then(|reply| reply.keymap.as_ref());
+                let (gesture, close) = centered_work_area(ui, 1540., |ui| {
+                    training_panel(ui, &mut self.training, map, is_tap_hold)
                 });
-                if let Some(s) = live {
-                    let v = |x: &Option<String>| x.clone().unwrap_or("—".into());
-                    ui.label(RichText::new(format!("Transport  {}  ·  Preferred  {}  ·  Charge  {}  ·  Connected/Bonded  {}/{}",
-                        v(&s.active_transport), v(&s.preferred_transport), v(&s.charge_state),
-                        s.connected_profiles.map(|x| x.to_string()).unwrap_or("—".into()),
-                        s.bonded_profiles.map(|x| x.to_string()).unwrap_or("—".into()))).small().color(MUTED));
-                    ui.label(RichText::new(format!("Sleep: {}  ·  Caps: {}  ·  Num: {}  ·  Scroll: {}",
-                        s.sleeping.map(|v| if v {"asleep"} else {"awake"}).unwrap_or("—"),
-                        s.leds.as_ref().map(|x| if x.caps_lock {"on"} else {"off"}).unwrap_or("—"),
-                        s.leds.as_ref().map(|x| if x.num_lock {"on"} else {"off"}).unwrap_or("—"),
-                        s.leds.as_ref().map(|x| if x.scroll_lock {"on"} else {"off"}).unwrap_or("—"))).small().color(MUTED));
+                if close {self.latest_route.fetch_add(1,Ordering::AcqRel);self.training=TrainingState::default();}
+                else if let Some(gesture)=gesture {
+                    if let Some(hit)=self.training.hit.clone(){self.request_training_route(hit,Some(gesture));}
                 }
-                ui.add_space(24.);
-                ui.label(RichText::new("02 / KEYMAP").small().strong().color(MUTED));
+                ui.add_space(8.);
+            }
+            let mut stage = egui::ScrollArea::vertical();
+            let current_preview = self.search.preview().map(|hit| (hit.layer, hit.row, hit.col));
+            if return_to_board || (current_preview.is_some() && current_preview != before_preview) {
+                stage = stage.vertical_scroll_offset(0.);
+            }
+            stage.show(ui, |ui| {
+                centered_work_area(ui, 1540.0, |ui| {
+                let live = self.status.as_ref().filter(|s| s.connected);
                 if let Some(reply) = self.layout.as_ref().filter(|_| live.is_some()) {
-                    if self.layout_stale { ui.label(RichText::new("Prior connection snapshot · Re-read layout to refresh").small().color(ERR)); }
+                    if self.layout_stale { ui.label(RichText::new("Prior connection snapshot · Re-read layout to refresh").font(FontId::proportional(11.)).color(ERR)); }
                     if let Some(layout) = &reply.layout {
                         let max = layout.variants.len().saturating_sub(1);
                         self.variant = self.variant.min(max);
-                        ui.horizontal_wrapped(|ui| {
-                            for (i, variant) in layout.variants.iter().enumerate() {
-                                if ui.selectable_label(self.variant == i, &variant.name).clicked() { self.variant = i; self.selected_key=None; }
-                            }
-                            if let Some(keymap) = &reply.keymap {
-                                let active = live.and_then(|s| s.layer).unwrap_or(0);
-                                if ui.selectable_label(self.preview_layer.is_none(), "Follow live").clicked() { self.preview_layer = None; self.selected_key=None; }
-                                for i in 0..keymap.layers.min(256) {
-                                    let title = keymap.layer_names.get(i).map(String::as_str).filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(|| i.to_string());
-                                    if ui.selectable_label(self.preview_layer == Some(i), title).clicked() { self.preview_layer = Some(i); self.selected_key=None; }
+                        let search_preview = self.search.preview().map(|hit| (hit.layer, hit.row, hit.col));
+                        let active = live.and_then(|status| status.layer);
+                        let viewing = search_preview.map(|(layer, _, _)| layer).or(self.preview_layer).or(active);
+                        egui::ScrollArea::horizontal().id_salt("native-layers").auto_shrink([false, true]).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                if layout.variants.len() > 1 {
+                                    for (i, variant) in layout.variants.iter().enumerate() {
+                                        if layer_chip(ui, &variant.name, self.variant == i, false, false) {
+                                            self.variant = i;
+                                            self.selected_key = None;
+                                            self.search.previewing = false;
+                                        }
+                                    }
+                                    ui.separator();
                                 }
-                                ui.label(RichText::new(format!("Layer {active} active")).small().color(ACCENT));
-                            }
+                                if let Some(keymap) = &reply.keymap {
+                                    if layer_chip(ui, "Follow live", self.preview_layer.is_none() && search_preview.is_none(), false, false) {
+                                        self.preview_layer = None;
+                                        self.selected_key = None;
+                                        self.search.previewing = false;
+                                    }
+                                    for i in 0..keymap.layers.min(256) {
+                                        if layer_chip(ui, &layer_title(keymap, i), viewing == Some(i), active == Some(i), false) {
+                                            self.preview_layer = Some(i);
+                                            self.selected_key = None;
+                                            self.search.previewing = false;
+                                        }
+                                    }
+                                    if let Some(preview) = self.preview_layer
+                                        && ui.button(format!("Find keys to L{preview}")).clicked()
+                                    {
+                                        self.search.query = format!("to:{preview}");
+                                        self.search.focus_pending = true;
+                                    }
+                                }
+                            });
                         });
+                        if let Some((layer, _, _)) = search_preview {
+                            bench::etch(ui, &format!("SEARCH PREVIEW · L{layer}"));
+                        }
+                        ui.add_space(4.);
                         if let Some(v) = layout.variants.get(self.variant) {
-                            let layer=self.preview_layer.or_else(||live.and_then(|s|s.layer)).unwrap_or(0);
-                            let selected=self.selected_key.filter(|(l,_,_)|*l==layer).map(|(_,r,c)|(r,c));
-                            let matches:Vec<_>=if self.search.variant==Some(self.variant) {self.search.hits.iter().filter(|h|h.layer==layer).map(|h|(h.row,h.col)).collect()}else{Vec::new()};
-                            ui.add_space(6.);
-                            if let Some((r,c))=keyboard(ui,v,reply.keymap.as_ref(),layer,selected,&matches,jump) {
-                                self.selected_key=Some((layer,r,c));
+                            // A search preview is transient. Clicking commits the physical selection.
+                            let preview = self.search.preview().map(|hit| (hit.layer, hit.row, hit.col));
+                            let layer = preview.map(|(layer, _, _)| layer).or(self.preview_layer).or(active).unwrap_or(0);
+                            let selected = preview.or(self.selected_key).filter(|(l, _, _)| *l == layer).map(|(_, r, c)| (r, c));
+                            let marks = if preview.is_some() { Vec::new() } else { route_marks(&self.training) };
+                            if let Some((r,c)) = render_keyboard(ui, v, reply.keymap.as_ref(), layer, selected, &[], true, reply.device.as_deref(), &marks) {
+                                if preview.is_some() {
+                                    self.preview_layer = Some(layer);
+                                }
+                                self.search.previewing = false;
+                                self.selected_key = Some((layer, r, c));
                             }
+                            ui.add_space(8.);
+                            // Contextual inspector for the selected physical key.
                             if let Some((l,r,c))=self.selected_key.filter(|(l,_,_)|*l==layer) {
                                 if let Some(k)=&reply.keymap {
-                                    egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12)).corner_radius(8).show(ui,|ui|{
-                                        ui.label(RichText::new(format!("{}  ·  L{} {}  ·  Row {} / Col {}",face_at(k,l,r,c),l,layer_title(k,l),r,c)).strong().color(ACCENT));
-                                        ui.label(RichText::new(k.label(l,r,c).unwrap_or("Unavailable")).monospace().small());
-                                        ui.label(RichText::new("Preview only — no layer change or write sent to keyboard.").small().color(MUTED));
-                                        #[cfg(target_os="linux")] {
-                                            let pos=u8::try_from(l).ok().zip(u8::try_from(r).ok()).zip(u8::try_from(c).ok())
-                                                .map(|((layer,row),col)|editor_state::Position{layer,row,col});
-                                            let enabled=pos.is_some_and(|p|self.editor_selection(p).is_some())&&!self.editor.active();
-                                            let response=ui.add_enabled(enabled,egui::Button::new("Edit this key"));
-                                            if response.clicked(){open_edit=pos;}
-                                            response.on_disabled_hover_text("Read-only unless a manually started, identity-bound USB edit owner supplies a fresh locked physical capture.");
-                                        }
+                                    #[cfg(target_os="linux")]
+                                    let edit_position=u8::try_from(l).ok().zip(u8::try_from(r).ok()).zip(u8::try_from(c).ok())
+                                        .map(|((layer,row),col)|editor_state::Position{layer,row,col});
+                                    #[cfg(target_os="linux")]
+                                    let access = self.edit_access(edit_position);
+                                    #[cfg(target_os="linux")]
+                                    let edit_ready = access == edit_access::Access::Ready && edit_position.is_some() && !self.editor.active();
+                                    egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32,bench::ETCH_SOFT)).inner_margin(egui::Margin::same(12)).corner_radius(6).show(ui,|ui|{
+                                        ui.horizontal(|ui|{
+                                            inspector_cap(ui, &face_at(k,l,r,c));
+                                            ui.add_space(10.);
+                                            ui.vertical(|ui|{
+                                                ui.label(RichText::new(format!("{}  ·  L{} {}",face_at(k,l,r,c),l,layer_title(k,l))).font(bench::display(16.)).color(ACCENT));
+                                                training_view::binding_details(ui, k, l, r, c);
+                                                #[cfg(target_os="linux")]
+                                                let safety_copy = access.message();
+                                                #[cfg(not(target_os="linux"))]
+                                                let safety_copy = "Editing is available in the Linux desktop Workbench.";
+                                                ui.label(RichText::new(safety_copy).font(FontId::proportional(11.)).color(MUTED));
+                                            });
+                                            #[cfg(target_os="linux")]
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                if edit_ready {
+                                                    if bench::primary(ui, "Edit this key", true) { open_edit = edit_position; }
+                                                } else if bench::ghost(ui, "Edit access", !self.editor.active()) {
+                                                    self.edit_guide_open = true;
+                                                }
+                                            });
+                                        });
                                     });
                                 }
+                            } else {
+                                ui.label(RichText::new("Select a key on the board — or search any layer (Ctrl+F).").font(FontId::proportional(12.)).color(bench::FAINT));
                             }
                         }
-                        if let Some(l) = &reply.lock { ui.label(RichText::new(if l.unlocking { "Device was unlocking (layout snapshot)" } else if l.locked { "Device lock at layout read: locked" } else { "Device lock at layout read: unlocked; app read-only" }).small().color(MUTED)); }
-                        ui.label(RichText::new("Device geometry read at connection. Select a preview layer; this does not alter the active layer. Hover a key for its raw action label.").small().color(MUTED));
-                    } else { ui.label(RichText::new("Device did not return a layout.").color(MUTED)); }
+                    } else { ui.label(RichText::new("Device did not return a layout.").font(FontId::proportional(12.)).color(MUTED)); }
                 } else {
-                    egui::Frame::new().fill(PANEL).corner_radius(10).inner_margin(egui::Margin::same(24)).show(ui, |ui| {
+                    egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32,bench::ETCH_SOFT)).corner_radius(8).inner_margin(egui::Margin::same(22)).show(ui, |ui| {
                         ui.set_min_width((ui.available_width()-12.).max(1.));
-                        ui.label(RichText::new("No live layout").size(21.).strong());
-                        ui.label(RichText::new("Cross-layer key search becomes available when the device reports its live keymap.").small().color(ACCENT));
-                        ui.label(RichText::new(if self.busy { "Waiting for the read-only device response." } else { "A keyboard appears here when the selected device provides its actual geometry and keymap." }).color(MUTED));
+                        ui.label(RichText::new("No live layout").font(bench::display(20.)).color(INK));
+                        ui.label(RichText::new("The board appears here when the selected device reports its actual geometry and keymap.").font(FontId::proportional(12.)).color(MUTED));
+                        ui.label(RichText::new(if self.busy { "Waiting for the read-only device response…" } else { "Connect a keyboard to search its keymap." }).font(FontId::proportional(12.)).color(ACCENT));
                     });
                 }
-                if let Some(e) = &self.layout_error { ui.label(RichText::new(format!("Layout: {e}")).small().color(ERR)); }
-                if let Some(e) = self.status.as_ref().and_then(|s| s.error.as_ref()) { ui.label(RichText::new(e).color(ERR)); }
-                for e in &self.errors { ui.label(RichText::new(e).small().color(ERR)); }
-                ui.add_space(18.);
-                #[cfg(target_os="linux")]
-                ui.label(RichText::new("03 / SESSION · Read-only by default. Edits require an explicit bound USB owner and physical confirmation.").small().color(MUTED));
-                #[cfg(not(target_os="linux"))]
-                ui.label(RichText::new("03 / SESSION · Read-only. No keymap writes or unlock commands.").small().color(MUTED));
+                if let Some(e) = &self.layout_error { ui.label(RichText::new(format!("Layout: {e}")).font(FontId::proportional(11.)).color(ERR)); }
+                if let Some(e) = self.status.as_ref().and_then(|s| s.error.as_ref()) { ui.label(RichText::new(e).font(FontId::proportional(12.)).color(ERR)); }
+                for e in &self.errors { ui.label(RichText::new(e).font(FontId::proportional(11.)).color(ERR)); }
+                ui.add_space(12.);
+                let history = self.wpm_history.show(ui);
+                if show_wpm { ui.scroll_to_rect(history, Some(egui::Align::TOP)); }
+                ui.add_space(8.);
+                self.layer_activity(ui);
+                ui.add_space(4.);
+                self.maintenance.show(ui,self.agent_schema.as_ref(),self.agent_cli.as_deref());
+                ui.add_space(4.);
+                self.agent_capabilities(ui);
+                ui.add_space(4.);
+                self.session_details(ui, bound_owner);
+                });
             });
         });
+        let active_layer=self.status.as_ref().filter(|status|status.connected).and_then(|status|status.layer);
+        let active_name=self.status.as_ref().and_then(|status|status.layer_name.as_deref());
+        self.training.overlay=training_overlay(ctx,&self.training,active_layer,active_name);
         #[cfg(target_os="linux")] {
             if let Some(pos)=open_edit {self.open_editor(pos);}
+            if self.edit_guide_open && !self.editor.active() {
+                let position = self.selected_key.and_then(|(layer, row, col)| Some(editor_state::Position {
+                    layer: u8::try_from(layer).ok()?, row: u8::try_from(row).ok()?, col: u8::try_from(col).ok()?,
+                }));
+                let (close, next) = edit_access::guide(ctx, self.edit_access(position), self.selected_profile.as_deref());
+                self.edit_guide_open = !close;
+                match next {
+                    Some(edit_access::Next::Devices) => self.device_rail = true,
+                    Some(edit_access::Next::Refresh) => self.refresh_shared(),
+                    Some(edit_access::Next::DefaultLayout) => {
+                        if let Some(layout) = self.layout.as_ref().and_then(|reply| reply.layout.as_ref()) {
+                            self.variant = layout.default_variant;
+                            self.selected_key = None;
+                            self.search.previewing = false;
+                        }
+                    }
+                    None => {}
+                }
+            }
             self.show_editor(ctx);
         }
     }
@@ -1794,21 +2283,55 @@ fn main() -> eframe::Result<()> {
         Ok(args) => args,
         Err(e) => { eprintln!("{e}\nUsage: rmk-desktop [--backend PATH] [--socket PATH | --profile ID]"); std::process::exit(2); }
     };
-    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1120., 760.]).with_min_inner_size([760., 520.]), ..Default::default() };
+    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default()
+        .with_app_id("com.ticklemykeys.rmk")
+        .with_inner_size([1120., 900.])
+        .with_min_inner_size([760., 520.]), ..Default::default() };
     eframe::run_native("TMK · Device Workbench", options, Box::new(move |cc| {
-        let mut visuals = egui::Visuals::dark();
-        visuals.override_text_color = Some(INK);
-        visuals.panel_fill = BG;
-        visuals.widgets.inactive.bg_fill = Color32::from_rgb(41, 46, 49);
-        visuals.selection.bg_fill = Color32::from_rgb(73, 83, 39);
-        cc.egui_ctx.set_visuals(visuals);
-        Ok(Box::new(Desktop::new(backend, socket,profile)))
+        bench::install_fonts(&cc.egui_ctx);
+        cc.egui_ctx.set_visuals(bench::visuals());
+        cc.egui_ctx.style_mut(|s| {
+            s.spacing.item_spacing = Vec2::new(8., 6.);
+            s.spacing.button_padding = Vec2::new(10., 5.);
+            s.spacing.interact_size = Vec2::new(40., 28.);
+            s.visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(4);
+            s.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(4);
+            s.visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(4);
+            s.visuals.widgets.active.corner_radius = egui::CornerRadius::same(4);
+            s.visuals.widgets.open.corner_radius = egui::CornerRadius::same(4);
+        });
+        Ok(Box::new(Desktop::new(backend, socket,profile,cc.egui_ctx.clone())))
     }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn backend_capture_does_not_wait_for_a_descendant_to_close_inherited_pipes() {
+        let start = Instant::now();
+        let epoch = AtomicU64::new(1);
+        let output = capture(
+            &"/bin/sh".into(), &["-c", "sleep 3 & printf done"],
+            Duration::from_secs(1), &epoch, 1,
+        ).unwrap();
+        assert_eq!(output, "done");
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn native_agent_tools_load_the_installed_tmk_schema_contract() {
+        let schema=load_agent_schema().expect("source/package tmk CLI should provide its schema");
+        assert_eq!(schema.schema,"tmk.agent.command-registry.v1");
+        let operation=|id:&str|schema.operations.iter().find(|op|op.id==id);
+        assert!(operation("find").is_some_and(|op|op.optional_flags.iter().any(|flag|flag=="--paths")));
+        assert!(operation("config.plan").is_some());
+        for conditional in ["inventory","firmware.catalog","firmware.model","firmware.verify","firmware.bootloaders",
+            "firmware.first-flash-plan","firmware.verify-device","config.layer-plan","skill.install.plan","skill.install.confirm"] {
+            assert!(operation(conditional).is_some()||schema.unavailable.iter().any(|id|id==conditional));
+        }
+    }
     // Use a committed immutable executable rather than writing executable
     // scripts concurrently with subprocess spawning. Each test gets its own
     // symlink and sidecar log; no shared mutable fixture or real owner socket.
@@ -1842,19 +2365,23 @@ mod tests {
             Event::Edit(g,id,r)=>format!("Edit({g}, {id}, {})",r.is_ok()),
             Event::Devices(g,_)=>format!("Devices({g})"),
             Event::Owner(g,_)=>format!("Owner({g})"),Event::Registry(g,_)=>format!("Registry({g})"),
+            Event::Route(id,result)=>format!("Route({id}, {})",result.is_ok()),
+            Event::AgentSchema(schema) => format!("AgentSchema({})", schema.is_some()),
         }
     }
     fn test_viewer()->(Desktop,Receiver<Request>){
         let (tx,requests)=mpsc::channel();
-        let (_events,rx)=mpsc::channel();
-        let d=Desktop{tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],errors:vec![],
+        let (_events,rx)=event_channel();
+        let d=Desktop{update_cli:None,update_rx:None,update_result:None,tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],errors:vec![],
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
-            status:None,layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
+            status:None,layer_usage:analytics::LayerUsage::default(),wpm_history:wpm_history::History::default(),status_received:None,device_rail:false,practice_open:false,practice:practice::Practice::default(),agent_cli:None,agent_schema:None,route_tx:_events.clone(),latest_route:Arc::new(AtomicU64::new(0)),route_seq:0,training:TrainingState::default(),maintenance:maintenance::PanelState::default(),layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
             preview_layer:None,search:SearchState::default(),selected_key:None,
             #[cfg(target_os="linux")]
             editor:editor_dialog::Dialog::default(),
+            #[cfg(target_os="linux")]
+            edit_guide_open: false,
             #[cfg(target_os="linux")]
             editor_layout_revision:0,
             #[cfg(target_os="linux")]
@@ -1879,6 +2406,10 @@ mod tests {
         d.layout=Some(serde_json::from_value(layout.clone()).unwrap());d.editor_layout_revision=1;
         let p=editor_state::Position{layer:0,row:0,col:0};
         assert!(d.editor_selection(p).is_some());
+        assert_eq!(d.edit_access(Some(p)), edit_access::Access::Ready);
+        d.layout.as_mut().unwrap().lock.as_mut().unwrap().locked = false;
+        assert_eq!(d.edit_access(Some(p)), edit_access::Access::Relock);
+        d.layout.as_mut().unwrap().lock.as_mut().unwrap().locked = true;
         // Even identical matrix coordinates in an alternate displayed geometry
         // must not be eligible for a default-physical bound edit.
         let mut alternate=layout.clone();alternate["layout"]["variants"].as_array_mut().unwrap().push(layout["layout"]["variants"][0].clone());
@@ -1888,6 +2419,7 @@ mod tests {
         assert!(d.editor_selection(editor_state::Position{col:1,..p}).is_none());
         d.status.as_mut().unwrap().guarded_single_hid_enabled=Some(false);
         assert!(d.editor_selection(p).is_none());
+        assert_eq!(d.edit_access(Some(p)), edit_access::Access::ReadOnly);
         d.status.as_mut().unwrap().guarded_single_hid_enabled=Some(true);
         d.layout.as_mut().unwrap().capture_id=None;assert!(d.editor_selection(p).is_none());
         d.layout=Some(serde_json::from_value(layout.clone()).unwrap());
@@ -2022,10 +2554,30 @@ mod tests {
         assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
     }
     #[test]
+    fn frame_budget_preserves_fifo_and_terminal_identity_under_flood(){
+        let (mut d,requests)=test_viewer();
+        let (events,rx)=event_channel();d.rx=rx;
+        for n in 0..EVENT_QUEUE_LIMIT-2{
+            let mut status=enrolled_status("rynk:abc",7,"usb");
+            status.wpm=Some(n as u16);
+            events.send(Event::Status(1,status)).unwrap();
+        }
+        let wrong=enrolled_status("rynk:other",8,"usb");
+        events.send(Event::Status(1,wrong)).unwrap();
+        events.send(Event::Ended(1)).unwrap();
+        assert!(matches!(events.try_send(Event::Ended(1)),Err(mpsc::TrySendError::Full(_))));
+        assert!(d.drain()); // one frame never consumes the whole queue
+        assert_eq!(d.status.as_ref().unwrap().owner_identity.as_deref(),Some("rynk:abc"));
+        for _ in 0..32{if !d.drain(){break;}}
+        assert!(d.layout.is_none()&&d.status.is_none()&&!d.monitoring);
+        assert!(requests.try_iter().any(|r|matches!(r,Request::Stop)));
+    }
+
+    #[test]
     fn terminal_stream_events_clear_live_and_cancel_pending_layout(){
         for invalid in [true,false] {
             let (mut d,requests)=test_viewer();
-            let (events,rx)=mpsc::channel();d.rx=rx;
+            let (events,rx)=event_channel();d.rx=rx;
             d.apply_shared_status(enrolled_status("rynk:abc",1,"usb"));
             let _=requests.try_recv();
             d.apply_shared_layout(1,Ok(enrolled_layout("rynk:abc",1,"usb")));
@@ -2054,10 +2606,10 @@ mod tests {
         for invalid in [true,false]{
             let fixture=TestBackend::new(if invalid{"invalid.sh"}else{"eof.sh"});
             let path=fixture.path.clone();
-            let (tx,requests)=mpsc::channel();let (events,rx)=mpsc::channel();
+            let (tx,requests)=mpsc::channel();let (events,rx)=event_channel();
             let epoch=Arc::new(AtomicU64::new(1));let e=epoch.clone();
             let executable=path.clone();
-            let w=thread::spawn(move||worker(executable,requests,events,e,Arc::new(AtomicU64::new(0))));
+            let w=thread::spawn(move||worker(executable,requests,events,e,Arc::new(AtomicU64::new(0)),egui::Context::default()));
             tx.send(Request::Connect(1,Target::Shared("/tmp/test-owner.sock".into()))).unwrap();
             let observed=rx.recv_timeout(Duration::from_secs(5)).expect("fixture status within 5s");
             assert!(matches!(&observed,Event::Status(1,_)),"unexpected fixture event: {}",event_description(&observed));
@@ -2283,6 +2835,68 @@ mod tests {
         assert!(filter_search(&index,"").is_empty());
     }
     #[test]
+    fn training_marks_use_ordered_unique_physical_positions(){
+        use serde_json::json;
+        let mut state=TrainingState::default();
+        state.routes=vec![json!({"steps":[
+            {"gesture":"hold","key":{"row":0,"col":2}},
+            {"gesture":"press_release","complete_target_before_setup_release":true,"key":{"row":3,"col":4}},
+            {"gesture":"release","key":{"row":0,"col":2}}
+        ]})];
+        let marks=route_marks(&state);
+        assert_eq!(marks.iter().map(|mark|(mark.row,mark.col,mark.number,mark.target)).collect::<Vec<_>>(),
+            vec![(0,2,1,false),(3,4,2,true)]);
+        state.selected_route=1;
+        assert!(route_marks(&state).is_empty());
+    }
+    #[test]
+    fn stale_training_reply_is_ignored_and_matching_coordinates_are_checked(){
+        use serde_json::json;
+        let (mut desktop,_)=test_viewer();
+        desktop.training.hit=Some(SearchHit{layer:1,row:2,col:3,face:"Enter".into(),layer_name:"Symbols".into(),
+            access_target:None,access_name:None,rank:0});
+        desktop.training.pending=true;desktop.latest_route.store(2,Ordering::Release);
+        let path=json!({"status":"candidate","physically_verified":false,"steps":[]});
+        let result=json!({"matches":[{"layer":1,"row":2,"col":3,"access_path":path,"access_paths":[path]}]});
+        desktop.route_tx.send(Event::Route(1,Ok(result.clone()))).unwrap();desktop.drain();
+        assert!(desktop.training.pending);assert!(desktop.training.routes.is_empty());
+        desktop.route_tx.send(Event::Route(2,Ok(result))).unwrap();desktop.drain();
+        assert!(!desktop.training.pending);assert_eq!(desktop.training.status,"candidate");assert_eq!(desktop.training.routes.len(),1);
+        let wrong=json!({"matches":[{"layer":1,"row":2,"col":4,"access_path":{"status":"candidate"}}]});
+        desktop.training.pending=true;desktop.latest_route.store(3,Ordering::Release);
+        desktop.route_tx.send(Event::Route(3,Ok(wrong))).unwrap();desktop.drain();
+        assert_eq!(desktop.training.status,"unknown");
+        assert!(desktop.training.reason.as_deref().unwrap_or_default().contains("different physical binding"));
+    }
+    #[test]
+    fn layer_queries_find_access_keys_by_destination() {
+        use serde_json::json;
+        let v:Variant=serde_json::from_value(json!({"name":"fixture","keys":[
+            {"row":0,"col":0,"rect":{"x":0.0,"y":0.0,"w":1.0,"h":1.0}},
+            {"row":0,"col":1,"rect":{"x":1.0,"y":0.0,"w":1.0,"h":1.0}}
+        ]})).unwrap();
+        let k:Keymap=serde_json::from_value(json!({"rows":1,"cols":2,"layers":3,"layer_names":["Base","Symbols","Numpad"],
+            "labels":["MO1","MO2","A","B","C","D"],
+            "actions":[
+                {"Single":{"LayerOn":1}},
+                {"TapHold":[{"Key":{"Hid":"Space"}},{"LayerToggleOnly":2},200]},
+                {"Single":{"Key":{"Hid":"A"}}},{"Single":{"Key":{"Hid":"B"}}},
+                {"Single":{"Key":{"Hid":"C"}}},{"Single":{"Key":{"Hid":"D"}}}
+            ]
+        })).unwrap();
+        let index=build_search_index(&v,&k);
+        let to_symbols=filter_search(&index,"to:symbols");
+        assert_eq!(to_symbols.len(),1);
+        assert_eq!((to_symbols[0].layer,to_symbols[0].row,to_symbols[0].col),(0,0,0));
+        assert_eq!(to_symbols[0].access_name.as_deref(),Some("Symbols"));
+        assert_eq!(filter_search(&index,"access:1").len(),1);
+        assert_eq!(filter_search(&index,"M01").len(),1);
+        assert_eq!(filter_search(&index,"to:2")[0].col,1);
+        assert_eq!(filter_search(&index,"layer").len(),2);
+        assert_eq!(filter_search(&index,"layer:symbols").len(),3);
+        assert!(filter_search(&index,"M1").is_empty());
+    }
+    #[test]
     fn exact_layer_and_literal_chords_do_not_blend_tap_hold() {
         use serde_json::json;
         let v:Variant=serde_json::from_value(json!({"name":"fixture","keys":[{"row":0,"col":0,"rect":{"x":0.0,"y":0.0,"w":1.0,"h":1.0}}]})).unwrap();
@@ -2327,10 +2941,10 @@ mod tests {
     fn worker_layout_then_status_and_shutdown_fixture() {
         let fixture=TestBackend::new("direct.sh");
         let path=fixture.path.clone();
-        let (tx,requests)=mpsc::channel(); let (events,rx)=mpsc::channel();
+        let (tx,requests)=mpsc::channel(); let (events,rx)=event_channel();
         let epoch=Arc::new(AtomicU64::new(1)); let other=Arc::clone(&epoch);
         let executable=path.clone();
-        let child=thread::spawn(move ||worker(executable,requests,events,other,Arc::new(AtomicU64::new(7))));
+        let child=thread::spawn(move ||worker(executable,requests,events,other,Arc::new(AtomicU64::new(7)),egui::Context::default()));
         tx.send(Request::Connect(1,Target::Direct(Device{name:"fixture".into(),transport:"usb".into(),..Device::default()}))).unwrap();
         match rx.recv_timeout(Duration::from_secs(5)).unwrap(){Event::Layout(1,Ok(_))=>{},Event::Layout(_,Err(e))=>panic!("fixture layout: {e}"),_=>panic!("unexpected fixture event")};
         let observed=rx.recv_timeout(Duration::from_secs(5)).expect("fixture status within 5s");
@@ -2358,10 +2972,10 @@ mod tests {
         let fixture=TestBackend::new("shared.sh");
         let path=fixture.path.clone();
         let log=PathBuf::from(format!("{}.log",path.display()));
-        let (tx,requests)=mpsc::channel(); let (events,rx)=mpsc::channel();
+        let (tx,requests)=mpsc::channel(); let (events,rx)=event_channel();
         let epoch=Arc::new(AtomicU64::new(1)); let other=Arc::clone(&epoch);
         let executable=path.clone();
-        let child=thread::spawn(move ||worker(executable,requests,events,other,Arc::new(AtomicU64::new(7))));
+        let child=thread::spawn(move ||worker(executable,requests,events,other,Arc::new(AtomicU64::new(7)),egui::Context::default()));
         tx.send(Request::Connect(1,Target::Shared(PathBuf::from("/tmp/test-owner.sock")))).unwrap();
         let observed=rx.recv_timeout(Duration::from_secs(5)).expect("fixture status within 5s");
         assert!(matches!(&observed,Event::Status(1,Status{profile:Some(0),..})),"unexpected fixture event: {}",event_description(&observed));
@@ -2410,10 +3024,10 @@ mod tests {
     #[test]
     fn paired_ble_worker_pins_os_id_and_actual_read_serial(){
         let fixture=TestBackend::new("paired.sh");
-        let (tx,requests)=mpsc::channel();let (events,rx)=mpsc::channel();
+        let (tx,requests)=mpsc::channel();let (events,rx)=event_channel();
         let epoch=Arc::new(AtomicU64::new(1));let other=Arc::clone(&epoch);
         let path=fixture.path.clone();
-        let child=thread::spawn(move||worker(path,requests,events,other,Arc::new(AtomicU64::new(0))));
+        let child=thread::spawn(move||worker(path,requests,events,other,Arc::new(AtomicU64::new(0)),egui::Context::default()));
         let d=Device{name:"fixture_2".into(),transport:"ble".into(),paired:Some(true),ble_id:Some("os-id".into()),..Default::default()};
         tx.send(Request::Connect(1,Target::PairedBle(d,fixture.path.clone()))).unwrap();
         assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::Layout(1,Ok(r)) if r.direct_serial.as_deref()==Some("rynk:fixture")));
@@ -2455,10 +3069,10 @@ mod tests {
     #[test]
     fn stale_empty_registry_refuses_paired_ble_before_backend_open(){
         let backend=TestBackend::new("paired.sh");let helper=TestBackend::new("stale.sh");
-        let (tx,requests)=mpsc::channel();let (events,rx)=mpsc::channel();
+        let (tx,requests)=mpsc::channel();let (events,rx)=event_channel();
         let epoch=Arc::new(AtomicU64::new(1));let other=Arc::clone(&epoch);
         let path=backend.path.clone();
-        let child=thread::spawn(move||worker(path,requests,events,other,Arc::new(AtomicU64::new(0))));
+        let child=thread::spawn(move||worker(path,requests,events,other,Arc::new(AtomicU64::new(0)),egui::Context::default()));
         let d=Device{name:"fixture_2".into(),transport:"ble".into(),paired:Some(true),ble_id:Some("os-id".into()),..Default::default()};
         tx.send(Request::Connect(1,Target::PairedBle(d,helper.path.clone()))).unwrap();
         assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),Event::InvalidStatus(1,e) if e.contains("already configured or in use")));

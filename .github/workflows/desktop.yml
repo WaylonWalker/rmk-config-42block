@@ -32,12 +32,17 @@ jobs:
       - name: Native prerequisites
         run: |
           sudo apt-get -o Acquire::Retries=2 update
-          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr
       - name: Test and build native desktop
         working-directory: tools/rmk-desktop
         run: |
           cargo +stable test --locked --release --target x86_64-unknown-linux-gnu
           cargo +stable build --locked --release --target x86_64-unknown-linux-gnu
+      - name: Build Rust browser edition
+        working-directory: tools/rmk-desktop
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo +stable build --locked --release --target wasm32-unknown-unknown --features web --bin tmk-workbench-web
       - name: Build exact host status tool
         working-directory: tools/rmk-status
         run: cargo +stable build --locked --release --target x86_64-unknown-linux-gnu
@@ -115,10 +120,85 @@ jobs:
             test "$(identify -format "%k" desktop-dist/search-fixture-jump-native.png)" -gt 100
             kill -0 "$app"
           ' _ "$bin" "$fixture"
+          # Native layer-training fixture: owner and route CLI are explicit
+          # synthetic CI programs; no hardware/socket/service is opened.
+          training_root=$(mktemp -d)
+          mkdir -p "$training_root/bin" "$training_root/runtime" "$training_root/runtime/tmk-rmk"
+          chmod 700 "$training_root" "$training_root/bin" "$training_root/runtime" "$training_root/runtime/tmk-rmk"
+          chmod +x tools/rmk-desktop/tests/fixtures/profile_fixture.py tools/rmk-desktop/tests/fixtures/training_cli_fixture.py
+          ln -s "$PWD/tools/rmk-desktop/tests/fixtures/profile_fixture.py" "$training_root/bin/rmk-status"
+          ln -s "$PWD/tools/rmk-desktop/tests/fixtures/profile_fixture.py" "$training_root/bin/tmk-rmk-owner"
+          ln -s "$PWD/tools/rmk-desktop/tests/fixtures/42-source-layout.json" "$training_root/bin/42-source-layout.json"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 XDG_RUNTIME_DIR="$training_root/runtime" \
+            TMK_PROFILE_FIXTURE_MODE=training TMK_PROFILE_FIXTURE_LOG="$training_root/calls.jsonl" \
+            TMK_PROOF_READY_FILE="$training_root/ready" TMK_TRAINING_FIXTURE_LOG="$training_root/route-calls.jsonl" \
+            TMK_CLI="$PWD/tools/rmk-desktop/tests/fixtures/training_cli_fixture.py" \
+            xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+              "$1" --backend "$2" --profile board-0123456789ab >desktop-dist/training-fixture.log 2>&1 &
+              app=$!
+              trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+              sleep 5
+              kill -0 "$app"
+              win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}")
+              test -n "$win"
+              xdotool windowfocus --sync "$win"
+              xdotool key ctrl+f
+              xdotool type --clearmodifiers "layer:1 enter"
+              sleep 1
+              xdotool key Down Return
+              sleep 3
+              import -window "$win" desktop-dist/layer-training-native.png
+              test "$(identify -format "%k" desktop-dist/layer-training-native.png)" -gt 100
+              kill -0 "$app"
+            ' _ "$bin" "$training_root/bin/rmk-status"
+          python3 -c 'import json,sys; calls=[json.loads(line) for line in open(sys.argv[1])]; assert any(args[:1]==["find"] and "--paths" in args and "--profile" in args for args in calls), calls' "$training_root/route-calls.jsonl"
+          rm -rf "$training_root"
           cp "$bin" "$backend" desktop-dist/
           cp tools/rmk-desktop/{Cargo.lock,README.md} desktop-dist/
           cp tools/rmk-status/waybar.jsonc desktop-dist/
           (cd desktop-dist && sha256sum rmk-desktop rmk-status > SHA256SUMS)
+      - name: Native UI responds during slow layout and status flood
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+          locator="$PWD/tools/rmk-desktop/tests/fixtures/click_fixture_text.py"
+          temp=$(mktemp -d)
+          trap 'rm -rf "$temp"' EXIT
+          install -m 755 tools/rmk-desktop/tests/fixtures/responsiveness_backend.py "$temp/rmk-status"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+            "$1" --backend "$2/rmk-status" --socket /tmp/tmk-desktop-responsiveness-fixture.sock > desktop-dist/responsive.log 2>&1 &
+            app=$!
+            trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+            for _ in $(seq 1 50); do test -f "$2/layout.pid" && break; sleep .15; done
+            test -f "$2/layout.pid"
+            test -f "$2/watch.pid"
+            child=$(cat "$2/layout.pid")
+            monitor=$(cat "$2/watch.pid")
+            kill -0 "$child"; kill -0 "$monitor"
+            win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}")
+            test -n "$win"
+            xdotool windowfocus --sync "$win"
+            # This rendered control is clickable while the synthetic layout
+            # has not yet answered, proving UI input/paint remains responsive.
+            timeout 6 python3 "$3" "$win" desktop-dist/responsive-before.png "Disconnect viewer"
+            for _ in $(seq 1 40); do
+              if ! kill -0 "$child" 2>/dev/null && ! kill -0 "$monitor" 2>/dev/null; then break; fi
+              sleep .1
+            done
+            if kill -0 "$child" 2>/dev/null || kill -0 "$monitor" 2>/dev/null; then
+              echo "Explicit disconnect did not cancel both synthetic backend processes" >&2
+              exit 1
+            fi
+            echo "Both synthetic layout and monitor processes canceled"
+            sleep .7
+            import -window "$win" desktop-dist/responsive-after.png
+            convert desktop-dist/responsive-after.png -resize 200% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null > desktop-dist/responsive-after-ocr.txt
+            grep -qi "OFFLINE" desktop-dist/responsive-after-ocr.txt
+            grep -qi "No live layout" desktop-dist/responsive-after-ocr.txt
+            kill -0 "$app"
+          ' _ "$bin" "$temp" "$locator"
+          printf '%s\n' 'Native synthetic telemetry and slow backend only; explicit disconnect cancels pending layout and monitor without touching hardware.' > desktop-dist/responsiveness.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

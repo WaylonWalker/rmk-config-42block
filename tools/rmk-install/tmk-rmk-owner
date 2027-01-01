@@ -877,11 +877,29 @@ def route_key_kind(value, layers):
         activation=layer_activation(action)
         if activation:
             return {"kind":"single","activation":activation,"target_gesture":"hold"}
+        if isinstance(action,dict) and len(action)==1:
+            tag=next(iter(action))
+            if tag in ("LayerToggle","LayerToggleOnly","OneShotLayer"):
+                target=action[tag]
+                if type(target) is int and 0<=target<layers:
+                    gesture={"LayerToggle":"tap_to_toggle","LayerToggleOnly":"tap_to_toggle_only",
+                             "OneShotLayer":"tap_to_arm_layer"}[tag]
+                    return {"kind":{"LayerToggle":"toggle","LayerToggleOnly":"toggle_only",
+                                    "OneShotLayer":"one_shot"}[tag],
+                            "activation":{"layer":target,"builtin_tri":False},"target_gesture":gesture}
+            if tag=="TriggerMacro" and type(action[tag]) is int and 0<=action[tag]<256:
+                # The keypress invokes the macro, but its body is deliberately
+                # not read or expanded into a route.
+                return {"kind":"single","target_gesture":"press_release","target_action":"macro_trigger"}
         if plain_key(action):
             return {"kind":"single","target_gesture":"press_release"}
         return {"kind":"unsupported"}
     if kind=="Tap":
-        return {"kind":"tap","target_gesture":"tap"} if plain_key(action) else {"kind":"unsupported"}
+        if plain_key(action):
+            return {"kind":"tap","target_gesture":"tap"}
+        if isinstance(action,dict) and set(action)=={"TriggerMacro"} and type(action["TriggerMacro"]) is int and 0<=action["TriggerMacro"]<256:
+            return {"kind":"tap","target_gesture":"tap","target_action":"macro_trigger"}
+        return {"kind":"unsupported"}
     if kind=="TapHold" and isinstance(action,list) and len(action)==3 and type(action[2]) is int and 0<=action[2]<=255:
         tap,hold,_=action
         projected={"kind":"tap_hold","tap_hid":hid_hint(tap),"hold_hid":hid_hint(hold)}
@@ -889,8 +907,9 @@ def route_key_kind(value, layers):
         if activation:
             projected["activation"]=activation
         return projected
-    # Toggle, one-shot, sticky, Morse, arbitrary combos/forks and raw
-    # modifiers are not edges of the conservative momentary-layer graph.
+    # Sticky, Morse, arbitrary combos/forks and raw modifiers are not edges
+    # of the conservative typed layer-route model. Toggle and one-shot
+    # actions above are projected with their distinct event semantics.
     return {"kind":"unsupported"}
 
 

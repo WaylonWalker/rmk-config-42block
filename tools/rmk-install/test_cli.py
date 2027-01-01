@@ -11,6 +11,16 @@ def sample():
  "leds":{"caps_lock":False,"num_lock":False,"scroll_lock":False},"error":None,"edit_session":{"secret":"NOT_EXPOSED"}}
 CFG={"device":"shortblock","owner_identity":"rynk:private","alias":"My board"}
 class Unit(unittest.TestCase):
+ def test_embedded_skill_matches_repository_source(self):
+  source=P.parent.parent/"skills"/"tmk-agent"/"SKILL.md"
+  self.assertEqual(cli.AGENT_SKILL.rstrip()+"\n",source.read_text())
+ def test_browser_metadata_matches_candidate_without_registering_a_device_command(self):
+  runtime=json.loads(subprocess.check_output([str(P/"tmk"),"schema","--json"],text=True))
+  source=json.loads((P.parent.parent/"skills"/"tmk-agent"/"manifest.json").read_text())
+  self.assertEqual(runtime["browser"],source["browser"])
+  self.assertFalse(runtime["browser"]["device_writes"])
+  self.assertFalse(runtime["browser"]["native_owner_bridge"])
+  self.assertFalse(any(op["id"].startswith("browser.") for op in runtime["operations"]))
  def test_layer_plan_owner_and_cli_exact_redacted_receipts(self):
   position={"layer":1,"row":2,"col":3}
   old={"Single":{"Key":{"Hid":"A"}}};new={"Single":{"LayerOn":2}}
@@ -57,7 +67,7 @@ class Unit(unittest.TestCase):
   with self.assertRaises(ValueError):owner.layer_plan_spec("Hid:A")
   self.assertEqual(owner.layer_plan_spec("No"),"No")
   self.assertEqual(cli.layer_plan_spec("Transparent"),"Transparent")
- 
+
  def test_verify_device_receipt_and_router_fail_closed(self):
   receipt={"schema":1,"operation":"verify-firmware","profile_id":"default","model_id":"shortblock","product":"shortblock","transport":"usb",
            "session_generation":9,"source_revision":"9ca386e2621d68d08f4c95d253207379e59290c4","workflow_run_id":52408585852,
@@ -81,7 +91,7 @@ class Unit(unittest.TestCase):
   ):
    with self.assertRaises(ValueError):cli.verify_device_receipt(bad,"default","shortblock",9)
   with self.assertRaises(SystemExit):cli.parse(["firmware","verify-device","shortblock","--profile","default","--expected-generation",str(2**64)])
- 
+
  def test_inventory_owner_uses_one_layout_read_and_redacts(self):
   raw=self.layout_sample()
   keys=raw["layout"]["variants"][0]["keys"];raw["capabilities"].update(max_macros=4,macro_space_size=512)
@@ -103,7 +113,7 @@ class Unit(unittest.TestCase):
   self.assertNotIn("rynk:private",output.getvalue())
   with self.assertRaises(ValueError):owner.inventory_snapshot({**raw,"owner_identity":"rynk:other"},CFG,inventory.project_inventory)
   with self.assertRaises(ValueError):owner.inventory_snapshot({**raw,"keymap":{**raw["keymap"],"actions":[]}},CFG,inventory.project_inventory)
- 
+
  def test_inventory_validation_rejects_raw_and_wrong_identity(self):
   base=inventory.project_inventory(["No",{"Single":{"TriggerMacro":1}},{"Single":{"LayerOn":0}},"Transparent"],[{"row":0,"col":0},{"row":0,"col":1}],1,2,2,3,256)
   d={**base,"profile_id":"default","device":"shortblock","transport":"usb","session_generation":9,"identity_verified":True,"access":"read-only"}
@@ -120,7 +130,7 @@ class Unit(unittest.TestCase):
   ):
    copy=json.loads(json.dumps(d));mutate(copy)
    with self.assertRaises(ValueError):cli.validate_inventory(copy,"default")
- 
+
  def test_telemetry_private_and_fail_closed(self):
   f=owner.telemetry_snapshot(sample(),CFG);self.assertEqual(f["wpm"],0);self.assertEqual(f["profile"],0)
   self.assertNotIn("owner_identity",f);self.assertNotIn("edit_session",f)
@@ -184,6 +194,19 @@ class Unit(unittest.TestCase):
    helper.chmod(0o700)
    launch=td/"tmk-rmk";launch.write_text("#!/usr/bin/env python3\nimport sys,json\nprint(json.dumps(sys.argv[1:]))\n");launch.chmod(0o700)
    def run(*a):return subprocess.run([sys.executable,str(td/"tmk"),*a],capture_output=True,text=True)
+   r=run();self.assertEqual(r.returncode,0);self.assertIn("tmk --help",r.stdout);self.assertIn("tmk --skill",r.stdout)
+   r=run("--help");self.assertEqual(r.returncode,0)
+   for command in ("gui","devices","schema","skill","inventory","inspect","layout","find","firmware","config","status","tui","events","update","upgrade","uninstall","help","version","doctor","rollback","restart","completions"):
+    self.assertIn(command,r.stdout)
+   for command in ("gui","devices","schema","skill","inventory","inspect","layout","find","firmware","config","status","tui","events","update","upgrade","uninstall","version","doctor","rollback","restart","completions"):
+    r=run(command,"--help");self.assertEqual(r.returncode,0,(command,r.stderr));self.assertIn("Examples:",r.stdout)
+   r=run("help","status");self.assertEqual(r.returncode,0);self.assertIn("--profile PROFILE",r.stdout);self.assertIn("owner status snapshot",r.stdout)
+   r=run("help","not-a-command");self.assertEqual(r.returncode,2);self.assertIn("Unknown help topic",r.stderr)
+   r=run("--skill");self.assertEqual(r.returncode,0,r.stderr);self.assertIn("# TMK agent skill",r.stdout)
+   for command in ("gui","devices","schema","skill","inventory","inspect","layout","find","firmware","config","status","tui","events","update","upgrade","uninstall","version","doctor","rollback","restart","completions"):
+    self.assertIn(f"tmk {command} --help",r.stdout)
+   self.assertIn("best-effort",r.stdout);self.assertIn("does not push per-key events",r.stdout);self.assertIn("tmk schema --json",r.stdout)
+   r=run("help","firmware","verify");self.assertEqual(r.returncode,0);self.assertIn("Verify explicit local UF2",r.stdout)
    r=run("status","--profile","default","--json");self.assertEqual(r.returncode,0,r.stderr);self.assertEqual(json.loads(r.stdout)["wpm"],0)
    r=run("devices","--json");self.assertEqual(r.returncode,0);self.assertNotIn("rynk:private",r.stdout)
    r=run("events","--profile","default");self.assertEqual(r.returncode,1);self.assertEqual([json.loads(x)["event"]for x in r.stdout.splitlines()],["snapshot","change","session","stream_end"])
@@ -306,8 +329,76 @@ class Unit(unittest.TestCase):
   ambiguous,_=self.path_to(d,0,0)
   self.assertEqual(ambiguous["status"],"unknown_target_gesture");self.assertEqual(ambiguous["steps"][0]["gesture"],"tap_or_hold_unknown")
   macro=self.route_fixture([[{"Single":{"TriggerMacro":0}}]],0)
-  unknown,_=self.path_to(macro,0,0)
-  self.assertEqual(unknown["status"],"unknown_target_gesture");self.assertEqual(unknown["steps"][0]["gesture"],"unsupported_target_action")
+  direct_macro,_=self.path_to(macro,0,0)
+  self.assertEqual(direct_macro["status"],"candidate");self.assertEqual(direct_macro["steps"][0]["target_action"],"macro_trigger")
+  self.assertFalse(direct_macro["steps"][0]["macro_body_expanded"])
+  hold_grid=[[{"TapHold":[{"Key":{"Hid":"T"}},{"Key":{"Hid":"Escape"}},0]}]]
+  hold_map=self.route_fixture(hold_grid,0);hold_result=cli.find_bindings(hold_map,None,"0",0,0,10)
+  cli.add_access_paths(hold_map,hold_result,None,"hold")
+  self.assertEqual(hold_result["matches"][0]["access_path"]["steps"][0]["gesture"],"hold_wait_for_resolution")
+ def test_toggle_oneshot_and_route_alternatives(self):
+  for action,gesture in [({"Single":{"LayerToggle":1}},"tap_to_toggle"),
+                         ({"Single":{"LayerToggleOnly":1}},"tap_to_toggle_only"),
+                         ({"Single":{"OneShotLayer":1}},"tap_to_arm_layer")]:
+   grid=[[action,"No","No"],["No","No",{"Single":{"Key":{"Hid":"Enter"}}}]]
+   route,meta=self.path_to(self.route_fixture(grid,0),1,2,"Enter")
+   self.assertEqual(route["status"],"candidate")
+   self.assertEqual([step["gesture"] for step in route["steps"]],[gesture,"press_release"])
+   self.assertEqual(route["steps"][0]["activates_layer"],1)
+   if gesture=="tap_to_arm_layer":self.assertTrue(any("target action before" in item for item in route["assumptions"]))
+   self.assertFalse(route["physically_verified"]);self.assertFalse(meta["physically_verified"])
+  grid=[[{"Single":{"LayerOn":1}},{"Single":{"LayerOn":1}},"No"],
+        ["No","No",{"Single":{"Key":{"Hid":"Enter"}}}]]
+  d=self.route_fixture(grid,0);result=cli.find_bindings(d,"Enter","1",0,2,10);cli.add_access_paths(d,result,"Enter")
+  self.assertEqual(len(result["matches"][0]["access_paths"]),2)
+  self.assertEqual(result["matches"][0]["access_path"],result["matches"][0]["access_paths"][0])
+  self.assertEqual([route["steps"][0]["key"]["col"] for route in result["matches"][0]["access_paths"]],[0,1])
+ def test_toggle_one_shot_do_not_infer_unmodeled_macro_layer_changes(self):
+  for action in ({"Single":{"LayerToggle":1}},{"Single":{"LayerToggleOnly":1}},{"Single":{"OneShotLayer":1}}):
+   d=self.route_fixture([[action,"No"],["No",{"Single":{"Key":{"Hid":"Enter"}}}]],0)
+   route,_=self.path_to(d,1,1,"Enter");self.assertEqual(route["status"],"candidate")
+  macro=self.route_fixture([[{"Single":{"TriggerMacro":0}},"No"],["No",{"Single":{"Key":{"Hid":"Enter"}}}]],0)
+  route,_=self.path_to(macro,1,1,"Enter")
+  self.assertEqual(route["status"],"not_found_within_model")
+ def test_nested_one_shot_hold_and_higher_layer_blocker(self):
+  grid=[
+   [{"Single":{"OneShotLayer":1}},"No","No","No"],
+   ["No",{"Single":{"LayerOn":2}},"No","No"],
+   ["No","No",{"Single":{"Key":{"Hid":"Enter"}}},"No"]
+  ]
+  route,_=self.path_to(self.route_fixture(grid,0),2,2,"Enter")
+  self.assertEqual([step["gesture"] for step in route["steps"]],
+      ["tap_to_arm_layer","hold","press_release","release"])
+  self.assertEqual(route["steps"][1]["key"]["layer"],1)
+  self.assertEqual(route["active_layers_at_binding"],[0,1,2])
+  self.assertTrue(any("target action before" in item for item in route["assumptions"]))
+  transparent=[
+   [{"Single":{"OneShotLayer":1}},"No","No"],
+   ["No",{"Single":{"LayerOn":2}},{"Single":{"Key":{"Hid":"Enter"}}}],
+   ["No","No","Transparent"]
+  ]
+  d=self.route_fixture(transparent,0);result=cli.find_bindings(d,"Enter","1",0,2,10);cli.add_access_paths(d,result,"Enter")
+  paths=result["matches"][0]["access_paths"]
+  self.assertEqual(paths[0]["status"],"candidate")
+  self.assertIn([0,1,2],[path["active_layers_at_binding"] for path in paths])
+  mixed=[
+   [{"Single":{"OneShotLayer":1}},"No"],
+   ["No",{"Single":{"LayerToggle":2}}],
+   ["No",{"Single":{"Key":{"Hid":"Enter"}}}]
+  ]
+  route,_=self.path_to(self.route_fixture(mixed,0),2,1,"Enter")
+  self.assertEqual(route["status"],"not_found_within_model")
+  priority=[
+   [{"Single":{"LayerOn":1}},"No",{"Single":{"Key":{"Hid":"A"}}}],
+   ["No","No",{"Single":{"Key":{"Hid":"B"}}}]
+  ]
+  d=self.route_fixture(priority,0);result=cli.find_bindings(d,"A","0",0,2,10);cli.add_access_paths(d,result,"A")
+  paths=result["matches"][0]["access_paths"]
+  self.assertEqual(len(paths),1);self.assertEqual(paths[0]["active_layers_at_binding"],[0])
+  priority[1][2]="Transparent"
+  d=self.route_fixture(priority,0);result=cli.find_bindings(d,"A","0",0,2,10);cli.add_access_paths(d,result,"A")
+  self.assertEqual(len(result["matches"][0]["access_paths"]),2)
+  self.assertIn([0,1],[path["active_layers_at_binding"] for path in result["matches"][0]["access_paths"]])
  def test_builtin_tri_layer_and_transparent_fallthrough(self):
   grid=[
    [{"Single":"TriLayerLower"},{"Single":"TriLayerUpper"},"No"],
@@ -359,6 +450,7 @@ class Unit(unittest.TestCase):
    r=subprocess.run(args,capture_output=True,text=True)
    self.assertEqual(r.returncode,0,r.stderr);result=json.loads(r.stdout)
    self.assertEqual(result["matches"][0]["access_path"]["status"],"candidate")
+   self.assertEqual(len(result["matches"][0]["access_paths"]),1)
    self.assertEqual(result["matches"][0]["access_path"]["steps"][0]["gesture"],"hold_wait_for_layer")
    self.assertNotIn("rynk:private",r.stdout);self.assertNotIn('"actions"',r.stdout)
    raw.pop("default_layer");self.assertIsNone(owner.layout_snapshot(raw,CFG)["route_model"])

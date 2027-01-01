@@ -56,6 +56,27 @@ class Fixture(unittest.TestCase):
         patch.object(owner, "command", side_effect=self.command).start()
         patch.object(owner.shutil, "which", return_value="/fake/systemctl").start()
         patch.object(owner, "socket_identity", return_value=True).start()
+        # Keep the real kernel entries for fixture sockets, including relative
+        # paths, while hiding sockets already present on the host. A live
+        # desktop's status.sock must still block ambiguous names in production.
+        kernel_table = "/proc/net/unix"
+        with open(kernel_table, encoding="utf-8") as stream:
+            existing = {self.socket_table_identity(line) for line in stream.readlines()[1:]}
+
+        def fixture_open(path, *args, **kwargs):
+            if path != kernel_table:
+                return open(path, *args, **kwargs)
+            with open(path, *args, **kwargs) as stream:
+                header, *rows = stream.readlines()
+            return io.StringIO(header + "".join(
+                line for line in rows if self.socket_table_identity(line) not in existing
+            ))
+
+        patch.object(owner, "open", side_effect=fixture_open, create=True).start()
+
+    @staticmethod
+    def socket_table_identity(line):
+        return tuple(line.split(maxsplit=7)[6:])
 
     @property
     def active(self):

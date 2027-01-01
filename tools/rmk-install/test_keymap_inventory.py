@@ -16,7 +16,7 @@ class InventoryTests(unittest.TestCase):
         self.assertFalse(v["macro_capacity"]["contents_read"])
 
     def test_direct_children_and_roles(self):
-        v=self.project([{"TapHold":[{"TriggerMacro":1},{"LayerOn":1},255]}, "No", {"Sticky":[{"LayerOnWithModifier":[1,"IGNORE"]},0]}, 
+        v=self.project([{"TapHold":[{"TriggerMacro":1},{"LayerOn":1},255]}, "No", {"Sticky":[{"LayerOnWithModifier":[1,"IGNORE"]},0]},
                         {"Tap":{"DefaultLayer":0}}, "No", {"Single":{"PersistentDefaultLayer":0}}])
         self.assertEqual(v["directly_referenced_layers"],[0,1])
         self.assertEqual(v["macro_capacity"]["directly_referenced_slots"],[1])
@@ -38,7 +38,7 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(v["macro_capacity"]["directly_referenced_slots"],[])
 
     def test_malformed_composite_not_assigned(self):
-        v=self.project([{"TapHold":[{"TriggerMacro":1},{"LayerOn":1},False]},"No",{"Sticky":[{},256]}, 
+        v=self.project([{"TapHold":[{"TriggerMacro":1},{"LayerOn":1},False]},"No",{"Sticky":[{},256]},
                         "Transparent","No",{"Morse":"1"}])
         self.assertEqual(v["layers"][0]["counts"]["unknown"],2)
         self.assertEqual(v["layers"][1]["counts"]["unknown"],1)

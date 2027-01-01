@@ -6,6 +6,7 @@ candidate=$(realpath "$1"); version=$2; work=$3; prior=${4:-v0.2.0}
 case "$prior" in
   v0.2.0) installer_sha=e40e61426c4ce263bca248db3a293529d59deae3f6257badc701d24c408db4e5; archive_sha=528fd4ed1c29a8f91ab1a073d05be7555893c96a59a79d9b1cecfbadf1b55991; sidecar_sha=a8132e507f222f1f0221393fe05fbd24779b36e0406406b3ee3bc1df77b172e4; revision=692da49bcdf71066fe7bffb7f3ed745e1517e6c3; proof_dir=release-proof/v02-upgrade;;
   v0.3.0) installer_sha=07b37a6a4cf2e0e4d45fca30a5c2124a713c7330fa95a409099ca9b95ac94950; archive_sha=d8307fe3f5e9c04aca4c0982093e5371c410eb03272ff9a44269801adea55d8d; sidecar_sha=2b29b30adda4c2eb433cea831d90dccd216f67068fddb9110157cd832dc7b882; revision=a290fe3df957139a6b27a28471e08347326147b7; proof_dir=release-proof/v03-upgrade;;
+  v0.3.1) installer_sha=4b59814ab3bed821278bf43f38acbc20fbab937a9dc6415cafa824e3d3b305a9; archive_sha=08533ca1350350d439b076b5300e5e027e7af9564356baa41342d5dd716dba2d; sidecar_sha=6330757758f5c0d07d900d423eba84b058b27355b3204b10af420188a04f7d13; revision=58328cb9d99c7648f2beafedc2e7a8a392dd0548; proof_dir=release-proof/v031-upgrade;;
   *) echo "Unsupported old release fixture: $prior" >&2; exit 2;;
 esac
 here=$(cd "$(dirname "$0")" && pwd)
@@ -29,7 +30,10 @@ bash "$legacy/install.sh" --from-dir "$legacy" --version "$prior" --non-interact
 bin="$HOME/.local/bin"
 "$bin/tmk-rmk" --version-json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["version"]==sys.argv[1] and d["source_revision"]==sys.argv[2]' "$prior" "$revision"
 desktop="$XDG_DATA_HOME/applications/com.ticklemykeys.rmk.desktop"
-grep -Fx 'Name=Tickle My Keys · RMK Workbench' "$desktop"
+case "$prior" in
+    v0.3.1) grep -Fx 'Name=TMK · Tickle My Keys (RMK Workbench)' "$desktop" ;;
+    *) grep -Fx 'Name=Tickle My Keys · RMK Workbench' "$desktop" ;;
+esac
 config="$XDG_CONFIG_HOME/ticklemykeys/rmk"
 units="$XDG_CONFIG_HOME/systemd/user"
 mkdir -p "$config/profiles"; chmod 700 "$config" "$config/profiles"
@@ -96,8 +100,8 @@ snapshot > "$work/v02-before"
 bash "$here/install.sh" --from-dir "$candidate" --version "$version" --non-interactive
 ! grep -Eq -- '(^| )(stop|restart|disable|enable|start)( |$)' "$TMK_V02_SERVICE_LOG"
 test "$("$bin/tmk-rmk" --version)" = "$version"
-grep -Fx 'Name=TMK · Tickle My Keys (RMK Workbench)' "$desktop"
-grep -Fx 'Keywords=TMK;Tickle My Keys;RMK;Keyboard;' "$desktop"
+grep -Fx 'Name=TMK · Tickle My Keys' "$desktop"
+grep -Fx 'Keywords=TMK;Tickle My Keys;Keyboard;' "$desktop"
 desktop-file-validate "$desktop"
 check_registry
 snapshot > "$work/v02-after"

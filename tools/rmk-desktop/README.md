@@ -1,6 +1,14 @@
 # TMK Device Workbench
 Native Rust / egui desktop client for RMK + Rynk. Linux Wayland or X11. No webview, no browser, no raw key capture. This first version is deliberately **read-only**: no keymap mutation, profile switch, reboot, unlock, or firmware writes.
 
+## Offline browser demo
+
+The browser edition is a separate eframe/WASM build that reuses the native
+keyboard geometry, verified silhouette matching, search, rounded key drawing,
+and layer presentation. It runs on a bundled synthetic 42-key fixture only;
+it has no browser device transport. Build and protocol notes are in
+[`WASM-AND-WEBHID.md`](WASM-AND-WEBHID.md).
+
 ## Run
 Use Rust stable and the native host build of the adjacent rmk-status tool (2026-12-28 main, exact-device and layout support at commit b410220 or later; shared mode requires 3770ffd or later). From this folder:
     cargo +stable build --locked --release
@@ -66,9 +74,53 @@ layer locally; a selected key is outlined and its raw binding remains visible.
 Esc or Clear empties the search. Only positions present in the selected live
 layout appear; unused matrix cells are excluded. No typing data is captured and
 no keyboard action, active layer change or configuration write is sent.
+Hovering a result moves the minimap focus and highlights its board position;
+clicking or pressing Enter still jumps to the source layer.
+
+Search `layer` to list layer-access keys, `to:symbols` / `access:1` to find
+keys that enter a destination layer, or `layer:symbols` to include both keys on
+that layer and keys that enter it. `M01` is accepted as a visual alias for
+`MO1`. Access results say which layer they open, and the selected key is shown
+on a board minimap. The layer preview also has a **Find keys to L#** action.
+
+## Layer training
+
+Select a search result to ask the installed `tmk find --paths --json` planner
+for routes from the selected owner's reported default layer. The training card
+shows ordered physical holds, taps, target action and reverse releases; numbered
+badges mark the same coordinates on the real returned keyboard geometry. Select
+another numbered route to compare bounded alternatives. A TapHold target has
+explicit Tap and Hold branch controls when the binding itself does not identify
+one branch. Direct macro triggers are shown as target keypresses; macro bodies
+and layer changes inside macros are not expanded.
+
+The planner models pinned RMK semantics: `LayerToggle` changes state on key
+release, `LayerToggleOnly` clears other persistent layers except the default,
+and `OneShotLayer` stays armed across layer setup keys. The target action must
+happen before its configured timeout; the owner does not expose that timeout.
+Mixed one-shot/toggle routes are not expanded. One-shot timing and TapHold thresholds make these candidates
+conditional. Unsupported actions remain unknown; `not_found_within_model`
+means only that the bounded model found no route. Routes are never marked
+physically verified, and TMK does not synthesize presses. The optional floating
+overlay follows the owner-reported active layer and reads no keypresses.
+
+Agent callers use `tmk schema --json` to check `find` and its optional `--paths`
+and `--gesture` flags. `tmk find ... --paths --json` retains `access_path` for
+existing consumers and adds `access_paths` for up to three alternatives per
+match. The full route contract and pinned RMK semantics are documented in
+[`LAYER-TRAINING.md`](LAYER-TRAINING.md).
+
+## Layer activity
+
+The in-session activity card separates layer time sampled while typing, idle,
+or with unknown activity status. Typing and idle are inferred from the owner’s
+reported WPM and sleep state; the viewer still does not collect keypresses.
+Only short intervals between status observations are attributed, so long
+disconnects or stalls are excluded. The summary is an estimate of time on the
+reported layer, not a switch count or per-key heat map.
 
 ## Verification
-Unit tests cover schema, zero profile and WPM, matrix/layer indexing, exact device/transport identity, geometry rotation, a test-only 42-key fixture derived from the authored source layout, capture cancellation and serial layout/monitor lifecycle with an explicitly fake test backend. Tests also verify shared viewer only invokes socket layout/watch commands, never direct claims or owner stop. CI builds native binaries and captures Xvfb screenshots with real no-device backends. A separate explicitly labeled CI fixture exercises search against source-derived 42-key geometry and synthetic bindings, never live hardware.
+Unit tests cover schema, zero profile and WPM, matrix/layer indexing, exact device/transport identity, geometry rotation, a test-only 42-key fixture derived from the authored source layout, capture cancellation and serial layout/monitor lifecycle with an explicitly fake test backend. Tests also verify shared viewer only invokes socket layout/watch commands, never direct claims or owner stop. CI builds native binaries and captures Xvfb screenshots with real no-device backends. Separate explicitly labeled CI fixtures exercise search and route training against source-derived 42-key geometry and synthetic bindings, never live hardware.
 
 
 ### Enrolled transport follow
@@ -84,13 +136,40 @@ With the matching installed owner helper, Your Boards lists explicitly enrolled 
 
 After upgrading, an existing read-only owner is not interrupted automatically. **Restart selected owner** explicitly restarts only the verified selected profile to load the newly installed backend, preserving login enablement and other owners. If stopped, use the separately labeled **Start & enable at login**. A v0.1 owner lacks the new pinned Waybar protocol until restarted.
 
+## Typing practice and WPM history
+
+Choose **Practice** to type a short passage with live WPM and accuracy. Workbench
+highlights matching bindings on the displayed layer from text entered in the
+practice field. This is a binding preview. The browser uses its synthetic keymap
+for practice. The desktop uses the current layout and its reported layer.
+
+Choose **WPM history** to see owner-reported typing speed for the selected
+keyboard. Use **5 min**, **Hour**, **Day**, or **Week**, drag across the chart, or
+enter a range under **Select time window**. **Include idle** counts reported
+idle and sleep as zero WPM. Disconnects, missing telemetry, and long sampling
+gaps remain gaps in either mode.
+
+The desktop records five-second WPM aggregates while Workbench is open. It
+keeps up to a week available per verified board under
+`$XDG_STATE_HOME/tmk-workbench/wpm-v1` (default `~/.local/state/tmk-workbench/wpm-v1`).
+Legacy connections without a verified identity have session-only history.
+Saved aggregates contain timestamps, duration and WPM totals. Practice text is
+cleared when you leave practice and is never added to history.
+
 ## Experimental guarded single-key editor (Linux USB source build)
 
-The normal installed owner remains read-only. The editor requires a separately and deliberately started identity-bound USB owner, using a matching source-built backend and desktop (not the existing v0.2.0 installer). A different owner for this board cannot run concurrently; the GUI does not stop it, start an edit owner, or change service settings. Use independently verified exact product and non-default Rynk serial from your spare keyboard's USB identity. In a terminal, deliberately launch the matching backend:
+Choose **Edit access** in the header, key inspector, or session details for
+the current blocker and the next step. The enrolled owner supports browsing on
+USB and Bluetooth. For editing, use a separately started identity-bound USB
+owner and matching source builds of the backend and desktop. Verify the exact
+product and non-default Rynk serial on a spare keyboard. If its enrolled owner
+is running, temporarily stop only that board’s profile with
+`tmk-rmk-owner stop --profile PROFILE_ID`. The guide offers the selected
+profile's command when available. Run the source-built backend in a terminal:
 
 ```sh
-rmk-status --serve --socket "$XDG_RUNTIME_DIR/tmk-rmk/edit.sock" \\
-  --allow-key-edits --exact-device --transport usb \\
+rmk-status --serve --socket "$XDG_RUNTIME_DIR/tmk-rmk/edit.sock" \
+  --allow-key-edits --exact-device --transport usb \
   --device 'EXACT_PRODUCT' --bound-edit-serial 'rynk:EXACT_SERIAL'
 ```
 
@@ -100,4 +179,10 @@ Then open the matching desktop with the explicit socket:
 rmk-desktop --socket "$XDG_RUNTIME_DIR/tmk-rmk/edit.sock"
 ```
 
-Pick a physical key in the default layout and a preview layer. **Edit this key** appears eligible only for the fresh locked capture, exact owner and ordinary single-HID action. Choose the replacement, check the preview, then explicitly confirm and hold the displayed physical challenge keys. One change is acknowledged only after exact readback and verified relock. If interrupted, do not retry; re-read the same verified board and lock first. BLE editing and physical persistence testing remain outstanding. CI uses a synthetic local owner only; no hardware edit has been claimed.
+Pick an ordinary physical key on the default layout and the layer you want to
+edit. Choose **Edit this key**, pick the replacement, and choose **Check change**.
+Review the diff, choose **Confirm & hold keys**, then hold the two highlighted
+physical keys together. The owner checks the change, reads it back and verifies
+the relock. If interrupted, re-read the same verified board and lock before
+attempting another edit. The physical challenge keys themselves are protected.
+CI exercises this path with a synthetic owner.
