@@ -2495,6 +2495,9 @@ mod tests {
         d.apply_auto_discovery(discovery_refresh::Scan{generation:1,transport:discovery_refresh::Transport::Usb,revision:0,result:Ok(vec![b])});
         assert!(d.enrollment_usb.is_none());assert!(!d.enrollment_confirmed);
         assert_eq!(d.devices[d.enrollment_ble.unwrap()],ble);
+        let before=d.devices.clone();
+        d.apply_auto_discovery(discovery_refresh::Scan{generation:0,transport:discovery_refresh::Transport::Usb,revision:0,result:Ok(vec![a])});
+        assert_eq!(d.devices,before,"late old-session discovery must not restore unplugged row");
     }
     #[test]
     fn stable_switch_usb_detaches_viewer_not_old_owner(){

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Actual native Xvfb rendering, OCR locators only; no physical device/service operations."""
-import json,os,pathlib,shutil,subprocess,sys,tempfile,time
+import json,os,pathlib,re,shutil,subprocess,sys,tempfile,time
 BIN=pathlib.Path(sys.argv[1]).resolve();OUT=pathlib.Path(sys.argv[2]).resolve()
 HERE=pathlib.Path(__file__).resolve().parent
 OUT.mkdir(parents=True,exist_ok=True)
@@ -18,7 +18,14 @@ def calls(root):
 def screen(win,p):subprocess.run(["import","-window",win,str(p)],check=True)
 def text(win,p):
     screen(win,p)
-    return cmd("tesseract",str(p),"stdout","--psm","11",stderr=subprocess.DEVNULL).decode().lower()
+    # Match actual rendered glyphs, allowing OCR spacing/hyphen variation.
+    pixels=cmd("convert",str(p),"-resize","200%","-colorspace","Gray","png:-")
+    out=cmd("tesseract","stdin","stdout","--psm","11",input=pixels,stderr=subprocess.DEVNULL).decode().lower()
+    p.with_suffix(".ocr.txt").write_text(out)
+    return out
+def visible(win,p,phrase):
+    norm=lambda value:re.sub(r"[^a-z0-9]","",value.lower())
+    return norm(phrase) in norm(text(win,p))
 def click(win,p,label):subprocess.run([sys.executable,str(HERE/"click_fixture_text.py"),win,str(p),label],check=True,timeout=30)
 def alive(pid):
     try:os.kill(pid,0);return True
@@ -48,46 +55,55 @@ def run(mode,disconnect=False):
             win=wait_for(mapped_and_focused)
             if mode=="setup":
                 wait_for(lambda:any(x["args"]==["--list","--transport","usb"] and not x["present"] for x in calls(root)))
-                wait_for(lambda:"connect your keyboard" in text(win,image),15)
+                wait_for(lambda:visible(win,image,"connect your keyboard"),15)
                 screen(win,OUT/"setup-empty.png")
                 def set_state(present):
                     p=root/"state.tmp";p.write_text(json.dumps({"present":present}));p.replace(root/"state.json")
                     return time.monotonic()
                 # No simulated udev events: this measures real fallback polling and rendered rows.
                 begin=set_state(True)
-                wait_for(lambda:"hotplugpad" in text(win,image),7);latency=time.monotonic()-begin
+                wait_for(lambda:visible(win,image,"hotplugpad"),7);latency=time.monotonic()-begin
                 assert latency<7,latency
                 screen(win,OUT/"setup-plugged.png")
                 begin=set_state(False)
                 wait_for(lambda:any(x["args"]==["--list","--transport","usb"] and not x["present"] and x["time_ns"]/1e9>=begin for x in calls(root)),7)
-                wait_for(lambda:"hotplugpad" not in text(win,image),7);removed=time.monotonic()-begin
+                wait_for(lambda:not visible(win,image,"hotplugpad"),7);removed=time.monotonic()-begin
                 assert removed<7,removed
                 screen(win,OUT/"setup-unplugged.png")
                 print(json.dumps({"plug_visible_s":round(latency,3),"unplug_removed_s":round(removed,3),"method":"actual rendered OCR plus fallback discovery, no physical event asserted"}))
             else:
                 wait_for(lambda:(root/"old-viewer.pid").exists())
                 oldpid=int((root/"old-viewer.pid").read_text())
-                wait_for(lambda:"shortblockfixture" in text(win,image).replace(" ",""),12)
+                wait_for(lambda:visible(win,image,"shortblockfixture"),12)
                 click(win,image,"Devices")
-                wait_for(lambda:"open hotplugpad" in text(win,image),12)
+                wait_for(lambda:visible(win,image,"open hotplugpad"),12)
                 if disconnect:
                     click(win,image,"Disconnect viewer");wait_for(lambda:not alive(oldpid))
                 click(win,image,"Open HotplugPad")
-                wait_for(lambda:any(x["args"][-1:] == ["--layout"] and "--selected-usb-serial" in x["args"] for x in calls(root)))
+                exact=["--transport","usb","--device","HotplugPad","--exact-device","--selected-usb-serial","rynk:hotplug"]
+                wait_for(lambda:any(x["args"]==exact+["--layout"] for x in calls(root)))
                 wait_for(lambda:not alive(oldpid))
                 if mode=="mismatch":
-                    wait_for(lambda:"this board uses rynk" in text(win,image),15)
+                    wait_for(lambda:visible(win,image,"this board uses rynk"),15)
                     assert not (root/"new-viewer.pid").exists()
                 else:
                     wait_for(lambda:(root/"new-viewer.pid").exists())
-                    wait_for(lambda:"hotplugpad" in text(win,image) and "usb live" in text(win,image),15)
+                    assert any(x["args"]==exact+["--watch"] for x in calls(root))
+                    wait_for(lambda:visible(win,image,"hotplugpad") and visible(win,image,"usb live"),15)
                 screen(win,OUT/(mode+"-result.png"))
+                if mode=="switch":
+                    newpid=int((root/"new-viewer.pid").read_text());tmp=root/"state.tmp";tmp.write_text(json.dumps({"present":False}));tmp.replace(root/"state.json")
+                    begin=time.monotonic();wait_for(lambda:not alive(newpid),7);wait_for(lambda:visible(win,image,"no board selected") and not visible(win,image,"usb live"),7)
+                    assert time.monotonic()-begin<7,"Unplugged direct viewer remained live"
+                    screen(win,OUT/"switch-unplugged.png")
             for row in calls(root):
                 a=row["args"]
                 assert not any(s in a for s in ("--serve","--stop","--allow-key-edits","enroll","start","restart","stop","pin")),row
             shutil.copyfile(root/"calls.jsonl",OUT/(mode+"-calls.jsonl"))
             assert proc.poll() is None
         finally:
+            if (root/"calls.jsonl").exists():shutil.copyfile(root/"calls.jsonl",OUT/(mode+"-calls.jsonl"))
+            if image.with_suffix(".ocr.txt").exists():print("Last native OCR",mode,image.with_suffix(".ocr.txt").read_text())
             proc.terminate()
             try:proc.wait(5)
             except subprocess.TimeoutExpired:proc.kill();proc.wait()
