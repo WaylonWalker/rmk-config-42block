@@ -1,0 +1,142 @@
+name: Integrated native Workbench source QA
+on:
+  push:
+    branches: [dot/tmk-workbench-release-final-qa-20270101]
+permissions:
+  contents: read
+jobs:
+  combined:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          targets: x86_64-unknown-linux-gnu,wasm32-unknown-unknown
+      - name: Verify QA-only child of exact source
+        run: |
+          test "$(git rev-parse HEAD^)" = "a267a8b494271860d2db66259da64d267a7bc3db"
+          printf "%s\n" ".github/workflows/workbench-integrated-qa.yml" "tools/rmk-desktop/tests/fixtures/assembly_guide_native.sh" | diff - <(git diff --name-only HEAD^ HEAD)
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr sway ffmpeg
+      - name: Combined native and host tests
+        run: |
+          (cd tools/rmk-desktop && python3 tests/verify_wiring_sources.py && python3 tests/verify_assembly_guide_assets.py)
+          cargo +stable test --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu
+          cargo +stable test --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu --features first-flash-beta --bin rmk-desktop
+          cargo +stable test --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu --features first-flash-beta --bin tmk-first-flash-host
+          cargo +stable build --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu
+          cargo +stable build --manifest-path tools/rmk-desktop/Cargo.toml --locked --release --target wasm32-unknown-unknown --features web --bin tmk-workbench-web
+          (cd tools/rmk-status && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu)
+          python3 -B tools/rmk-install/test-owner.py
+          python3 -B tools/rmk-install/test_cli.py
+          # Noninteractive matrix check must refuse before any device access.
+          set +e
+          tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status --transport usb --device __synthetic_no_device__ --exact-device --selected-usb-serial rynk:fixture --matrix-check </dev/null >matrix-noninteractive.out 2>matrix-noninteractive.err
+          code=$?
+          set -e
+          test "$code" = 2
+          grep -F "interactive terminal and a physical user" matrix-noninteractive.err
+          test ! -s matrix-noninteractive.out
+          # Public beta old raw write modes must fail before any socket creation.
+          temp=$(mktemp -d); trap 'rm -rf "$temp"' EXIT
+          bin=tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status
+          if "$bin" --serve --socket "$temp/legacy.sock" --transport usb --device fixture --exact-device --allow-key-edits >legacy-owner.out 2>legacy-owner.err; then exit 1; fi
+          grep -F "Guarded writes require an exact identity-bound USB owner" legacy-owner.err
+          test ! -e "$temp/legacy.sock"
+          if "$bin" --socket "$temp/legacy.sock" --edit-preview 0 0 0 A >legacy-client.out 2>legacy-client.err; then exit 1; fi
+          grep -F "Legacy unbound edit client commands are disabled" legacy-client.err
+          test ! -e "$temp/legacy.sock"
+      - name: Native GUI drives only a fake private owner
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p editor-integration-dist
+          runtime=$(mktemp -d)
+          chmod 700 "$runtime"
+          export XDG_RUNTIME_DIR="$runtime"
+          socket="$runtime/tmk-rmk/editor.sock"
+          bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+          backend="$PWD/tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status"
+          fixtures="$PWD/tools/rmk-desktop/tests/fixtures"
+          log="$PWD/editor-integration-dist/fake-owner-events.txt"
+          python3 "$fixtures/editor_fake_owner.py" "$socket" "$log" >editor-integration-dist/fake-owner.log 2>&1 &
+          owner=$!
+          trap 'kill $owner 2>/dev/null || true; wait $owner 2>/dev/null || true; rm -rf "$runtime"' EXIT
+          for _ in $(seq 1 50); do test -S "$socket" && break; sleep .1; done
+          test -S "$socket"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+            fixtures="$4"; log="$5"
+            "$1" --backend "$2" --socket "$3" >editor-integration-dist/native.log 2>&1 &
+            app=$!
+            trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+            sleep 5
+            kill -0 "$app"
+            win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}")
+            test -n "$win"
+            xdotool windowsize --sync "$win" 1120 900
+            xdotool windowfocus --sync "$win"
+            click() { python3 "$fixtures/click_fixture_text.py" "$win" "editor-integration-dist/$1.png" "$2"; sleep 1; }
+            click diagnostics-entry "Diagnostics"
+            click diagnostics-first "Observed response"
+            click diagnostics-review "Review results"
+            import -window "$win" editor-integration-dist/diagnostics-results.png
+            click diagnostics-close "Close"
+            click course-entry "Key course"
+            click course-start "Start"
+            xdotool keydown a; sleep .2; xdotool keyup a; sleep .4
+            import -window "$win" editor-integration-dist/course-active.png
+            click course-back "Back to Workbench"
+            ! grep -qx preview "$log"; ! grep -qx apply "$log"
+            xdotool key ctrl+f
+            xdotool type --clearmodifiers "key:a"
+            sleep 1
+            xdotool key Return
+            sleep 1
+            click selected "Edit this key"
+            import -window "$win" editor-integration-dist/choose.png
+            # B is a single glyph. Use its position in the fixed-size
+            # fixture and require the owner to verify the exact replacement.
+            xdotool mousemove --window "$win" 325 530 click 1
+            sleep 1
+            click candidate "Check change"
+            grep -qx preview "$log"
+            ! grep -qx apply "$log"
+            click preview "hold keys"
+            sleep 2
+            import -window "$win" editor-integration-dist/complete.png
+            test "$(grep -cx preview "$log")" = 1
+            test "$(grep -cx apply "$log")" = 1
+            grep -qx layout:B "$log"
+            # Normal supported modal dismissal after exact successful receipt.
+            import -window "$win" editor-integration-dist/editor-close.png
+            xdotool key Escape
+            sleep 1
+            click wiring-entry "wiring guide"
+            import -window "$win" editor-integration-dist/wiring-open.png
+            convert editor-integration-dist/wiring-open.png -resize 200% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null | grep -i "physical model"
+            test "$(grep -cx apply "$log")" = 1
+            kill -0 "$app"
+          ' _ "$bin" "$backend" "$socket" "$fixtures" "$log"
+          printf '%s\n' 'Native GUI with synthetic fake owner only. No physical keyboard or firmware changes.' > editor-integration-dist/README.txt
+          git rev-parse HEAD^ > editor-integration-dist/SOURCE_REVISION
+          (cd editor-integration-dist && sha256sum *.png > SHA256SUMS)
+      - name: Corrected CAD-position guide actual native interaction
+        run: bash tools/rmk-desktop/tests/fixtures/assembly_guide_native.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop assembly-guide-review
+      - name: Real headless Wayland workspace test
+        run: |
+          python3 tools/rmk-desktop/tests/wayland_workspace_smoke.py tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop wayland-proof
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: integrated-source-synthetic-native-proof
+          path: |
+            editor-integration-dist/
+            wayland-proof/
+            assembly-guide-review/
+          if-no-files-found: warn
