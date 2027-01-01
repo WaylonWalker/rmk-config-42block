@@ -1,0 +1,53 @@
+name: Qualification-only exact private optional manifest installer
+on:
+  push:
+    branches: [dot/tmk-optional-manifest-installer-20270101]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  local-private:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Exact source parent
+        run: |
+          test "$(git rev-parse HEAD^)" = "56413c6c1d7ad9405091d5644e2546760aeebc85"
+          test "$(git rev-parse HEAD^^{tree})" = "5c41efbb1652d5608aea03cddacb60a18bc2e9f2"
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/qa-optional-manifest-installer.yml
+      - name: Fetch exact qualified private artifact only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY'
+          import hashlib,json,os,subprocess
+          from pathlib import Path
+          path="repos/WaylonWalker/rmk-config-42block/actions/artifacts/18429640074"
+          meta=json.loads(subprocess.check_output(["gh","api",path]))
+          assert meta["id"]==18429640074 and meta["name"]=="private-optional-component-package" and not meta["expired"]
+          assert meta["size_in_bytes"]==9325088
+          assert meta["digest"]=="sha256:88faa7cb48a41626c31b41439d86254da52c9b2892db44b6d083d469faad039b"
+          assert meta["workflow_run"]["id"]==53207460119 and meta["workflow_run"]["head_sha"]=="e4c1f5ded4a9f43247a62c8b8d1f6aa0861d5368"
+          data=subprocess.check_output(["gh","api",path+"/zip"])
+          assert len(data)==9325088 and hashlib.sha256(data).hexdigest()==meta["digest"].split(":",1)[1]
+          (Path(os.environ["RUNNER_TEMP"])/"exact-private.zip").write_bytes(data)
+          PY
+      - name: System Python 3.10 exact installed and refusal fixture
+        run: |
+          /usr/bin/python3 --version
+          /usr/bin/python3 -B tools/rmk-install/test_optional_beta_installer.py "$RUNNER_TEMP/exact-private.zip"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Python 3.12 exact installed and refusal fixture
+        run: |
+          python3 -B tools/rmk-install/test_optional_beta_installer.py "$RUNNER_TEMP/exact-private.zip"
+          python3 -B tools/rmk-install/test_beta_cli_package.py
+          python3 -B tools/rmk-install/test_beta_factory_component.py
+          python3 -B tools/rmk-install/test_beta_review_component.py
