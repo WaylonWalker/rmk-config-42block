@@ -823,6 +823,8 @@ struct Desktop {
     editor_layout_revision:u64,
     #[cfg(target_os="linux")]
     editor_highlight:Option<(editor_state::Selection,serde_json::Value)>,
+    #[cfg(target_os="linux")]
+    editor_reopen:Option<editor_state::Selection>,
 }
 impl Desktop {
     fn new(backend: PathBuf, socket: Option<PathBuf>, profile:Option<String>,ctx:egui::Context) -> Self {
@@ -863,6 +865,8 @@ impl Desktop {
             editor_layout_revision:0,
             #[cfg(target_os="linux")]
             editor_highlight:None,
+            #[cfg(target_os="linux")]
+            editor_reopen:None,
         };
         if this.socket.is_some(){this.connect_shared();}
         else if this.helper.is_some(){this.owner_action(OwnerAction::List);}
@@ -885,7 +889,7 @@ impl Desktop {
         self.training=TrainingState::default();
         self.layer_usage.reset();
         self.wpm_history.reset_observation();
-        #[cfg(target_os="linux")] {self.editor.observe(None);self.editor_highlight=None;}
+        #[cfg(target_os="linux")] {self.editor.observe(None);self.editor_highlight=None;self.editor_reopen=None;}
         if self.ephemeral_edit.take().is_some(){self.socket=None;}
         self.ephemeral_ble=false;self.ephemeral_usb=false;self.ephemeral_serial=None;self.serial_lease_review=None;
         self.generation += 1;
@@ -1328,7 +1332,7 @@ impl Desktop {
         self.selected.as_ref().is_some_and(|d|if self.ephemeral_usb{transport==Some("usb")&&name==Some(d.name.as_str())}else{d.matches_product(name,transport)})
     }
     fn clear_layout(&mut self){
-        #[cfg(target_os="linux")] self.editor.observe(None);
+        #[cfg(target_os="linux")] {self.editor.observe(None);self.editor_reopen=None;}
         // Invalidate raw actions, search index and selected key together.
         self.layout=None;
         self.layout_error=None;
@@ -1355,7 +1359,10 @@ impl Desktop {
         self.latest_refresh.store(id,Ordering::Release);
         self.busy=true;
         self.layout_error=None;
-        let _=self.tx.send(Request::RefreshShared(self.generation,id,path));
+        if self.tx.send(Request::RefreshShared(self.generation,id,path)).is_err(){
+            self.pending_refresh=None;self.latest_refresh.store(0,Ordering::Release);self.busy=false;
+            self.layout_error=Some("Couldn’t read the keyboard layout. Reconnect the selected board and re-read.".into());
+        }
     }
     fn apply_shared_status(&mut self,status:Status){
         if let Some((product,serial))=self.ephemeral_edit.as_ref(){
@@ -1412,6 +1419,7 @@ impl Desktop {
     fn apply_shared_layout(&mut self,id:u64,result:Result<LayoutReply,String>){
         if self.pending_refresh!=Some(id) {return}
         self.pending_refresh=None;self.latest_refresh.store(0,Ordering::Release);self.busy=false;
+        #[cfg(target_os="linux")] let reopen=self.editor_reopen.take();
         if !self.status.as_ref().is_some_and(|s|s.connected) {return}
         match result{
             Ok(r) if r.connected=>{
@@ -1434,7 +1442,10 @@ impl Desktop {
                 self.layout=Some(r);
                 self.search.variant=None;
                 self.layout_stale=false;
-                #[cfg(target_os="linux")] self.on_editor_layout_capture();
+                #[cfg(target_os="linux")] {
+                    self.on_editor_layout_capture();
+                    if let Some(previous)=reopen{self.reopen_editor_after_refresh(previous);}
+                }
             }
             Ok(r)=>self.layout_error=Some(r.error.unwrap_or("Layout unavailable for current owner session".into())),
             Err(e)=>self.layout_error=Some(e)
@@ -1532,8 +1543,37 @@ impl Desktop {
     fn open_editor(&mut self,pos:editor_state::Position){
         let Some(selection)=self.editor_selection(pos)else{return};
         let layer=self.layout.as_ref().and_then(|r|r.keymap.as_ref()).map(|k|layer_title(k,usize::from(pos.layer))).unwrap_or_default();
-        if let Err(e)=self.editor.open(selection,layer){self.errors.push(e);return}
-        self.preview_layer=Some(usize::from(pos.layer));
+        match self.editor.open(selection.clone(),layer){
+            Ok(())=>self.preview_layer=Some(usize::from(pos.layer)),
+            Err(editor_dialog::OpenError::RefreshRequired)=>self.refresh_for_editor(selection),
+            Err(editor_dialog::OpenError::Other(e))=>self.layout_error=Some(e),
+        }
+    }
+    #[cfg(target_os="linux")]
+    fn refresh_for_editor(&mut self,previous:editor_state::Selection){
+        // One read-only refresh per explicit edit click. Never rerun a preview,
+        // retain a candidate, unlock, confirm or submit a write automatically.
+        self.clear_layout();self.refresh_shared();
+        if self.pending_refresh.is_some(){self.editor_reopen=Some(previous);}
+        else{self.layout_error=Some("Couldn’t refresh the keyboard layout. Reconnect the selected board and re-read.".into());}
+    }
+    #[cfg(target_os="linux")]
+    fn reopen_editor_after_refresh(&mut self,previous:editor_state::Selection){
+        // The same physical position must still exist in a strictly newer
+        // locked capture on the exact live bound session. No identity adoption.
+        let Some(fresh)=self.editor_selection(previous.position).filter(|s|s.session==previous.session&&
+            s.layout_revision>previous.layout_revision&&s.capture_id>previous.capture_id)else{
+            self.layout_error=Some("Couldn’t refresh the selected key. Re-read the locked layout before editing.".into());return
+        };
+        let layer=self.layout.as_ref().and_then(|r|r.keymap.as_ref()).map(|k|layer_title(k,usize::from(fresh.position.layer))).unwrap_or_default();
+        match self.editor.open(fresh.clone(),layer){
+            Ok(())=>{
+                self.preview_layer=Some(usize::from(fresh.position.layer));
+                self.selected_key=Some((usize::from(fresh.position.layer),usize::from(fresh.position.row),usize::from(fresh.position.col)));
+            },
+            Err(editor_dialog::OpenError::RefreshRequired)=>self.layout_error=Some("Couldn’t refresh the selected key. Re-read the locked layout before editing.".into()),
+            Err(editor_dialog::OpenError::Other(e))=>self.layout_error=Some(e),
+        }
     }
     #[cfg(target_os="linux")]
     fn receive_edit(&mut self,id:u64,result:Result<editor_state::BoundReply,String>){
@@ -1563,6 +1603,7 @@ impl Desktop {
                 }
             },
             Some(editor_dialog::Action::Refresh)=>{self.clear_layout();self.refresh_shared();}
+            Some(editor_dialog::Action::RefreshEditor(previous))=>self.refresh_for_editor(previous),
             None=>{}
         }
     }
@@ -2485,7 +2526,9 @@ impl eframe::App for Desktop {
                         ui.set_min_width((ui.available_width()-12.).max(1.));
                         ui.label(RichText::new("No live layout").font(bench::display(20.)).color(INK));
                         ui.label(RichText::new("The board appears here when the selected device reports its actual geometry and keymap.").font(FontId::proportional(12.)).color(MUTED));
-                        ui.label(RichText::new(if self.busy { "Waiting for the read-only device response…" } else { "Connect a keyboard to search its keymap." }).font(FontId::proportional(12.)).color(ACCENT));
+                        #[cfg(target_os="linux")] let refreshing_editor=self.editor_reopen.is_some();
+                        #[cfg(not(target_os="linux"))] let refreshing_editor=false;
+                        ui.label(RichText::new(if refreshing_editor { "Refreshing keyboard layout…" } else if self.busy { "Waiting for the read-only device response…" } else { "Connect a keyboard to search its keymap." }).font(FontId::proportional(12.)).color(ACCENT));
                     });
                 }
                 if let Some(e) = &self.layout_error { ui.label(RichText::new(format!("Layout: {e}")).font(FontId::proportional(11.)).color(ERR)); }
@@ -2744,6 +2787,8 @@ mod tests {
             editor_layout_revision:0,
             #[cfg(target_os="linux")]
             editor_highlight:None,
+            #[cfg(target_os="linux")]
+            editor_reopen:None,
         };
         (d,requests)
     }
@@ -2785,6 +2830,47 @@ mod tests {
         assert!(d.editor_selection(p).is_none());
         d.layout=Some(serde_json::from_value(layout).unwrap());d.layout_stale=true;
         assert!(d.editor_selection(p).is_none());
+    }
+    #[cfg(target_os="linux")]
+    #[test]
+    fn stale_edit_click_refreshes_once_and_reopens_only_new_exact_capture(){
+        for returned_capture in [2,3]{
+            let (mut d,requests)=test_viewer();
+            let session=serde_json::json!({"socket":"/tmp/test-owner.sock","product":"shortblock","serial":"rynk:fixture",
+                "vendor_id":0x4c4b,"product_id":0x4643,"instance":"12".repeat(16),"generation":1});
+            let status=serde_json::from_value(serde_json::json!({"connected":true,"device":"shortblock","transport":"usb",
+                "owner_identity":"rynk:fixture","session_generation":1,"edit_session":session,"guarded_single_hid_enabled":true})).unwrap();
+            let mut layout=serde_json::json!({"connected":true,"device":"shortblock","transport":"usb",
+                "owner_identity":"rynk:fixture","session_generation":1,"edit_session":session,"capture_id":2,
+                "guarded_single_hid_enabled":true,"lock":{"locked":true,"unlocking":false},
+                "layout":{"default_variant":0,"variants":[{"name":"fixture","keys":[{"row":0,"col":0,"rect":{"x":0,"y":0,"w":1,"h":1}}]}]},
+                "keymap":{"rows":1,"cols":1,"layers":1,"labels":["A"],"actions":[{"Single":{"Key":{"Hid":"A"}}}]}});
+            d.apply_shared_status(status);
+            assert!(matches!(requests.try_recv().unwrap(),Request::RefreshShared(1,1,_)));
+            d.apply_shared_layout(1,Ok(serde_json::from_value(layout.clone()).unwrap()));
+            let p=editor_state::Position{layer:0,row:0,col:0};
+            let previous=d.editor_selection(p).unwrap();
+            d.open_editor(p);assert!(d.editor.active());
+            d.editor.discard_fixture_preview(&previous);
+            d.open_editor(p); // stale same capture, exactly one read-only request
+            assert!(d.errors.is_empty()&&!d.editor.active()&&d.layout.is_none());
+            assert_eq!(d.editor_reopen.as_ref(),Some(&previous));
+            assert!(matches!(requests.try_recv().unwrap(),Request::RefreshShared(1,2,_)));
+            assert!(requests.try_recv().is_err());
+            d.apply_shared_layout(1,Ok(serde_json::from_value(layout.clone()).unwrap())); // obsolete reply ignored
+            assert!(d.editor_reopen.is_some()&&!d.editor.active());
+            layout["capture_id"]=serde_json::json!(returned_capture);
+            d.apply_shared_layout(2,Ok(serde_json::from_value(layout).unwrap()));
+            assert!(d.editor_reopen.is_none()&&!d.busy&&requests.try_recv().is_err()); // never auto preview/write
+            if returned_capture==3{
+                assert!(d.editor.active()&&d.errors.is_empty()&&d.layout_error.is_none());
+                assert_eq!(d.editor.target().unwrap().capture_id,3);
+                assert_eq!(d.selected_key,Some((0,0,0)));
+            }else{
+                assert!(!d.editor.active());
+                assert!(d.layout_error.as_deref().unwrap().contains("Re-read the locked layout"));
+            }
+        }
     }
     fn enrolled_status(serial:&str,g:u64,transport:&str)->Status{
         serde_json::from_value(serde_json::json!({"connected":true,"device":"shortblock","transport":transport,
