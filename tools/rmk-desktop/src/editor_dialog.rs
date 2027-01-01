@@ -79,7 +79,7 @@ impl Dialog{
     fn draft_bar(&mut self,ctx:&egui::Context)->Option<Action>{
         if self.batch.is_empty()&&!self.quick_mode{return None}
         let mut action=None;let mut discard=false;let mut remove=None;
-        egui::Window::new("Pending changes").id(egui::Id::new("draft-key-batch")).default_pos(egui::pos2(18.,95.)).default_width(235.).resizable(false).collapsible(false).show(ctx,|ui|{
+        egui::Window::new("Pending changes").id(egui::Id::new("draft-key-batch")).anchor(egui::Align2::RIGHT_BOTTOM,Vec2::new(-18.,-18.)).default_width(235.).resizable(false).collapsible(false).show(ctx,|ui|{
             ui.label(format!("{} of 8 keys · not written",self.batch.len()));
             if self.quick_target{if let Some(t)=&self.target{ui.heading(format!("{} → {}",exact_hid(&t.old).map(hid_label).unwrap_or_default(),self.candidate.as_deref().map(candidate_label).unwrap_or_else(||"press a key".into())));ui.label("Press a key then Enter. Escape cancels this binding.");}}
             if let Some(note)=&self.note{ui.label(note);}
