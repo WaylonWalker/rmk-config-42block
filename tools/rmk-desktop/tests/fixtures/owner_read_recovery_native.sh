@@ -56,21 +56,9 @@ sleep 2
 test "$(cat "$tmp/layout-count")" = 3
 cp "$tmp/argv" "$out/argv.log"
 test "$(grep -c '^status --socket /tmp/tmk-rmk/status.sock --layout$' "$out/argv.log")" = 3
-test "$(grep -c '^status --socket /tmp/tmk-rmk/status.sock --watch
+test "$(grep -c '^status --socket /tmp/tmk-rmk/status.sock --watch$' "$out/argv.log")" = 1
+test "$(grep -c '^owner list$' "$out/argv.log")" = 2
+test "$(grep -c '^owner status --profile default$' "$out/argv.log")" = 2
 ! grep -Ev '^(owner list|owner status --profile default|status --list( --transport (usb|ble))?|status --socket /tmp/tmk-rmk/status.sock --(layout|watch))$' "$out/argv.log"
 ! grep -qi panicked "$out/native.log"
 printf '%s\n' 'Native read-only helper: List and exact ProfileStatus each fail once and recover once; layout GET fails twice then succeeds, no raw error on normal surface, no owner mutation or additional transport open.' > "$out/result.txt"
- "$out/argv.log")" = 1
-test "$(grep -c '^owner list
-! grep -Ev '^(owner list|owner status --profile default|status --list( --transport (usb|ble))?|status --socket /tmp/tmk-rmk/status.sock --(layout|watch))$' "$out/argv.log"
-! grep -qi panicked "$out/native.log"
-printf '%s\n' 'Native read-only owner: two failed GETs, one successful automatic retry, no raw error on normal surface, no owner mutation or additional transport open.' > "$out/result.txt"
- "$out/argv.log")" = 2
-test "$(grep -c '^owner status --profile default
-! grep -Ev '^(owner list|owner status --profile default|status --list( --transport (usb|ble))?|status --socket /tmp/tmk-rmk/status.sock --(layout|watch))$' "$out/argv.log"
-! grep -qi panicked "$out/native.log"
-printf '%s\n' 'Native read-only owner: two failed GETs, one successful automatic retry, no raw error on normal surface, no owner mutation or additional transport open.' > "$out/result.txt"
- "$out/argv.log")" = 2
-! grep -Ev '^(owner list|owner status --profile default|status --list( --transport (usb|ble))?|status --socket /tmp/tmk-rmk/status.sock --(layout|watch))$' "$out/argv.log"
-! grep -qi panicked "$out/native.log"
-printf '%s\n' 'Native read-only owner: two failed GETs, one successful automatic retry, no raw error on normal surface, no owner mutation or additional transport open.' > "$out/result.txt"
