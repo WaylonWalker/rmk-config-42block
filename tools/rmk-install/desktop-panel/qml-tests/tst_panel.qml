@@ -20,7 +20,7 @@ Item {
         }
     }
     Panel.TmkIndicator { id: indicator; tmkModel: mock }
-    Panel.TmkControl { id: control; model: mock; y: 70; width:350; height:600 }
+    Panel.TmkControl { id: control; model: mock; showClose: true; y: 70; width:350; height:600 }
     TestCase {
         name: "PanelComponents"
         when: windowShown
@@ -30,6 +30,19 @@ Item {
             mock.busy = false
             control.editBoard = ""
             wait(0)
+        }
+        function test_close_actions() {
+            let count=0
+            function closed() { count++ }
+            control.closeRequested.connect(closed)
+            let close=findChild(control,"closePanel")
+            verify(close.visible && close.enabled)
+            close.clicked()
+            compare(count,1)
+            control.forceActiveFocus()
+            keyClick(Qt.Key_Escape)
+            compare(count,2)
+            control.closeRequested.disconnect(closed)
         }
         function test_indicator() {
             verify(indicator.text.includes("42W"))
