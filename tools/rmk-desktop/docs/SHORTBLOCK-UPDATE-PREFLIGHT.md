@@ -4,7 +4,7 @@ Source-only feature `shortblock-update-preview` replaces the old experimental
 transfer window in an explicitly separate binary. Default Workbench and stable
 0.3 remain unchanged. Do not include this feature in the public prerelease.
 Build/test the native GUI with
-`cargo test --locked --manifest-path tools/rmk-desktop/Cargo.toml --features shortblock-update-preview --bin rmk-desktop`.
+`cargo test --target x86_64-unknown-linux-gnu --locked --manifest-path tools/rmk-desktop/Cargo.toml --features shortblock-update-preview --bin rmk-desktop`.
 The feature still compiles the existing transfer modules, but the GUI has no
 transfer call, no admission table entry and no write control. It does not
 connect, claim, stop, enroll, reset, mount or flash a device.
@@ -56,4 +56,4 @@ bootloader serial (unproven). No transfer or physical qualification is claimed.
 
 Optional exact-byte local test, only with the authorized private UF2 and same
 native source (do not upload it to hosted CI):
-`TMK_SHORTBLOCK_UPDATE_FIXTURE=/absolute/private/file.uf2 cargo test --locked --manifest-path tools/rmk-desktop/Cargo.toml --features shortblock-update-preview --bin rmk-desktop actual_pinned_target_uf2 -- --ignored`.
+`TMK_SHORTBLOCK_UPDATE_FIXTURE=/absolute/private/file.uf2 cargo test --target x86_64-unknown-linux-gnu --locked --manifest-path tools/rmk-desktop/Cargo.toml --features shortblock-update-preview --bin rmk-desktop actual_pinned_target_uf2 -- --ignored`.
