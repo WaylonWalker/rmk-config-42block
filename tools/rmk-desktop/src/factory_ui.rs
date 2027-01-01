@@ -310,14 +310,25 @@ fn work(job:Job,cancel:Arc<AtomicBool>,tx:Sender<Update>){
 
 pub struct FactoryPanel{
     pub draft:Draft,pub draft_path:String,pub recovery_path:String,pub selected_label:String,pub source_path:String,pub output_path:String,pub cache_path:String,pub offline:bool,
-    validated:Option<(Value,String,Vec<u8>)>,running:Option<Receiver<Update>>,cancel:Option<Arc<AtomicBool>>,
+    validated:Option<(Value,String,Vec<u8>)>,running:Option<Receiver<Update>>,cancel:Option<Arc<AtomicBool>>,worker:Option<thread::JoinHandle<()>>,
     active_body:Option<Value>,stage:String,notice:String,details:String,receipt:Option<Value>,blocked:bool,
 }
 impl Default for FactoryPanel{
     fn default()->Self{Self{draft:Draft::default(),draft_path:String::new(),recovery_path:String::new(),selected_label:String::new(),source_path:String::new(),output_path:String::new(),cache_path:String::new(),offline:false,
-        validated:None,running:None,cancel:None,active_body:None,stage:String::new(),notice:"Create a DIY project or select a saved draft.".into(),details:String::new(),receipt:None,blocked:false}}
+        validated:None,running:None,cancel:None,worker:None,active_body:None,stage:String::new(),notice:"Create a DIY project or select a saved draft.".into(),details:String::new(),receipt:None,blocked:false}}
 }
-impl Drop for FactoryPanel{fn drop(&mut self){if let Some(c)=&self.cancel{c.store(true,Ordering::Release)}}}
+impl Drop for FactoryPanel{
+    fn drop(&mut self){
+        if let Some(c)=&self.cancel{c.store(true,Ordering::Release)}
+        if let Some(worker)=self.worker.take(){
+            // Normal window close lets the scoped process-group cancellation
+            // finish. Never block indefinitely if process status is unknown.
+            let until=Instant::now()+Duration::from_secs(5);
+            while !worker.is_finished()&&Instant::now()<until{thread::sleep(Duration::from_millis(25));}
+            if worker.is_finished(){let _=worker.join();}
+        }
+    }
+}
 fn absolute(s:&str)->Result<PathBuf,String>{
     let p=PathBuf::from(s);
     need(p.is_absolute()&&!p.components().any(|c|matches!(c,std::path::Component::ParentDir)),"Choose an absolute local path without parent-directory segments")?;Ok(p)
@@ -348,7 +359,7 @@ impl FactoryPanel{
         let (tx,rx)=mpsc::channel();let cancel=Arc::new(AtomicBool::new(false));let handle=cancel.clone();
         self.running=Some(rx);self.cancel=Some(cancel);self.active_body=Some(body);self.stage="validating_project".into();self.notice="Working locally…".into();self.receipt=None;self.details.clear();
         if kind==Kind::Validate{self.validated=None;}
-        thread::spawn(move||work(job,handle,tx));
+        self.worker=Some(thread::spawn(move||work(job,handle,tx)));
     }
     /// Selection is a local display label, not controller identity or automatic wiring.
     pub fn for_selected_board(label:&str)->Self{
@@ -363,7 +374,7 @@ impl FactoryPanel{
         let job=Job{kind:Kind::Import,body:Value::Null,import:Some(raw),expected:None,source:PathBuf::new(),output:PathBuf::new(),cache:PathBuf::new(),offline:true};
         let (tx,rx)=mpsc::channel();let cancel=Arc::new(AtomicBool::new(false));let handle=cancel.clone();
         self.running=Some(rx);self.cancel=Some(cancel);self.active_body=None;self.stage="validating_project".into();self.notice="Checking recovery recipe locally…".into();self.details.clear();
-        thread::spawn(move||work(job,handle,tx));
+        self.worker=Some(thread::spawn(move||work(job,handle,tx)));
     }
     fn save_recovery(&mut self){
         let raw=match (&self.validated,self.draft.body()){(Some((old,_,raw)),Ok(body))if old==&body=>raw,_=>{self.notice="Validate this exact project first.".into();return}};
@@ -385,7 +396,9 @@ impl FactoryPanel{
                 Err(mpsc::TryRecvError::Disconnected)=>{self.notice="Worker ended without verified result. Stop and inspect local process.".into();self.blocked=true;end=true;break}
             }
         }}
-        if end{self.running=None;self.cancel=None;self.active_body=None;}
+        if end{self.running=None;self.cancel=None;self.active_body=None;
+            if let Some(worker)=self.worker.take(){if worker.join().is_err(){self.blocked=true;self.notice="Worker ended unexpectedly. Stop and inspect local process.".into();}}
+        }
     }
     fn identity_card(&mut self,ui:&mut egui::Ui){
         card(ui,"01","Keyboard",|ui|{
@@ -572,6 +585,25 @@ mod tests{
         // Controlled synthetic descendant has a bounded lifetime; only the
         // test workspace can be removed after this known interval.
         thread::sleep(Duration::from_secs(2));fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]fn normal_panel_drop_waits_for_scoped_worker_cancellation(){
+        let dir=fresh_workspace().unwrap();write_new(&dir.join("tmk_factory_cli.py"),b"import time\ntime.sleep(20)\n").unwrap();
+        let flag=Arc::new(AtomicBool::new(false));let handle=flag.clone();
+        let (tx,_)=mpsc::channel();let (done_tx,done_rx)=mpsc::channel();let p=dir.clone();
+        let worker=thread::spawn(move||{
+            let result=run_child(&p,"drop",&[],false,&handle,&tx);
+            let closed=result.err().is_some_and(|e|!e.uncertain&&e.message.contains("cancelled"));
+            let retained=settle_workspace(Some(&p),!closed);
+            let _=done_tx.send((closed,retained));
+        });
+        // Wait for actual child streams so this is a running child, not
+        // merely a pre-spawn cancellation.
+        let deadline=Instant::now()+Duration::from_secs(2);
+        while !dir.join("drop.out").exists()&&Instant::now()<deadline{thread::sleep(Duration::from_millis(20));}
+        assert!(dir.join("drop.out").exists());
+        let mut panel=FactoryPanel::default();panel.cancel=Some(flag);panel.worker=Some(worker);
+        drop(panel);let (closed,retained)=done_rx.try_recv().expect("Normal close waited for actual worker");
+        assert!(closed&&!retained&&!dir.exists());
     }
     #[test]fn scoped_child_cancel_reaps(){
         let dir=fresh_workspace().unwrap();
