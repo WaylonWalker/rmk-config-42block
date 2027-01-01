@@ -7,6 +7,7 @@ cleanup(){ if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid"
 trap cleanup EXIT
 export RECOVERY_FIXTURE="$tmp" XDG_RUNTIME_DIR="$tmp/runtime" XDG_CONFIG_HOME="$tmp/config"
 mkdir -m700 "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME"
+mkdir -p "$XDG_CONFIG_HOME/ticklemykeys"; printf 'graphite\n' > "$XDG_CONFIG_HOME/ticklemykeys/workbench-theme"
 cat > "$tmp/tmk-rmk-owner" <<'EOF'
 #!/bin/sh
 printf 'owner %s\n' "$*" >> "$RECOVERY_FIXTURE/argv"

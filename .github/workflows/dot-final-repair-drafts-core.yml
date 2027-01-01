@@ -1,0 +1,154 @@
+name: Diagnostic exact same-archive native Behavior and draft fixture repair
+on:
+  push:
+    branches: [dot/tmk-final-fork-inline-refresh-diagnostic-20270101]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native-drafts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      SOURCE_COMMIT: 4e06a671dc17241567472438b6c54c5ab7e8702a
+      SOURCE_TREE: 09746b9cde7b89713bd121306de4efb270443c5a
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify immutable source parent
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD^^{tree})" = "$SOURCE_TREE"
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr ffmpeg python3-pil
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: exact-reviewed-standalone-workbench-build-only
+          path: ${{ runner.temp }}/portable-archive
+          github-token: ${{ github.token }}
+          run-id: 53203513656
+      - name: Verify and use exact extracted ordinary package binaries for all actual fixtures
+        id: portable_binaries
+        run: |
+          set -euo pipefail
+          tag="tmk-workbench-beta-${SOURCE_COMMIT:0:12}"
+          bank="$RUNNER_TEMP/portable-archive"
+          mkdir -p native-package-proof "$RUNNER_TEMP/extracted"
+          (cd "$bank"; printf '%s  %s\n' 5abd3e972c463c11e926e097eef40f808cf4e44c940f795d046ea9fc1250b0de "$tag.tar.gz" 656f03c95c84c26d721ba8be265423db87b79a02d0a5253f29bb7c7f47b6f34c "$tag.tar.gz.sha256" | sha256sum -c -; sha256sum -c "$tag.tar.gz.sha256")
+          python3 - "$bank/$tag.tar.gz" "$tag" <<'PY'
+          import sys,tarfile
+          p,tag=sys.argv[1:]
+          with tarfile.open(p,"r:gz") as f:
+              members=f.getmembers()
+              assert len(members)==33 and len({m.name for m in members})==33
+              assert sum(m.isdir() for m in members)==1
+              assert all((m.isdir() and m.name==tag) or (m.isfile() and m.name.startswith(tag+"/") and m.name.count("/")==1) for m in members)
+          PY
+          tar -xzf "$bank/$tag.tar.gz" -C "$RUNNER_TEMP/extracted"
+          pkg="$RUNNER_TEMP/extracted/$tag"
+          (cd "$pkg"; sha256sum -c SHA256SUMS; test "$(cat SOURCE-COMMIT)" = "$SOURCE_COMMIT"; printf '%s  %s\n' 497582a29e573d68b24db09e070bfbce32a11edbc68c41f4ae16509d79f7513e rmk-desktop 982254e7be992f86839244b13b0a62a3d43a9787866cce8067d661b6d511fcf2 rmk-status | sha256sum -c -)
+          mkdir -p tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release tools/rmk-status/target/x86_64-unknown-linux-gnu/release
+          install -m755 "$pkg/rmk-desktop" tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop
+          install -m755 "$pkg/rmk-status" tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status
+          cp "$bank/$tag.tar.gz.sha256" native-package-proof/ARCHIVE-SHA256
+          printf '%s\n' "$SOURCE_COMMIT" > native-package-proof/SOURCE-COMMIT
+          (cd "$pkg"; sha256sum rmk-desktop rmk-status) > native-package-proof/PACKAGE-BINARIES-SHA256
+          cmp "$pkg/rmk-desktop" tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop
+          cmp "$pkg/rmk-status" tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status
+          tesseract --version | head -1
+          convert -version | head -1
+      - name: Actual native fork creation from allocated empty slot and cancel
+        if: (success() || failure()) && steps.portable_binaries.outcome == 'success'
+        run: |
+          set -euo pipefail
+          mkdir -p fork-create-proof
+          temp=$(mktemp -d)
+          export HOME="$temp/home" XDG_STATE_HOME="$temp/state" XDG_CONFIG_HOME="$temp/config" XDG_RUNTIME_DIR="$temp/run"
+          mkdir -p "$XDG_CONFIG_HOME/ticklemykeys"; printf 'graphite\n' > "$XDG_CONFIG_HOME/ticklemykeys/workbench-theme"
+          mkdir -p "$HOME" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR";chmod 700 "$XDG_RUNTIME_DIR"
+          mkdir -p "$XDG_CONFIG_HOME/ticklemykeys"; printf 'graphite\n' > "$XDG_CONFIG_HOME/ticklemykeys/workbench-theme"
+          socket="$XDG_RUNTIME_DIR/tmk-rmk/editor.sock"
+          bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+          backend="$PWD/tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status"
+          fixtures="$PWD/tools/rmk-desktop/tests/fixtures"
+          proof="$PWD/fork-create-proof";log="$proof/events.txt"
+          TMK_EXTENDED_FIXTURE=fork_create python3 "$fixtures/behavior_fake_fork_create_owner.py" "$socket" "$log" >"$proof/owner.log" 2>&1 &
+          owner=$!;trap 'kill "$owner" 2>/dev/null || true;wait "$owner" 2>/dev/null || true;rm -rf "$temp"' EXIT
+          for _ in $(seq 1 50);do test -S "$socket"&&break;sleep .1;done;test -S "$socket"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
+            "$1" --backend "$2" --socket "$3" >"$5/native.log" 2>&1 & app=$!
+            trap "kill $app 2>/dev/null || true;wait $app 2>/dev/null || true" EXIT
+            fixtures="$4";proof="$5";log="$proof/events.txt"
+            sleep 6;win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}");test -n "$win"
+            xdotool windowsize --sync "$win" 1120 900;xdotool windowfocus --sync "$win"
+            click(){ python3 "$fixtures/click_fork_create_text.py" "$win" "$proof/$1.png" "$2" "${@:3}";sleep .6; }
+            wait_count(){ for i in $(seq 1 60);do [ "$(grep -cx "$1" "$log" || true)" = "$2" ]&&return 0;sleep .2;done;cat "$log";return 1; }
+            click behavior "Behaviors"
+            click forks "Forks"
+            for mode in cancel create;do
+              click "$mode-slot" "Add fork"
+              n=1;if [ "$mode" = create ];then n=2;fi
+              wait_count inspect:extended "$n"
+              click "$mode-trigger-old" "None" --after-label "Trigger"
+              click "$mode-trigger-new" A --popup-from "$proof/$mode-trigger-old.png"
+              click "$mode-positive-old" "None" --after-label "Positive output"
+              click "$mode-positive-new" F --popup-from "$proof/$mode-positive-old.png"
+              click "$mode-negative-old" "None" --after-label "Negative output"
+              click "$mode-negative-new" Transparent --popup-from "$proof/$mode-negative-old.png"
+              if [ "$mode" = cancel ];then click "$mode-match-any" "Match any active";fi
+              click "$mode-mod" "left shift"
+              click "$mode-review" "Review behavior change"
+              wait_count preview:extended "$n"
+              ! grep -qx apply:extended "$log"
+              import -window "$win" "$proof/$mode-review-visible.png"
+              if [ "$mode" = cancel ];then
+                click cancel-back "Back to behaviors"
+                sleep 3
+                ! grep -qx apply:extended "$log"
+                click cancel-read "Refresh";sleep 2
+                click cancel-forks "Forks"
+              fi
+            done
+            click confirm "Confirm reviewed behavior"
+            wait_count apply:extended 1
+            sleep 1;import -window "$win" "$proof/verified.png"
+            grep -qi "Behavior change verified" <(convert "$proof/verified.png" -resize 220% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null)
+            test "$(grep -cx preview:extended "$log")" = 2;test "$(grep -cx apply:extended "$log")" = 1
+            click final-back "Back to behaviors";sleep 3;click final-read "Refresh";sleep 2;click reread-forks "Forks";click reread-slot "Edit this slot";wait_count inspect:extended 3
+            import -window "$win" "$proof/readback.png"
+            kill -0 "$app"
+          ' _ "$bin" "$backend" "$socket" "$fixtures" "$proof"
+      - name: Verify actual ordinary fixture binaries remain exact
+        if: always()
+        run: |
+          test -f native-package-proof/PACKAGE-BINARIES-SHA256
+          expected=$(awk '$2=="rmk-desktop"{print $1}' native-package-proof/PACKAGE-BINARIES-SHA256)
+          test "$expected" = "$(sha256sum tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop | cut -d' ' -f1)"
+          expected=$(awk '$2=="rmk-status"{print $1}' native-package-proof/PACKAGE-BINARIES-SHA256)
+          test "$expected" = "$(sha256sum tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status | cut -d' ' -f1)"
+      - name: Seal exact extracted binary receipt and actual shard proof
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/final-proof"
+          mkdir -p "$root/proof"
+          cp -a native-package-proof "$root/native-package-proof"
+          printf '%s\n' 'native-drafts' > "$root/native-package-proof/SHARD"
+          printf '%s\n' "$GITHUB_RUN_ID" > "$root/native-package-proof/RUN-ID"
+          for part in "fork-create-proof"; do
+            test -d "$part"; dest="$root/proof/$(basename "$part")"; test ! -e "$dest"; cp -a "$part" "$dest"
+          done
+          (cd "$root"; find . -type f ! -path './SHA256SUMS' -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: diagnostic-fork-inline-refresh-synthetic
+          path: ${{ runner.temp }}/final-proof/
+          if-no-files-found: warn
+          retention-days: 7
