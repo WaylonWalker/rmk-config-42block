@@ -197,7 +197,7 @@ impl Dialog{
                         if button(ui,"Close and re-read layout",true,false){self.close();action=Some(Action::Refresh);}
                     }
                     Phase::Rejected(message)|Phase::Stale(message)=>{
-                        egui::ScrollArea::vertical().max_height(250.).show(ui,|ui|{ui.label(RichText::new(message).color(ERR));});
+                        egui::ScrollArea::vertical().max_height(250.).show(ui,|ui|{ui.label(RichText::new(&message).color(ERR));});
                         if message.contains("live combo references this key action") {
                             ui.label(RichText::new("To keep the combo, re-read, choose the replacement again and enable Review combo effects before checking the change.").color(ACCENT));
                         }

@@ -2312,9 +2312,7 @@ impl eframe::App for Desktop {
                     bench::status_badge(ui, bench::StatusIcon::Freshness, &freshness,
                         false, "Time since the last owner status report.");
                     #[cfg(target_os="linux")]
-                    if bound_owner {bench::etch(ui,mode);} else if ui.button("Edit").clicked() { self.edit_guide_open = true; }
-                    #[cfg(target_os="linux")]
-                    if !bound_owner{bench::etch(ui,"Read only");}
+                    if connected {if bound_owner {bench::etch(ui,mode);} else {bench::etch(ui,"Read only");if ui.button("Edit").clicked() { self.edit_guide_open = true; }}}
                     #[cfg(not(target_os="linux"))]
                     bench::etch(ui, mode);
                     let game_allowed=!self.wiring_guide.open;
