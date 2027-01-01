@@ -1,0 +1,52 @@
+name: Verify refused wasm-bindgen prebuilt falls back to locked source (QA only)
+on:
+  push:
+    branches: [dot/tmk-wasm-bindgen-source-fallback-20270101]
+permissions:
+  contents: read
+jobs:
+  fallback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 7f0a40c9ad04ce1aff0a6757ab394318c4e5e03c
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Execute the exact reviewed admission script with one deliberate byte tamper
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 7f0a40c9ad04ce1aff0a6757ab394318c4e5e03c
+          python3 -I - "$RUNNER_TEMP/tmk-admission-tamper.sh" <<'PY'
+          import pathlib,sys
+          text=pathlib.Path(".github/workflows/workbench-web.yml").read_text()
+          section=text.split("      - name: Admit signed pinned wasm-bindgen (or build locked source)\n",1)[1].split("      - name: Build static demo\n",1)[0].split("        run: |\n",1)[1]
+          code="\n".join(row[10:] if row.startswith("          ") else row for row in section.splitlines())+"\n"
+          old="data=archive.read_bytes()"
+          assert code.count(old)==1
+          code=code.replace(old,old+'+b"tampered-fixture"',1)
+          pathlib.Path(sys.argv[1]).write_text(code)
+          PY
+          bash -n "$RUNNER_TEMP/tmk-admission-tamper.sh"
+          bash "$RUNNER_TEMP/tmk-admission-tamper.sh"
+          test "$(cat "$RUNNER_TEMP/tmk-wasm-source")" = source-fallback
+          test ! -e "$RUNNER_TEMP/tmk-pinned-wasm-bindgen/wasm-bindgen"
+          test "$(wasm-bindgen --version)" = 'wasm-bindgen 0.2.131'
+          echo 'Tampered bytes refused before extraction or execution; exact locked source tool fallback admitted.'
+      - name: Same locked WASM build and Chrome smoke on source fallback
+        env:
+          TMK_CHROMIUM: google-chrome
+        run: |
+          set -euo pipefail
+          test "$(cat "$RUNNER_TEMP/tmk-wasm-source")" = source-fallback
+          bash tools/rmk-desktop/web/build.sh
+          rustc +stable --edition=2024 --test tools/rmk-desktop/src/web_hid.rs -o "$RUNNER_TEMP/tmk-web-hid-test"
+          "$RUNNER_TEMP/tmk-web-hid-test"
+          mkdir -p workbench-browser-proof
+          node tools/rmk-desktop/web/smoke.mjs "file://$PWD/tools/rmk-desktop/web-dist/index.html" "$PWD/workbench-browser-proof/browser"
