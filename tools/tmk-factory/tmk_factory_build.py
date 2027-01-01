@@ -15,6 +15,9 @@ import shutil
 import subprocess
 import sys
 import time
+import stat
+import tempfile
+from contextlib import contextmanager
 import tmk_factory as factory
 
 TARGET="thumbv7em-none-eabihf"
@@ -63,7 +66,7 @@ def plan(root, version, host, flip_link):
               "profile":"release","cargo_locked":True}
     key=factory.digest(identity)
     return {"cache_key":key,"inputs":identity,"argv":["cargo","+"+version,"build","--locked","--release","--target",TARGET],
-        "cache_authority":"local cargo incremental only","prebuilt_reuse":False,"flash_authority":False,
+        "cache_authority":"compatible local cargo dependencies; verified root rebuilt on recipe change","prebuilt_reuse":False,"flash_authority":False,
         "prerequisites":["installed exact Rust and target","llvm-tools","installed exact flip-link",
             "Nordic GCC ARM cross compiler and newlib","libclang","network or populated locked dependency cache"]}
 
@@ -91,37 +94,111 @@ def actual_tools(version, host, flip_link):
     return {"rustc_verbose":info,"rustc_sha256":hash_bytes(rust_path.read_bytes()),"flip_link":flip_link,
             "flip_link_sha256":hash_bytes(flip_path.read_bytes()),"gcc_version":gcc_info.splitlines()[0]}
 
+def private_dir(path):
+    path=pathlib.Path(path)
+    need(not path.is_symlink(),"cache directories must not be symlinks")
+    path.mkdir(mode=0o700,parents=True,exist_ok=True)
+    st=path.lstat()
+    need(stat.S_ISDIR(st.st_mode),"cache path must be a directory")
+    if hasattr(os,"getuid"):
+        need(st.st_uid==os.getuid() and not (st.st_mode&0o022),"cache directory must be private and owner controlled")
+    return path
+
+@contextmanager
+def cache_lock(path):
+    # mkdir is an exclusive cross-process acquisition on local filesystems.
+    # Never auto-break a stale lock or kill its holder.
+    try:
+        path.mkdir(mode=0o700)
+    except FileExistsError:
+        raise ValueError("compatible build cache busy or previous build interrupted; close other builds and inspect lock") from None
+    st=path.lstat()
+    try:
+        yield
+    finally:
+        current=path.lstat()
+        need((st.st_dev,st.st_ino)==(current.st_dev,current.st_ino),"cache lock changed")
+        path.rmdir()
+
+def atomic_write(path,data):
+    need(not path.is_symlink(),"cache output must not be a symlink")
+    with tempfile.NamedTemporaryFile(dir=path.parent,prefix=".tmk-",delete=False) as f:
+        temp=pathlib.Path(f.name)
+        try:
+            f.write(data);f.flush();os.fsync(f.fileno())
+        except BaseException:
+            temp.unlink(missing_ok=True);raise
+    try:
+        os.replace(temp,path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+def compatible_key(p,actual):
+    # Generated TOML and portable metadata are root application inputs. Every
+    # other pinned build blob and actual tool identity must agree before any
+    # dependency artifact can be reused.
+    return factory.digest({"schema":"tmk.factory-compatible-cache.v1",
+       "source":p["inputs"]["source_commit"],"rmk":p["inputs"]["rmk_commit"],
+       "files":{k:v for k,v in p["inputs"]["files"].items() if k!="keyboard.toml"},
+       "profile":p["inputs"]["profile"],"toolchain":p["inputs"]["toolchain"],"actual_tools":actual})
+
+def can_reuse_root(state,path,recipe_key,source):
+    # Missing/corrupt/interrupted state is not evidence of a valid no-op build.
+    try:
+        need(not state.is_symlink() and not path.is_symlink(),"unsafe cached artifact")
+        value=factory.read(state)
+        return (value["status"]=="complete" and value["recipe_key"]==recipe_key and
+                value["source_path"]==str(source) and value["elf_sha256"]==hash_bytes(path.read_bytes()))
+    except (OSError,ValueError,KeyError,TypeError):
+        return False
+
 def compile_source(root,cache,version,host,flip_link):
     root,receipt=read_pinned_stage(root)
     p=plan(root,version,host,flip_link)
     actual=actual_tools(version,host,flip_link)
-    cache=pathlib.Path(cache).absolute()
-    need(not cache.is_symlink(),"cache root must not be a symlink")
-    cache.mkdir(mode=0o700,parents=True,exist_ok=True)
-    # Partition actual Cargo outputs by verified local tool executable identity
-    # as well as the declared recipe/toolchain plan.
-    actual_cache_key=factory.digest({"plan":p["cache_key"],"actual_tools":actual})
-    target=cache/actual_cache_key
-    need(not target.is_symlink(),"cache target must not be a symlink")
-    # The caller explicitly selected local source and cache. No global
-    # toolchain install, no UF2 generation, no physical target selection.
-    env=os.environ.copy()
-    for k in ("RUSTFLAGS","CARGO_ENCODED_RUSTFLAGS","RUSTC_WRAPPER","RUSTC_WORKSPACE_WRAPPER","RUSTC","RUSTDOC"):
-        env.pop(k,None)
-    env["KEYBOARD_TOML_PATH"]=str(root/"keyboard.toml")
-    start=time.monotonic_ns()
-    subprocess.run(p["argv"]+["--target-dir",str(target)],cwd=root,env=env,check=True)
-    elapsed=time.monotonic_ns()-start
+    cache=private_dir(pathlib.Path(cache).absolute())
+    actual_recipe_key=factory.digest({"plan":p["cache_key"],"actual_tools":actual})
+    compatibility_key=compatible_key(p,actual)
+    pool=private_dir(private_dir(cache/"compatible")/compatibility_key)
+    target=private_dir(pool/"target")
+    state=pool/"state.json"
     path=target/TARGET/"release"/"rmk-config-42block"
-    need(path.is_file() and not path.is_symlink(),"expected ELF absent")
-    raw=path.read_bytes()
-    need(raw.startswith(b"\x7fELF\x01\x01"),"expected 32-bit little-endian ELF")
-    # Recheck exact source after the compiler finished. Output remains a local
-    # build receipt, not authority to flash or publish.
-    need(plan(root,version,host,flip_link)==p,"source changed during build")
-    need(actual_tools(version,host,flip_link)==actual,"toolchain changed during build")
-    return {**p,"actual_cache_key":actual_cache_key,"build_status":"compiled-local-unqualified","elapsed_ms":elapsed//1_000_000,
-            "elf_sha256":hash_bytes(raw),"elf_bytes":len(raw),"actual_tools":actual}
+    with cache_lock(pool/"build.lock"):
+        # All reads and writes of shared target/state are serialized.
+        reusable=can_reuse_root(state,path,actual_recipe_key,root)
+        atomic_write(state,factory.canonical({"status":"building","recipe_key":actual_recipe_key})+b"\n")
+        env=os.environ.copy()
+        for k in ("RUSTFLAGS","CARGO_ENCODED_RUSTFLAGS","RUSTC_WRAPPER","RUSTC_WORKSPACE_WRAPPER","RUSTC","RUSTDOC"):
+            env.pop(k,None)
+        env["KEYBOARD_TOML_PATH"]=str(root/"keyboard.toml")
+        start=time.monotonic_ns()
+        if not reusable:
+            subprocess.run(["cargo","+"+version,"clean","-p","rmk-config-42block","--release",
+                            "--target",TARGET,"--target-dir",str(target)],cwd=root,env=env,check=True)
+        subprocess.run(p["argv"]+["--target-dir",str(target)],cwd=root,env=env,check=True)
+        elapsed=time.monotonic_ns()-start
+        need(path.is_file() and not path.is_symlink(),"expected ELF absent")
+        raw=path.read_bytes()
+        need(raw.startswith(b"\x7fELF\x01\x01"),"expected 32-bit little-endian ELF")
+        need(plan(root,version,host,flip_link)==p,"source changed during build")
+        need(actual_tools(version,host,flip_link)==actual,"toolchain changed during build")
+        digest=hash_bytes(raw)
+        # Preserve each local result independently of future shared-target
+        # compiles. No cross-machine prebuilt trust, no flash admission.
+        artifacts=private_dir(private_dir(cache/"recipes")/actual_recipe_key)
+        artifact=artifacts/(digest+".elf")
+        if artifact.exists():
+            need(not artifact.is_symlink() and artifact.is_file() and hash_bytes(artifact.read_bytes())==digest,"existing cached artifact failed integrity check")
+        else:
+            atomic_write(artifact,raw)
+        result={**p,"actual_cache_key":actual_recipe_key,"compatible_dependency_key":compatibility_key,
+                "root_rebuild_forced":not reusable,"build_status":"compiled-local-unqualified",
+                "elapsed_ms":elapsed//1_000_000,"elf_sha256":digest,"elf_bytes":len(raw),
+                "elf_path":str(artifact),"actual_tools":actual}
+        atomic_write(artifacts/(digest+".receipt.json"),factory.canonical(result)+b"\n")
+        atomic_write(state,factory.canonical({"status":"complete","recipe_key":actual_recipe_key,
+                     "source_path":str(root),"elf_sha256":digest})+b"\n")
+        return result
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
