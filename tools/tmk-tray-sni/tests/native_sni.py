@@ -59,7 +59,7 @@ if sys.argv[1:]==['watch','--format','json']:
     with (root/'fifo').open() as source:
         for line in source:
             print(line.rstrip('\\n'),flush=True)
-elif sys.argv[1:] in [['select','default'],['select','board-0123456789ab'],['open','--profile','default'],['open','--profile','board-0123456789ab'],['density','cycle'],['next'],['previous']]:
+elif sys.argv[1:] in [['select','default'],['select','board-0123456789ab'],['open','--profile','default'],['open','--profile','board-0123456789ab'],['next'],['previous']]:
     pass
 else:
     sys.exit('Unknown synthetic helper command')
@@ -133,7 +133,7 @@ def verify(binary):
             menu=dbus.Interface(bus.get_object(service,menu_path),MENU)
             labels=menu_labels(menu.GetLayout(0,-1,dbus.Array([],signature='s'))[1])
             assert any('Second' in x for x in labels) and 'Open Workbench' in labels,labels
-            assert not any('Set layer' in x or 'Switch BT' in x for x in labels)
+            assert not any('Set layer' in x or 'Switch BT' in x or 'density' in x.lower() for x in labels)
             selected=next(i for k,i in labels.items() if 'Second' in k)
             menu.Event(dbus.Int32(selected),'clicked',dbus.String('',variant_level=1),dbus.UInt32(0))
             wait_for(lambda:calls_include(root,['select','board-0123456789ab']))

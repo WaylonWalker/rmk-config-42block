@@ -83,14 +83,13 @@ impl Snapshot {
     fn contains(&self,id:&str)->bool {self.boards.iter().any(|b|b.id==id)}
 }
 #[derive(Clone,Debug)]
-enum Action { Select(String), Open(Option<String>), Cycle(bool), Density, Quit }
+enum Action { Select(String), Open(Option<String>), Cycle(bool), Quit }
 fn argv(a:&Action,s:&Snapshot)->Option<Vec<String>> {
     let args=match a {
         Action::Select(id) if s.contains(id) => vec!["select".into(),id.clone()],
         Action::Open(Some(id)) if s.contains(id) => vec!["open".into(),"--profile".into(),id.clone()],
         Action::Open(None) => vec!["open".into()],
         Action::Cycle(next) if !s.boards.is_empty() => vec![(if *next {"next"}else{"previous"}).into()],
-        Action::Density => vec!["density".into(),"cycle".into()],
         _ => return None,
     };
     Some(args)
@@ -107,7 +106,6 @@ impl Tray for TmkTray {
     fn status(&self)->Status {Status::Active} // visible even when no board
     fn icon_name(&self)->String {"input-keyboard".into()}
     fn tool_tip(&self)->ToolTip {ToolTip{icon_name:self.icon_name(),title:self.snap.title(),description:self.snap.description(),..Default::default()}}
-    fn secondary_activate(&mut self,_x:i32,_y:i32){self.send(Action::Density)}
     fn scroll(&mut self,delta:i32,orientation:Orientation){if delta!=0 && orientation==Orientation::Vertical{self.send(Action::Cycle(delta>0))}}
     fn menu(&self)->Vec<MenuItem<Self>> {
         let mut out=vec![StandardItem{label:label(&self.snap.title()),enabled:false,..Default::default()}.into(),MenuItem::Separator];
@@ -117,7 +115,6 @@ impl Tray for TmkTray {
         }
         out.push(MenuItem::Separator);
         out.push(StandardItem{label:"Open Workbench".into(),activate:Box::new(|t:&mut Self|t.send(Action::Open(t.snap.selected.clone()))),..Default::default()}.into());
-        out.push(StandardItem{label:"Cycle panel density".into(),activate:Box::new(|t:&mut Self|t.send(Action::Density)),..Default::default()}.into());
         out.push(StandardItem{label:"Quit tray".into(),activate:Box::new(|t:&mut Self|t.send(Action::Quit)),..Default::default()}.into());
         out
     }
