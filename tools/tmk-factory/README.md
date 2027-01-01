@@ -62,3 +62,33 @@ also cannot safely assume unknown appended storage keys are readable. No
 existing settings migration, controller identity proof, reserved passport
 flash partition, or physical qualification is claimed. Do not flash this
 project onto an existing keyboard.
+
+## Qualified local compiler and cache
+
+The exact isolated synthetic three-key build passed on GitHub Actions
+[run 53179489167](https://github.com/WaylonWalker/rmk-config-42block/actions/runs/53179489167),
+source QA commit `e33af83bfe448afcc0e4f8f1f2ee1322ccb2fe90`.
+It used Rust **1.101.0** (LLVM 23.1.8), flip-link **0.1.12**, and GCC ARM
+14.2.1 on x86_64 Linux. Timings for actual Cargo invocation only (not first-time
+prerequisite installation): cold 64.691 s, repeat 0.156 s. Identical ELF SHA256
+`f7c5acde3a10025594d965539ed89673e246711ecdb351444cd4f1972a74ea98`.
+No flashable UF2 or firmware artifact was uploaded.
+
+```sh
+python3 tools/tmk-factory/tmk_factory_build.py plan my-source \\
+  --rust-version 1.101.0 --host x86_64-unknown-linux-gnu --flip-link-version 0.1.12
+python3 tools/tmk-factory/tmk_factory_build.py build my-source \\
+  --rust-version 1.101.0 --host x86_64-unknown-linux-gnu --flip-link-version 0.1.12 \\
+  --cache my-local-build-cache
+```
+
+The build command requires already-installed exact tools, never installs them.
+First time users need a suitable cross compiler, newlib, libclang, Rust target,
+llvm-tools and flip-link, and network or cached locked sources. An explicit
+separate toolchain installation step belongs in the eventual UI. Local Cargo
+outputs are partitioned by a key containing the complete sealed recipe, exact
+source files, declared compiler versions and actual Rust/linker executable
+hashes; changed recipes receive distinct targets. Cargo validates its own
+incremental cache; this is not a transportable trusted prebuilt binary cache.
+The result is a compile receipt, not hardware authorization. The storage HOLD
+above remains unchanged.
