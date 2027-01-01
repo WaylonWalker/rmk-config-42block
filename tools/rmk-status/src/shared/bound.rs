@@ -267,7 +267,7 @@ impl BoundState {
                                 ExtendedKind::Fork=>s.forks.get(req.index as usize).cloned().map(BehaviorValue::Fork),
                             };
                             match value{Some(v)=>json!({"ok":true,"stage":"extended_inspect","kind":req.kind,"index":req.index,"value":v,
-                                "max_morses":s.capabilities.max_morses,"max_sticky_profiles":s.capabilities.max_sticky_profiles,"max_forks":s.capabilities.max_forks,
+                                "num_layers":s.capabilities.num_layers,"max_morses":s.capabilities.max_morses,"max_sticky_profiles":s.capabilities.max_sticky_profiles,"max_forks":s.capabilities.max_forks,
                                 "max_patterns_per_key":s.capabilities.max_patterns_per_key,"max_key_group_items":s.capabilities.max_key_group_items,
                                 "pool_used":s.pool_used,"pool_size":s.capabilities.key_group_pool_size,"write_attempted":false}),
                                 None=>edit::rejected("Slot outside allocated capacity")}

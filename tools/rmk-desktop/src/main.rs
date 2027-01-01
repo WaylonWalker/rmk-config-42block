@@ -34,6 +34,8 @@ mod take_control;
 mod behavior_inspector;
 #[cfg(target_os="linux")]
 mod combo_editor;
+#[cfg(target_os="linux")]
+mod extended_editor;
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Stroke, Vec2};
 use serde::Deserialize;
 use portable::*;
@@ -2780,6 +2782,7 @@ impl eframe::App for Desktop {
                     Some(behavior_inspector::Action::Close)=>self.behavior_panel.close(),
                     Some(behavior_inspector::Action::Read)=>self.read_behavior_panel(),
                     Some(behavior_inspector::Action::EditCombos)=>if let Some(s)=live{if let Some(request)=self.combo_panel.begin(s){self.send_combo_request(request);}},
+                    Some(behavior_inspector::Action::EditExtended(kind,index))=>if let Some(s)=live{if let Some(request)=self.combo_panel.begin_extended(s,kind,index){self.send_combo_request(request);}},
                     None=>{}
                 }
                 ctx.request_repaint_after(frame_poll_interval(backlog,ctx.input(|i|i.focused)));return

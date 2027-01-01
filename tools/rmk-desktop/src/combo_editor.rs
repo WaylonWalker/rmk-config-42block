@@ -2,6 +2,7 @@
 //! direct device I/O or raw setters. Every value is validated against an exact
 //! bound review; disconnect/unknown applies never become retry buttons.
 use crate::editor_state::{self,BoundReply,Session};
+use crate::extended_editor::{self,Kind};
 use super::{ACCENT,BG,ERR,INK,MUTED,PANEL,bench};
 use eframe::egui::{self,RichText};
 use serde::{Serialize,Deserialize};
@@ -28,11 +29,17 @@ pub(crate) struct PairPreview{identity:Identity,row:u8,col:u8,expected_old:Value
 #[derive(Clone,Debug,Serialize)]
 pub(crate) struct PairApply{identity:Identity,row:u8,col:u8,expected_old:Value,expected_new:Value,preview_request_id:u64,token:String,choice:PairChoice,rewritten_slots:Vec<u8>}
 #[derive(Clone,Debug,Serialize)]
+pub(crate) struct ExtInspect{identity:Identity,kind:Kind,index:u8}
+#[derive(Clone,Debug,Serialize)]
+pub(crate) struct ExtPreview{identity:Identity,draft:Value}
+#[derive(Clone,Debug,Serialize)]
+pub(crate) struct ExtApply{identity:Identity,kind:Kind,index:u8,expected_old:Value,expected_new:Value,preview_request_id:u64,token:String}
+#[derive(Clone,Debug,Serialize)]
 #[serde(tag="op",content="data",rename_all="snake_case")]
-pub(crate) enum Request{InspectCombos(Identity),PreviewCombo(Preview),ApplyCombo(Apply),PreviewKeyCombo(PairPreview),ApplyKeyCombo(PairApply)}
+pub(crate) enum Request{InspectCombos(Identity),PreviewCombo(Preview),ApplyCombo(Apply),PreviewKeyCombo(PairPreview),ApplyKeyCombo(PairApply),InspectExtended(ExtInspect),PreviewExtended(ExtPreview),ApplyExtended(ExtApply)}
 impl Request{
     pub(crate) fn binding(&self)->(&Session,u64,u64){
-        let i=match self{Self::InspectCombos(i)=>i,Self::PreviewCombo(p)=>&p.identity,Self::ApplyCombo(a)=>&a.identity,Self::PreviewKeyCombo(p)=>&p.identity,Self::ApplyKeyCombo(a)=>&a.identity};
+        let i=match self{Self::InspectCombos(i)=>i,Self::PreviewCombo(p)=>&p.identity,Self::ApplyCombo(a)=>&a.identity,Self::PreviewKeyCombo(p)=>&p.identity,Self::ApplyKeyCombo(a)=>&a.identity,Self::InspectExtended(a)=>&a.identity,Self::PreviewExtended(a)=>&a.identity,Self::ApplyExtended(a)=>&a.identity};
         (&i.session,i.capture_id,i.request_id)
     }
     pub(crate) fn request_id(&self)->u64{self.binding().2}
@@ -130,15 +137,17 @@ fn pair_review_valid(r:&PairReview,i:&PairIntent,c:PairChoice,slots:&[u8],physic
     match c{PairChoice::PreserveValues=>r.step_count==1&&r.selected.iter().all(|x|x.before_definition==x.after_definition),
         PairChoice::PreservePhysical=>r.step_count==slots.len()+1&&slots.len()<=4&&ids==slots&&r.selected.iter().all(|x|x.before_definition!=x.after_definition)}
 }
-enum Phase{PairWaiting(PairIntent),PairReview(PairConfirm),PairApplying(PairIntent,PairChoice,u64,usize,Vec<(u8,u8)>),PairComplete(PairChoice,usize),Idle,Reading(u64),Ready,Draft(DraftUi),Previewing(Intent),Review(Confirm),Applying(Confirm,u64),Complete,
+struct ExtIntent{kind:Kind,index:u8,old:Value,request_id:u64,requested:Instant}
+struct ExtConfirm{intent:ExtIntent,after:Value,token:Option<String>,expires:u64,challenge:Vec<(u8,u8)>,review:Value}
+enum Phase{ExtLoading(Kind,u8,u64),ExtDraft(extended_editor::Draft),ExtWaiting(ExtIntent),ExtReview(ExtConfirm),ExtApplying(Kind,u8,u64,Vec<(u8,u8)>),ExtComplete(Kind,u8),PairWaiting(PairIntent),PairReview(PairConfirm),PairApplying(PairIntent,PairChoice,u64,usize,Vec<(u8,u8)>),PairComplete(PairChoice,usize),Idle,Reading(u64),Ready,Draft(DraftUi),Previewing(Intent),Review(Confirm),Applying(Confirm,u64),Complete,
     Refused(String),Uncertain(String),Stale(String),AwaitFresh(Selection)}
 pub(crate) enum Action{Send(Request),Back,Refresh,Disconnect}
 pub(crate) struct Panel{pub open:bool,selection:Option<Selection>,seq:u64,phase:Phase,table:Option<Inspect>,inflight_apply:Option<u64>}
 impl Default for Panel{fn default()->Self{Self{open:false,selection:None,seq:0,phase:Phase::Idle,table:None,inflight_apply:None}}}
 impl Panel{
     pub(crate) fn reset(&mut self){self.open=false;self.selection=None;self.phase=Phase::Idle;self.table=None;self.inflight_apply=None;}
-    pub(crate) fn pending(&self)->bool{self.inflight_apply.is_some()||matches!(self.phase,Phase::Reading(_)|Phase::Previewing(_)|Phase::Applying(..)|Phase::PairWaiting(_)|Phase::PairApplying(..))}
-    pub(crate) fn applying(&self)->bool{self.inflight_apply.is_some()||matches!(self.phase,Phase::Applying(..)|Phase::PairApplying(..))}
+    pub(crate) fn pending(&self)->bool{self.inflight_apply.is_some()||matches!(self.phase,Phase::Reading(_)|Phase::Previewing(_)|Phase::Applying(..)|Phase::PairWaiting(_)|Phase::PairApplying(..)|Phase::ExtLoading(..)|Phase::ExtWaiting(_)|Phase::ExtApplying(..))}
+    pub(crate) fn applying(&self)->bool{self.inflight_apply.is_some()||matches!(self.phase,Phase::Applying(..)|Phase::PairApplying(..)|Phase::ExtApplying(..))}
     fn id(&mut self)->Option<Identity>{
         let s=self.selection.as_ref()?;self.seq=self.seq.checked_add(1)?;
         Some(Identity{session:s.session.clone(),capture_id:s.capture_id,request_id:self.seq})
@@ -164,6 +173,25 @@ impl Panel{
         let req=Request::ApplyKeyCombo(PairApply{identity,row:i.row,col:i.col,expected_old:i.old.clone(),expected_new:i.new.clone(),preview_request_id:i.id,token,choice,rewritten_slots:slots.clone()});
         self.inflight_apply=Some(id);self.phase=Phase::PairApplying(i,choice,id,slots.len()+1,challenge);Some(req)
     }
+    pub(crate) fn begin_extended(&mut self,s:Selection,kind:Kind,index:u8)->Option<Request>{
+        if self.open{return None}
+        self.open=true;self.selection=Some(s);self.table=None;
+        let identity=self.id()?;self.phase=Phase::ExtLoading(kind,index,identity.request_id);
+        Some(Request::InspectExtended(ExtInspect{identity,kind,index}))
+    }
+    fn submit_extended(&mut self)->Option<Request>{
+        let Phase::ExtDraft(d)=&self.phase else{return None};
+        let (kind,index,old,draft)=(d.kind,d.index,d.old.clone(),d.wire());
+        let identity=self.id()?;self.phase=Phase::ExtWaiting(ExtIntent{kind,index,old,request_id:identity.request_id,requested:Instant::now()});
+        Some(Request::PreviewExtended(ExtPreview{identity,draft}))
+    }
+    fn confirm_extended(&mut self)->Option<Request>{
+        let Phase::ExtReview(c)=&self.phase else{return None};
+        let token=c.token.clone()?;if c.intent.requested.elapsed().as_secs()>=c.expires{return None}
+        let (kind,index,old,after,id,challenge)=(c.intent.kind,c.intent.index,c.intent.old.clone(),c.after.clone(),c.intent.request_id,c.challenge.clone());
+        let identity=self.id()?;let n=identity.request_id;self.inflight_apply=Some(n);self.phase=Phase::ExtApplying(kind,index,n,challenge);
+        Some(Request::ApplyExtended(ExtApply{identity,kind,index,expected_old:old,expected_new:after,preview_request_id:id,token}))
+    }
     fn read(&mut self)->Option<Request>{
         let identity=self.id()?;self.phase=Phase::Reading(identity.request_id);Some(Request::InspectCombos(identity))
     }
@@ -174,7 +202,7 @@ impl Panel{
                 self.selection=Some(s.clone());return self.read()
             }
             if live.is_some_and(|s|s.session!=previous.session){self.phase=Phase::Stale("Owner changed. Reopen the editor.".into())}
-        }else if self.selection.as_ref()!=live&&!matches!(self.phase,Phase::Stale(_)|Phase::Uncertain(_)|Phase::Complete|Phase::PairComplete(..)){
+        }else if self.selection.as_ref()!=live&&!matches!(self.phase,Phase::Stale(_)|Phase::Uncertain(_)|Phase::Complete|Phase::PairComplete(..)|Phase::ExtComplete(..)){
             self.phase=if self.applying(){Phase::Uncertain("Owner or capture changed during confirmation. Reconnect and inspect; do not retry.".into())}
             else{Phase::Stale("Owner or layout changed. Read a fresh layout.".into())};self.table=None;
         }
@@ -258,6 +286,52 @@ impl Panel{
                     }
                 }
             },
+            Phase::ExtLoading(kind,index,n) if *n==id=>{
+                let (kind,index)=(*kind,*index);self.phase=Phase::Refused("Could not read exact behavior slot. Read a fresh layout.".into());
+                if let Ok(reply)=result{
+                    if !reply.matches(&s.session,s.capture_id,id){return}
+                    if let Some(e)=refusal(reply.result()){self.phase=Phase::Refused(e);return}
+                    if let Some(d)=extended_editor::Draft::from_inspect(kind,index,reply.result(),&s.physical){self.phase=Phase::ExtDraft(d);}
+                }
+            },
+            Phase::ExtWaiting(i) if i.request_id==id=>{
+                let intent=ExtIntent{kind:i.kind,index:i.index,old:i.old.clone(),request_id:i.request_id,requested:i.requested};
+                self.phase=Phase::Refused("Exact typed review unavailable. Read a fresh layout.".into());
+                if let Ok(reply)=result{
+                    if !reply.matches(&s.session,s.capture_id,id){return}
+                    let v=reply.result();if let Some(e)=refusal(v){self.phase=Phase::Refused(e);return}
+                    let p=&v["receipt"];let review=&p["review"];
+                    let expected_binding=json!({"product":s.session.product,"serial":s.session.serial,"vendor_id":s.session.vendor_id,"product_id":s.session.product_id,
+                        "socket":s.session.socket,"instance":s.session.instance,"generation":s.session.generation,"capture_id":s.capture_id,"transport":"usb"});
+                    if v["ok"]!=true||v["stage"]!="extended_preview"||v["kind"]!=json!(intent.kind)||v["index"]!=intent.index||
+                        p["request_id"]!=id.to_string()||review["binding"]!=expected_binding||review["slot"]!=intent.kind.slot(intent.index)||
+                        review["before"]!=intent.old||review["after"]["kind"]!=intent.kind.key()||review["write_attempted"]!=false||review["write_authorized"]!=false{return}
+                    let Some(holds)=review["holds"].as_array()else{return};let Some(warnings)=review["warnings"].as_array()else{return};
+                    if holds.len()>64||warnings.len()>64||holds.iter().chain(warnings).any(|v|v.as_str().is_none_or(|s|s.len()>4096)){return}
+                    let Ok(challenge)=serde_json::from_value::<Vec<(u8,u8)>>(p["challenge"].clone())else{return};
+                    if challenge.is_empty()||challenge.len()>16||!unique_physical(&challenge,&s.physical){return}
+                    let Some(expires)=p["expires_in_seconds"].as_u64()else{return};
+                    let token=p["token"].as_str().map(str::to_owned);
+                    if holds.is_empty(){
+                        if review["after"]==intent.old||token.as_ref().is_none_or(|t|t.is_empty()||t.len()>64||!t.bytes().all(|b|b.is_ascii_hexdigit()||b==b'-'))||
+                            !(1..=60).contains(&expires)||intent.requested.elapsed().as_secs()>=expires{return}
+                    }else if token.is_some()||expires!=0{return}
+                    self.phase=Phase::ExtReview(ExtConfirm{intent,after:review["after"].clone(),token,expires,challenge,review:review.clone()});
+                }
+            },
+            Phase::ExtApplying(kind,index,n,_) if *n==id=>{
+                let (kind,index)=(*kind,*index);self.phase=Phase::Uncertain("Behavior change outcome unknown. Reconnect and inspect; do not retry.".into());
+                if let Ok(reply)=result{
+                    if !reply.matches(&s.session,s.capture_id,id){return}
+                    let v=reply.result();let a=&v["receipt"];
+                    if v["stage"]!="extended_apply"||v["kind"]!=json!(kind)||v["index"]!=index||a["request_id"]!=id.to_string(){return}
+                    if v["ok"]==true&&a["ok"]==true&&a["write_attempted"]==true&&a["write_acknowledged"]==true&&a["full_readback_verified"]==true&&a["lock_verified"]==true&&a["reconnect_required"]==false&&a["error"].is_null(){
+                        self.phase=Phase::ExtComplete(kind,index);
+                    }else if v["ok"]==false&&a["ok"]==false&&a["write_attempted"]==false&&a["lock_verified"]==true&&a["reconnect_required"]==false{
+                        self.phase=Phase::Refused("No change attempted. Re-read the keyboard before another review.".into());
+                    }
+                }
+            },
             Phase::Reading(n) if *n==id=>{
                 self.phase=Phase::Refused("Could not read the guarded combo table.".into());
                 if let Ok(reply)=result{
@@ -315,7 +389,7 @@ impl Panel{
     }
     pub(crate) fn show(&mut self,ctx:&egui::Context)->Option<Action>{
         if !self.open{return None}
-        let mut action=None;let mut edit=None;let mut submit=None;let mut confirm=false;let mut pair_confirm=false;let mut refresh=false;
+        let mut action=None;let mut edit=None;let mut submit=None;let mut confirm=false;let mut pair_confirm=false;let mut ext_preview=false;let mut ext_confirm=false;let mut refresh=false;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(20))).show(ctx,|ui|{
             ui.horizontal(|ui|{
                 ui.heading(RichText::new("Combo editor").font(bench::display(25.)).color(INK));
@@ -328,6 +402,29 @@ impl Panel{
             if let Some(s)=&self.selection{ui.label(RichText::new(format!("{} · {} · Guarded USB",s.session.product,s.session.serial)).color(MUTED));}
             ui.separator();
             match &mut self.phase{
+                Phase::ExtLoading(..)=>{ui.spinner();ui.label("Reading the exact allocated behavior slot…");},
+                Phase::ExtDraft(d)=>{
+                    egui::ScrollArea::vertical().max_height((ui.available_height()-80.).max(100.)).show(ui,|ui|d.draw(ui));
+                    if ui.button("Review behavior change").clicked(){ext_preview=true;}
+                },
+                Phase::ExtWaiting(_)=>{ui.spinner();ui.label("Reviewing exact behavior and related inputs. No write requested.");},
+                Phase::ExtReview(c)=>{
+                    ui.heading(format!("Review {} · slot {}",c.intent.kind.title(),c.intent.index));
+                    let left=c.expires.saturating_sub(c.intent.requested.elapsed().as_secs());
+                    egui::ScrollArea::vertical().max_height((ui.available_height()-100.).max(100.)).show(ui,|ui|{
+                        ui.columns(2,|cols|{cols[0].heading("Before");extended_editor::summarize(&mut cols[0],c.intent.kind,&c.intent.old);
+                            cols[1].heading("After");extended_editor::summarize(&mut cols[1],c.intent.kind,&c.after);});
+                        if let Some(items)=c.review["references"].as_array(){ui.label(format!("{} exact captured reference locations",items.len()));
+                            for item in items{let site=&item["site"];let label=match site["site"].as_str(){Some("key")=>format!("Layer {} · row {} / col {}",site["layer"],site["row"],site["col"]),Some("combo_trigger"|"combo_output")=>format!("Combo slot {} · {}",site["slot"],site["site"].as_str().unwrap_or("reference").replace('_'," ")),Some("fork_trigger"|"fork_positive"|"fork_negative")=>format!("Fork slot {} · {}",site["slot"],site["site"].as_str().unwrap_or("reference").replace('_'," ")),Some("encoder_clockwise"|"encoder_counter_clockwise")=>format!("Encoder {} · layer {} · {}",site["index"],site["layer"],site["site"].as_str().unwrap_or("reference").replace('_'," ")),_=>"Other captured reference".into()};ui.label(format!("{label} · configured index {}{}",item["configured_index"],if item["default_fallback"]==true{" · default fallback"}else{""}));}}
+                        for key in ["holds","warnings"]{if let Some(items)=c.review[key].as_array(){for item in items{if let Some(s)=item.as_str(){ui.label(s);}}}}
+                        if !c.review["pool_before"].is_null(){ui.label(format!("Shared pool: {} → {}",c.review["pool_before"],c.review["pool_after"]));}
+                    });
+                    if c.token.is_some(){ui.label(format!("Hold challenge keys: {:?} · {left}s",c.challenge));
+                        if ui.add_enabled(left>0,egui::Button::new("Confirm reviewed behavior")).clicked(){ext_confirm=true;}}
+                    else{ui.label("This review cannot be applied. Read the explanation above.");}
+                },
+                Phase::ExtApplying(_,_,_,challenge)=>{ui.spinner();ui.label("Waiting for physical unlock and exact readback.");ui.label(format!("Hold challenge keys: {challenge:?}"));},
+                Phase::ExtComplete(kind,index)=>{ui.heading(RichText::new("Behavior change verified").color(ACCENT));ui.label(format!("{} slot {index}: one reviewed write, full readback and lock verified.",kind.title()));ui.label("Persistence across reboot not tested.");},
                 Phase::PairComplete(choice,steps)=>{ui.heading(RichText::new("Key change verified").color(ACCENT));
                     ui.label(format!("{steps} reviewed steps verified. Full resulting keymap and combo table read back; lock verified."));
                     ui.label(match choice{PairChoice::PreservePhysical=>"Shortcut remains on the reviewed physical keys.",PairChoice::PreserveValues=>"Combo definitions retain the original key values."});
@@ -446,6 +543,8 @@ impl Panel{
         if let Some((slot,d))=submit{action=self.submit_draft(d,slot).map(Action::Send)}
         if confirm{action=self.confirm().map(Action::Send)}
         if pair_confirm{action=self.confirm_pair().map(Action::Send)}
+        if ext_preview{action=self.submit_extended().map(Action::Send)}
+        if ext_confirm{action=self.confirm_extended().map(Action::Send)}
         if refresh{action=self.fresh();}
         action
     }
@@ -479,6 +578,29 @@ mod tests{
             "receipt":{"status":"verified","write_attempted":true,"lock_verified":true,"reconnect":false,"reason":null,
             "planned_steps":1,"attempted_steps":1,"acknowledged_steps":1,"verified_prefix_steps":1,"observed_exact_prefix":1}}))),Some(&s));
         assert!(matches!(p.phase,Phase::PairComplete(PairChoice::PreserveValues,1)));
+    }
+    #[test]
+    fn extended_slot_uses_exact_review_and_refuses_hold(){
+        let s=selected();let old_value=json!({"release_on":{"key":"AfterRelease","layer_change":false},"ignore":{"builtin":{"alpha":false,"number":false,"symbol":false,"navigation":false,"modifier":false,"media":false,"mouse":false,"left_hand":false,"right_hand":false},"keys":[]},"wait_timeout_ms":200,"hold_timeout_ms":0});
+        let old=json!({"kind":"sticky","value":old_value});let mut new=old.clone();new["value"]["wait_timeout_ms"]=json!(300);
+        for hold in [true,false]{
+            let mut p=Panel::default();let kind=Kind::Sticky;
+            let inspect=p.begin_extended(s.clone(),kind,255).unwrap();assert_eq!(json!(inspect)["op"],"inspect_extended");
+            p.receive(1,Ok(envelope(&s,1,json!({"ok":true,"stage":"extended_inspect","kind":"sticky","index":255,"value":old,"max_patterns_per_key":4,"max_key_group_items":4,"num_layers":2,"write_attempted":false}))),Some(&s));
+            let Phase::ExtDraft(ref mut d)=p.phase else{panic!("expected typed draft")};d.fields["wait_timeout_ms"]=json!(300);
+            let request=p.submit_extended().unwrap();assert_eq!(json!(request)["data"]["draft"]["expected"],old["value"]);
+            let binding=json!({"product":s.session.product,"serial":s.session.serial,"vendor_id":s.session.vendor_id,"product_id":s.session.product_id,
+                "socket":s.session.socket,"instance":s.session.instance,"generation":s.session.generation,"capture_id":s.capture_id,"transport":"usb"});
+            let review=json!({"binding":binding,"slot":{"Sticky":255},"before":old,"after":new,"warnings":[],"holds":if hold{vec!["Unsupported dependency"]}else{vec![]},"write_attempted":false,"write_authorized":false});
+            p.receive(2,Ok(envelope(&s,2,json!({"ok":true,"stage":"extended_preview","kind":"sticky","index":255,"receipt":{"request_id":"2","review":review,"token":if hold{None}else{Some("ab-1")},"expires_in_seconds":if hold{0}else{60},"challenge":[[0,2]]}}))),Some(&s));
+            assert!(matches!(p.phase,Phase::ExtReview(_)));
+            if hold{assert!(p.confirm_extended().is_none());}else{
+                let apply=p.confirm_extended().unwrap();assert_eq!(json!(apply)["data"]["expected_new"],new);
+                p.receive(3,Ok(envelope(&s,3,json!({"ok":true,"stage":"extended_apply","kind":"sticky","index":255,
+                    "receipt":{"request_id":"3","ok":true,"write_attempted":true,"write_acknowledged":true,"full_readback_verified":true,"lock_verified":true,"reconnect_required":false,"error":null}}))),Some(&s));
+                assert!(matches!(p.phase,Phase::ExtComplete(Kind::Sticky,255)));
+            }
+        }
     }
     fn old()->Value{json!({"actions":[],"output":"No","layer":null})}
     fn draft()->DraftWire{DraftWire{triggers:vec![editor_state::hid("A").unwrap(),editor_state::hid("B").unwrap()],output:editor_state::hid("Enter").unwrap(),layer:Some(0)}}
