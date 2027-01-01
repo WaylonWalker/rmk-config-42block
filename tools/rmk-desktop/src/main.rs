@@ -1,3 +1,5 @@
+#[cfg(all(not(target_os="windows"),feature="windows-wgpu-lab"))]
+compile_error!("windows-wgpu-lab is a Windows-only research feature");
 mod analytics;
 mod discovery_refresh;
 #[cfg(target_os="linux")]mod remembered_boards;
@@ -2742,6 +2744,8 @@ impl eframe::App for Desktop {
                 for d in &self.devices{ui.label(format!("{} · {}",d.name,d.transport));}
                 for e in &self.errors{ui.label(e);}
             });
+            #[cfg(all(target_os="windows",feature="windows-wgpu-lab"))]
+            windows_wgpu_lab_screenshot(ctx);
             return;
         }
 
@@ -3385,6 +3389,63 @@ fn native_vsync() -> bool {
 fn frame_poll_interval(backlog: bool, focused: bool) -> Duration {
     Duration::from_millis(if backlog { 8 } else if focused { 150 } else { 350 })
 }
+#[cfg(all(target_os="windows",feature="windows-wgpu-lab"))]
+fn windows_wgpu_lab_options(options:&mut eframe::NativeOptions){
+    use eframe::{egui_wgpu, wgpu};
+    options.renderer=eframe::Renderer::Wgpu;
+    let mut setup=egui_wgpu::WgpuSetupCreateNew::default();
+    setup.instance_descriptor.backends=wgpu::Backends::DX12;
+    setup.instance_descriptor.backend_options.dx12.shader_compiler=wgpu::Dx12Compiler::Fxc;
+    let warp_only=std::env::var("TMK_WGPU_LAB_WARP_ONLY").as_deref()==Ok("1");
+    setup.native_adapter_selector=Some(Arc::new(move |adapters,surface|{
+        let mut eligible=adapters.iter().filter(|a|{
+            let i=a.get_info();
+            i.backend==wgpu::Backend::Dx12 && (!warp_only || i.device_type==wgpu::DeviceType::Cpu) &&
+                surface.is_none_or(|s|a.is_surface_supported(s))
+        }).collect::<Vec<_>>();
+        for a in &eligible {
+            let i=a.get_info();
+            eprintln!("TMK WGPU lab candidate: {:?} {:?} vendor={:#x} {}",i.backend,i.device_type,i.vendor,i.name);
+        }
+        eligible.sort_by_key(|a| a.get_info().device_type==wgpu::DeviceType::Cpu);
+        let selected=eligible.first().ok_or_else(||if warp_only{"No DX12 software/WARP presentation adapter available".to_owned()}else{"No compatible DX12 presentation adapter available".to_owned()})?;
+        let i=selected.get_info();
+        eprintln!("TMK WGPU lab selected: {:?} {:?} vendor={:#x} {}",i.backend,i.device_type,i.vendor,i.name);
+        Ok((*selected).clone())
+    }));
+    options.wgpu_options.wgpu_setup=egui_wgpu::WgpuSetup::CreateNew(setup);
+}
+// Only the explicit lab build has this renderer-frame readback. No device
+// state, key capture, or desktop screenshot APIs are involved.
+#[cfg(all(target_os="windows",feature="windows-wgpu-lab"))]
+fn windows_wgpu_lab_screenshot(ctx:&egui::Context){
+    use image::ImageEncoder;
+    let Some(raw)=std::env::var_os("TMK_WGPU_LAB_SCREENSHOT") else{return};
+    let path=PathBuf::from(raw);
+    if !path.is_absolute(){return}
+    let requested=egui::Id::new("windows-wgpu-lab-screenshot-requested");
+    let done=egui::Id::new("windows-wgpu-lab-screenshot-done");
+    if ctx.data(|d|d.get_temp::<bool>(done).unwrap_or(false)){return}
+    let shot=ctx.input(|i|i.events.iter().find_map(|e|match e{
+        egui::Event::Screenshot{viewport_id,image,..} if *viewport_id==egui::ViewportId::ROOT=>Some(image.clone()),
+        _=>None,
+    }));
+    if let Some(shot)=shot {
+        ctx.data_mut(|d|d.insert_temp(done,true));
+        let pixels=shot.pixels.iter().flat_map(|c|c.to_array()).collect::<Vec<_>>();
+        let result=std::fs::OpenOptions::new().write(true).create_new(true).open(&path)
+            .map_err(|e|e.to_string())
+            .and_then(|f|image::codecs::png::PngEncoder::new(f).write_image(&pixels,shot.size[0] as u32,shot.size[1] as u32,image::ExtendedColorType::Rgba8).map_err(|e|e.to_string()));
+        match result {
+            Ok(())=>eprintln!("TMK WGPU lab actual frame captured: {}x{}",shot.size[0],shot.size[1]),
+            Err(e)=>eprintln!("TMK WGPU lab frame capture failed: {e}"),
+        }
+    } else if ctx.cumulative_pass_nr()>=4 && !ctx.data(|d|d.get_temp::<bool>(requested).unwrap_or(false)) {
+        ctx.data_mut(|d|d.insert_temp(requested,true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+    }
+}
+
 fn main() -> eframe::Result<()> {
     let (backend, socket,profile) = match parse_launch(std::env::args_os().skip(1).collect()) {
         Ok(args) => args,
@@ -3399,6 +3460,8 @@ fn main() -> eframe::Result<()> {
         .with_app_id("com.ticklemykeys.rmk")
         .with_inner_size([1120., 900.])
         .with_min_inner_size([760., 520.]), ..Default::default() };
+    #[cfg(all(target_os="windows",feature="windows-wgpu-lab"))]
+    let options={let mut options=options;windows_wgpu_lab_options(&mut options);options};
     eframe::run_native("TMK · Device Workbench", options, Box::new(move |cc| {
         bench::install_fonts(&cc.egui_ctx);
         cc.egui_ctx.set_visuals(bench::visuals());
