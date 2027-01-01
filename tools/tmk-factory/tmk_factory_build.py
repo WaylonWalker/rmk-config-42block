@@ -17,6 +17,7 @@ import sys
 import time
 import stat
 import tempfile
+import tomllib
 from contextlib import contextmanager
 import tmk_factory as factory
 
@@ -66,7 +67,7 @@ def plan(root, version, host, flip_link):
               "profile":"release","cargo_locked":True}
     key=factory.digest(identity)
     return {"cache_key":key,"inputs":identity,"argv":["cargo","+"+version,"build","--locked","--release","--target",TARGET],
-        "cache_authority":"compatible local cargo dependencies; verified root rebuilt on recipe change","prebuilt_reuse":False,"flash_authority":False,
+        "cache_authority":"explicit private Cargo home and compatible target; verified root rebuilt on recipe change","prebuilt_reuse":False,"flash_authority":False,
         "prerequisites":["installed exact Rust and target","llvm-tools","installed exact flip-link",
             "Nordic GCC ARM cross compiler and newlib","libclang","network or populated locked dependency cache"]}
 
@@ -82,12 +83,16 @@ def actual_tools(version, host, flip_link):
     need("release: "+version in info.splitlines() and "host: "+host in info.splitlines(),"installed compiler identity mismatch")
     targets=subprocess.check_output(["rustup","target","list","--installed","--toolchain",version],text=True,env=exact_env)
     need(TARGET in targets.splitlines(),"missing exact ARM target")
-    # flip-link is a linker wrapper; --version is forwarded to the native
-    # linker, not its package version. Verify the installed Cargo record and
-    # hash the actual executable selected on PATH instead.
-    listing=subprocess.check_output(["cargo","+"+version,"install","--list"],text=True,env=exact_env)
-    need("flip-link v"+flip_link+":" in listing.splitlines(),"flip-link installed package version mismatch")
+    # Read only Cargo's package installation receipt, never user's global
+    # config/credentials. flip-link --version is forwarded to the linker.
     cargo_home=pathlib.Path(os.environ.get("CARGO_HOME",str(pathlib.Path.home()/".cargo"))).resolve()
+    installed_receipt=cargo_home/".crates.toml"
+    need(installed_receipt.is_file() and not installed_receipt.is_symlink() and installed_receipt.stat().st_size<=1024*1024,
+         "missing bounded Cargo installed package receipt")
+    packages=tomllib.loads(installed_receipt.read_text(encoding="utf-8")).get("v1",{})
+    pattern=r"flip-link "+re.escape(flip_link)+r" \([^)]+\)"
+    need(sum(1 for name,bins in packages.items() if re.fullmatch(pattern,name) and bins==["flip-link"])==1,
+         "flip-link installed package version mismatch")
     flip_path=pathlib.Path(shutil.which("flip-link")).resolve(strict=True)
     need(flip_path==(cargo_home/"bin"/"flip-link").resolve(strict=True),"flip-link PATH does not match Cargo installation")
     rust_path=pathlib.Path(subprocess.check_output(["rustup","which","--toolchain",version,"rustc"],text=True,env=exact_env).strip()).resolve(strict=True)
@@ -153,7 +158,38 @@ def can_reuse_root(state,path,recipe_key,source):
     except (OSError,ValueError,KeyError,TypeError):
         return False
 
-def compile_source(root,cache,version,host,flip_link,progress=None):
+def private_environment(cache,version,source):
+    # Explicit isolated dependency home; do not copy credentials or configs.
+    cargo_home=private_dir(cache/"cargo-home")
+    home=private_dir(cache/"build-home")
+    xdg_config=private_dir(home/"config")
+    for name in ("config","config.toml","credentials","credentials.toml"):
+        p=cargo_home/name
+        need(not p.exists() and not p.is_symlink(),"private Cargo home must not contain config or credentials")
+    rustup_home=pathlib.Path(os.environ.get("RUSTUP_HOME",str(pathlib.Path.home()/".rustup"))).resolve()
+    need(rustup_home.is_dir(),"existing rustup home required")
+    # Whitelist environment; no inherited tokens, git/ssh credentials, proxy
+    # secrets, wrapper variables or global config overrides. Public dependency
+    # network failure is a visible HOLD, not a global-cache fallback.
+    paths=[p for p in os.environ.get("PATH","").split(os.pathsep) if pathlib.Path(p).is_absolute()]
+    env={"PATH":os.pathsep.join(paths),"HOME":str(home),"XDG_CONFIG_HOME":str(xdg_config),
+         "CARGO_HOME":str(cargo_home),"RUSTUP_HOME":str(rustup_home),"RUSTUP_TOOLCHAIN":version,
+         "RUSTUP_AUTO_INSTALL":"0","KEYBOARD_TOML_PATH":str(source/"keyboard.toml"),
+         "GIT_CONFIG_GLOBAL":os.devnull,"GIT_CONFIG_SYSTEM":os.devnull,"GIT_CONFIG_NOSYSTEM":"1",
+         "GIT_TERMINAL_PROMPT":"0","LANG":"C.UTF-8"}
+    return env
+
+def neutral_cargo_args(cwd,source):
+    # Cargo otherwise reads .cargo/config in ancestors of cwd, including
+    # ~/.cargo/config when a recipe is nested under a user's HOME. Use a fresh
+    # neutral temp directory and explicitly pass only our pinned source config.
+    for p in (cwd,*cwd.parents):
+        for name in ("config","config.toml"):
+            candidate=p/".cargo"/name
+            need(not candidate.exists() and not candidate.is_symlink(),"neutral build directory has ancestor Cargo config; refuse")
+    return ["--manifest-path",str(source/"Cargo.toml"),"--config",str(source/".cargo/config.toml")]
+
+def compile_source(root,cache,version,host,flip_link,progress=None,offline=False):
     emit=progress or (lambda stage,**fields: None)
     emit("validating_source")
     root,receipt=read_pinned_stage(root)
@@ -179,21 +215,20 @@ def compile_source(root,cache,version,host,flip_link,progress=None):
         reusable=can_reuse_root(state,path,actual_recipe_key,root)
         emit("cache_locked",root_rebuild_forced=not reusable)
         atomic_write(state,factory.canonical({"status":"building","recipe_key":actual_recipe_key})+b"\n")
-        env=os.environ.copy()
-        for k in ("RUSTFLAGS","CARGO_ENCODED_RUSTFLAGS","RUSTC_WRAPPER","RUSTC_WORKSPACE_WRAPPER","RUSTC","RUSTDOC"):
-            env.pop(k,None)
-        env["KEYBOARD_TOML_PATH"]=str(root/"keyboard.toml")
-        env["RUSTUP_TOOLCHAIN"]=version
-        env["RUSTUP_AUTO_INSTALL"]="0"
+        env=private_environment(cache,version,root)
         start=time.monotonic_ns()
-        # A newly-created empty target has no CACHEDIR.TAG yet; Cargo
-        # correctly refuses to clean it. It cannot contain stale outputs.
-        if not reusable and target.exists() and any(target.iterdir()):
-            emit("invalidating_root")
-            subprocess.run(["cargo","+"+version,"clean","-p","rmk-config-42block","--release",
-                            "--target",TARGET,"--target-dir",str(target)],cwd=root,env=env,check=True)
-        emit("compiling",indeterminate=True)
-        subprocess.run(p["argv"]+["--target-dir",str(target)],cwd=root,env=env,check=True)
+        # The private Cargo home contains only public pinned dependency cache.
+        # Cargo itself controls its download lock. No toolchain installation.
+        with tempfile.TemporaryDirectory(prefix="tmk-factory-build-") as temp:
+            cwd=pathlib.Path(temp).resolve()
+            common=neutral_cargo_args(cwd,root)+["--target-dir",str(target)]
+            if offline:common.append("--offline")
+            if not reusable and target.exists() and any(target.iterdir()):
+                emit("invalidating_root")
+                subprocess.run(["cargo","+"+version,"clean","-p","rmk-config-42block","--release",
+                                "--target",TARGET]+common,cwd=cwd,env=env,check=True)
+            emit("compiling",indeterminate=True,network_may_be_required=not offline)
+            subprocess.run(p["argv"]+common,cwd=cwd,env=env,check=True)
         elapsed=time.monotonic_ns()-start
         emit("verifying_output")
         need(path.is_file() and not path.is_symlink(),"expected ELF absent")
@@ -228,12 +263,13 @@ def main():
     p.add_argument("--host",required=True)
     p.add_argument("--flip-link-version",required=True)
     p.add_argument("--cache")
+    p.add_argument("--offline",action="store_true",help="never fetch network dependencies")
     a=p.parse_args()
     try:
         if a.command=="plan": r=plan(a.source,a.rust_version,a.host,a.flip_link_version)
         else:
             need(a.cache is not None,"explicit local cache directory required")
-            r=compile_source(a.source,a.cache,a.rust_version,a.host,a.flip_link_version)
+            r=compile_source(a.source,a.cache,a.rust_version,a.host,a.flip_link_version,offline=a.offline)
         print(factory.canonical(r).decode())
     except (ValueError,OSError,KeyError,TypeError,subprocess.CalledProcessError) as e:
         print(f"HOLD: {e}",file=sys.stderr)
