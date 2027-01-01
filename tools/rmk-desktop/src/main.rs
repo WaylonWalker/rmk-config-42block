@@ -1,4 +1,5 @@
 mod analytics;
+mod read_recovery;
 mod discovery_refresh;
 #[cfg(target_os="linux")]mod remembered_boards;
 #[cfg(target_os="linux")]mod remembered_ui;
@@ -427,6 +428,7 @@ enum Event {
     Status(u64, Status),
     InvalidStatus(u64,String),
     Error(u64, String),
+    BackendDiagnostic(u64,String),
     Ended(u64),
     Route(u64,Result<serde_json::Value,String>),
     AgentSchema(Option<(PathBuf, AgentSchema)>),
@@ -823,8 +825,14 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Even
                         });
                         let tx = events.clone();
                         thread::spawn(move || {
+                            let mut limiter=read_recovery::DiagnosticLimiter::default();
                             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                                if tx.send(Event::Error(generation, line)).is_err() { break; }
+                                if !limiter.admit(Instant::now()){continue}
+                                // Diagnostic output is not a status transition or command completion.
+                                // Never let noisy stderr backpressure the critical event queue.
+                                match tx.try_send(Event::BackendDiagnostic(generation,line.chars().take(512).collect())){
+                                    Ok(())|Err(mpsc::TrySendError::Full(_))=>{},Err(mpsc::TrySendError::Disconnected(_))=>break
+                                }
                             }
                         });
                         child = Some((generation, c));
@@ -916,6 +924,8 @@ struct Desktop {
     #[cfg(target_os="linux")]remembered: remembered_ui::Client,
     #[cfg(target_os="linux")]remember_intent: Option<u64>,
     errors: Vec<String>,
+    technical_notes: read_recovery::TechnicalNotes,
+    layout_recovery: read_recovery::ReadRecovery<(u64,SharedIdentity,PathBuf)>,
     selected: Option<Device>,
     socket: Option<PathBuf>,
     shared_identity: Option<SharedIdentity>,
@@ -1014,7 +1024,7 @@ impl Desktop {
         let auto_discovery=discovery_refresh::Refresh::new(backend.clone());
         #[cfg(target_os="linux")]let remembered=remembered_ui::Client::new(ctx.clone());
         let worker = Some(thread::spawn(move || worker(backend, requests, events, worker_epoch,worker_refresh,ctx)));
-        let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), auto_discovery, usb_replug:None,usb_reconnecting:false,#[cfg(target_os="linux")]remembered,#[cfg(target_os="linux")]remember_intent:None,errors: Vec::new(),
+        let mut this = Self { tx, rx, worker, epoch, generation: 0, devices: Vec::new(), auto_discovery, usb_replug:None,usb_reconnecting:false,#[cfg(target_os="linux")]remembered,#[cfg(target_os="linux")]remember_intent:None,errors: Vec::new(),technical_notes:read_recovery::TechnicalNotes::default(),layout_recovery:read_recovery::ReadRecovery::default(),
             selected: None, socket, shared_identity:None, announced_owner:None,latest_refresh,helper,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,serial_lease_review:None,usb_readiness:UsbReadiness::default(),pending_usb_edit:None,
@@ -1084,6 +1094,7 @@ impl Desktop {
         self.latest_refresh.store(0,Ordering::Release);
         self.layout = None;
         self.layout_error = None;
+        self.layout_recovery.reset();self.technical_notes.clear();
         self.layout_stale = false;
         self.errors.clear();
         self.preview_layer = None;
@@ -1127,6 +1138,9 @@ impl Desktop {
         if self.ephemeral_edit.is_some(){return}
         #[cfg(target_os="linux")] if (self.takeover_pending.is_some()||self.direct_edit_pending.is_some())&&!matches!(&action,OwnerAction::Status|OwnerAction::List|OwnerAction::ProfileStatus(_)){return}
         let Some(helper)=self.helper.clone() else{return};
+        // An explicit owner operation supersedes any queued quiet GET retry;
+        // a later status report must not replay it after an owner mutation.
+        self.layout_recovery.cancel_pending();
         self.busy=true;
         let sent=self.tx.send(Request::Owner(self.generation,helper,action));
         #[cfg(all(target_os="linux",feature="first-flash-beta"))]
@@ -1899,6 +1913,7 @@ impl Desktop {
         // Invalidate raw actions, search index and selected key together.
         self.layout=None;
         self.layout_error=None;
+        self.layout_recovery.reset();
         self.layout_stale=false;
         self.preview_layer=None;
         self.search=SearchState::default();
@@ -1914,6 +1929,55 @@ impl Desktop {
         let _=self.tx.send(Request::Stop);
     }
     fn refresh_shared(&mut self){
+        self.layout_recovery.reset();self.refresh_shared_attempt();
+    }
+    /// Only an existing managed, exact read-only owner subscription may
+    /// re-read its layout. No new owner/service, device claim, write, edit
+    /// reopen or uncertain teardown is recoverable through this path.
+    fn read_only_layout_key(&self)->Option<(u64,SharedIdentity,PathBuf)>{
+        if self.busy||self.pending_refresh.is_some()||self.pending_enrollment.is_some()||self.pending_usb_edit.is_some()||
+            self.ephemeral_edit.is_some()||self.ephemeral_usb||self.ephemeral_ble||self.diagnostics.open||
+            self.wiring_guide.open||self.game_open||self.training.pending||!self.maintenance.transfer_quiescent(){return None}
+        #[cfg(target_os="linux")]
+        if self.editor.active()||self.edit_guide_open||self.editor_reopen.is_some()||self.takeover_pending.is_some()||
+            self.takeover_uncertain||self.direct_edit_pending.is_some()||self.direct_edit_uncertain||self.acquired_edit_session.is_some(){return None}
+        #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+        if self.firmware_transfer.open||self.firmware_transfer.active_transfer()||!self.firmware_mutations.clear(){return None}
+        let profile=self.expected_profile.as_ref()?;
+        let path=self.socket.as_ref()?;
+        if self.helper.is_none()||self.selected_profile.as_ref()!=Some(&profile.id)||path!=&profile.socket||
+            !self.owner_state.as_ref().is_some_and(|s|s.configured&&s.active&&s.error.is_none()&&ProfileIdentity::from_state(s).ok().as_ref()==Some(profile)){return None}
+        let status=self.status.as_ref().filter(|s|s.connected&&s.device.as_ref()==Some(&profile.product)&&s.owner_identity.as_ref()==Some(&profile.serial))?;
+        #[cfg(target_os="linux")]
+        if status.guarded_single_hid_enabled==Some(true)||status.edit_session.is_some(){return None}
+        let identity=self.shared_identity.as_ref()?;
+        if identity.owner.as_ref()!=Some(&profile.serial)||identity.generation.is_none()||SharedIdentity::status(status).ok().as_ref()!=Some(identity){return None}
+        Some((self.generation,identity.clone(),path.clone()))
+    }
+    fn managed_layout_failed(&mut self,error:String,allow_retry:bool){
+        let Some(key)=allow_retry.then(||self.read_only_layout_key()).flatten()else{self.layout_recovery.reset();self.layout_error=Some(error);return};
+        self.technical_notes.push(&error);
+        // Never keep an old geometry/action snapshot while recovering.
+        self.layout=None;self.search=SearchState::default();self.selected_key=None;self.preview_layer=None;self.variant=0;self.layout_stale=false;
+        match self.layout_recovery.failed(key,Instant::now()){
+            read_recovery::RecoveryState::Pending=>self.layout_error=None,
+            read_recovery::RecoveryState::Exhausted=>self.layout_error=Some("Keyboard connected, layout unavailable. Re-read to try again.".into()),
+        }
+    }
+    fn tick_layout_recovery(&mut self,now:Instant,backlog:bool){
+        if !self.layout_recovery.pending()||backlog{return}
+        if let Some(key)=self.read_only_layout_key(){
+            if self.layout_recovery.take_due(&key,now){self.refresh_shared_attempt();}
+        }else{
+            self.layout_recovery.cancel_pending();
+            if self.status.as_ref().is_some_and(|s|s.connected){self.layout_error=Some("Layout unavailable. Re-read when the keyboard is ready.".into());}
+        }
+    }
+    fn show_technical_notes(&self,ui:&mut egui::Ui){
+        if self.technical_notes.empty(){return}
+        ui.collapsing("Connection details",|ui|for line in self.technical_notes.entries(){ui.small(line);});
+    }
+    fn refresh_shared_attempt(&mut self){
         let Some(path)=self.socket.clone() else{return};
         if self.pending_refresh.is_some() || !self.status.as_ref().is_some_and(|s|s.connected) {return}
         self.refresh_seq=self.refresh_seq.wrapping_add(1);
@@ -1924,7 +1988,7 @@ impl Desktop {
         self.layout_error=None;
         if self.tx.send(Request::RefreshShared(self.generation,id,path)).is_err(){
             self.pending_refresh=None;self.latest_refresh.store(0,Ordering::Release);self.busy=false;
-            self.layout_error=Some("Couldn’t read the keyboard layout. Reconnect the selected board and re-read.".into());
+            self.layout_recovery.reset();self.layout_error=Some("Couldn’t read the keyboard layout. Reconnect the selected board and re-read.".into());
         }
     }
     fn apply_shared_status(&mut self,status:Status){
@@ -1987,7 +2051,9 @@ impl Desktop {
         if self.pending_refresh!=Some(id) {return}
         self.pending_refresh=None;self.latest_refresh.store(0,Ordering::Release);self.busy=false;
         #[cfg(target_os="linux")] let reopen=self.editor_reopen.take();
-        if !self.status.as_ref().is_some_and(|s|s.connected) {return}
+        #[cfg(target_os="linux")] let allow_retry=reopen.is_none();
+        #[cfg(not(target_os="linux"))] let allow_retry=true;
+        if !self.status.as_ref().is_some_and(|s|s.connected) {self.layout_recovery.reset();return}
         match result{
             Ok(r) if r.connected=>{
                 let got=match SharedIdentity::layout(&r){Ok(i)=>i,Err(e)=>{self.stop_mismatch(e);return}};
@@ -2002,9 +2068,13 @@ impl Desktop {
                     // A late reply can belong to the preceding or next
                     // generation. Do not display it or adopt identity from
                     // layout alone. Wait for status, or explicitly re-read.
-                    self.layout_error=Some("Layout arrived from a different session; waiting for matching live status.".into());
+                    self.managed_layout_failed("Layout arrived from a different session; waiting for matching live status.".into(),allow_retry);
                     return
                 }
+                if (r.layout.is_none()||r.keymap.is_none())&&allow_retry&&self.read_only_layout_key().is_some(){
+                    self.managed_layout_failed("Incomplete layout or keymap response.".into(),true);return
+                }
+                self.layout_recovery.reset();
                 self.variant=r.layout.as_ref().map_or(0,|l|l.default_variant);
                 self.layout=Some(r);
                 self.search.variant=None;
@@ -2014,8 +2084,13 @@ impl Desktop {
                     if let Some(previous)=reopen{self.reopen_editor_after_refresh(previous);}
                 }
             }
-            Ok(r)=>self.layout_error=Some(r.error.unwrap_or("Layout unavailable for current owner session".into())),
-            Err(e)=>self.layout_error=Some(e)
+            Ok(r)=>{
+                if self.shared_identity.as_ref().is_some_and(|expected|r.device.as_ref().is_some_and(|p|p!=&expected.product)||r.owner_identity.as_ref().is_some_and(|owner|Some(owner)!=expected.owner.as_ref())){
+                    self.stop_mismatch("Offline layout changed selected owner identity; viewer stopped".into());return
+                }
+                self.managed_layout_failed(r.error.unwrap_or("Layout unavailable for current owner session".into()),allow_retry);
+            }
+            Err(e)=>self.managed_layout_failed(e,allow_retry)
         }
     }
     #[cfg(target_os="linux")]
@@ -2201,8 +2276,8 @@ impl Desktop {
                 Event::Devices(g, result) if g == self.generation => {
                     self.busy = false;
                     match result {
-                        Ok(d) => { self.devices = d.devices.into_iter().filter(Device::supported).collect(); self.errors = d.errors; }
-                        Err(e) => self.errors.push(e),
+                        Ok(d) => { self.devices = d.devices.into_iter().filter(Device::supported).collect(); for e in d.errors{self.technical_notes.push(&e);} }
+                        Err(e) => self.technical_notes.push(&e),
                     }
                 }
                 Event::Layout(g, result) if g == self.generation => {
@@ -2239,10 +2314,12 @@ impl Desktop {
                 #[cfg(target_os="linux")]
                 Event::Edit(g,id,result) if g==self.generation=>self.receive_edit(id,result),
                 Event::Status(g,status) if g==self.generation && self.socket.is_some() => {
+                    if let Some(e)=status.error.as_deref(){self.technical_notes.push(e);}
                     self.status_received = Some(Instant::now());
                     self.apply_shared_status(status);
                 }
                 Event::Status(g, status) if g == self.generation => {
+                    if let Some(e)=status.error.as_deref(){self.technical_notes.push(e);}
                     self.status_received = Some(Instant::now());
                     self.busy = false;
                     if self.ephemeral_usb&&!status.connected&&self.wait_for_usb_replug(false){continue;}
@@ -2263,17 +2340,20 @@ impl Desktop {
                     if self.socket.is_some()||self.ephemeral_ble||self.ephemeral_usb{self.stop_mismatch(e);}
                     else{self.busy=false;self.errors.push(e);}
                 }
+                Event::BackendDiagnostic(g,e) if g==self.generation=>self.technical_notes.push(&e),
                 Event::Error(g, e) if g == self.generation => {
                     self.busy = false;
-                    if self.errors.last() != Some(&e) {
-                        self.errors.push(e);
-                        if self.errors.len() > 20 { self.errors.remove(0); }
-                    }
+                    self.technical_notes.push(&e);
+                    let guarded=self.ephemeral_edit.is_some();
+                    #[cfg(target_os="linux")]let guarded=guarded||self.takeover_pending.is_some()||self.direct_edit_pending.is_some()||self.takeover_uncertain||self.direct_edit_uncertain;
+                    let message=if guarded{e}else{"Couldn’t open the keyboard connection. Choose it again.".to_owned()};
+                    if self.errors.last()!=Some(&message){self.errors.push(message);if self.errors.len()>20{self.errors.remove(0);}}
                 }
                 Event::Ended(g) if g == self.generation => {
                     if self.wait_for_usb_replug(false){continue;}
                     let prior = self.errors.last().cloned().or_else(|| self.layout_error.clone());
-                    self.reset_session();
+                    let notes=std::mem::take(&mut self.technical_notes);
+                    self.reset_session();self.technical_notes=notes;
                     if self.socket.is_some() { self.selected = None; }
                     self.errors.push(prior.unwrap_or_else(|| if self.socket.is_some() {
                         "Shared owner unavailable or subscription closed. Reconnect to retry.".into()
@@ -2674,6 +2754,7 @@ impl eframe::App for Desktop {
         self.tick_auto_discovery(ctx);
         self.tick_usb_readiness(Instant::now());
         #[cfg(target_os="linux")] {self.remembered.poll();self.advance_usb_edit();self.tick_take_control(Instant::now());self.tick_direct_edit_recovery(Instant::now());}
+        self.tick_layout_recovery(Instant::now(),backlog);
         if self.diagnostics.open {
             let snapshot=self.diagnostic_snapshot(self.diagnostics.tested_layer());
             let layer=self.status.as_ref().filter(|s|s.connected).and_then(|s|s.layer);
@@ -3009,7 +3090,7 @@ impl eframe::App for Desktop {
             if bench::ghost(ui,"Experimental local firmware",true){self.firmware_transfer.open=true;}
             self.show_usb_replug(ui);
             if self.needs_onboarding(){
-                egui::ScrollArea::vertical().show(ui,|ui|{ui.set_max_width(560.);self.show_onboarding(ui);for e in &self.errors{ui.label(RichText::new(e).color(ERR));}});
+                egui::ScrollArea::vertical().show(ui,|ui|{ui.set_max_width(560.);self.show_onboarding(ui);for e in &self.errors{ui.label(RichText::new(e).color(ERR));}self.show_technical_notes(ui);});
                 return;
             }
             if self.practice_open {
@@ -3170,12 +3251,17 @@ impl eframe::App for Desktop {
                         ui.label(RichText::new("The board appears here when the selected device reports its actual geometry and keymap.").font(FontId::proportional(12.)).color(MUTED));
                         #[cfg(target_os="linux")] let refreshing_editor=self.editor_reopen.is_some();
                         #[cfg(not(target_os="linux"))] let refreshing_editor=false;
-                        ui.label(RichText::new(if refreshing_editor { "Refreshing keyboard layout…" } else if self.busy { "Waiting for the read-only device response…" } else { "Connect a keyboard to search its keymap." }).font(FontId::proportional(12.)).color(ACCENT));
+                        if self.layout_recovery.exhausted(){
+                            ui.label(RichText::new("Keyboard connected, layout unavailable.").font(FontId::proportional(12.)).color(MUTED));
+                            if ui.add_enabled(self.read_only_layout_key().is_some(),egui::Button::new("Re-read layout")).clicked(){self.clear_layout();self.refresh_shared();}
+                        }else{
+                            ui.label(RichText::new(if refreshing_editor||self.layout_recovery.pending() { "Reading keyboard layout…" } else if self.busy { "Waiting for the read-only device response…" } else { "Connect a keyboard to search its keymap." }).font(FontId::proportional(12.)).color(ACCENT));
+                        }
                     });
                 }
-                if let Some(e) = &self.layout_error { ui.label(RichText::new(format!("Layout: {e}")).font(FontId::proportional(11.)).color(ERR)); }
-                if let Some(e) = self.status.as_ref().and_then(|s| s.error.as_ref()) { ui.label(RichText::new(e).font(FontId::proportional(12.)).color(ERR)); }
+                if !self.layout_recovery.exhausted(){if let Some(e) = &self.layout_error { ui.label(RichText::new(format!("Layout: {e}")).font(FontId::proportional(11.)).color(ERR)); }}
                 for e in &self.errors { ui.label(RichText::new(e).font(FontId::proportional(11.)).color(ERR)); }
+                self.show_technical_notes(ui);
                 ui.add_space(12.);
                 let history = self.wpm_history.show(ui);
                 if show_wpm { ui.scroll_to_rect(history, Some(egui::Align::TOP)); }
@@ -3376,6 +3462,7 @@ mod tests {
         match event {
             Event::Status(g,status)=>format!("Status({g}, {status:?})"),
             Event::Error(g,e)=>format!("Error({g}, {e})"),
+            Event::BackendDiagnostic(g,e)=>format!("BackendDiagnostic({g}, {e})"),
             Event::InvalidStatus(g,e)=>format!("InvalidStatus({g}, {e})"),
             Event::Ended(g)=>format!("Ended({g})"),
             Event::Layout(g,r)=>format!("Layout({g}, {:?})",r.as_ref().map(|l|l.connected)),
@@ -3419,7 +3506,7 @@ mod tests {
     fn test_viewer()->(Desktop,Receiver<Request>){
         let (tx,requests)=mpsc::channel();
         let (_events,rx)=event_channel();
-        let d=Desktop{tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],auto_discovery:discovery_refresh::Refresh::disabled(),usb_replug:None,usb_reconnecting:false,#[cfg(target_os="linux")]remembered:remembered_ui::Client::disabled(),#[cfg(target_os="linux")]remember_intent:None,errors:vec![],
+        let d=Desktop{tx,rx,worker:None,epoch:Arc::new(AtomicU64::new(1)),generation:1,devices:vec![],auto_discovery:discovery_refresh::Refresh::disabled(),usb_replug:None,usb_reconnecting:false,#[cfg(target_os="linux")]remembered:remembered_ui::Client::disabled(),#[cfg(target_os="linux")]remember_intent:None,errors:vec![],technical_notes:read_recovery::TechnicalNotes::default(),layout_recovery:read_recovery::ReadRecovery::default(),
             selected:None,socket:Some("/tmp/test-owner.sock".into()),shared_identity:None,announced_owner:None,latest_refresh:Arc::new(AtomicU64::new(0)),helper:None,owner_state:None,
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,serial_lease_review:None,usb_readiness:UsbReadiness::default(),pending_usb_edit:None,
@@ -3451,6 +3538,62 @@ mod tests {
             editor_reopen:None,
         };
         (d,requests)
+    }
+    fn managed_read_recovery_fixture()->(Desktop,Receiver<Request>){
+        let (mut d,requests)=test_viewer();
+        let profile=registry_profile("default","rynk:fixture","/tmp/tmk-rmk/status.sock");
+        let exact=ProfileIdentity::from_state(&profile).unwrap();
+        d.helper=Some("/tmp/fixture-helper".into());d.socket=Some(exact.socket.clone());d.selected_profile=Some(exact.id.clone());d.expected_profile=Some(exact);d.owner_state=Some(profile);
+        let status=serde_json::from_value(serde_json::json!({"connected":true,"device":"shortblock","transport":"usb","owner_identity":"rynk:fixture","session_generation":1,"guarded_single_hid_enabled":false})).unwrap();
+        d.apply_shared_status(status);(d,requests)
+    }
+    #[test]
+    fn managed_layout_quietly_retries_twice_then_explicit_read_and_recovers(){
+        let (mut d,requests)=managed_read_recovery_fixture();
+        assert!(matches!(requests.try_recv(),Ok(Request::RefreshShared(1,1,_))));
+        d.apply_shared_layout(1,Err("synthetic timeout".into()));
+        assert!(d.layout_recovery.pending()&&d.layout_error.is_none()&&d.errors.is_empty());
+        d.tick_layout_recovery(Instant::now()+Duration::from_secs(2),false);
+        assert!(matches!(requests.try_recv(),Ok(Request::RefreshShared(1,2,_))));
+        d.apply_shared_layout(1,Err("stale reply".into())); // doesn't consume or schedule anything
+        assert_eq!(d.pending_refresh,Some(2));
+        d.apply_shared_layout(2,Err("synthetic timeout again".into()));
+        d.tick_layout_recovery(Instant::now()+Duration::from_secs(2),false);
+        assert!(matches!(requests.try_recv(),Ok(Request::RefreshShared(1,3,_))));
+        d.apply_shared_layout(3,Err("synthetic timeout third".into()));
+        assert!(d.layout_recovery.exhausted()&&!d.layout_recovery.pending());
+        d.tick_layout_recovery(Instant::now()+Duration::from_secs(60),false);assert!(requests.try_recv().is_err());
+        assert!(d.layout_error.as_ref().is_some_and(|s|s.contains("Re-read")));
+        assert!(d.technical_notes.entries().any(|s|s.contains("timeout third")));
+        d.clear_layout();d.refresh_shared();assert!(matches!(requests.try_recv(),Ok(Request::RefreshShared(1,4,_))));
+        let reply=serde_json::from_value(serde_json::json!({"connected":true,"device":"shortblock","transport":"usb","owner_identity":"rynk:fixture","session_generation":1,
+            "layout":{"default_variant":0,"variants":[{"name":"fixture","keys":[{"row":0,"col":0,"rect":{"x":0,"y":0,"w":1,"h":1}}]}]},
+            "keymap":{"rows":1,"cols":1,"layers":1,"labels":["A"],"actions":[],"layer_names":["Base"]}})).unwrap();
+        d.apply_shared_layout(4,Ok(reply));assert!(d.layout.is_some()&&d.layout_error.is_none()&&!d.layout_recovery.exhausted());
+    }
+    #[test]
+    fn managed_layout_retry_cancelled_on_identity_transition_and_guarded_state(){
+        let (mut d,requests)=managed_read_recovery_fixture();let _=requests.try_recv();
+        d.apply_shared_layout(1,Err("synthetic".into()));assert!(d.layout_recovery.pending());
+        let next=serde_json::from_value(serde_json::json!({"connected":true,"device":"shortblock","transport":"ble","owner_identity":"rynk:fixture","session_generation":2,"guarded_single_hid_enabled":false})).unwrap();
+        d.apply_shared_status(next);assert!(matches!(requests.try_recv(),Ok(Request::RefreshShared(1,2,_))));
+        assert!(!d.layout_recovery.pending());d.tick_layout_recovery(Instant::now()+Duration::from_secs(10),false);assert!(requests.try_recv().is_err());
+        #[cfg(target_os="linux")]{
+            d.direct_edit_uncertain=true;
+            d.apply_shared_layout(2,Err("uncertain edit guard".into()));
+            assert!(!d.layout_recovery.pending());
+            assert!(d.layout_error.as_ref().is_some_and(|s|s=="uncertain edit guard"));
+            d.tick_layout_recovery(Instant::now()+Duration::from_secs(10),false);assert!(requests.try_recv().is_err());
+        }
+        let (mut mismatched,requests)=managed_read_recovery_fixture();let _=requests.try_recv();
+        let wrong=serde_json::from_value(serde_json::json!({"connected":true,"device":"shortblock","transport":"usb","owner_identity":"rynk:wrong","session_generation":1})).unwrap();
+        mismatched.apply_shared_layout(1,Ok(wrong));assert!(!mismatched.layout_recovery.pending());assert!(matches!(requests.try_recv(),Ok(Request::Stop)));
+    }
+    #[test]
+    fn backend_stderr_does_not_complete_busy_or_add_red_error(){
+        let (mut d,_)=test_viewer();d.busy=true;
+        for i in 0..12{d.route_tx.send(Event::BackendDiagnostic(d.generation,format!("fixture {i}"))).unwrap();}
+        d.drain();assert!(d.busy&&d.errors.is_empty()&&d.technical_notes.entries().count()==8);
     }
     #[cfg(target_os="linux")]
     #[test]
