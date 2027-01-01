@@ -15,3 +15,13 @@ The lab intentionally does not merge those drafts. A bounded action list which s
 3. Dirty repair experiment: set the flag before any awaited flash write, leave it set on error/cancellation, and full rewrite on a later deliberate save. Acknowledgment is only the handler's successful chunk-loop return, not an independent durable readback. Test simulated failure plus explicit subsequent save and simulated restart. Real power cut while writing remains non-atomic; RAM flag is lost at reboot. No user macro writer becomes eligible.
 
 If baseline or experiment fails to meet its intended assertion, preserve the actual log and keep HOLD. The target is a reproducible risk demonstration and a constrained firmware compatibility experiment, not production readiness.
+
+## Actual proof receipt, 2027-01-01
+
+- Lab source `3b2dec92e62cc6c8c76fec50b64b7f8d6d32fbfd` (no runtime/firmware source change).
+- Exact QA-only child `a7b24c98a879247add15cbf913da1f20415134aa`, [run 53193554522](https://github.com/WaylonWalker/rmk-config-42block/actions/runs/53193554522), job 164724229202 succeeded.
+- Pinned unmodified host simulator observed the lost Ctrl release after macro edit. Independent partial-flash fault after a real simulated low-level write: GetMacro returned new RAM, subsequent separate slot save acknowledged, restart returned old `0x61` instead of expected `0x62`. The deliberately failing baseline assertion and both preconditions were checked; no compile error counted as reproduction.
+- Four experimental tests passed: balanced/ambiguous bounded hold fence; delayed Ctrl release preserved by Busy refusal; paused-trigger ambiguity refused; explicit later full write repaired same-session flash divergence after injected fault. All 55 macro-related host-simulator regressions passed.
+- [Artifact 18422238485](https://github.com/WaylonWalker/rmk-config-42block/actions/runs/53193554522/artifacts/18422238485), ZIP SHA256 `304993047ff5c3c0e2a9cdf70fa76c31bc34f22d83eab9a7281559c9f9693eb5`. Logs and exact baseline/experimental patches retained.
+
+**HOLD remains:** no macro editor write path, no deploy, no hardware test. The experiment is not an atomic durable transaction. Next architecture would need a separately versioned persistent generation/commit marker and banked full macro image or equivalent proven power-loss-safe protocol, readback of committed storage (not only volatile RAM), explicit firmware capability negotiation, exhaustive fault-injection across each storage boundary including GC and restart, and qualified physical playback/release semantics. A host-side retry or a firmware dirty flag does not establish atomic persistence.
