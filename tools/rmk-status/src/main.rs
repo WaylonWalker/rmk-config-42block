@@ -68,10 +68,10 @@ Read-only by default. Auto prefers USB; BLE uses already-connected devices.\n\
 --serve         Own one exact keyboard session and share read-only status/layout on PATH\n\
 --follow-serial SERIAL --ble-id JSON   Read-only auto-follow one explicitly enrolled board (requires --device exact product and --serve)\n\
 --stop          Stop that local owner process; no keyboard command is sent\n\
---allow-key-edits   Explicit owner opt-in for guarded ordinary-HID edits\n\
+--allow-key-edits   Explicit manual identity-bound USB owner only; requires --bound-edit-serial\n\
 --bound-edit-serial SERIAL   Manual USB-only identity-bound versioned edit owner; rejects legacy unbound commands\n\
 --temporary-bound-edit   GUI-owned bound USB session; stdin EOF cancels safely and no reconnect\n\
---edit-preview / --edit-apply   Legacy unbound commands; identity-bound owner refuses them; use the matching guarded viewer\n\
+--edit-preview / --edit-apply   Legacy unbound client commands disabled in this optional beta; use the identity-bound guarded viewer\n\
 --paired-ble-id JSON   Selected paired BLE OS identity for one read-only layout or serial-pinned watch\n\
 --selected-usb-serial SERIAL   Exact enumerated USB serial + product, temporary read-only layout/watch; no reconnect or enrollment\n\
 --matrix-check  Linux human-only exact USB 5-second firmware-reported matrix diagnostic. Explicit consent and device-reported physical unlock; verifies relock. No history or writes.\n\
@@ -186,6 +186,11 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
             bound_serial.ok_or("Expected exact physical serial")?,opt.transport)?);
     }
     if opt.temporary_bound_edit && opt.bound_edit.is_none(){return Err("Temporary edit requires explicit identity-bound USB owner".into())}
+    // The optional Rynk 0.4 beta never enables the inherited unbound
+    // editing path, nor sends a legacy edit request to another owner.
+    // Read-only owners, layout/status/plan clients remain available.
+    if opt.allow_key_edits && opt.bound_edit.is_none(){return Err("Guarded writes require an exact identity-bound USB owner and --bound-edit-serial".into())}
+    if opt.key_edit.is_some(){return Err("Legacy unbound edit client commands are disabled in this optional beta; use the identity-bound guarded viewer".into())}
     if opt.matrix_check && (!cfg!(target_os="linux")||opt.selected_usb_serial.is_none()||opt.layout||opt.watch||opt.list||opt.waybar||opt.socket.is_some()||opt.serve||opt.stop||opt.allow_key_edits||opt.key_edit.is_some()||opt.follow.is_some()||opt.bound_edit.is_some()||opt.temporary_bound_edit||opt.paired_ble_id.is_some()){
         return Err("Matrix check requires explicit exact selected USB only; no watch, layout, owner, edit, BLE, or enrollment".into())
     }
@@ -941,13 +946,15 @@ mod tests {
         assert!(parse(["--stop"].map(str::to_string)).is_err());
     }
     #[test]
-    fn edits_require_explicit_owner_or_socket_client_mode() {
+    fn optional_beta_refuses_legacy_unbound_edit_clients() {
         assert!(parse(["--edit-preview","1","2","3","A"].map(str::to_string)).is_err());
         assert!(parse(["--socket","/tmp/test.sock","--edit-preview","1","2","3","KbPower"].map(str::to_string)).is_err());
         assert!(parse(["--socket","/tmp/test.sock","--edit-preview","1","2","3","A","--watch"].map(str::to_string)).is_err());
         assert!(parse(["--socket","/tmp/test.sock","--allow-key-edits"].map(str::to_string)).is_err());
-        let opt=parse(["--socket","/tmp/test.sock","--edit-preview","1","2","3","A"].map(str::to_string)).unwrap().unwrap();
-        assert!(matches!(opt.key_edit,Some(EditCli::Preview(edit::Position{layer:1,row:2,col:3},_))));
+        assert!(parse(["--socket","/tmp/test.sock","--edit-preview","1","2","3","A"].map(str::to_string)).is_err());
+        assert!(parse(["--socket","/tmp/test.sock","--edit-apply","abc-123"].map(str::to_string)).is_err());
+        let readonly=parse(["--socket","/tmp/test.sock","--layout"].map(str::to_string)).unwrap().unwrap();
+        assert!(readonly.layout&&readonly.key_edit.is_none());
     }
     #[test]
     fn offline_and_invalid_arguments() {
@@ -972,6 +979,10 @@ mod tests {
             args.extend_from_slice(extra);parse(args.into_iter().map(str::to_owned))
         };
         assert!(parse_owner(&["--bound-edit-serial","rynk:fixture"]).is_err());
+        assert!(parse_owner(&["--allow-key-edits"]).is_err());
+        assert!(parse_owner(&["--allow-key-edits","--transport","ble"]).is_err());
+        let read_usb=parse_owner(&[]).unwrap().unwrap();assert!(read_usb.serve&&!read_usb.allow_key_edits&&read_usb.bound_edit.is_none());
+        let read_ble=parse_owner(&["--transport","ble"]).unwrap().unwrap();assert!(read_ble.serve&&!read_ble.allow_key_edits&&read_ble.bound_edit.is_none());
         assert!(parse_owner(&["--allow-key-edits","--bound-edit-serial","rynk:RMK"]).is_err());
         assert!(parse_owner(&["--allow-key-edits","--bound-edit-serial","rynk:fixture"]).unwrap().unwrap().bound_edit.is_some());
         assert!(parse_owner(&["--allow-key-edits","--bound-edit-serial","rynk:fixture","--transport","ble"]).is_err());
