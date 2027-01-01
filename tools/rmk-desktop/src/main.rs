@@ -384,6 +384,7 @@ enum Target {
     PairedBle(Device,PathBuf),
     SelectedUsb(Device,PathBuf),
     GuardedUsb(Device,PathBuf,PathBuf),
+    ReaderUsb(Device,PathBuf,PathBuf,u64),
     #[cfg(target_os="linux")]
     TakeControl(take_control::Choice,String,PathBuf,PathBuf),
 }
@@ -396,7 +397,7 @@ impl Target {
             Self::PairedBle(_,_) => Err("Select a paired Bluetooth identity".into()),
             Self::SelectedUsb(d,_) if d.eligible_usb() && d.usb_serial.as_deref().is_some_and(valid_owner_serial) => Ok(vec!["--transport","usb","--device",d.name.as_str(),"--exact-device","--selected-usb-serial",d.usb_serial.as_deref().unwrap_or("")]),
             Self::SelectedUsb(_,_) => Err("Select an exact enumerated USB identity".into()),
-            Self::GuardedUsb(_,_,path)|Self::Shared(path) => Ok(vec!["--socket", path.to_str().ok_or("Shared socket path must be UTF-8")?]),
+            Self::GuardedUsb(_,_,path)|Self::ReaderUsb(_,_,path,_)|Self::Shared(path) => Ok(vec!["--socket", path.to_str().ok_or("Shared socket path must be UTF-8")?]),
             #[cfg(target_os="linux")]
             Self::TakeControl(_,_,_,path)=>Ok(vec!["--socket",path.to_str().ok_or("Edit socket must be UTF-8")?]),
         }
@@ -565,6 +566,50 @@ fn stop(child: &mut Option<(u64, Child)>) {
         finish_child(&mut c);
     }
 }
+// Preserve exact release proof even when an epoch change reaps the old
+// selected USB watcher before the queued reader-transition request arrives.
+#[derive(Clone,Debug)]
+struct SelectedWatch{generation:u64,serial:String,lease:PathBuf}
+struct ReleasedWatch{identity:SelectedWatch,clean:bool}
+fn path_absent(path:&std::path::Path)->bool{path.symlink_metadata().is_err_and(|e|e.kind()==std::io::ErrorKind::NotFound)}
+fn selected_watch(generation:u64,d:&Device)->Option<SelectedWatch>{
+    let serial=d.usb_serial.as_deref().filter(|s|valid_owner_serial(s))?.to_owned();
+    let runtime=std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p|p.is_absolute())?;
+    let hex=serial.bytes().map(|b|format!("{b:02x}")).collect::<String>();
+    Some(SelectedWatch{generation,serial,lease:runtime.join("tmk-rmk").join(format!("enrolled-{hex}.sock"))})
+}
+fn retire_watch(child:&mut Option<(u64,Child)>,direct:&mut Option<SelectedWatch>,released:&mut Option<ReleasedWatch>){
+    let Some((generation,mut c))=child.take()else{return};
+    if let Some(identity)=direct.take().filter(|i|i.generation==generation){
+        // EOF requests a graceful close. Killing or an unknown exit may reap
+        // the process but is never permission to open a second HID claimant.
+        let mut clean=false;
+        if let Some(stdin)=c.stdin.take(){
+            drop(stdin);let deadline=Instant::now()+Duration::from_secs(2);
+            while Instant::now()<deadline{
+                match c.try_wait(){
+                    Ok(Some(status))=>{clean=status.success()&&path_absent(&identity.lease);break},
+                    Ok(None)=>thread::sleep(Duration::from_millis(20)),
+                    Err(_)=>break
+                }
+            }
+        }
+        if !clean{finish_child(&mut c);}
+        *released=Some(ReleasedWatch{identity,clean});
+    }else{finish_child(&mut c);}
+}
+fn matching_direct_watch(child:&Option<(u64,Child)>,direct:&Option<SelectedWatch>,d:&Device,previous:u64)->bool{
+    child.as_ref().is_some_and(|(g,_)|*g==previous)&&selected_watch(previous,d).zip(direct.as_ref()).is_some_and(|(want,actual)|actual.generation==want.generation&&actual.serial==want.serial&&actual.lease==want.lease)
+}
+fn consume_release(released:&mut Option<ReleasedWatch>,d:&Device,previous:u64)->bool{
+    consume_release_for(released,selected_watch(previous,d))
+}
+fn consume_release_for(released:&mut Option<ReleasedWatch>,want:Option<SelectedWatch>)->bool{
+    // Exactly one transition may consume the evidence; an old generation,
+    // different serial, changed runtime or reappearing lease fails closed.
+    want.zip(released.take()).is_some_and(|(want,p)|p.clean&&
+        p.identity.generation==want.generation&&p.identity.serial==want.serial&&p.identity.lease==want.lease&&path_absent(&want.lease))
+}
 fn verify_empty_owner(helper:&PathBuf,epoch:&AtomicU64,generation:u64)->Result<(),String>{
     let registry:OwnerRegistry=serde_json::from_str(&capture(helper,&["list"],Duration::from_secs(15),epoch,generation)?).map_err(|e|e.to_string())?;
     let owner:OwnerState=serde_json::from_str(&capture(helper,&["status"],Duration::from_secs(15),epoch,generation)?).map_err(|e|e.to_string())?;
@@ -633,6 +678,35 @@ fn start_temporary_edit(backend:&PathBuf,d:&Device,helper:&PathBuf,path:&PathBuf
     Err(("Cannot open guarded USB session. Check the exact selected keyboard and close other configurators for it; no edit attempted.".into(),Some(owner)))
 }
 
+fn start_temporary_reader(backend:&PathBuf,d:&Device,helper:&PathBuf,path:&PathBuf,epoch:&AtomicU64,generation:u64)->Result<Child,(String,Option<Child>)>{
+    verify_usb_unowned(helper,d,epoch,generation).map_err(|e|(e,None))?;
+    if epoch.load(Ordering::Acquire)!=generation{return Err(("Inspection cancelled".into(),None))}
+    let serial=d.usb_serial.as_deref().filter(|s|valid_owner_serial(s)).ok_or_else(||("Invalid selected serial".into(),None))?;
+    let socket=path.to_str().ok_or_else(||("Inspection socket must be UTF-8".into(),None))?;
+    if !path_absent(path){return Err(("Inspection socket was not proved absent; no takeover".into(),None))}
+    let args=["--serve","--socket",socket,"--exact-device","--transport","usb","--device",d.name.as_str(),"--temporary-read-serial",serial];
+    let mut owner=Command::new(backend).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e|(format!("Cannot start read-only inspection: {e}"),None))?;
+    let deadline=Instant::now()+Duration::from_secs(25);
+    while Instant::now()<deadline&&epoch.load(Ordering::Acquire)==generation{
+        if !matches!(owner.try_wait(),Ok(None)){break}
+        if path.exists(){
+            if let Ok(status)=capture(backend,&["--socket",socket],Duration::from_secs(3),epoch,generation)
+                .and_then(|s|serde_json::from_str::<Status>(&s).map_err(|e|e.to_string())){
+                if status.connected{
+                    let matches=status.error.is_none()&&status.transport.as_deref()==Some("usb")&&status.device.as_deref()==Some(d.name.as_str())&&status.owner_identity.as_deref()==Some(serial)&&
+                        status.guarded_single_hid_enabled==Some(false)&&status.edit_session.is_none()&&status.session_generation==Some(1);
+                    if !matches{return Err(("Inspection identity or read-only capability changed; no reader opened".into(),Some(owner)))}
+                    if let Err(e)=verify_usb_unowned(helper,d,epoch,generation){return Err((e,Some(owner)))}
+                    if epoch.load(Ordering::Acquire)!=generation||!matches!(owner.try_wait(),Ok(None)){return Err(("Inspection cancelled during acquisition".into(),Some(owner)))}
+                    return Ok(owner)
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err(("Cannot open read-only inspection. Check the exact selected keyboard and its connection.".into(),Some(owner)))
+}
+
 #[cfg(target_os="linux")]
 fn stop_take_control(child:&mut Option<(u64,Child,PathBuf)>,events:&SyncSender<Event>){
     if let Some((generation,mut helper,path))=child.take(){
@@ -648,19 +722,21 @@ fn stop_take_control(child:&mut Option<(u64,Child,PathBuf)>,events:&SyncSender<E
 }
 fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Event>, epoch: Arc<AtomicU64>,latest_refresh:Arc<AtomicU64>,ctx:egui::Context) {
     let mut child = None;
+    let mut direct_watch=None;
+    let mut released_watch=None;
     let mut temporary_edit:Option<(u64,Child,PathBuf)>=None;
     #[cfg(target_os="linux")] let mut take_control_child:Option<(u64,Child,PathBuf)>=None;
     loop {
         match requests.recv_timeout(Duration::from_millis(150)) {
             Ok(Request::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                stop(&mut child);stop_temporary_edit(&mut temporary_edit,&events);
+                retire_watch(&mut child,&mut direct_watch,&mut released_watch);stop_temporary_edit(&mut temporary_edit,&events);
                 #[cfg(target_os="linux")] stop_take_control(&mut take_control_child,&events);
                 break;
             }
-            Ok(Request::Stop) => {stop(&mut child);stop_temporary_edit(&mut temporary_edit,&events);#[cfg(target_os="linux")] stop_take_control(&mut take_control_child,&events);},
+            Ok(Request::Stop) => {retire_watch(&mut child,&mut direct_watch,&mut released_watch);stop_temporary_edit(&mut temporary_edit,&events);#[cfg(target_os="linux")] stop_take_control(&mut take_control_child,&events);},
             Ok(Request::Discover(generation)) => {
                 if epoch.load(Ordering::Acquire) != generation { continue; }
-                stop(&mut child);stop_temporary_edit(&mut temporary_edit,&events);
+                retire_watch(&mut child,&mut direct_watch,&mut released_watch);stop_temporary_edit(&mut temporary_edit,&events);
                 #[cfg(target_os="linux")] stop_take_control(&mut take_control_child,&events);
                 let r = capture(&backend, &["--list"], Duration::from_secs(20), &epoch, generation)
                     .and_then(|s| serde_json::from_str::<Discovery>(&s).map_err(|e| e.to_string()));
@@ -732,12 +808,47 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Even
             }
             Ok(Request::Connect(generation, target)) => {
                 if epoch.load(Ordering::Acquire) != generation {
-                    if let Target::GuardedUsb(_,_,path)=&target{let clean=path.symlink_metadata().is_err_and(|e|e.kind()==std::io::ErrorKind::NotFound);let _=events.send(Event::DirectEditFinished(generation,clean));}
+                    if let Target::GuardedUsb(_,_,path)=&target{let clean=path_absent(path);let _=events.send(Event::DirectEditFinished(generation,clean));}
+                    if let Target::ReaderUsb(d,_,path,previous)=&target{
+                        if matching_direct_watch(&child,&direct_watch,d,*previous){retire_watch(&mut child,&mut direct_watch,&mut released_watch);}
+                        let clean=consume_release(&mut released_watch,d,*previous)&&path_absent(path);
+                        let _=events.send(Event::DirectEditFinished(generation,clean));
+                    }
                     #[cfg(target_os="linux")] if matches!(target,Target::TakeControl(..)){let _=events.send(Event::TakeControlFinished(generation,true));}
                     continue;
                 }
-                stop(&mut child);stop_temporary_edit(&mut temporary_edit,&events);
+                if let Target::ReaderUsb(d,_,_,previous)=&target{
+                    if child.is_some()&&!matching_direct_watch(&child,&direct_watch,d,*previous){
+                        let _=events.send(Event::InvalidStatus(generation,"Previous viewer identity changed; inspection not opened".into()));
+                        let _=events.send(Event::DirectEditFinished(generation,false));continue
+                    }
+                }
+                if matches!(&target,Target::ReaderUsb(..))&&temporary_edit.is_some(){
+                    let _=events.send(Event::InvalidStatus(generation,"Previous temporary owner is still active; inspection not opened".into()));
+                    let _=events.send(Event::DirectEditFinished(generation,false));continue
+                }
+                #[cfg(target_os="linux")]
+                if matches!(&target,Target::ReaderUsb(..))&&take_control_child.is_some(){
+                    let _=events.send(Event::InvalidStatus(generation,"Previous Edit connection is still active; inspection not opened".into()));
+                    let _=events.send(Event::DirectEditFinished(generation,false));continue
+                }
+                retire_watch(&mut child,&mut direct_watch,&mut released_watch);stop_temporary_edit(&mut temporary_edit,&events);
                 #[cfg(target_os="linux")] stop_take_control(&mut take_control_child,&events);
+                if let Target::ReaderUsb(d,helper,path,previous)=&target{
+                    if !consume_release(&mut released_watch,d,*previous){
+                        let _=events.send(Event::InvalidStatus(generation,"Previous read-only connection did not close cleanly. Check the selected keyboard before inspecting.".into()));
+                        let _=events.send(Event::DirectEditFinished(generation,false));continue
+                    }
+                    match start_temporary_reader(&backend,d,helper,path,&epoch,generation){
+                        Ok(owner)=>temporary_edit=Some((generation,owner,path.clone())),
+                        Err((error,owner))=>{
+                            let _=events.send(Event::InvalidStatus(generation,error));
+                            if let Some(owner)=owner{temporary_edit=Some((generation,owner,path.clone()));stop_temporary_edit(&mut temporary_edit,&events);}
+                            else{let _=events.send(Event::DirectEditFinished(generation,path_absent(path)));}
+                            continue
+                        }
+                    }
+                }else{released_watch=None;}
                 #[cfg(target_os="linux")]
                 if let Target::TakeControl(choice,token,helper,path)=&target{
                     match take_control::acquire(&backend,helper,choice,token,path,&epoch,generation){
@@ -842,14 +953,15 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Even
                                 if tx.send(Event::Error(generation, line)).is_err() { break; }
                             }
                         });
+                        direct_watch=if let Target::SelectedUsb(d,_)=&target{selected_watch(generation,d)}else{None};
                         child = Some((generation, c));
                     }
-                    Err(e) => { #[cfg(target_os="linux")] if matches!(&target,Target::TakeControl(..)){let _=events.send(Event::InvalidStatus(generation,format!("Cannot start Edit monitor: {e}")));stop_take_control(&mut take_control_child,&events);continue} if matches!(target,Target::GuardedUsb(..)){let _=events.send(Event::InvalidStatus(generation,format!("Cannot start guarded monitor: {e}")));stop_temporary_edit(&mut temporary_edit,&events);}else{let _=events.send(Event::Error(generation, format!("Cannot start monitor: {e}")));} }
+                    Err(e) => { #[cfg(target_os="linux")] if matches!(&target,Target::TakeControl(..)){let _=events.send(Event::InvalidStatus(generation,format!("Cannot start Edit monitor: {e}")));stop_take_control(&mut take_control_child,&events);continue} if matches!(target,Target::GuardedUsb(..)|Target::ReaderUsb(..)){let _=events.send(Event::InvalidStatus(generation,format!("Cannot start temporary monitor: {e}")));stop_temporary_edit(&mut temporary_edit,&events);}else{let _=events.send(Event::Error(generation, format!("Cannot start monitor: {e}")));} }
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        if child.as_ref().is_some_and(|(g,_)| epoch.load(Ordering::Acquire) != *g) { stop(&mut child); }
+        if child.as_ref().is_some_and(|(g,_)| epoch.load(Ordering::Acquire) != *g) { retire_watch(&mut child,&mut direct_watch,&mut released_watch); }
         if temporary_edit.as_ref().is_some_and(|(g,_,_)|epoch.load(Ordering::Acquire)!=*g){stop_temporary_edit(&mut temporary_edit,&events)}
         #[cfg(target_os="linux")] {
             if take_control_child.as_ref().is_some_and(|(g,_,_)|epoch.load(Ordering::Acquire)!=*g){stop_take_control(&mut take_control_child,&events);}
@@ -859,7 +971,7 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Even
         if let Some((generation, c)) = child.as_mut() {
             if matches!(c.try_wait(), Ok(Some(_)) | Err(_)) {
                 let _ = events.send(Event::Ended(*generation));
-                stop(&mut child);
+                retire_watch(&mut child,&mut direct_watch,&mut released_watch);
             }
         }
     }
@@ -950,6 +1062,8 @@ struct Desktop {
     usb_readiness:UsbReadiness,
     pending_usb_edit:Option<UsbChoice>,
     #[cfg(target_os="linux")] direct_edit_pending:Option<(u64,UsbChoice,PathBuf)>,
+    #[cfg(target_os="linux")] direct_owner_readonly:bool,
+    #[cfg(target_os="linux")] reader_opening:bool,
     #[cfg(target_os="linux")] direct_edit_uncertain:bool,
     #[cfg(target_os="linux")] direct_edit_recheck:bool,
     #[cfg(target_os="linux")] direct_edit_readiness:UsbReadiness,
@@ -963,6 +1077,7 @@ struct Desktop {
     ephemeral_ble:bool,
     ephemeral_usb:bool,
     ephemeral_edit:Option<(String,String)>,
+    ephemeral_reader:Option<(String,String)>,
     ephemeral_serial:Option<String>,
     refresh_seq:u64,
     pending_refresh:Option<u64>,
@@ -1036,6 +1151,8 @@ impl Desktop {
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:profile,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,serial_lease_review:None,usb_readiness:UsbReadiness::default(),pending_usb_edit:None,
              #[cfg(target_os="linux")] direct_edit_pending:None,
+             #[cfg(target_os="linux")] direct_owner_readonly:false,
+             #[cfg(target_os="linux")] reader_opening:false,
              #[cfg(target_os="linux")] direct_edit_uncertain:false,
              #[cfg(target_os="linux")] direct_edit_recheck:false,
              #[cfg(target_os="linux")] direct_edit_readiness:UsbReadiness::default(),
@@ -1044,7 +1161,7 @@ impl Desktop {
              #[cfg(target_os="linux")] takeover_uncertain:false,
              #[cfg(target_os="linux")] takeover_recheck:false,
              #[cfg(target_os="linux")] acquired_edit_session:None,
-             enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
+             enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_reader:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
             status: None, layer_usage: analytics::LayerUsage::default(), wpm_history: wpm_history::History::default(), status_received: None, device_rail: false, practice_open: false, practice: practice::Practice::default(), game_open:false, game:key_course::GameView::default(), agent_cli: None, agent_schema: None,
             route_tx,latest_route,route_seq:0,training:TrainingState::default(),
             maintenance: maintenance::PanelState::default(), diagnostics: maintenance_diagnostics::PanelState::default(), wiring_guide: wiring_guide::PanelState::default(), layout: None, layout_error: None, layout_stale: false, busy: false,
@@ -1090,7 +1207,10 @@ impl Desktop {
         self.layer_usage.reset();
         self.wpm_history.reset_observation();
         #[cfg(target_os="linux")] {self.editor.observe(None);self.editor_highlight=None;self.editor_reopen=None;self.behavior_panel.reset();}
-        if self.ephemeral_edit.take().is_some(){self.socket=None;}
+        let had_temporary_edit=self.ephemeral_edit.take().is_some();
+        let had_temporary_reader=self.ephemeral_reader.take().is_some();
+        if had_temporary_edit||had_temporary_reader{self.socket=None;}
+        #[cfg(target_os="linux")] {self.reader_opening=false;}
         #[cfg(target_os="linux")] {self.take_control_readiness.clear();self.acquired_edit_session=None;self.direct_edit_readiness.clear();}
         self.ephemeral_ble=false;self.ephemeral_usb=false;self.ephemeral_serial=None;self.serial_lease_review=None;self.usb_readiness.clear();self.pending_usb_edit=None;
         self.generation += 1;
@@ -1354,7 +1474,7 @@ impl Desktop {
         let status=self.status.as_ref().filter(|s|s.connected)?;
         let id=if self.ephemeral_usb||self.ephemeral_ble{
             remembered_ui::verified_identity(self.selected.as_ref()?,status)?
-        }else if let Some((product,serial))=self.ephemeral_edit.as_ref(){
+        }else if let Some((product,serial))=self.ephemeral_edit.as_ref().or(self.ephemeral_reader.as_ref()){
             if status.device.as_ref()!=Some(product)||status.owner_identity.as_ref()!=Some(serial)||status.transport.as_deref()!=Some("usb"){return None}
             remembered_boards::Identity::usb(product,serial).ok()?
         }else if let Some(profile)=self.expected_profile.as_ref(){
@@ -1581,24 +1701,55 @@ impl Desktop {
         let serial=d.usb_serial.as_ref().unwrap().clone();
         let choice=UsbChoice{product:d.name.clone(),serial:serial.clone()};
         self.reset_session();self.selected=Some(d.clone());self.socket=Some(path.clone());self.ephemeral_edit=Some((d.name.clone(),serial));
-        self.direct_edit_pending=Some((self.generation,choice,path.clone()));self.direct_edit_uncertain=false;self.direct_edit_recheck=false;
+        self.direct_edit_pending=Some((self.generation,choice,path.clone()));self.direct_edit_uncertain=false;self.direct_edit_recheck=false;self.direct_owner_readonly=false;
         self.busy=true;self.monitoring=true;
         if self.tx.send(Request::Connect(self.generation,Target::GuardedUsb(d,helper,path))).is_err(){self.direct_edit_pending=None;self.reset_session();self.errors.push("Editor worker unavailable".into())}
     }
 
 
     #[cfg(target_os="linux")]
+    fn can_start_behavior_reader(&self)->bool{
+        self.can_start_guarded_usb()&&!self.editor.active()&&!self.edit_guide_open&&!self.behavior_panel.is_pending()
+    }
+    #[cfg(target_os="linux")]
+    fn start_behavior_reader(&mut self,runtime:&std::path::Path){
+        if !self.can_start_behavior_reader(){return}
+        let d=self.selected.as_ref().unwrap().clone();let helper=self.helper.as_ref().unwrap().clone();
+        let Some(choice)=UsbChoice::device(&d)else{return};
+        if !runtime.is_absolute(){self.errors.push("Private runtime directory unavailable".into());return}
+        let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d|d.as_nanos()).unwrap_or(0);
+        if nonce==0{return}
+        let path=runtime.join("tmk-rmk").join(format!("gui-read-{}-{:x}.sock",std::process::id(),nonce));
+        let previous=self.generation;let serial=choice.serial.clone();
+        // User explicitly asked to inspect the current exact direct reader,
+        // not to enable Edit. Keep the same lifecycle fence until clean EOF.
+        self.reset_session();self.selected=Some(d.clone());self.socket=Some(path.clone());self.ephemeral_reader=Some((d.name.clone(),serial));
+        self.direct_edit_pending=Some((self.generation,choice,path.clone()));self.direct_edit_uncertain=false;self.direct_edit_recheck=false;
+        self.direct_owner_readonly=true;self.reader_opening=true;self.busy=true;self.monitoring=true;
+        if self.tx.send(Request::Connect(self.generation,Target::ReaderUsb(d,helper,path,previous))).is_err(){
+            // The old watcher may still be releasing. Keep the exact fence;
+            // explicit selected-serial lease inspection is required.
+            self.reset_session();self.direct_edit_uncertain=true;self.errors.push("Inspection worker unavailable. Check the previous keyboard connection.".into());
+        }
+    }
+    #[cfg(target_os="linux")]
+    fn reader_live_owner(&self)->bool{
+        let Some((product,serial))=self.ephemeral_reader.as_ref()else{return false};
+        self.direct_owner_readonly&&!self.direct_edit_uncertain&&self.direct_edit_pending.as_ref().is_some_and(|(g,choice,path)|*g==self.generation&&&choice.product==product&&&choice.serial==serial&&self.socket.as_ref()==Some(path))&&
+            self.status.as_ref().is_some_and(|s|s.connected&&s.error.is_none()&&s.transport.as_deref()==Some("usb")&&s.device.as_ref()==Some(product)&&s.owner_identity.as_ref()==Some(serial)&&s.session_generation==Some(1)&&s.guarded_single_hid_enabled==Some(false)&&s.edit_session.is_none())
+    }
+    #[cfg(target_os="linux")]
     fn direct_edit_finished(&mut self,generation:u64,clean:bool){
         let Some((g,choice,_))=self.direct_edit_pending.as_ref()else{return};
         if *g!=generation{return}
-        let same=self.ephemeral_edit.as_ref().is_some_and(|(p,s)|p==&choice.product&&s==&choice.serial)&&self.generation==generation;
+        let same=self.ephemeral_edit.as_ref().or(self.ephemeral_reader.as_ref()).is_some_and(|(p,s)|p==&choice.product&&s==&choice.serial)&&self.generation==generation;
         let prior=self.errors.last().cloned();
         if same{self.reset_session();let _=self.tx.send(Request::Stop);}
         if let Some(error)=prior{if self.errors.last()!=Some(&error){self.errors.push(error);}}
-        if clean{self.direct_edit_pending=None;self.direct_edit_uncertain=false;self.direct_edit_recheck=false;self.direct_edit_readiness.clear();}
+        if clean{self.direct_edit_pending=None;self.direct_edit_uncertain=false;self.direct_edit_recheck=false;self.direct_owner_readonly=false;self.direct_edit_readiness.clear();}
         else{
             self.direct_edit_uncertain=true;self.direct_edit_recheck=false;self.direct_edit_readiness.clear();
-            self.errors.push("Edit closure not verified. Check the previous keyboard before editing or flashing.".into());
+            self.errors.push(if self.direct_owner_readonly{"Inspection closure not verified. Check the previous keyboard before reconnecting.".into()}else{"Edit closure not verified. Check the previous keyboard before editing or flashing.".into()});
         }
     }
     #[cfg(target_os="linux")]
@@ -1608,7 +1759,7 @@ impl Desktop {
     }
     #[cfg(target_os="linux")]
     fn direct_edit_recovery_choice(&self)->Option<UsbChoice>{
-        if !self.direct_edit_uncertain||!self.direct_edit_recheck||self.ephemeral_edit.is_some(){return None}
+        if !self.direct_edit_uncertain||!self.direct_edit_recheck||self.ephemeral_edit.is_some()||self.ephemeral_reader.is_some(){return None}
         let (_,choice,path)=self.direct_edit_pending.as_ref()?;
         if !path.symlink_metadata().is_err_and(|e|e.kind()==std::io::ErrorKind::NotFound){return None}
         Some(choice.clone())
@@ -1624,7 +1775,7 @@ impl Desktop {
         if let Some(choice)=choice{
             if self.direct_edit_recovery_choice().as_ref()==Some(&choice)&&
                 self.direct_edit_readiness.value(&choice,self.generation,now)==UsbAvailability::Ready{
-                self.direct_edit_pending=None;self.direct_edit_uncertain=false;self.direct_edit_recheck=false;self.direct_edit_readiness.clear();
+                self.direct_edit_pending=None;self.direct_edit_uncertain=false;self.direct_edit_recheck=false;self.direct_owner_readonly=false;self.direct_edit_readiness.clear();
             }
         }
     }
@@ -1951,6 +2102,12 @@ impl Desktop {
         if self.takeover_pending.is_some()&&self.ephemeral_edit.is_some()&&self.acquired_edit_session.as_ref().is_none_or(|s|status.edit_session.as_ref()!=Some(s)){
             self.stop_mismatch("Take control session changed; no editor opened".into());return
         }
+        #[cfg(target_os="linux")]
+        if let Some((product,serial))=self.ephemeral_reader.as_ref(){
+            if !status.connected||status.error.is_some()||status.transport.as_deref()!=Some("usb")||status.device.as_ref()!=Some(product)||status.owner_identity.as_ref()!=Some(serial)||status.session_generation!=Some(1)||status.guarded_single_hid_enabled!=Some(false)||status.edit_session.is_some(){
+                self.stop_mismatch("Read-only inspection connection ended or identity changed. Reconnect explicitly.".into());return
+            }
+        }
         if let Some((product,serial))=self.ephemeral_edit.as_ref(){
             if !status.connected||status.transport.as_deref()!=Some("usb")||status.device.as_ref()!=Some(product)||status.owner_identity.as_ref()!=Some(serial)||status.guarded_single_hid_enabled!=Some(true){
                 self.stop_mismatch(status.error.unwrap_or("Guarded USB session disconnected or identity changed. Reconnect explicitly.".into()));return
@@ -1996,7 +2153,10 @@ impl Desktop {
         #[cfg(target_os="linux")]
         let changed=changed||self.status.as_ref().is_some_and(|old|old.edit_session!=status.edit_session);
         if changed || recovering {self.clear_layout();}
-        self.selected=Some(Device{name:next.product.clone(),transport:next.transport.clone(),..Device::default()});
+        if self.ephemeral_reader.is_none(){self.selected=Some(Device{name:next.product.clone(),transport:next.transport.clone(),..Device::default()});}
+        else if self.selected.as_ref().is_none_or(|d|d.name!=next.product||d.transport!=next.transport||d.usb_serial!=next.owner){
+            self.stop_mismatch("Selected physical USB identity changed during inspection.".into());return
+        }
         self.shared_identity=Some(next);
         self.status=Some(status);
         if changed || recovering {self.refresh_shared();}
@@ -2009,6 +2169,10 @@ impl Desktop {
         if !self.status.as_ref().is_some_and(|s|s.connected) {return}
         match result{
             Ok(r) if r.connected=>{
+                #[cfg(target_os="linux")]
+                if self.ephemeral_reader.is_some()&&(r.guarded_single_hid_enabled!=Some(false)||r.edit_session.is_some()){
+                    self.stop_mismatch("Inspection layout was not read-only; viewer stopped.".into());return
+                }
                 let got=match SharedIdentity::layout(&r){Ok(i)=>i,Err(e)=>{self.stop_mismatch(e);return}};
                 let Some(expected)=self.shared_identity.as_ref() else{return};
                 if expected.product!=got.product || expected.owner!=got.owner {
@@ -2040,12 +2204,17 @@ impl Desktop {
     #[cfg(target_os="linux")]
     fn behavior_read_allowed(&self)->bool {
         !self.busy&&!self.direct_edit_uncertain&&!self.takeover_uncertain&&
-            (self.direct_edit_pending.is_none()&&self.takeover_pending.is_none()||self.bound_edit_owner())&&
+            (self.direct_edit_pending.is_none()&&self.takeover_pending.is_none()||self.bound_edit_owner()||self.reader_live_owner())&&
             !self.editor.active()&&!self.edit_guide_open&&self.pending_refresh.is_none()
     }
     #[cfg(target_os="linux")]
     fn read_behavior_panel(&mut self){
         if !self.behavior_read_allowed(){return}
+        if self.can_start_behavior_reader(){
+            if let Some(runtime)=std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from){self.start_behavior_reader(&runtime);}
+            else{self.errors.push("Private runtime directory unavailable".into());}
+            return
+        }
         let selected=self.socket.as_ref().zip(self.status.as_ref()).and_then(|(p,s)|{
             behavior_inspector::Identity::from_status(s).map(|i|(p.clone(),i))
         });
@@ -2719,6 +2888,21 @@ impl eframe::App for Desktop {
         #[cfg(target_os="linux")] {self.remembered.poll();self.advance_usb_edit();self.tick_take_control(Instant::now());self.tick_direct_edit_recovery(Instant::now());}
         #[cfg(target_os="linux")]
         {
+            if self.reader_opening{
+                if self.reader_live_owner()&&self.behavior_read_allowed(){
+                    self.reader_opening=false;self.read_behavior_panel();
+                }else{
+                    let mut cancel=false;
+                    egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(20))).show(ctx,|ui|{
+                        ui.heading("Opening read-only behavior inspection");
+                        ui.spinner();ui.label("Closing the previous read-only connection and checking the same selected keyboard.");
+                        ui.label("No key changes or service changes.");
+                        if ui.button("Cancel inspection").clicked(){cancel=true;}
+                    });
+                    if cancel{self.disconnect();}
+                    ctx.request_repaint_after(frame_poll_interval(backlog,ctx.input(|i|i.focused)));return
+                }
+            }
             let current=self.status.as_ref().and_then(behavior_inspector::Identity::from_status);
             self.behavior_panel.observe(current.as_ref());
             if self.behavior_panel.open{
@@ -2830,6 +3014,7 @@ impl eframe::App for Desktop {
         #[cfg(target_os="linux")] let mut recheck_direct_edit=false;
         #[cfg(target_os="linux")] let mut show_behaviors=false;
         #[cfg(target_os="linux")] let behavior_available=self.behavior_read_allowed();
+        #[cfg(target_os="linux")] let reader_live=self.reader_live_owner();
         let diagnostic_available=!self.wiring_guide.open;
         #[cfg(target_os="linux")] let diagnostic_available=diagnostic_available&&!self.editor.active()&&!self.edit_guide_open;
         #[cfg(all(target_os="linux",feature="first-flash-beta"))] let diagnostic_available=diagnostic_available&&!self.firmware_transfer.open;
@@ -2856,6 +3041,11 @@ impl eframe::App for Desktop {
                         else if self.ephemeral_edit.is_some(){ui.label("Opening Edit…");if ui.button("Cancel Edit").clicked(){leave_edit=true;}}
                         else if self.takeover_uncertain{ui.label(if self.takeover_recheck{"Checking previous Edit connection…"}else{"Edit closure not verified"});if ui.add_enabled(!self.busy,egui::Button::new("Check previous keyboard")).clicked(){recheck_edit=true;}}
                         else{ui.label("Returning to Read only…");}
+                    } else if self.direct_edit_pending.is_some()&&self.direct_owner_readonly{
+                        if reader_live{bench::etch(ui,"Read only · inspection");if ui.button("Close inspection").clicked(){leave_edit=true;}}
+                        else if self.ephemeral_reader.is_some(){ui.label("Opening read-only inspection…");if ui.button("Cancel inspection").clicked(){leave_edit=true;}}
+                        else if self.direct_edit_uncertain{ui.label(if self.direct_edit_recheck{"Checking previous inspection…"}else{"Inspection closure not verified"});if ui.add_enabled(!self.busy,egui::Button::new("Check previous keyboard")).clicked(){recheck_direct_edit=true;}}
+                        else{ui.label("Closing inspection…");}
                     } else if self.direct_edit_pending.is_some(){
                         if bound_owner{bench::etch(ui,"Edit");if ui.button("Close Edit").clicked(){leave_edit=true;}}
                         else if self.ephemeral_edit.is_some(){ui.label("Opening Edit…");if ui.button("Cancel Edit").clicked(){leave_edit=true;}}
@@ -3490,6 +3680,8 @@ mod tests {
             registry:None,selected_profile:None,expected_profile:None,pending_enrollment:None,launch_profile:None,adding_board:false,enrollment_alias:String::new(),
             enrollment_usb:None,serial_lease_review:None,usb_readiness:UsbReadiness::default(),pending_usb_edit:None,
              #[cfg(target_os="linux")] direct_edit_pending:None,
+             #[cfg(target_os="linux")] direct_owner_readonly:false,
+             #[cfg(target_os="linux")] reader_opening:false,
              #[cfg(target_os="linux")] direct_edit_uncertain:false,
              #[cfg(target_os="linux")] direct_edit_recheck:false,
              #[cfg(target_os="linux")] direct_edit_readiness:UsbReadiness::default(),
@@ -3498,7 +3690,7 @@ mod tests {
              #[cfg(target_os="linux")] takeover_uncertain:false,
              #[cfg(target_os="linux")] takeover_recheck:false,
              #[cfg(target_os="linux")] acquired_edit_session:None,
-             enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
+             enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_reader:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
             status:None,layer_usage:analytics::LayerUsage::default(),wpm_history:wpm_history::History::default(),status_received:None,device_rail:false,practice_open:false,practice:practice::Practice::default(),game_open:false,game:key_course::GameView::default(),agent_cli:None,agent_schema:None,route_tx:_events.clone(),latest_route:Arc::new(AtomicU64::new(0)),route_seq:0,training:TrainingState::default(),maintenance:maintenance::PanelState::default(),diagnostics:maintenance_diagnostics::PanelState::default(),wiring_guide:wiring_guide::PanelState::default(),layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
             preview_layer:None,search:SearchState::default(),selected_key:None,
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
@@ -4514,6 +4706,45 @@ mod tests {
         assert_eq!(r.value(&choice,1,Instant::now()),UsbAvailability::Ready);
         let log=std::fs::read_to_string(fixture.path.with_extension("sh.log")).unwrap();
         assert_eq!(log.trim(),"inspect-serial-lease --device tmk-sam --serial rynk:sam-fixture");
+    }
+    #[cfg(target_os="linux")]
+    #[test]
+    fn reader_transition_consumes_only_expected_clean_reaped_watch(){
+        for success in [true,false]{
+            let temp=TestBackend::new("usb-readiness.sh");
+            let lease=temp.dir.join("selected-reader-lease");std::fs::write(&lease,"fixture").unwrap();
+            let identity=SelectedWatch{generation:7,serial:"rynk:test".into(),lease:lease.clone()};
+            let mut c=Command::new("sh");
+            c.arg("-c").arg(if success{"cat >/dev/null; rm -f \"$1\"; exit 0"}else{"cat >/dev/null; rm -f \"$1\"; exit 7"})
+                .arg("_").arg(&lease).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+            let mut child=Some((7,c.spawn().unwrap()));let mut direct=Some(identity.clone());let mut released=None;
+            retire_watch(&mut child,&mut direct,&mut released);assert!(child.is_none()&&direct.is_none()&&path_absent(&lease));
+            assert_eq!(released.as_ref().unwrap().clean,success);
+            let mut wrong=identity.clone();wrong.generation=6;
+            let mut stale=Some(ReleasedWatch{identity:identity.clone(),clean:success});
+            assert!(!consume_release_for(&mut stale,Some(wrong)));assert!(stale.is_none());
+            assert_eq!(consume_release_for(&mut released,Some(identity.clone())),success);
+            assert!(!consume_release_for(&mut released,Some(identity)));
+        }
+    }
+    #[cfg(target_os="linux")]
+    #[test]
+    fn reader_open_is_explicit_and_never_marks_edit_authority(){
+        let (mut d,requests)=test_viewer();let temp=TestBackend::new("usb-readiness.sh");
+        let choice=temporary_usb_fixture();let serial=choice.usb_serial.clone().unwrap();
+        d.socket=None;d.helper=Some("/fixture/helper".into());d.ephemeral_usb=true;d.ephemeral_serial=Some(serial.clone());d.selected=Some(choice.clone());d.busy=false;
+        d.status=Some(serde_json::from_value(serde_json::json!({"connected":true,"device":choice.name,"transport":"usb","direct_serial":serial})).unwrap());
+        d.layout=Some(serde_json::from_value(serde_json::json!({"connected":true,"device":choice.name,"transport":"usb","direct_serial":serial})).unwrap());
+        let old=d.generation;assert!(d.can_start_behavior_reader());
+        d.start_behavior_reader(&temp.dir);assert!(d.reader_opening&&d.direct_owner_readonly&&d.direct_edit_pending.is_some());
+        assert!(d.ephemeral_edit.is_none()&&!d.bound_edit_owner()&&!d.reader_live_owner());
+        let g=d.generation;
+        assert!(matches!(requests.try_recv().unwrap(),Request::Connect(n,Target::ReaderUsb(_,_,_,previous)) if n==g&&previous==old));
+        assert!(requests.try_recv().is_err()); // no preview/apply/claim of another board
+        d.disconnect();assert!(d.direct_edit_pending.is_some()&&!d.reader_opening);
+        d.direct_edit_finished(g+1,true);assert!(d.direct_edit_pending.is_some());
+        d.direct_edit_finished(g,false);assert!(d.direct_edit_uncertain&&d.direct_owner_readonly);
+        assert!(!d.behavior_read_allowed());
     }
     #[cfg(target_os="linux")]
     #[test]
