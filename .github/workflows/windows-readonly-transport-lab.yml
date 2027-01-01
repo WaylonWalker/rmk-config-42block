@@ -25,7 +25,5 @@ jobs:
         run: |
           cargo +stable build --locked --release --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $help = & "target/x86_64-pc-windows-msvc/release/rmk-status.exe" --help | Out-String
-          if ($LASTEXITCODE -ne 0 -or $help -notmatch "rmk-status") { throw "Help failed" }
-          $refused = & "target/x86_64-pc-windows-msvc/release/rmk-status.exe" --transport usb --device synthetic-sam --exact-device --selected-usb-serial rynk:fixture --layout 2>&1 | Out-String
-          if ($LASTEXITCODE -eq 0 -or $refused -notmatch "Discovery-only") { throw "Production read-only capability must remain unavailable" }
+          python -c "import subprocess; exe='target/x86_64-pc-windows-msvc/release/rmk-status.exe'; h=subprocess.run([exe,'--help'],capture_output=True,text=True,timeout=10); print(h.returncode,h.stdout); assert h.returncode==0 and 'rmk-status' in h.stdout; r=subprocess.run([exe,'--transport','usb','--device','synthetic-sam','--exact-device','--selected-usb-serial','rynk:fixture','--layout'],capture_output=True,text=True,timeout=10); print(r.returncode,r.stderr); assert r.returncode==2 and 'Discovery-only' in r.stderr"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
