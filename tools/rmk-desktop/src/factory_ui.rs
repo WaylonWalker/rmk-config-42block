@@ -181,6 +181,7 @@ fn read_log(path:&Path)->String{
 }
 fn run_child(work:&Path,label:&str,args:&[String],progress:bool,cancel:&AtomicBool,tx:&Sender<Update>)
     ->Result<(Value,Progress),Failure>{
+    if cancel.load(Ordering::Acquire){return Err(Failure{message:"Build cancelled. No firmware transfer started.".into(),details:String::new(),uncertain:false})}
     let out=work.join(format!("{label}.out"));let err=work.join(format!("{label}.err"));let ev=work.join(format!("{label}.ndjson"));
     let outfile=OpenOptions::new().create_new(true).write(true).mode(0o600).open(&out).map_err(|_|"Cannot create result stream".to_owned())?;
     let errfile=OpenOptions::new().create_new(true).write(true).mode(0o600).open(&err).map_err(|_|"Cannot create diagnostics stream".to_owned())?;
@@ -221,8 +222,8 @@ fn run_child(work:&Path,label:&str,args:&[String],progress:bool,cancel:&AtomicBo
     };
     let gone=group_absent(pid);
     if !gone{return Err(Failure{message:"Compiler process group did not close; do not start another build".into(),details:read_log(&err),uncertain:true})}
-    if stop.is_some()||cancel.load(Ordering::Acquire){return Err(Failure{message:"Build cancelled. No firmware transfer started.".into(),details:read_log(&err),uncertain:false})}
     if let Some(message)=error{return Err(Failure{message,details:read_log(&err),uncertain:false})}
+    if stop.is_some()||cancel.load(Ordering::Acquire){return Err(Failure{message:"Build cancelled. No firmware transfer started.".into(),details:read_log(&err),uncertain:false})}
     if !exit.success(){return Err(Failure{message:"Check the selected recipe and installed build tools, then retry explicitly.".into(),details:read_log(&err),uncertain:false})}
     let v=serde_json::from_slice(&read_bounded(&out,MAX_JSON)?).map_err(|_|"Invalid final source receipt".to_owned())?;
     Ok((v,parser))
@@ -395,4 +396,17 @@ mod tests{
         assert!(p.receipt(&json!({"project_sha256":"1".repeat(64),"flash_authority":false,"status":"validated","complete_requested":true}),Kind::Validate).is_ok());assert!(p.accept(&event(3,"checking_cache")).is_err());}
     #[test]fn incomplete_draft_roundtrips_and_catalog_stays_hold(){let draft=Draft::default();let dir=fresh_workspace().unwrap();let path=dir.join("draft.json");save_draft(&path,&draft).unwrap();assert_eq!(load_draft(&path).unwrap(),draft);
         assert!(save_draft(&path,&draft).is_err());assert!(draft.body().is_err());let mut d=Draft::synthetic();d.diy=false;assert!(d.body().is_err());fs::remove_dir_all(dir).unwrap();}
+    #[test]fn scoped_child_cancel_reaps(){
+        let dir=fresh_workspace().unwrap();
+        write_new(&dir.join("tmk_factory_cli.py"),b"import time\ntime.sleep(20)\n").unwrap();
+        let flag=Arc::new(AtomicBool::new(false));let setter=flag.clone();
+        let t=thread::spawn(move||{thread::sleep(Duration::from_millis(150));setter.store(true,Ordering::Release)});
+        let (tx,_)=mpsc::channel();let started=Instant::now();
+        let result=run_child(&dir,"cancel",&[],false,&flag,&tx);
+        t.join().unwrap();
+        match result{Err(f)=>{assert!(!f.uncertain);assert!(f.message.contains("cancelled"));},Ok(_)=>panic!("cancelled child reported success")}
+        assert!(started.elapsed()<Duration::from_secs(5));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
 }
