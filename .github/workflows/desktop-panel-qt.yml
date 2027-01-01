@@ -25,7 +25,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 benchmark_latency.py --samples 100 | tee latency-proof.json
-          python3 -c 'import json; d=json.load(open("latency-proof.json")); assert d["samples"]==100 and not d["keyboard_transport_measured"] and not d["desktop_render_measured"]'
+          python3 -c 'import json,math; d=json.load(open("latency-proof.json")); assert d["schema"]==1 and d["samples"]==100 and d["scope"]=="synthetic local FIFO event to panel NDJSON observer" and d["keyboard_transport_measured"] is False and d["desktop_render_measured"] is False; assert all(math.isfinite(d[k]) and d[k]>=0 for k in ("median_ms","p95_ms","max_ms")) and d["median_ms"]<=d["p95_ms"]<=d["max_ms"]'
       - name: Install QtQuick test runtime (not Quickshell)
         run: |
           sudo apt-get update -qq
