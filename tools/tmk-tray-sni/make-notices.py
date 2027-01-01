@@ -20,6 +20,15 @@ for p in sorted((p for p in data["packages"] if p["id"] in selected and p.get("s
     vcs=module.vcs_detail(p)
     if vcs:lines.append("  "+vcs)
     notice=module.source_texts(p)+module.upstream_texts(p)
+    if p["name"]=="ksni" and p["version"]=="0.3.9":
+        # The license filename UNLICENSE wasn't recognized by the existing
+        # collector. Exact official v0.3.9 Git-tag source is pinned here.
+        pinned=Path(__file__).resolve().parent/"licenses/ksni-0.3.9-UNLICENSE"
+        content=pinned.read_bytes()
+        # Use literal NUL in Git object header.
+        gitblob=hashlib.sha1(f"blob {len(content)}".encode()+b"\x00"+content).hexdigest()
+        if gitblob!="68a49daad8ff7e35068f2b7a97d643aab440eaec":raise SystemExit("Pinned ksni upstream license mismatch")
+        notice.append(("pinned https://github.com/iovxw/ksni/blob/v0.3.9/UNLICENSE (Git blob "+gitblob+")",hashlib.sha256(content).hexdigest(),content.decode("utf-8")))
     if not notice:
         missing.append((p["name"],p["version"],scope))
         if scope=="normal":normal_missing.append((p["name"],p["version"]))
