@@ -16,16 +16,27 @@ def calls(root):
     try:return [json.loads(w) for w in (root/"calls.jsonl").read_text().splitlines() if w]
     except (OSError,ValueError):return []
 def screen(win,p):subprocess.run(["import","-window",win,str(p)],check=True)
-def text(win,p):
-    screen(win,p)
-    # Match actual rendered glyphs, allowing OCR spacing/hyphen variation.
-    pixels=cmd("convert",str(p),"-resize","200%","-colorspace","Gray","png:-")
-    out=cmd("tesseract","stdin","stdout","--psm","11",input=pixels,stderr=subprocess.DEVNULL).decode().lower()
-    p.with_suffix(".ocr.txt").write_text(out)
-    return out
 def visible(win,p,phrase):
+    screen(win,p)
     norm=lambda value:re.sub(r"[^a-z0-9]","",value.lower())
-    return norm(phrase) in norm(text(win,p))
+    want=norm(phrase);seen=[]
+    # Match actual rendered text using original and inverted enlarged pixels.
+    # For fixed 204-point rail or 2-column setup card, narrow OCR to actual
+    # screenshot-derived region. Never click guessed coordinates.
+    w,h=map(int,cmd("identify","-format","%w %h",str(p)).split())
+    crop=[]
+    if "open hotplugpad" in phrase:crops=[[],["-crop",f"{min(260,w)}x{h}+0+0","+repage"]]
+    elif "hotplugpad" in phrase:crops=[[],["-crop",f"{max(1,(w-204)//2+36)}x{h}+204+0","+repage"]]
+    else:crops=[[]]
+    passes=[(1,11,False,[]),(2,11,True,[]),(2,6,False,[])]
+    if len(crops)>1:passes.insert(1,(3,11,True,crops[1]))
+    for scale,mode,invert,crop in passes:
+        pixels=cmd("convert",str(p),*crop,"-resize",f"{scale*100}%","-colorspace","Gray",*(["-negate"] if invert else []),"png:-")
+        out=cmd("tesseract","stdin","stdout","--psm",str(mode),input=pixels,stderr=subprocess.DEVNULL).decode().lower()
+        seen.append(out)
+        if want in norm(out):
+            p.with_suffix(".ocr.txt").write_text("\n--- OCR pass ---\n".join(seen));return True
+    p.with_suffix(".ocr.txt").write_text("\n--- OCR pass ---\n".join(seen));return False
 def click(win,p,label):subprocess.run([sys.executable,str(HERE/"click_fixture_text.py"),win,str(p),label],check=True,timeout=30)
 def alive(pid):
     try:os.kill(pid,0);return True
@@ -55,13 +66,14 @@ def run(mode,disconnect=False):
             win=wait_for(mapped_and_focused)
             if mode=="setup":
                 wait_for(lambda:any(x["args"]==["--list","--transport","usb"] and not x["present"] for x in calls(root)))
-                wait_for(lambda:visible(win,image,"connect your keyboard"),15)
+                wait_for(lambda:visible(win,image,"Open a detected keyboard read only"),15)
                 screen(win,OUT/"setup-empty.png")
                 def set_state(present):
                     p=root/"state.tmp";p.write_text(json.dumps({"present":present}));p.replace(root/"state.json")
                     return time.monotonic()
                 # No simulated udev events: this measures real fallback polling and rendered rows.
                 begin=set_state(True)
+                wait_for(lambda:any(x["args"]==["--list","--transport","usb"] and x["present"] and x["time_ns"]/1e9>=begin for x in calls(root)),5)
                 wait_for(lambda:visible(win,image,"hotplugpad"),7);latency=time.monotonic()-begin
                 assert latency<7,latency
                 screen(win,OUT/"setup-plugged.png")
