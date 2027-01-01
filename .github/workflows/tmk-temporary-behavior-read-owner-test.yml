@@ -1,0 +1,25 @@
+name: Temporary exact USB reader policy tests
+on:
+  push:
+    branches: [dot/tmk-temporary-behavior-read-owner-20270101]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: tools/rmk-status -> target
+      - run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config
+      - name: Compile and test exact native status with synthetic peers
+        working-directory: tools/rmk-status
+        run: cargo +stable test --locked --release --target x86_64-unknown-linux-gnu
