@@ -64,7 +64,8 @@ jobs:
           done={s["name"]:s["conclusion"] for s in jobs[0]["steps"]}
           for name in ("Admit only the exact cryptographically verified immutable upstream asset","Build exact locked WASM demo","Test pinned Rynk codec","Smoke test same WebHID fixture and offline demo in Chrome"):
               assert done[name]=="success",name
-          logs=api("actions/jobs/164737108598/logs").decode("utf-8",errors="replace")
+          logs=subprocess.check_output(["gh","api","--allow-escape-sequences",f"repos/{repo}/actions/jobs/164737108598/logs"]).decode("utf-8",errors="replace")
+          # Captured only in memory; never print untrusted terminal sequences.
           assert "36fdf1d54baaae84e04b7e58ea2d055284623e566a7fb2f7db3b223db7ec6e94  " in logs
           def observed(label):
               values=[]
