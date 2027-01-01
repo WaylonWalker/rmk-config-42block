@@ -16,6 +16,7 @@ Rectangle {
     function value(v, suffix) { return v === null || v === undefined ? "—" : String(v) + (suffix || "") }
     function label(b) {
         if (!b.connected) return "Offline"
+        if (b.legacy_text !== undefined) return b.legacy_text
         return (b.layer_name || "L" + value(b.layer)) + " · " + value(b.wpm, " WPM") +
                " · " + (b.profile === null ? "BT —" : "BT " + b.profile)
     }
@@ -54,7 +55,7 @@ Rectangle {
                         }
                         Label {
                             width: parent.width
-                            text: root.label(modelData) + " · " + root.value(modelData.battery_percent, "%")
+                            text: root.label(modelData) + (modelData.legacy_text === undefined && modelData.connected ? " · " + root.value(modelData.battery_percent, "%") : "")
                             textFormat: Text.PlainText; elide: Text.ElideRight
                         }
                     }
@@ -71,10 +72,18 @@ Rectangle {
             }
             Switch {
                 text: "Follow typing (WPM estimate)"
+                visible: root.model.snapshot.controls.follow_activity === true
                 checked: root.model.snapshot.follow
                 onToggled: root.model.action(["follow", checked ? "on" : "off"])
             }
+            Label {
+                visible: root.model.snapshot.mode === "legacy-display"
+                text: "Legacy status: field selection and typing follow require a newer TMK helper."
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
             Flow {
+                visible: root.model.snapshot.controls.structured_fields === true
                 Layout.fillWidth: true
                 spacing: 5
                 Repeater {

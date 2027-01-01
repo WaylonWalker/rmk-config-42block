@@ -6,8 +6,12 @@ HERE=pathlib.Path(__file__).resolve().parent
 FAKE='''#!/usr/bin/env python3
 import json,sys,time
 pid=sys.argv[3] if len(sys.argv)>3 else None
-if sys.argv[1]=="list":
- print(json.dumps({"profiles":[{"profile_id":p,"alias":a,"device":"fixture","active":True,"configured":True} for p,a in [("default","42block"),("board-0123456789ab","Sam")]],"pinned_profile":"default"}))
+if sys.argv[1]=="--help":
+ print("usage: owner {list,telemetry,waybar}")
+elif sys.argv[2:]==["--help"]:
+ sys.exit(0)
+elif sys.argv[1]=="list":
+ print(json.dumps({"profiles":[{"profile_id":p,"alias":a,"device":"fixture","owner_identity":"rynk:"+p,"active":True,"configured":True} for p,a in [("default","42block"),("board-0123456789ab","Sam")]],"pinned_profile":"default"}))
 else:
  print(json.dumps({"schema":1,"profile_id":pid,"device":"fixture","connected":True,"session_generation":1,"wpm":0,"layer":0,"profile":0}),flush=True)
  while True: time.sleep(60)

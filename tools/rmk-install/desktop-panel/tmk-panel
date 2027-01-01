@@ -92,10 +92,15 @@ def registry(value):
     for row in value["profiles"]:
         if not isinstance(row, dict): raise ValueError("Invalid owner registry")
         pid = row.get("profile_id")
-        if not valid_id(pid) or pid in result or type(row.get("active")) is not bool or row.get("configured") is not True or not text(row.get("device")):
+        identity = text(row.get("owner_identity"))
+        if not valid_id(pid) or pid in result or type(row.get("active")) is not bool or row.get("configured") is not True or not text(row.get("device")) or not identity:
             raise ValueError("Invalid owner profile")
+        if any(existing["_identity"] == identity for existing in result.values()):
+            raise ValueError("Ambiguous enrolled board identity")
+        # Keep the enrollment binding only internally: if the same profile ID
+        # is re-enrolled to a different physical board, restart its subscriber.
         result[pid] = {"id": pid, "name": text(row.get("alias")) or row["device"],
-                       "device": row["device"], "active": row["active"]}
+                       "device": row["device"], "active": row["active"], "_identity": identity}
     pin = value.get("pinned_profile")
     return result, pin if valid_id(pin) and pin in result else None
 
@@ -126,6 +131,50 @@ def local_json(argv, timeout):
                           timeout=timeout,check=True)
     if len(result.stdout)>MAX: raise ValueError("Local response exceeds limit")
     return json.loads(result.stdout)
+
+def probe_mode(owner):
+    """Discover the public helper subcommands without opening a board."""
+    try:
+        help_text = subprocess.run([str(owner), "--help"], capture_output=True, timeout=5, check=True).stdout
+        if len(help_text) > MAX: return "unavailable"
+        # Inspect the advertised command set, not human-readable device status.
+        commands = re.search(rb"\{([a-z0-9,-]+)\}", help_text)
+        if not commands: return "unavailable"
+        names = commands.group(1).split(b",")
+        if b"telemetry" in names:
+            args, mode = ["telemetry", "--help"], "structured"
+        elif b"waybar" in names:
+            args, mode = ["waybar", "--help"], "legacy-display"
+        else: return "unavailable"
+        result = subprocess.run([str(owner), *args], stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=5)
+        return mode if result.returncode == 0 else "unavailable"
+    except (OSError, subprocess.SubprocessError):
+        return "unavailable"
+
+
+def legacy_frame(value):
+    """Legacy helper already verified exact enrolled identity on its socket.
+    Treat its preformatted Waybar text as opaque display, never infer fields.
+    """
+    if not isinstance(value, dict):
+        raise ValueError("Malformed legacy status")
+    classes = value.get("class")
+    if isinstance(classes, str): classes = [classes]
+    if not isinstance(classes, list) or not all(isinstance(x,str) for x in classes):
+        raise ValueError("Malformed legacy status class")
+    online = "connected" in classes
+    offline = "disconnected" in classes
+    if online == offline:
+        raise ValueError("Ambiguous legacy status")
+    if offline: return {"connected":False}
+    val = value.get("text")
+    if not isinstance(val,str) or len(val)>2048: raise ValueError("Malformed legacy text")
+    label=html.unescape(val)
+    if not label or len(label)>512 or not label.isprintable():
+        raise ValueError("Malformed legacy text")
+    return {"connected":True,"legacy_text":label}
+
 
 def frame(value, row):
     if (not isinstance(value, dict) or type(value.get("schema")) is not int or value["schema"] != 1
@@ -177,12 +226,17 @@ def summary(s, fields, compact=False):
             "transport": (s.get("active_transport") or s.get("transport") or "—").upper()}
     return " · ".join(vals[x] for x in fields)
 
-def snapshot(rows, pin, prefs, live, inferred, available):
+def public_row(row):
+    return {k: row[k] for k in ("id","name","device","active")}
+
+
+def snapshot(rows, pin, prefs, live, inferred, available, mode="structured"):
     pid = selected(rows, pin, prefs, live, inferred)
-    boards = [{**row, **live.get(k, {"connected": False})} for k,row in sorted(rows.items())]
-    return {"schema": 1, "available": available, "selected": pid, "density": prefs["density"],
-            "follow": prefs["follow"], "fields": prefs["fields"], "boards": boards,
-            "controls": {"select_device": True, "set_layer": False, "switch_bt": False}}
+    boards = [{**public_row(row), **live.get(k, {"connected": False})} for k,row in sorted(rows.items())]
+    return {"schema": 1, "available": available, "mode": mode, "selected": pid, "density": prefs["density"],
+            "follow": prefs["follow"] and mode == "structured", "fields": prefs["fields"], "boards": boards,
+            "controls": {"select_device": True, "set_layer": False, "switch_bt": False,
+                         "structured_fields": mode == "structured", "follow_activity": mode == "structured"}}
 
 def waybar(s):
     boards = s["boards"]
@@ -191,16 +245,21 @@ def waybar(s):
     small = s["density"] == "small"
     label = f"⌨ {count}" if small else "⌨ " + (board["name"][:24] if board else "TMK")
     if board and board["connected"]:
-        fields = list(s["fields"])
-        if s["density"] == "large": fields += [x for x in FIELDS if x not in fields]
-        extra = summary(board, fields, small)
-        if extra: label += " · " + extra
+        if "legacy_text" in board:
+            if not small: label = board["legacy_text"]
+        else:
+            fields = list(s["fields"])
+            if s["density"] == "large": fields += [x for x in FIELDS if x not in fields]
+            extra = summary(board, fields, small)
+            if extra: label += " · " + extra
     elif board: label += " · offline"
     lines = [f"{count} connected / {len(boards)} enrolled"]
     for b in boards:
         lines.append(("• " if b["id"] == s["selected"] else "  ") + b["name"] + " — " +
-                     (summary(b, FIELDS) if b["connected"] else "offline"))
+                     (b.get("legacy_text", summary(b, FIELDS)) if b["connected"] else "offline"))
     if not s["available"]: lines.append("Owner registry unavailable")
+    if s.get("mode") == "legacy-display": lines.append("Legacy status: field selection and typing follow require structured telemetry")
+    if s.get("mode") == "unavailable": lines.append("Supported owner status command unavailable")
     lines.append("Scroll: select · Middle: density · Click: open")
     esc = lambda v: html.escape(v, quote=False)
     return {"text": esc(label), "tooltip": esc("\n".join(lines)),
@@ -224,8 +283,8 @@ async def read_registry(owner):
         await terminate(child)
 
 class Watch:
-    def __init__(self, owner, prefs_path, kind):
-        self.owner = owner; self.path = prefs_path; self.kind = kind
+    def __init__(self, owner, prefs_path, kind, mode):
+        self.owner = owner; self.path = prefs_path; self.kind = kind; self.mode = mode
         self.rows = {}; self.live = {}; self.workers = {}; self.pin = None
         self.inferred = None; self.available = False; self.prefs = dict(DEFAULT)
         self.changed = asyncio.Event(); self.last = None
@@ -234,17 +293,18 @@ class Watch:
         while True:
             child = None
             try:
-                child = await asyncio.create_subprocess_exec(str(self.owner), "telemetry", "--profile", pid, "--watch",
+                args = ["telemetry", "--profile", pid, "--watch"] if self.mode == "structured" else ["waybar", "--profile", pid]
+                child = await asyncio.create_subprocess_exec(str(self.owner), *args,
                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, limit=MAX)
                 while True:
                     raw = await child.stdout.readline()
                     if not raw or len(raw) >= MAX or not raw.endswith(b"\n"): raise ValueError("Owner stream ended")
-                    current = frame(json.loads(raw), row)
+                    current = frame(json.loads(raw), row) if self.mode == "structured" else legacy_frame(json.loads(raw))
                     previous = self.live.get(pid, {})
-                    if (previous.get("connected") and current.get("connected")
+                    if (self.mode == "structured" and previous.get("connected") and current.get("connected")
                         and current["session_generation"] < previous["session_generation"]):
                         raise ValueError("Session generation regressed")
-                    if activity(previous, current) and self.prefs["follow"] and self.prefs["selected"] != pid:
+                    if self.mode == "structured" and activity(previous, current) and self.prefs["follow"] and self.prefs["selected"] != pid:
                         # Persist only a changed selection so all panel instances and
                         # click actions agree. A concurrent manual selection wins.
                         def follow(prefs):
@@ -274,7 +334,7 @@ class Watch:
                     del self.workers[pid]; self.live.pop(pid, None)
             self.rows = rows
             for pid, row in rows.items():
-                if row["active"] and pid not in self.workers:
+                if row["active"] and pid not in self.workers and self.mode != "unavailable":
                     self.workers[pid] = asyncio.create_task(self.stream(pid, row))
             self.changed.set()
             await asyncio.sleep(REGISTRY_INTERVAL)
@@ -296,7 +356,7 @@ class Watch:
         try:
             while True:
                 await self.changed.wait(); self.changed.clear()
-                s = snapshot(self.rows, self.pin, self.prefs, self.live, self.inferred, self.available)
+                s = snapshot(self.rows, self.pin, self.prefs, self.live, self.inferred, self.available, self.mode)
                 if self.kind == "waybar": s = waybar(s)
                 if s != self.last:
                     print(json.dumps(s, ensure_ascii=False), flush=True); self.last = s
@@ -320,18 +380,21 @@ def main():
     d = sub.add_parser("density"); d.add_argument("value", choices=(*DENSITIES,"cycle"))
     f = sub.add_parser("follow"); f.add_argument("value", choices=("on","off"))
     f = sub.add_parser("fields"); f.add_argument("values", nargs="*", choices=FIELDS)
-    a = p.parse_args(); owner = owner_path(); path = preference_path()
+    a = p.parse_args(); owner = owner_path()
     try:
+        path = preference_path()
         if not owner.is_absolute(): raise ValueError("Owner path must be absolute")
         if a.command == "watch":
             async def serve():
-                task = asyncio.create_task(Watch(owner,path,a.format).run())
+                task = asyncio.create_task(Watch(owner,path,a.format,probe_mode(owner)).run())
                 loop = asyncio.get_running_loop()
                 for sig in (signal.SIGTERM, signal.SIGINT): loop.add_signal_handler(sig, task.cancel)
                 try: await task
                 except asyncio.CancelledError: pass
             asyncio.run(serve()); return 0
         if a.command in ("density","follow","fields"):
+            if (a.command == "fields" or (a.command == "follow" and a.value == "on")) and probe_mode(owner) != "structured":
+                raise ValueError("This preference requires structured owner telemetry; update TMK")
             def edit(prefs):
                 if a.command == "density": prefs["density"] = DENSITIES[(DENSITIES.index(prefs["density"])+1)%3] if a.value=="cycle" else a.value
                 elif a.command == "follow": prefs["follow"] = a.value=="on"
@@ -339,11 +402,9 @@ def main():
             change_preferences(path,edit); return 0
         rows,pin = asyncio.run(read_registry(owner))
         if a.command == "doctor":
-            probe = subprocess.run([str(owner),"telemetry","--help"],stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL,timeout=5)
-            supported = probe.returncode == 0
-            report={"schema":1,"telemetry_supported":supported,"pinned":pin,
-                    "profiles":list(rows.values()),
+            mode = probe_mode(owner)
+            report={"schema":1,"telemetry_supported":mode == "structured","mode":mode,"pinned":pin,
+                    "profiles":[public_row(row) for row in rows.values()],
                     "note":"Only explicitly enrolled boards are monitored; enroll/start missing boards in Workbench."}
             if a.discover:
                 enrolled=local_json([str(owner),"list"],15)
@@ -351,7 +412,7 @@ def main():
                 discovered=local_json([str(owner.parent/"rmk-status"),"--list"],20)
                 report["discovery"]=discovery_report(discovered,enrolled)
             print(json.dumps(report,indent=2))
-            return 0 if supported else 1
+            return 0 if mode != "unavailable" else 1
         if a.command == "open":
             pid = a.profile or selected(rows,pin,read_preferences(path),{})
             if a.profile and a.profile not in rows: raise ValueError("Select an exact enrolled profile ID")

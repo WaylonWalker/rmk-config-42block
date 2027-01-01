@@ -12,6 +12,7 @@ ToolButton {
         let small = snapshot.density === "small"
         let result = "⌨ " + (small ? connected : (board ? board.name : "TMK"))
         if (!board || !board.connected) return result + " · offline"
+        if (board.legacy_text !== undefined) return small ? result : board.legacy_text
         let fields = snapshot.fields.slice()
         if (snapshot.density === "large") {
             for (let k of ["layer","wpm","bt","battery","transport"])

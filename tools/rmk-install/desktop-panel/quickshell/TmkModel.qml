@@ -6,7 +6,7 @@ Item {
     id: root
     visible: false
     property string executable: Quickshell.env("HOME") + "/.local/bin/tmk-panel"
-    property var snapshot: ({available:false, boards:[], fields:[], density:"small", follow:false, selected:null})
+    property var snapshot: ({available:false, mode:"unavailable", controls:{}, boards:[], fields:[], density:"small", follow:false, selected:null})
     readonly property var selectedBoard: snapshot.boards.find(b => b.id === snapshot.selected)
     // The caller can override executable; no shell interpolation.
     property string error: ""
@@ -32,7 +32,7 @@ Item {
         onExited: { root.clearStatus(); root.error = "Status stream ended"; retry.restart() }
     }
     function clearStatus() {
-        snapshot = ({available:false,boards:[],fields:[],density:"small",follow:false,selected:null})
+        snapshot = ({available:false,mode:"unavailable",controls:{},boards:[],fields:[],density:"small",follow:false,selected:null})
     }
     Timer { id: retry; interval: 3000; onTriggered: reader.running = true }
     Process {
