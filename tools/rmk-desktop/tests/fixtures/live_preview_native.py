@@ -31,7 +31,7 @@ def focus_ready(win,name):
     px=cmd("convert",str(p),"-crop","430x115+0+235","+repage","-resize","400%","-colorspace","Gray","-threshold","45%","png:-")
     text=cmd("tesseract","stdin","stdout","--psm","6",input=px,stderr=subprocess.DEVNULL,env={**os.environ,"OMP_THREAD_LIMIT":"1"}).decode()
     norm=re.sub(r"[^a-z0-9]","",text.lower())
-    return "focusedpressakey" in norm and "stoplivepreview" in norm
+    return "focusedpressakey" in norm
 def press(action,k):subprocess.run(["xdotool",action,k],check=True)
 with tempfile.TemporaryDirectory(prefix="tmk-live-preview-") as t:
     root=pathlib.Path(t);(root/"runtime").mkdir(mode=0o700);(root/"home").mkdir()
@@ -57,6 +57,11 @@ with tempfile.TemporaryDirectory(prefix="tmk-live-preview-") as t:
             assert preview_button(win,"focus",True)
             wait(lambda:focus_ready(win,"focused-ready"),8);base=lime(win,"focused")
             press("keydown","w");wait(lambda:lime(win,"held")>base+1000,5)
+            # The activation frame can still paint Start; a subsequent input
+            # frame must expose Stop while preserving the focused area.
+            p=screenshot(win,"stop-visible")
+            px=cmd("convert",str(p),"-crop","430x115+0+235","+repage","-resize","400%","-colorspace","Gray","-threshold","45%","png:-")
+            assert "stoplivepreview" in re.sub(r"[^a-z0-9]","",cmd("tesseract","stdin","stdout","--psm","6",input=px,stderr=subprocess.DEVNULL,env={**os.environ,"OMP_THREAD_LIMIT":"1"}).decode().lower())
             press("keyup","w");wait(lambda:lime(win,"released")<base+900,5)
             press("keydown","q");time.sleep(.3);assert lime(win,"duplicate")<base+900
             press("keyup","q")
