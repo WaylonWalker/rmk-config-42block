@@ -24,7 +24,9 @@ jobs:
           targets: x86_64-unknown-linux-gnu
       - uses: Swatinem/rust-cache@v2
         with:
-          cache-on-failure: true
+          shared-key: package
+          save-if: false
+          cache-on-failure: false
           workspaces: |
             tools/rmk-desktop -> target
             tools/rmk-status -> target
