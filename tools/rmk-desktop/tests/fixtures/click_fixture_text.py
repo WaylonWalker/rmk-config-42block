@@ -8,15 +8,17 @@ import sys
 from collections import defaultdict
 
 window, image, phrase, *options = sys.argv[1:]
-if options not in ([], ["--left-rail"]):
+if options not in ([], ["--left-rail"], ["--exact-case"], ["--exact-line"]):
     raise SystemExit("Unsupported locator options")
 subprocess.run(["import","-window",window,image],check=True)
 # OCR is only a test locator. The original rendered PNG is retained unchanged.
-wanted=phrase.lower().split()
+exact=options in (["--exact-case"],["--exact-line"])
+exact_line=options==["--exact-line"]
+wanted=(phrase if exact else phrase.lower()).split()
 seen=[]
 crop=[]
 passes=[(2, 11, False), (2, 11, True), (2.5, 3, False), (2.5, 6, False)]
-if options:
+if options==["--left-rail"]:
     # Scope only the responsiveness fixture to the rendered management rail.
     # Keep the original screenshot and origin; still require the exact label.
     width, height = map(int, subprocess.check_output(["identify","-format","%w %h",image]).split())
@@ -32,9 +34,10 @@ for scale, mode, invert in passes:
             lines[tuple(row[k] for k in ("block_num","par_num","line_num"))].append(row)
     seen.extend(" ".join(x["text"] for x in line) for line in lines.values())
     for words in lines.values():
+        if exact_line and len(words)!=len(wanted):continue
         for i in range(len(words)-len(wanted)+1):
             group=words[i:i+len(wanted)]
-            if [x["text"].strip().lower() for x in group] != wanted:
+            if [(x["text"].strip() if exact else x["text"].strip().lower()) for x in group] != wanted:
                 continue
             x0=min(int(x["left"]) for x in group);x1=max(int(x["left"])+int(x["width"]) for x in group)
             y0=min(int(x["top"]) for x in group);y1=max(int(x["top"])+int(x["height"]) for x in group)
