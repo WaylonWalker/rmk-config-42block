@@ -105,6 +105,22 @@ tmk-panel follow on
 tmk-panel follow off
 ```
 
+Local Bluetooth slot display names are scoped to an **exact enrolled board ID** and zero-based slot number:
+
+```sh
+tmk-panel bt-name --profile board-0123456789ab 0 --name "Steam Deck"
+tmk-panel bt-name --profile board-0123456789ab 0 --clear
+```
+
+The local alias appears alongside the raw numeric slot in Waybar and the
+Quickshell controls. It does not rename the Bluetooth advertisement, change
+the active host, or write firmware. Names are private local preferences bound to the current enrolled identity, not inherited when that profile is re-enrolled. They are not
+synchronized across machines. A future on-device passport would be separate.
+The editor uses the selected connected board and captured slot; if the active
+selection changes while editing, save and clear are disabled. Existing
+preference files migrate in memory on read and are written only on an
+explicit preference action.
+
 Manual select/scroll disables follow. Follow uses only an increase in the
 same live session's aggregate firmware WPM, not raw key event, and cannot
 detect typing at a constant WPM or reliably determine the actual last key.
@@ -194,8 +210,8 @@ destination, never automatically retry when BLE may disconnect itself,
 distinguish accepted/observed/unknown; use firmware physical gate as needed
 for persistent default layer and do not unlock on behalf of the user. Test
 reconnect, USB/BLE race and pairing retention on real boards before enabling.
-Names for Bluetooth slots and persistent device metadata are a separate
-firmware schema migration; the current UI displays raw slot indices only.
+Persistent device-level Bluetooth names and hardware metadata are a separate
+firmware schema migration; the UI's aliases are local display names only.
 
 ## Verification and limitations
 
@@ -233,8 +249,8 @@ Target-hardware checklist:
   field changes, WPM estimates, raw BT index interpretation, and no stale
   status or cross-target Workbench launch. Verify multi-monitor instances.
 - Run actual Waybar config and Quickshell popup, test keyboard/mouse,
-  theme switching, reload and removal; QML has not been run/linted here
-  because Quickshell and the functional Qt lint runtime were unavailable.
+  theme switching, reload and removal; QtQuick component qualification uses a synthetic model on an offscreen Qt runtime;
+  the actual Quickshell shell, its IPC, and compositor behavior still need hardware testing.
 - Repeat idle CPU/RSS/PSS with real owner services and one/two bar clients.
 - Current Windows/macOS direct viewers are not a shared owner service;
   this adapter is Linux-only. Native tray, Decky/SteamOS, on-device names,
