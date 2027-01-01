@@ -21,7 +21,10 @@ fn main()->eframe::Result{
     if args.len()==3&&args[0]=="--fixture"{
         let source=PathBuf::from(&args[1]);let root=PathBuf::from(&args[2]);
         assert!(source.is_absolute()&&root.is_absolute()&&root.is_dir());
+        panel=factory_ui::FactoryPanel::for_selected_board("Synthetic selected board");
         panel.draft=factory_ui::Draft::synthetic();
+        panel.draft.connector_kind="usb-c".into();panel.draft.connector_x="12000".into();panel.draft.connector_y="-1000".into();panel.draft.connector_yaw="90000".into();panel.draft.connector_confirmed=true;
+        panel.recovery_path=root.join("recovery.json").to_string_lossy().into_owned();
         panel.source_path=source.to_string_lossy().into_owned();
         panel.output_path=root.join("source").to_string_lossy().into_owned();
         panel.cache_path=root.join("cache").to_string_lossy().into_owned();
