@@ -44,7 +44,7 @@ impl Readiness {
     pub fn token(&self,c:&Choice,g:u64,now:Instant)->Option<String>{self.fresh(c,g,now)?.as_ref().ok()?.token(c)}
     pub fn message(&self,c:&Choice,g:u64,now:Instant)->String{
         match self.fresh(c,g,now){
-            Some(Ok(r)) if r.token(c).is_some()=>"Ready to take control of this keyboard. Its read-only connection will pause until you close Edit.".into(),
+            Some(Ok(r)) if r.token(c).is_some()=>"This keyboard can switch to Edit. Its read-only connection will pause until you close Edit.".into(),
             Some(Ok(r)) if r.matches(c)&&r.state=="blocked"=>format!("Cannot take control of this connection. {} Close an external configurator yourself.",r.reason),
             Some(_)=>"Could not verify this exact connection. Check again; no owner was stopped.".into(),
             None=>"Checking whether this keyboard can safely switch to Edit…".into(),
