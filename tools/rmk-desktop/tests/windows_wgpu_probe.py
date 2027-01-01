@@ -14,6 +14,8 @@ for original,target,expect in [
  data=z.read(original);assert sha(data)==expect;(native/target).write_bytes(data)
 candidate=pathlib.Path("tools/rmk-desktop/target/x86_64-pc-windows-msvc/release/rmk-desktop.exe")
 (native/"candidate-wgpu.exe").write_bytes(candidate.read_bytes())
+# Same runner, same dependency graph, original WGPU renderer source rebuilt by CI.
+(native/"baseline-wgpu.exe").write_bytes((candidate.parent/"baseline-wgpu.exe").read_bytes())
 K=C.WinDLL("kernel32",use_last_error=True);P=C.WinDLL("psapi",use_last_error=True);U=C.WinDLL("user32",use_last_error=True);HP=C.c_void_p
 def bind(lib,name,args,ret):
  f=getattr(lib,name);f.argtypes=args;f.restype=ret;return f
@@ -85,10 +87,18 @@ def exercise(name,exe,warp=None):
  stderr=(out/(name+".stderr.txt")).read_text(errors="replace")
  r["renderer_selected"]=[l for l in stderr.splitlines() if "TMK WGPU lab selected:" in l];print(name,stderr[:1800]);return r
 baseline=exercise("baseline-glow","baseline-glow.exe")
+baseline_wgpu=exercise("baseline-wgpu-warp","baseline-wgpu.exe",True)
 auto=exercise("candidate-wgpu-auto","candidate-wgpu.exe",False)
 warp=exercise("candidate-wgpu-warp","candidate-wgpu.exe",True)
-sizes={n:{"size_bytes":(native/n).stat().st_size,"sha256":sha((native/n).read_bytes())} for n in ["baseline-glow.exe","candidate-wgpu.exe"]}
-receipt={"source":os.environ["GITHUB_SHA"],"baseline_source":source,"binaries":sizes,"binary_size_delta_bytes":sizes["candidate-wgpu.exe"]["size_bytes"]-sizes["baseline-glow.exe"]["size_bytes"],"runs":[baseline,auto,warp],"hardware":"not qualified; no keyboard sessions"}
+sizes={n:{"size_bytes":(native/n).stat().st_size,"sha256":sha((native/n).read_bytes())} for n in ["baseline-glow.exe","baseline-wgpu.exe","candidate-wgpu.exe"]}
+receipt={"source":os.environ["GITHUB_SHA"],"baseline_source":source,"binaries":sizes,"binary_size_delta_bytes":sizes["candidate-wgpu.exe"]["size_bytes"]-sizes["baseline-glow.exe"]["size_bytes"],"runs":[baseline,baseline_wgpu,auto,warp],"hardware":"not qualified; no keyboard sessions"}
+receipt["same_runner_original_wgpu_source"]="c6c1a750ef2c515670ad72ea37090c2a6b672efe"
+if baseline_wgpu["idle"] and warp["idle"]:
+ before=baseline_wgpu["idle"];after=warp["idle"]
+ receipt["same_runner_warp_idle_delta"]={"cpu_percent_before":before["cpu_percent_one_core"],"cpu_percent_after":after["cpu_percent_one_core"],"cpu_percentage_point_change":after["cpu_percent_one_core"]-before["cpu_percent_one_core"],"working_set_byte_change":after["median_working_set_bytes"]-before["median_working_set_bytes"],"private_byte_change":after["median_private_bytes"]-before["median_private_bytes"]}
+else:receipt["same_runner_warp_idle_delta"]=None
 (out/"RENDERER-PROOF.json").write_text(json.dumps(receipt,indent=2)+"\n");print(json.dumps(receipt,indent=2))
 if not any(r["window_visible"] and r["image"] and r["renderer_selected"] for r in [auto,warp]):
  print("WGPU GUI HOLD: no qualified adapter/window/frame");sys.exit(3)
+if not receipt["same_runner_warp_idle_delta"] or warp["idle"]["cpu_percent_one_core"]>=5.0:
+ print("WARP idle HOLD: expected <5% one CPU core and valid same-run baseline");sys.exit(4)
