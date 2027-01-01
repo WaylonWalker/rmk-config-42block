@@ -37,7 +37,8 @@ def tools(parser,cache=False):
     parser.add_argument("--host",default=HOST,help="compiler host (only Linux x86_64 qualified)")
     parser.add_argument("--flip-link-version",default=FLIP,help="exact preinstalled linker version")
     if cache:
-        parser.add_argument("--cache",required=True,help="explicit local private Cargo target cache")
+        parser.add_argument("--cache",required=True,help="explicit local private Cargo dependency and target cache")
+        parser.add_argument("--offline",action="store_true",help="refuse network dependency downloads")
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -79,7 +80,7 @@ def main():
                 progress.emit("ready_source_only")
                 result=receipt
             else:
-                result=compiler.compile_source(a.output,a.cache,a.rust_version,a.host,a.flip_link_version,progress.emit)
+                result=compiler.compile_source(a.output,a.cache,a.rust_version,a.host,a.flip_link_version,progress.emit,offline=a.offline)
         elif a.command=="doctor":
             progress.emit("checking_toolchain")
             actual=compiler.actual_tools(a.rust_version,a.host,a.flip_link_version)
@@ -90,7 +91,7 @@ def main():
             result=compiler.plan(a.source,a.rust_version,a.host,a.flip_link_version)
             progress.emit("ready_source_only",recipe_sha256=result["inputs"]["project_sha256"])
         else:
-            result=compiler.compile_source(a.source,a.cache,a.rust_version,a.host,a.flip_link_version,progress.emit)
+            result=compiler.compile_source(a.source,a.cache,a.rust_version,a.host,a.flip_link_version,progress.emit,offline=a.offline)
         print(project.canonical(result).decode())
         return 0
     except KeyboardInterrupt:
