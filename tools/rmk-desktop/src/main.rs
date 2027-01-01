@@ -37,6 +37,8 @@ mod take_control;
 #[cfg(target_os="linux")]
 mod behavior_inspector;
 #[cfg(target_os="linux")]
+mod behavior_visual;
+#[cfg(target_os="linux")]
 mod combo_editor;
 #[cfg(target_os="linux")]
 mod extended_editor;
@@ -3577,9 +3579,14 @@ impl eframe::App for Desktop {
             let current=self.status.as_ref().and_then(behavior_inspector::Identity::from_status);
             self.behavior_panel.observe(current.as_ref());
             if self.behavior_panel.open{
-                match self.behavior_panel.show(ctx,live.is_some()){
+                let behavior_layout=if self.layout_stale{None}else{self.layout.as_ref()};
+                let behavior_access=self.edit_access(None);
+                let behavior_can_read=self.behavior_read_allowed();
+                match self.behavior_panel.show(ctx,live.is_some(),behavior_layout,self.variant,current.as_ref(),behavior_access,behavior_can_read){
                     Some(behavior_inspector::Action::Close)=>self.behavior_panel.close(),
                     Some(behavior_inspector::Action::Read)=>self.read_behavior_panel(),
+                    Some(behavior_inspector::Action::Devices)=>{self.behavior_panel.close();self.device_rail=true;},
+                    Some(behavior_inspector::Action::OpenEditGuide)=>{self.behavior_panel.close();self.edit_guide_open=true;},
                     Some(behavior_inspector::Action::EditCombos)=>if let Some(s)=live{if let Some(request)=self.combo_panel.begin(s){self.send_combo_request(request);}},
                     Some(behavior_inspector::Action::EditExtended(kind,index))=>if let Some(s)=live{if let Some(request)=self.combo_panel.begin_extended(s,kind,index){self.send_combo_request(request);}},
                     None=>{}
@@ -3627,10 +3634,15 @@ impl eframe::App for Desktop {
             // and is only a configured-output guide, never physical input.
             let challenge = if !self.layout_stale && self.status.as_ref().is_some_and(|s|s.connected) {
                 self.layout.as_ref().and_then(|reply| {
+                    let status=self.status.as_ref()?;
+                    if !reply.connected||reply.device!=status.device||reply.transport!=status.transport{return None}
+                    let exact=if let Some(serial)=status.owner_identity.as_ref(){
+                        status.session_generation.is_some()&&reply.owner_identity.as_ref()==Some(serial)&&reply.session_generation==status.session_generation
+                    }else{reply.owner_identity.is_none()&&status.direct_serial.as_ref().is_some_and(|serial|reply.direct_serial.as_ref()==Some(serial))};
+                    if !exact{return None}
                     let variant=reply.layout.as_ref()?.variants.get(self.variant)?;
                     let map=reply.keymap.as_ref()?;
-                    let layer=self.status.as_ref()?.layer?;
-                    Some(key_course::Challenge::from_map(variant,map,layer))
+                    Some(key_course::Challenge::from_map_product(variant,map,status.layer?,status.device.as_deref()))
                 }).unwrap_or_default()
             } else {key_course::Challenge::default()};
             if self.game.draw(ctx,challenge) {self.game_open=false;self.game.clear();ctx.request_repaint();}
