@@ -56,7 +56,7 @@ class PanelTests(unittest.TestCase):
             prefs["density"]=size
             value=panel.waybar(panel.snapshot(ROWS,"default",prefs,live,None,True))
             self.assertIn("BT0",value["text"])
-            self.assertIn("0W" if size=="small" else "0 WPM",value["text"])
+            self.assertIn("0 wpm" if size=="small" else "0 WPM",value["text"])
             self.assertIn("42&lt;&amp;",value["tooltip"])
             self.assertIn("Sam — offline",value["tooltip"])
             self.assertEqual(value["class"],["connected",size])
@@ -92,7 +92,8 @@ class PanelTests(unittest.TestCase):
             self.assertEqual(panel.read_preferences(path)["bt_names"]["default"]["slots"]["0"],"Deck<&")
             live={"default":panel.frame(raw(),ROWS["default"])}
             state=panel.snapshot(ROWS,"default",panel.read_preferences(path),live,None,True)
-            self.assertIn("BT0 Deck&lt;&amp;",panel.waybar(state)["text"])
+            self.assertIn("Deck&lt;&amp;",panel.waybar(state)["text"])
+            self.assertNotIn("BT0 Deck",panel.waybar(state)["text"])
             self.assertNotIn("bt_name",state["boards"][0 if state["boards"][0]["id"]==OTHER else 1])
             self.assertNotIn(binding,json.dumps(state))
             rebound={**ROWS,"default":{**ROWS["default"],"_identity":"rynk:new"}}

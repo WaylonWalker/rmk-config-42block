@@ -250,8 +250,8 @@ def activity(previous, current):
 
 def summary(s, fields, compact=False):
     vals = {"layer": s.get("layer_name") or (f'L{s["layer"]}' if s.get("layer") is not None else "L—"),
-            "wpm": f'{s["wpm"]}{"W" if compact else " WPM"}' if s.get("wpm") is not None else "—W",
-            "bt": (f'BT{s["profile"]}' + (" " + s["bt_name"] if s.get("bt_name") else "")) if s.get("profile") is not None else "BT—",
+            "wpm": (str(s["wpm"]) if s.get("wpm") is not None else "—") + (" wpm" if compact else " WPM"),
+            "bt": (s.get("bt_name") or f'BT{s["profile"]}') if s.get("profile") is not None else "BT—",
             "battery": f'{s["battery_percent"]}%' if s.get("battery_percent") is not None else "—%",
             "transport": (s.get("active_transport") or s.get("transport") or "—").upper()}
     return " · ".join(vals[x] for x in fields)

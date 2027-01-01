@@ -36,7 +36,7 @@ Rectangle {
         if (!b.connected) return "Offline"
         if (b.legacy_text !== undefined) return b.legacy_text
         return (b.layer_name || "L" + value(b.layer)) + " · " + value(b.wpm, " WPM") +
-               " · " + (b.profile === null ? "BT —" : "BT " + b.profile + (b.bt_name ? " " + b.bt_name : ""))
+               " · " + (b.bt_name || (b.profile === null ? "BT —" : "BT" + b.profile))
     }
     ScrollView {
         anchors.fill: parent
@@ -93,12 +93,24 @@ Rectangle {
                 }
             }
             RowLayout {
-                Label { text: "Density" }
-                ComboBox {
-                    Layout.fillWidth: true
-                    model: ["small","medium","large"]
-                    currentIndex: model.indexOf(root.model.snapshot.density)
-                    onActivated: root.model.action(["density", currentText])
+                Label { text: "Size" }
+                Repeater {
+                    objectName: "densityChoices"
+                    model: ["small", "medium", "large"]
+                    delegate: Button {
+                        required property string modelData
+                        Layout.fillWidth: true
+                        text: modelData.charAt(0).toUpperCase()
+                        Accessible.name: modelData.charAt(0).toUpperCase() + modelData.slice(1) + " size"
+                        ToolTip.visible: hovered
+                        ToolTip.text: Accessible.name
+                        // Do not optimistically toggle: the helper snapshot owns selection.
+                        highlighted: root.model.snapshot.density === modelData
+                        Accessible.checkable: true
+                        Accessible.checked: highlighted
+                        enabled: root.model.busy !== true
+                        onClicked: root.model.action(["density", modelData])
+                    }
                 }
             }
             Switch {
