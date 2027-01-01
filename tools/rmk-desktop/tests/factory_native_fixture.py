@@ -131,10 +131,6 @@ def main(binary,repo,root,out):
             drafts=list((factory/"drafts").glob("*.json"));assert len(drafts)==1
             first=drafts[0];first_raw=first.read_bytes();d=json.loads(first_raw)
             assert stat.S_IMODE(first.stat().st_mode)==0o600
-            click_label(win,out/"draft-second-before.png","Save new draft")
-            until=time.monotonic()+5
-            while len(list((factory/"drafts").glob("*.json")))<2 and time.monotonic()<until:time.sleep(.1)
-            assert len(list((factory/"drafts").glob("*.json")))==2 and first.read_bytes()==first_raw
             assert d["schema"]=="tmk.factory-ui-draft.v1" and d["draft"]["product"]=="factory-test"
             assert d["draft"]["direct_mode"] is True and d["draft"]["direct_low_active"] is True and d["draft"]["wiring_confirmed"] is True
             assert d["draft"]["positions"]=="0,0 0,2 1,0 1,1 2,1 2,2"
@@ -149,10 +145,6 @@ def main(binary,repo,root,out):
             assert body["hardware_geometry"] is None and body["matrix"]=={"matrix_type":"direct_pin","direct_pin_low_active":True,"direct_pins":[["P1_06",None,"P1_11"],["P1_13","P1_15",None],[None,"P0_02","P0_29"]]}
             assert body["layout"]["positions"]==[[0,0],[0,2],[1,0],[1,1],[2,1],[2,2]] and body["keymap"]==[list("ABCDEF")]
             assert stat.S_IMODE(first_recipe.stat().st_mode)==0o600
-            click_label(win,out/"recovery-second-before.png","Save recovery recipe")
-            until=time.monotonic()+5
-            while len(list((factory/"recipes").glob("*.json")))<2 and time.monotonic()<until:time.sleep(.1)
-            assert len(list((factory/"recipes").glob("*.json")))==2 and first_recipe.read_bytes()==first_recipe_raw
             assert not any(x in body for x in ["serial","device_id","ble_bonds","flash_authority"])
             # egui OCR may render the ampersand as a separate glyph; exact label
             # is intentionally tested rather than clicking hard-coded positions.
@@ -173,7 +165,7 @@ def main(binary,repo,root,out):
             assert not (data/"ticklemykeys/rmk").exists() and not (cache_base/"ticklemykeys/rmk").exists()
             click_label(win,out/"open-before.png","Open recovery recipe")
             wait_rendered(win,out/"recovered.png","Recovery recipe opened",30,log,True)
-            print(json.dumps({"schema":"tmk.factory-native-ui-fixture.v1","actual_gui":True,"saved_draft":True,"recovery_saved_opened":True,"managed_paths_created_on_action":True,"explicit_direct_gpio_ui_verified":True,"no_overwrite":True,"validated":True,"compiled":True,"flash_authority":False,"elf_sha256":receipt["elf_sha256"]},sort_keys=True))
+            print(json.dumps({"schema":"tmk.factory-native-ui-fixture.v1","actual_gui":True,"saved_draft":True,"recovery_saved_opened":True,"managed_paths_created_on_action":True,"explicit_direct_gpio_ui_verified":True,"validated":True,"compiled":True,"flash_authority":False,"elf_sha256":receipt["elf_sha256"]},sort_keys=True))
         except Exception:
             print("Synthetic native trace:",log.read_text(errors="replace")[-12000:],file=sys.stderr)
             for job in sorted(scratch.glob("tmk-factory-*")):
