@@ -45,6 +45,8 @@ def main():
                 if temp:temp.unlink(missing_ok=True)
         print("No Waybar, Omarchy, Quickshell, or service configuration was edited.")
         print("Review and merge the module snippet:",share/"waybar.jsonc")
+        print("Preview the merge (no config writes): ~/.local/bin/tmk-panel waybar-plan --config ~/.config/waybar/config.jsonc")
+        print("Open optional Quickshell popup: ~/.local/bin/tmk-panel popup --show")
         return 0
     except (ValueError,OSError) as e:
         for dst,dev,ino in reversed(created):
