@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Locate a rendered egui button from an actual CI window screenshot."""
+import csv
+import io
+import os
+import subprocess
+import sys
+from collections import defaultdict
+
+window, image, phrase, *options = sys.argv[1:]
+if options not in ([], ["--left-rail"], ["--body"]):
+    raise SystemExit("Unsupported locator options")
+subprocess.run(["import","-window",window,image],check=True)
+# OCR is only a test locator. The original rendered PNG is retained unchanged.
+wanted=phrase.lower().split()
+seen=[]
+crop=[]
+y_offset=0
+passes=[(2, 11, False), (2, 11, True), (2.5, 3, False), (2.5, 6, False)]
+if options==["--body"]:
+    width,height=map(int,subprocess.check_output(["identify","-format","%w %h",image]).split())
+    y_offset=115
+    crop=["-crop",f"{width}x{height-y_offset}+0+{y_offset}","+repage"]
+elif options:
+    # Scope only the responsiveness fixture to the rendered management rail.
+    # Keep the original screenshot and origin; still require the exact label.
+    width, height = map(int, subprocess.check_output(["identify","-format","%w %h",image]).split())
+    crop=["-crop",f"{width//5}x{height*2//5}+0+0","+repage"]
+    passes=[(2, 11, True), (2, 11, False)]
+for scale, mode, invert in passes:
+    # A larger page layout pass recognizes dark text inside the lime action buttons.
+    pixels = subprocess.check_output(["convert",image,*crop,"-resize",f"{scale * 100:g}%","-colorspace","Gray",*(["-negate"] if invert else []),"png:-"])
+    tsv = subprocess.check_output(["tesseract","stdin","stdout","--psm",str(mode),"tsv"],input=pixels,stderr=subprocess.DEVNULL,env={**os.environ,"OMP_THREAD_LIMIT":"1"} if options else None).decode()
+    lines = defaultdict(list)
+    for row in csv.DictReader(io.StringIO(tsv),delimiter="\t"):
+        if row["text"].strip():
+            lines[tuple(row[k] for k in ("block_num","par_num","line_num"))].append(row)
+    seen.extend(" ".join(x["text"] for x in line) for line in lines.values())
+    for words in lines.values():
+        for i in range(len(words)-len(wanted)+1):
+            group=words[i:i+len(wanted)]
+            if [x["text"].strip().lower() for x in group] != wanted:
+                continue
+            x0=min(int(x["left"]) for x in group);x1=max(int(x["left"])+int(x["width"]) for x in group)
+            y0=min(int(x["top"]) for x in group);y1=max(int(x["top"])+int(x["height"]) for x in group)
+            subprocess.run(["xdotool","mousemove","--window",window,str(round((x0+x1)/(2*scale))),str(round((y0+y1)/(2*scale)+y_offset)),"click","1"],check=True)
+            print("Clicked rendered",phrase)
+            sys.exit(0)
+raise SystemExit("Could not locate "+phrase+"; OCR: "+str(seen))
