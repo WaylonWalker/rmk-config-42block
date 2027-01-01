@@ -3354,7 +3354,7 @@ impl Desktop {
                         let column_names=["LAYER","TYPING","IDLE","UNKNOWN"];
                         let column_colors=[bench::dim(),bench::accent(),bench::cyan(),bench::dim()];
                         let available=ui.available_width();
-                        let label_width=170.0_f32.min((available*0.28).max(112.0));
+                        let label_width=190.0_f32.min((available*0.28).max(124.0));
                         let cell_width=((available-label_width-ui.spacing().item_spacing.x*3.0)/3.0).max(72.0);
                         ui.add_space(7.);
                         ui.horizontal(|ui| {
@@ -3369,10 +3369,10 @@ impl Desktop {
                             let rarity=self.layer_usage.rarity(layer);
                             let name=keymap.layer_names.get(layer).filter(|name|!name.is_empty()).map(String::as_str).unwrap_or("unnamed");
                             ui.horizontal(|ui| {
-                                ui.allocate_ui_with_layout(Vec2::new(label_width,40.),egui::Layout::top_down(egui::Align::Min),|ui|{
+                                ui.allocate_ui_with_layout(Vec2::new(label_width,46.),egui::Layout::top_down(egui::Align::Min),|ui|{
                                     ui.set_max_width(label_width);
                                     ui.add_sized(Vec2::new(label_width,16.),egui::Label::new(RichText::new(format!("L{layer} · {name}")).font(bench::mono(10.5)).color(bench::ink())).truncate());
-                                    ui.label(RichText::new(rarity.label()).font(bench::mono(9.)).color(if rarity==analytics::LayerRarity::Rare{bench::cyan()}else{bench::dim()})).on_hover_text("Active-layer telemetry only, not keypress counts or lifetime usage.");
+                                    ui.label(RichText::new(rarity.label()).font(bench::mono(10.5)).color(if rarity==analytics::LayerRarity::Rare{bench::cyan()}else{bench::ink()})).on_hover_text("Active-layer telemetry only, not keypress counts or lifetime usage.");
                                 });
                                 for (duration,denominator,color) in [
                                     (elapsed.typing,typing,bench::accent()),

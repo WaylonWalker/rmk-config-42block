@@ -17,11 +17,18 @@ def ocr(win,name):
     for crop in [[],["-crop","1100x760+0+120","+repage"]]:
         px=cmd("convert",str(p),*crop,"-resize","200%","-colorspace","Gray","png:-")
         text=cmd("tesseract","stdin","stdout","--psm","11",input=px,stderr=subprocess.DEVNULL,env={**os.environ,"OMP_THREAD_LIMIT":"1"}).decode();all.append(text)
+    # Palette-aware exact label read from the same rendered image; capture the
+    # left label column separately so timing-bar numbers do not interpose.
+    if cmd("identify","-format","%wx%h",str(p)).decode()=="1120x900":
+        px=cmd("convert",str(p),"-crop","270x900+180+0","+repage","-resize","300%","-colorspace","Gray","-negate","png:-")
+        text=cmd("tesseract","stdin","stdout","--psm","6",input=px,stderr=subprocess.DEVNULL,env={**os.environ,"OMP_THREAD_LIMIT":"1"}).decode();all.append(text)
     p.with_suffix(".txt").write_text("\n---\n".join(all))
     return re.sub(r"[^a-z0-9]","","".join(all).lower())
 with tempfile.TemporaryDirectory(prefix="tmk-layer-rarity-") as t:
     root=pathlib.Path(t);(root/"runtime").mkdir(mode=0o700);(root/"home").mkdir()
     backend=root/"rmk-status";shutil.copyfile(HERE/"layer_rarity_backend.py",backend);backend.chmod(0o755)
+    (root/"config/ticklemykeys").mkdir(parents=True,exist_ok=True)
+    (root/"config/ticklemykeys/workbench-theme").write_text("graphite\n")
     env={**os.environ,"HOME":str(root/"home"),"XDG_RUNTIME_DIR":str(root/"runtime"),"XDG_CONFIG_HOME":str(root/"config"),"XDG_DATA_HOME":str(root/"data"),"DIAG_OS_CALLS":str(OUT/"calls.jsonl"),"TMK_REDUCE_MOTION":"1","TMK_NO_UPDATE_CHECK":"1"}
     with (OUT/"native.log").open("wb") as log:
         proc=subprocess.Popen([str(BIN),"--backend",str(backend),"--socket",str(root/"fixture.sock")],env=env,stdout=log,stderr=log)

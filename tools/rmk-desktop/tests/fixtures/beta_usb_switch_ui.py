@@ -48,6 +48,8 @@ def run(mode):
         (root/"state.json").write_text(json.dumps({"present":False}))
         for name in ("rmk-status","tmk-rmk-owner"):
             shutil.copyfile(HERE/"beta_usb_switch_backend.py",root/name);(root/name).chmod(0o755)
+        (root/"config/ticklemykeys").mkdir(parents=True,exist_ok=True)
+        (root/"config/ticklemykeys/workbench-theme").write_text("graphite\n")
         env={**os.environ,"HOME":str(root/"home"),"XDG_RUNTIME_DIR":str(root/"runtime"),"XDG_CONFIG_HOME":str(root/"config"),"XDG_DATA_HOME":str(root/"data"),"TMK_BETA_USB_SWITCH":str(root),"TMK_BETA_USB_MODE":mode,"TMK_REDUCE_MOTION":"1","TMK_NO_UPDATE_CHECK":"1"}
         with (OUT/(mode+".log")).open("wb") as log:
             proc=subprocess.Popen([str(BIN),"--backend",str(root/"rmk-status")],env=env,stdout=log,stderr=log)

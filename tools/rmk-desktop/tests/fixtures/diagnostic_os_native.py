@@ -36,28 +36,37 @@ def click(win,phrase,name="click"):
         # from the local panel crop; case-provenance label adds a row.
         p=screenshot(win,name)
         assert cmd("identify","-format","%wx%h",str(p)).decode()=="1120x900"
-        px=cmd("convert",str(p),"-crop","430x300+0+350","+repage","-resize","300%","-colorspace","Gray","-threshold","35%","png:-")
-        tsv=cmd("tesseract","stdin","stdout","--psm","6","tsv",input=px,stderr=subprocess.DEVNULL,env={**os.environ,"OMP_THREAD_LIMIT":"1"}).decode()
-        lines=defaultdict(list)
-        for row in csv.DictReader(io.StringIO(tsv),delimiter="\t"):
-            if row["text"].strip():lines[tuple(row[k] for k in ("block_num","par_num","line_num"))].append(row)
         wanted=phrase.lower().split()
-        matches=[]
-        for line in lines.values():
-            for i in range(len(line)-len(wanted)+1):
-                group=line[i:i+len(wanted)]
-                if [r["text"].strip().lower() for r in group]!=wanted:continue
-                x0=min(int(r["left"]) for r in group);x1=max(int(r["left"])+int(r["width"]) for r in group)
-                y0=min(int(r["top"]) for r in group);y1=max(int(r["top"])+int(r["height"]) for r in group)
-                matches.append((round((x0+x1)/6),350+round((y0+y1)/6)))
-        assert len(matches)==1,tsv
-        x,y=matches[0];subprocess.run(["xdotool","mousemove","--window",win,str(x),str(y),"click","1"],check=True)
-        return
+        # Exact actual button lies in the local diagnostic panel. Try measured
+        # button crop plus original broad panel, several contrasts. Never click
+        # without an unambiguous rendered exact token sequence.
+        for crop,ox,oy,mode in [("420x47+8+478",8,478,7),("430x300+0+350",0,350,6)]:
+            for threshold in ("45%","60%","55%","35%","65%"):
+                px=cmd("convert",str(p),"-crop",crop,"+repage","-resize","300%","-colorspace","Gray","-threshold",threshold,"png:-")
+                tsv=cmd("tesseract","stdin","stdout","--psm",str(mode),"tsv",input=px,stderr=subprocess.DEVNULL,env={**os.environ,"OMP_THREAD_LIMIT":"1"}).decode()
+                lines=defaultdict(list)
+                for row in csv.DictReader(io.StringIO(tsv),delimiter="\t"):
+                    if row["text"].strip():lines[tuple(row[k] for k in ("block_num","par_num","line_num"))].append(row)
+                matches=[]
+                for line in lines.values():
+                    for i in range(len(line)-len(wanted)+1):
+                        group=line[i:i+len(wanted)]
+                        if [r["text"].strip().lower() for r in group]!=wanted:continue
+                        x0=min(int(r["left"]) for r in group);x1=max(int(r["left"])+int(r["width"]) for r in group)
+                        y0=min(int(r["top"]) for r in group);y1=max(int(r["top"])+int(r["height"]) for r in group)
+                        matches.append((ox+round((x0+x1)/6),oy+round((y0+y1)/6)))
+                if len(matches)==1:
+                    x,y=matches[0]
+                    subprocess.run(["xdotool","mousemove","--window",win,str(x),str(y),"click","1"],check=True)
+                    return
+        raise AssertionError("Could not locate the exact rendered focus resume control")
     subprocess.run([sys.executable,str(HERE/"click_fixture_text.py"),win,str(OUT/(name+".png")),phrase],check=True)
 def key(name):subprocess.run(["xdotool","key",name],check=True)
 with tempfile.TemporaryDirectory(prefix="tmk-diag-os-") as temp:
     root=pathlib.Path(temp);(root/"runtime").mkdir(mode=0o700);(root/"home").mkdir()
     backend=root/"rmk-status";shutil.copyfile(HERE/"diagnostic_os_backend.py",backend);backend.chmod(0o755)
+    (root/"config/ticklemykeys").mkdir(parents=True,exist_ok=True)
+    (root/"config/ticklemykeys/workbench-theme").write_text("graphite\n")
     env={**os.environ,"HOME":str(root/"home"),"XDG_RUNTIME_DIR":str(root/"runtime"),"XDG_CONFIG_HOME":str(root/"config"),"XDG_DATA_HOME":str(root/"data"),"DIAG_OS_CALLS":str(OUT/"calls.jsonl"),"TMK_REDUCE_MOTION":"1","TMK_NO_UPDATE_CHECK":"1"}
     with (OUT/"native.log").open("wb") as log:
         app=subprocess.Popen([str(BIN),"--backend",str(backend),"--socket",str(root/"fixture.sock")],env=env,stdout=log,stderr=log)

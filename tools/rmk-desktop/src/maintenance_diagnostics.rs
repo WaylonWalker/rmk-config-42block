@@ -200,7 +200,7 @@ impl PanelState {
             let mid=k.poly.iter().fold(Vec2::ZERO,|sum,p|sum+p.to_vec2())/4.;
             let center=map(Pos2::new(mid.x,mid.y));
             let glyph=match e{Evidence::ObservedResponse=>"✓",Evidence::ObservedOsResponse=>"OS",Evidence::ObservedNoResponse=>"!",Evidence::Skipped=>"–",Evidence::Untested=>""};
-            painter.text(center,egui::Align2::CENTER_CENTER,format!("{} {}",portable::compact(&k.face),glyph),bench::mono_bold((scale*0.25).clamp(8.,15.)),if flashed{bench::plate_color()}else if active{bench::accent()}else{color});
+            painter.text(center,egui::Align2::CENTER_CENTER,format!("{} {}",portable::compact(&k.face),glyph),bench::mono_bold((scale*0.25).clamp(8.,15.)),if flashed{bench::accent_ink()}else if active{bench::ink()}else if e==Evidence::Untested{bench::dim()}else{color});
         }
         ui.horizontal_wrapped(|ui|{
             ui.colored_label(bench::accent(),"✓ manual · OS focused response");ui.colored_label(bench::error(),"! no response");ui.colored_label(bench::warning(),"– skipped");ui.colored_label(bench::dim(),"Untested");
@@ -242,7 +242,7 @@ impl PanelState {
         let edge=if active{bench::accent()}else{bench::key_edge()};
         ui.painter().rect_filled(rect,8.,bench::raised());
         ui.painter().rect_stroke(rect,8.,Stroke::new(1.5_f32,edge),egui::StrokeKind::Inside);
-        ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,text,bench::display(13.),if active{bench::accent()}else{bench::dim()});
+        ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,text,bench::display(13.),if active{bench::accent()}else{bench::ink()});
         ui.label(RichText::new("OS press + release marks a matching unique key. Any keyboard can emit it; this is not a device-confirmed response. Duplicated, remapped or special bindings need manual observation.").small().color(bench::dim()));
     }
     fn findings(&self,ui:&mut egui::Ui,reference:Reference){
