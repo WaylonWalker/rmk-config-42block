@@ -154,3 +154,37 @@ NDJSON separate from stdout receipt and stderr diagnostics. Compile progress is
 indeterminate and driven by actual stages; no fabricated percent or flash
 status. A build can only create a local source/ELF receipt; no transfer.
 See [the agent-facing skill](SKILL.md) for contract, safe retry and limits.
+
+## Private dependency installation boundary
+
+Qualified source stage and compile use the explicit cache's private
+`cargo-home` for pinned public crates/git dependencies, an isolated build
+HOME, a neutral temporary working directory and only the pinned source Cargo
+config/manifest. No fallback to the user's global dependency cache, config,
+credentials or environment tokens; only the bounded installed linker package
+receipt is read to identify the already-installed tool. No automatic toolchain
+installation. The first build may need network access; add `--offline` to
+`prepare` or `build` to refuse network downloads and use only the existing
+private dependency cache.
+
+[Run 53183257926](https://github.com/WaylonWalker/rmk-config-42block/actions/runs/53183257926),
+exact QA source `821a51a9ecb0a204ec3ac4fe80ce6f3fa495024d`. All 12 source,
+cache and frontend tests passed, followed by actual poisoned global-home
+canary unchanged, no private credential copy, initial public dependency fetch
+and subsequent offline builds:
+
+| Actual private-home synthetic CLI | Compatible cache | Independent fresh target, same private home |
+|---|---:|---:|
+| Initial prepare | 89.668 s | — |
+| Unchanged offline repeat | 0.208 s | — |
+| Changed ordinary key offline | 22.961 s | 72.129 s |
+| Changed wiring pin offline | 22.758 s | 71.727 s |
+
+Changed raw images matched their independent fresh-target references exactly:
+key `86a1974e627f5339b748b6a6f70d750910f645a02fb7af4f63b65f1bb1b118ff`,
+pin `11576278c04a17c6ca72487d43875dd1d2b9a82a65c76aa05b0889a1fda535c9`.
+They differ from the base and each other. These SHA256s also differ from the
+earlier global Cargo-home environment despite the same synthetic recipes.
+We do not claim byte reproducibility across arbitrary build environments.
+Timings exclude installed compiler prerequisites. No UF2 was generated or
+uploaded, and no physical device was tested.
