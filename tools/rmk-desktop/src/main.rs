@@ -651,6 +651,16 @@ fn stop_take_control(child:&mut Option<(u64,Child,PathBuf)>,events:&SyncSender<E
         });
     }
 }
+fn discovery_backend_args()->&'static [&'static str]{
+    #[cfg(target_os="linux")]
+    { &["--list"] }
+    #[cfg(not(target_os="linux"))]
+    { &["--transport","usb","--list"] }
+}
+#[cfg(not(target_os="linux"))]
+fn passive_launch_allowed(socket:&Option<PathBuf>,profile:&Option<String>)->bool{
+    socket.is_none()&&profile.is_none()
+}
 fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Event>, epoch: Arc<AtomicU64>,latest_refresh:Arc<AtomicU64>,ctx:egui::Context) {
     let mut child = None;
     let mut temporary_edit:Option<(u64,Child,PathBuf)>=None;
@@ -667,10 +677,7 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Even
                 if epoch.load(Ordering::Acquire) != generation { continue; }
                 stop(&mut child);stop_temporary_edit(&mut temporary_edit,&events);
                 #[cfg(target_os="linux")] stop_take_control(&mut take_control_child,&events);
-                #[cfg(target_os="linux")]
-                let args=&["--list"][..];
-                #[cfg(not(target_os="linux"))]
-                let args=&["--transport","usb","--list"][..];
+                let args=discovery_backend_args();
                 let r = capture(&backend, args, Duration::from_secs(20), &epoch, generation)
                     .and_then(|s| serde_json::from_str::<Discovery>(&s).map_err(|e| e.to_string()));
                 let _ = events.send(Event::Devices(generation, r));
@@ -3384,7 +3391,7 @@ fn main() -> eframe::Result<()> {
         Err(e) => { eprintln!("{e}\nUsage: rmk-desktop [--backend PATH] [--socket PATH | --profile ID]"); std::process::exit(2); }
     };
     #[cfg(not(target_os="linux"))]
-    if socket.is_some()||profile.is_some(){eprintln!("Discovery-only platform preview: owner/profile launch unsupported.");std::process::exit(2);}
+    if !passive_launch_allowed(&socket,&profile){eprintln!("Discovery-only platform preview: owner/profile launch unsupported.");std::process::exit(2);}
     let vsync = native_vsync();
     #[cfg(target_os="linux")]
     eprintln!("TMK render pacing: {}", if vsync {"X11/default swap interval"} else {"native Wayland nonblocking swap interval"});
@@ -3412,6 +3419,18 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(target_os="linux"))]
+    #[test]
+    fn passive_platform_uses_only_usb_discovery_and_denies_owner_or_edit(){
+        assert_eq!(discovery_backend_args(),&["--transport","usb","--list"]);
+        assert!(passive_launch_allowed(&None,&None));
+        assert!(!passive_launch_allowed(&Some("fixture".into()),&None));
+        assert!(!passive_launch_allowed(&None,&Some("default".into())));
+        let path:PathBuf="not-used".into();
+        let epoch=AtomicU64::new(1);
+        let failure=start_temporary_edit(&path,&Device::default(),&path,&path,&epoch,1).unwrap_err();
+        assert!(failure.0.contains("Discovery-only")&&failure.1.is_none());
+    }
     #[test]
     fn native_wayland_selection_matches_winit_and_x11_launcher() {
         assert!(wayland_session(Some("wayland-0"),None));
@@ -3442,6 +3461,7 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(1));
     }
 
+    #[cfg(target_os="linux")]
     #[test]
     fn native_agent_tools_load_the_installed_tmk_schema_contract() {
         let schema=load_agent_schema().expect("source/package tmk CLI should provide its schema");
@@ -3733,6 +3753,7 @@ mod tests {
         assert!(d.status.is_none()&&d.layout.is_none());
         assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
     }
+    #[cfg(target_os="linux")]
     #[test]
     fn stopped_owner_clears_viewer_and_can_be_explicitly_started(){
         let (mut d,requests)=test_viewer();
@@ -3860,6 +3881,7 @@ mod tests {
             registry_profile("board-0123456789ab","rynk:two","/tmp/tmk-rmk/board-0123456789ab.sock")],
             service_available:true,default_profile:Some("default".into()),pinned_profile:Some("default".into()),error:None}
     }
+    #[cfg(target_os="linux")]
     #[test]
     fn profile_selection_detaches_viewer_only_and_checks_exact_other_board(){
         let (mut d,requests)=test_viewer();
@@ -3923,6 +3945,7 @@ mod tests {
             assert!(d.selected_profile.is_none()&&requests.try_recv().is_err()); // explicit reselection required
         }
     }
+    #[cfg(target_os="linux")]
     #[test]
     fn registry_refresh_detects_replacement_without_silent_switch(){
         let (mut d,requests)=test_viewer();
@@ -3935,6 +3958,7 @@ mod tests {
         assert!(matches!(requests.try_recv().unwrap(),Request::Stop));
         assert_eq!(d.registry.as_ref().unwrap().profiles[0].owner_identity.as_deref(),Some("rynk:changed"));
     }
+    #[cfg(target_os="linux")]
     #[test]
     fn newly_enrolled_profile_must_match_explicit_usb_product_and_serial(){
         for altered in ["serial","product","default"]{
@@ -3958,6 +3982,7 @@ mod tests {
         assert!(matches!(requests.try_recv().unwrap(),Request::Connect(_,Target::Shared(_))));
         assert!(matches!(requests.try_recv().unwrap(),Request::Owner(_,_,OwnerAction::List)));
     }
+    #[cfg(target_os="linux")]
     #[test]
     fn explicit_owner_restart_is_scoped_to_exact_selected_tuple(){
         let (mut d,requests)=test_viewer();
@@ -4164,6 +4189,7 @@ mod tests {
         child.join().unwrap();
         assert!(start.elapsed()<Duration::from_secs(3));
     }
+    #[cfg(target_os="linux")]
     #[test]
     fn shared_launch_arguments_never_claim_a_device() {
         let (backend, socket,profile)=parse_launch(["--socket","/run/user/1000/tmk-rmk/status.sock","--backend","/tmp/bin"].map(Into::into).to_vec()).unwrap();
@@ -4393,6 +4419,7 @@ mod tests {
         d.cancel_usb_replug();d.apply_auto_discovery(Scan{generation:d.generation,transport:Transport::Usb,result:Ok(vec![a])});
         assert!(requests.try_recv().is_err());
     }
+    #[cfg(target_os="linux")]
     #[test]
     fn autoscan_ignores_results_during_active_operation_and_sidebar_keeps_distinct_serials(){
         use discovery_refresh::{Scan,Transport};
@@ -4415,6 +4442,7 @@ mod tests {
     fn other_enrolled_owner(serial:&str)->OwnerState{
         OwnerState{configured:true,profile_id:Some("board-aaaaaaaaaaaa".into()),device:Some("shortblock".into()),owner_identity:Some(serial.into()),service_available:true,active:true,enabled:true,socket:Some("/tmp/tmk-rmk/board-aaaaaaaaaaaa.sock".into()),..Default::default()}
     }
+    #[cfg(target_os="linux")]
     #[test]
     fn onboard_usb_inspection_is_explicit_non_enrolling_and_pinned_with_other_owners(){
         let (mut d,requests)=test_viewer();d.socket=None;d.monitoring=false;d.helper=Some("/tmp/tmk-rmk-owner".into());d.adding_board=true;
@@ -4469,6 +4497,7 @@ mod tests {
             assert!(!log.contains("--stop"));assert!(!log.contains("enroll"));
         }
     }
+    #[cfg(target_os="linux")]
     #[test]
     fn selected_serial_recovery_requires_explicit_review_same_device_and_token(){
         let (mut d,requests)=test_viewer();d.socket=None;d.monitoring=false;d.helper=Some("/fixture/helper".into());d.adding_board=true;
