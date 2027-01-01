@@ -63,7 +63,14 @@ and libclang/newlib. No automatic toolchain install. The selected cache contains
 python3 tools/tmk-factory/tmk_factory_cli.py doctor
 ```
 
-With the complete recipe, existing repository checkout and explicit new
+The built-in template includes the seven exact audited source blobs from the pinned
+commit. `tmk factory template` or the standalone `template` command verifies them
+and returns a public lock receipt (no keymap). No Git checkout selection is
+needed when the runtime reports `factory_source_template.packaged_verified`.
+An explicit `--source /path/pinned-checkout` override is still allowed, but no
+fallback is automatic if the bundled template is missing or mismatched.
+
+With the complete recipe, verified built-in template and explicit new
 local output, one command prepares source and compiles it:
 
 ```sh
@@ -71,7 +78,11 @@ python3 tools/tmk-factory/tmk_factory_cli.py --progress-file my-progress.ndjson 
 ```
 
 On success stdout is a JSON receipt for a local unqualified ELF, never flash
-authority. A failure after staging leaves a source directory; after the user
+authority. The dependency lock receipt pins the entire transitive lock inventory
+(275 entries, not all necessarily compiled for the selected target), registry
+checksums and six public git revisions. The build receipt records whether
+--offline was requested; success offline requires a populated private cache.
+No cache export, cross-machine prebuilt trust or private recipe disclosure. A failure after staging leaves a source directory; after the user
 addresses missing prerequisites, retry the explicit source compile:
 
 ```sh
