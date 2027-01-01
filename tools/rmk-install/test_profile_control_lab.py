@@ -107,6 +107,31 @@ class Consent(unittest.TestCase):
         finally:
             if proc.poll() is None:proc.kill();proc.wait()
             if proc.stderr:proc.stderr.close()
+    def test_exact_private_marker_pins_real_reviewed_owner_source(self):
+        source_names=("tmk-rmk-owner","tmk-rmk-owner.service","tmk-rmk-owner@.service")
+        if not all((HERE/n).is_file() for n in source_names):
+            if os.environ.get("GITHUB_ACTIONS")!="true":
+                self.skipTest("Local helper-only fixture lacks adjacent exact owner sources; mandatory on hosted checkout")
+            self.fail("Exact adjacent owner source files absent")
+        root=pathlib.Path(self.tmp.name)/"component";root.mkdir(mode=0o700)
+        for n in (*source_names,"profile-control-lab.py"):
+            shutil.copy2(HERE/n,root/n)
+        digest=lambda n:hashlib.sha256((root/n).read_bytes()).hexdigest()
+        self.assertEqual(digest("tmk-rmk-owner"),helper.OWNER_SHA256)
+        marker={"schema":1,"component":"profile-control-lab","wire_protocol":"0.4","reviewed_base":helper.REVIEWED_BASE,
+                "qualification_commit":"a"*40,"owner_sha256":helper.OWNER_SHA256,"helper_sha256":digest("profile-control-lab.py"),
+                "backend_sha256":"b"*64,"unit_sha256":helper.UNITS}
+        path=root/helper.MARKER;path.write_text(json.dumps(marker));path.chmod(0o600)
+        loader=importlib.machinery.SourceFileLoader("fixture_exact_component",str(root/"profile-control-lab.py"))
+        spec=importlib.util.spec_from_loader(loader.name,loader);component=importlib.util.module_from_spec(spec);loader.exec_module(component)
+        reviewed=component.load_reviewed_owner()
+        self.assertTrue(callable(reviewed.managed_socket) and callable(reviewed.profile_control_verify_peer))
+        # No service/peer functions were invoked; reject altered source bytes
+        # and marker mode before loading anything else.
+        path.chmod(0o644)
+        with self.assertRaises(component.Refusal):component.load_reviewed_owner()
+        path.chmod(0o600);p=root/"tmk-rmk-owner.service";p.write_bytes(p.read_bytes()+b"\n# changed\n")
+        with self.assertRaises(component.Refusal):component.load_reviewed_owner()
     def test_normal_checkout_missing_private_optional_marker_refuses(self):
         before=helper.HERE;helper.HERE=pathlib.Path(self.tmp.name)
         try:
