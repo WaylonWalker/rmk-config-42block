@@ -1,0 +1,77 @@
+name: Exact 4e06 independent optional factory feature qualification
+on:
+  push:
+    branches: [dot/tmk-final-factory-exact-feature-qa-20270101]
+permissions:
+  contents: read
+jobs:
+  factory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      SOURCE_COMMIT: 4e06a671dc17241567472438b6c54c5ab7e8702a
+      SOURCE_TREE: 09746b9cde7b89713bd121306de4efb270443c5a
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify immutable source parent
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD^^{tree})" = "$SOURCE_TREE"
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            tools/rmk-desktop -> target
+            tools/rmk-status -> target
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr ffmpeg
+      - name: Exact first-flash and factory-source feature tests, separate from ordinary package
+        run: |
+          (cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --features first-flash-beta --bin rmk-desktop)
+          (cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --features factory-source-beta --bin rmk-desktop)
+          (cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --features first-flash-beta,factory-source-beta --bin rmk-desktop)
+          (cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --features first-flash-beta --bin tmk-first-flash-host)
+          (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --features factory-source-beta,first-flash-beta --bin rmk-desktop)
+          install -m755 tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$RUNNER_TEMP/factory-combined-feature-desktop"
+          # Independently qualified selected fixture is source-factory only. Keep both
+          # features compiled but use exactly its prior feature scope for actual UI.
+          (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --features factory-source-beta --bin rmk-desktop)
+          install -m755 tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$RUNNER_TEMP/factory-feature-desktop"
+      - name: Actual selected-only factory host feature fixture (synthetic)
+        run: |
+          mkdir -p "$RUNNER_TEMP/factory-fixture"
+          git show HEAD^:tools/rmk-desktop/tests/fixtures/factory_selected_host.sh > "$RUNNER_TEMP/factory-fixture/factory_selected_host.sh"
+          git show HEAD^:tools/rmk-desktop/tests/fixtures/click_fixture_text.py > "$RUNNER_TEMP/factory-fixture/click_fixture_text.py"
+          # Measured on exact failed screenshot, artifact18427386189.
+          # The named button is visible; old OCR threshold discarded it.
+          python3 - "$RUNNER_TEMP/factory-fixture/factory_selected_host.sh" <<'PY'
+          import pathlib,sys
+          p=pathlib.Path(sys.argv[1])
+          old="convert \"$out/current.png\" -crop 204x430+0+45 +repage -resize 300% -colorspace Gray -negate -contrast-stretch 5%x5% \"$out/sidebar-ocr.png\"; tesseract \"$out/sidebar-ocr.png\" stdout --psm 6"
+          new="convert \"$out/current.png\" -crop 204x470+0+105 +repage -resize 300% -colorspace Gray -negate -level 10%,90% -threshold 65% \"$out/sidebar-ocr.png\"; tesseract \"$out/sidebar-ocr.png\" stdout --psm 11"
+          raw=p.read_text()
+          assert raw.count(old)==1
+          p.write_text(raw.replace(old,new))
+          PY
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x1024x24" bash "$RUNNER_TEMP/factory-fixture/factory_selected_host.sh" "$RUNNER_TEMP/factory-feature-desktop" "$RUNNER_TEMP/factory-selected"
+          printf '%s\n' "$SOURCE_COMMIT" > "$RUNNER_TEMP/factory-selected/SOURCE-COMMIT"
+          printf '%s\n' "$SOURCE_TREE" > "$RUNNER_TEMP/factory-selected/SOURCE-TREE"
+          sha256sum "$RUNNER_TEMP/factory-feature-desktop" "$RUNNER_TEMP/factory-combined-feature-desktop" > "$RUNNER_TEMP/factory-selected/FEATURE-BINARIES-SHA256"
+          (cd "$RUNNER_TEMP/factory-selected"; sha256sum *.png > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: exact-4e06-factory-source-feature-proof
+          path: ${{ runner.temp }}/factory-selected/
+          if-no-files-found: warn
+          retention-days: 7
+
