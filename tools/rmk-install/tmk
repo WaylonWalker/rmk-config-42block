@@ -1112,6 +1112,41 @@ def layer_plan_result(a):
         return {**base,"error_code":"LAYER_PLAN_UNAVAILABLE_OR_MALFORMED"}
 
 
+# Source-only factory plugin. It is not available unless all exact bundle
+# bytes exist in the trusted package or adjacent repository source tree.
+FACTORY_FILES={"tmk_factory.py":"1316efc8fc376350dfa5215d28993ed8f9c6f40480e6e19df21cb2078787e103","tmk_factory_cli.py":"c5fca480b09f59db110d0b436ec6e5ffb5c14f83a4b2e79fc9273da3542132cc","tmk_factory_build.py":"960bd2b491cb316a207f47cb5cb51f7a14a44a71c560679f73cec8cab4489574"}
+def factory_bundle():
+    for p in (HERE/"factory",HERE.parent/"tmk-factory"):
+        try:
+            need(p.is_dir() and not p.is_symlink(),"Invalid factory bundle")
+            for n,h in FACTORY_FILES.items():
+                f=p/n
+                need(f.is_file() and not f.is_symlink() and f.stat().st_size<65536,"Invalid factory bundle file")
+                need(hashlib.sha256(f.read_bytes()).hexdigest()==h,"Factory bundle digest mismatch")
+            return p
+        except (OSError,ValueError):
+            continue
+    return None
+
+def run_factory(a):
+    bundle=factory_bundle()
+    need(bundle is not None,"Source-only factory builder is not included in this TMK package")
+    args=[]
+    if a.progress_file:args.extend(["--progress-file",str(a.progress_file)])
+    args.append(a.factory_command)
+    if a.factory_command in ("new",):args.append(str(a.output))
+    elif a.factory_command=="seal":args.extend([str(a.input),str(a.output)])
+    elif a.factory_command in ("inspect","validate","prepare","stage"):args.append(str(a.project))
+    elif a.factory_command in ("plan","build"):args.append(str(a.source))
+    if a.factory_command=="validate" and a.complete:args.append("--complete")
+    if a.factory_command in ("prepare","stage"):
+        args.extend(["--source",str(a.source),"--output",str(a.output)])
+    if a.factory_command in ("prepare","build"):
+        args.extend(["--cache",str(a.cache)])
+        if a.offline:args.append("--offline")
+    # Only reviewed source-only CLI options, no shell, arbitrary executable or device selector.
+    os.execv(sys.executable,[sys.executable,"-B","-E","-s","-S",str(bundle/"tmk_factory_cli.py"),*args])
+
 def native_schema():
     # Actual implemented operations only, not the larger agent API proposal.
     operations=[
@@ -1138,6 +1173,21 @@ def native_schema():
     ]
     optional={"gui":["--x11"],"find":["--layer INDEX_OR_NAME","--row INDEX","--col INDEX","--limit COUNT","--paths","--gesture tap|hold"]}
     unavailable=[]
+    factory_operations=[
+        ("factory.new",["tmk","factory","new","NEW_FILE"],"write-local-draft","explicit-new-file"),
+        ("factory.seal",["tmk","factory","seal","BODY_FILE","NEW_RECIPE"],"write-local-recipe","explicit-new-file"),
+        ("factory.validate",["tmk","factory","validate","RECIPE","--complete"],"sensitive-read","explicit-local-file"),
+        ("factory.inspect",["tmk","factory","inspect","RECIPE"],"sensitive-read","explicit-local-file"),
+        ("factory.doctor",["tmk","factory","doctor"],"read-local-toolchain","local-toolchain"),
+        ("factory.stage",["tmk","factory","stage","RECIPE","--source","PINNED_CHECKOUT","--output","NEW_DIR"],"write-local-source","explicit-local-directories"),
+        ("factory.plan",["tmk","factory","plan","STAGED_DIR"],"read-local-source","explicit-local-directory"),
+        ("factory.prepare",["tmk","factory","prepare","RECIPE","--source","PINNED_CHECKOUT","--output","NEW_DIR","--cache","PRIVATE_CACHE"],"explicit-local-source-build","explicit-local-directories"),
+        ("factory.build",["tmk","factory","build","STAGED_DIR","--cache","PRIVATE_CACHE"],"explicit-local-source-build","explicit-local-directories"),
+    ]
+    if factory_bundle() is not None:
+        operations.extend(factory_operations)
+        for name,*_ in factory_operations:optional[name]=["--progress-file NEW_FILE (before subcommand)"]+(["--offline"] if name in ("factory.prepare","factory.build") else [])
+    else:unavailable.extend(row[0] for row in factory_operations)
     skill_operations=[
         ("skill.install.plan",["tmk","skill","install","--dest","ABSOLUTE_DIR","--plan","--json"],"read-local-path","explicit-home-skill-directory"),
         ("skill.install.confirm",["tmk","skill","install","--dest","ABSOLUTE_DIR","--confirm","DIGEST","--json"],"explicit-confirmation","same-reviewed-home-skill-directory"),
@@ -1306,6 +1356,19 @@ def parse(argv):
             fwp.add_argument("--expected-generation",type=checked_generation,required=True)
         if name=="verify-release":
             fwp.add_argument("manifest",type=pathlib.Path);fwp.add_argument("checksums",type=pathlib.Path)
+    if factory_bundle() is not None:
+        fp=sub.add_parser("factory",help="Build local firmware source only; never flash")
+        fp.add_argument("--progress-file",type=pathlib.Path,help="New local typed NDJSON progress file")
+        fc=fp.add_subparsers(dest="factory_command",required=True)
+        for name,help_text in (("new","Create a private empty recipe"),("seal","Seal reviewed recipe body"),("validate","Validate sealed recipe"),("inspect","Read private validated recovery recipe"),("doctor","Check installed exact build tools"),("stage","Stage verified source"),("plan","Review staged build plan"),("prepare","Stage and compile source"),("build","Compile staged source")):
+            op=fc.add_parser(name,help=help_text)
+            if name=="new":op.add_argument("output",type=pathlib.Path)
+            if name=="seal":op.add_argument("input",type=pathlib.Path);op.add_argument("output",type=pathlib.Path)
+            if name in ("validate","inspect","stage","prepare"):op.add_argument("project",type=pathlib.Path)
+            if name=="validate":op.add_argument("--complete",action="store_true")
+            if name in ("stage","prepare"):op.add_argument("--source",required=True,type=pathlib.Path);op.add_argument("--output",required=True,type=pathlib.Path)
+            if name in ("plan","build"):op.add_argument("source",type=pathlib.Path)
+            if name in ("prepare","build"):op.add_argument("--cache",required=True,type=pathlib.Path);op.add_argument("--offline",action="store_true")
     cfg=sub.add_parser("config",help="Read-only guarded configuration plan")
     cs=cfg.add_subparsers(dest="config_command",required=True)
     cp=cs.add_parser("plan",help="Check one ordinary key diff without token, unlock or write");cp.add_argument("--profile",type=profile,required=True)
@@ -1458,6 +1521,7 @@ def main(argv=None):
         if a.command=="config":
             result=layer_plan_result(a) if a.config_command=="layer-plan" else config_plan(a)
             write_json(result);return 0 if result["eligible"] else 1
+        if a.command=="factory":return run_factory(a)
         if a.command=="firmware":
             if a.firmware_command=="verify-device":return run_verify_device(a)
             return run_firmware(a)
