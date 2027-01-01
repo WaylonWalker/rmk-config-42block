@@ -288,3 +288,29 @@ fn combo_review_never_accepts_layer_action_or_momentary_removal(){
     assert!(Editor::default().request_combo_preview(s.clone(),"B",1).is_err());
     assert!(Editor::default().request_preview(s,"B",1).is_ok());
 }
+
+#[test]
+fn automatic_combo_review_requires_actual_owner_evidence_and_separate_confirmation(){
+    let mut s=selection();s.position.layer=0;
+    let mut e=Editor::default();let i=e.request_auto_combo_preview(s.clone(),"B",1000).unwrap();
+    assert_eq!(i.wire().unwrap().candidate_name,"AutoComboReview:B");
+    assert!(e.confirm(Some(&s),1001).is_err());
+    let mut p=preview();p["position"]["layer"]=json!(0);
+    p["instruction"]=json!("Review affected live combos. Definitions unchanged. A unreachable to reachable.");
+    accept_preview(&mut e,i.request_id,&s.session,Some(&s),&p,1001);
+    let Phase::Ready(c)=e.phase()else{panic!("expected review")};
+    assert!(c.combo_review.is_some());
+    assert!(e.confirm(Some(&s),1002).is_ok());
+    let mut e=Editor::default();let i=e.request_auto_combo_preview(s.clone(),"B",1000).unwrap();
+    p["instruction"]=json!("Confirm this token, then hold all reported physical challenge coordinates simultaneously. No change has been made.");
+    accept_preview(&mut e,i.request_id,&s.session,Some(&s),&p,1001);
+    assert!(matches!(e.phase(),Phase::Ready(c) if c.combo_review.is_none()));
+    let mut e=Editor::default();let i=e.request_auto_combo_preview(s.clone(),"B",1000).unwrap();
+    p.as_object_mut().unwrap().remove("instruction");
+    accept_preview(&mut e,i.request_id,&s.session,Some(&s),&p,1001);
+    assert!(matches!(e.phase(),Phase::Stale(_)));
+    assert!(e.confirm(Some(&s),1002).is_err());
+    assert!(Editor::default().request_auto_combo_preview(s.clone(),"LayerOn:1",1).is_err());
+    s.position.layer=1;
+    assert!(Editor::default().request_auto_combo_preview(s,"B",1).is_err());
+}

@@ -36,7 +36,10 @@ impl Dialog{
             Ok(reply)=>{
                 let now=self.now();
                 match self.editor.phase(){
-                    Phase::Waiting(_)=>self.editor.accept_preview(&reply,live,now),
+                    Phase::Waiting(_)=>{
+                        self.editor.accept_preview(&reply,live,now);
+                        self.combo_preserve=matches!(self.editor.phase(),Phase::Ready(c) if c.combo_review.is_some());
+                    },
                     Phase::Applying(_)=>self.editor.accept_apply(&reply),
                     _=>{}
                 }
@@ -60,7 +63,7 @@ impl Dialog{
         if live!=Some(s){self.note=Some("Read the exact key again; the capture changed".into());return None}
         let candidate=self.candidate.as_deref()?;
         let now=self.now();
-        let request=if self.combo_preserve{self.editor.request_combo_preview(s.clone(),candidate,now)}else{self.editor.request_preview(s.clone(),candidate,now)};
+        let request=if s.position.layer==0&&exact_hid(&s.old).is_some()&&ordinary(candidate){self.editor.request_auto_combo_preview(s.clone(),candidate,now)}else{self.editor.request_preview(s.clone(),candidate,now)};
         match request{
             Ok(i)=>{self.pending=Some(i.request_id);i.wire().map(|r|Action::Send(Request::Preview(r)))},
             Err(e)=>{self.note=Some(e.into());None}
@@ -144,8 +147,9 @@ impl Dialog{
                                 }
                             });
                         });
-                        if target.position.layer==0&&exact_hid(&target.old).is_some()&&self.candidate.as_deref().is_some_and(ordinary){ui.checkbox(&mut self.combo_preserve,"Advanced: review combo effects, preserve definitions");
-                            if self.combo_preserve{muted(ui,"Only simple base maps and safe, unique live combos are eligible. Review the actual before/after chord effect; no combo will be rewritten.");}}else{self.combo_preserve=false;}
+                        if target.position.layer==0&&exact_hid(&target.old).is_some()&&self.candidate.as_deref().is_some_and(ordinary){
+                            muted(ui,"Check change also reviews affected combos. Their definitions stay unchanged; supported effects are shown before confirmation.");
+                        }
                         muted(ui,"Checking a change never unlocks the keyboard or writes a key.");
                         ui.horizontal(|ui|{
                             if button(ui,"Close",true,false){self.close();}
