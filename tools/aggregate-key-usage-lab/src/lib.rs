@@ -271,3 +271,9 @@ mod tests{
         let s=u.snapshot(W).unwrap();assert_eq!(s.coverage.dropped_presses,1);assert!(!s.not_used_in_window(1,P[1]));
     }
 }
+
+ // QA-only Cortex-M4 ELF symbol sizes; never linked into firmware.
+ #[used] #[unsafe(no_mangle)] pub static TMK_USAGE_21_4_16:[u8;core::mem::size_of::<Usage<21,84,16>>()]=[0;core::mem::size_of::<Usage<21,84,16>>()];
+ #[used] #[unsafe(no_mangle)] pub static TMK_USAGE_42_8_32:[u8;core::mem::size_of::<Usage<42,336,32>>()]=[0;core::mem::size_of::<Usage<42,336,32>>()];
+ #[used] #[unsafe(no_mangle)] pub static TMK_USAGE_78_16_32:[u8;core::mem::size_of::<Usage<78,1248,32>>()]=[0;core::mem::size_of::<Usage<78,1248,32>>()];
+ #[used] #[unsafe(no_mangle)] pub static TMK_USAGE_78_32_64:[u8;core::mem::size_of::<Usage<78,2496,64>>()]=[0;core::mem::size_of::<Usage<78,2496,64>>()];

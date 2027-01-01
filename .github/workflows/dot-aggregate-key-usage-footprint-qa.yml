@@ -1,0 +1,28 @@
+name: TMK aggregate attribution Cortex-M4 static footprint
+on:
+  push:
+    branches: [dot/tmk-aggregate-key-usage-footprint-qa-20270101]
+permissions:
+  contents: read
+jobs:
+  footprint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
+      - name: Confirm lab source parent and probe-only paths
+        run: |
+          test "$(git rev-parse HEAD^)" = 'd6b940bae95a42eec95eff654d0f105c4b7424d0'
+          test "$(git rev-parse HEAD~1^{tree})" = '39e59bf7090ff77ee7951b15b3ec73cc1e5f794a'
+          test "$(git diff-tree --no-commit-id --name-only -r HEAD | wc -l)" = 2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          targets: thumbv7em-none-eabihf
+      - name: Measure exact static structure bytes from Cortex-M4 ELF
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/aggregate-footprint"
+          cargo +stable rustc --manifest-path tools/aggregate-key-usage-lab/Cargo.toml --target thumbv7em-none-eabihf --release --offline -- --emit=obj
+          find "$CARGO_TARGET_DIR" -name '*.o' -exec readelf -sW {} \; | awk '/TMK_USAGE_/ {print $NF, $3}' | sort -u | tee "$RUNNER_TEMP/footprint.txt"
+          test "$(wc -l < "$RUNNER_TEMP/footprint.txt")" = 4
