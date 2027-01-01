@@ -12,6 +12,8 @@ mod behavior_combo_transaction;
 mod behavior_keep_position_policy;
 mod behavior_key_combo_transaction;
 mod behavior_wire;
+mod behavior_review;
+mod behavior_transaction;
 mod behavior_inspection;
 #[cfg(target_os="linux")]
 mod matrix;

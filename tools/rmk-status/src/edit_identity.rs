@@ -109,7 +109,7 @@ struct Pending {ticket:Ticket,token:String,expires_at:u64}
 #[derive(Clone,Debug)]
 enum Phase {Ready,Previewing(Ticket),Pending(Pending),Applying(Ticket),BehaviorPreviewing(BehaviorTicket),BehaviorPending(BehaviorPending),BehaviorApplying(BehaviorTicket),NeedsCapture}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub(crate) enum BehaviorKind {Combo,KeyCombo}
+pub(crate) enum BehaviorKind {Combo,KeyCombo,Morse,Sticky,Fork}
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub(crate) struct BehaviorTicket {pub session:Session,pub capture_id:u64,pub request_id:u64,pub kind:BehaviorKind,pub slot:u8,pub expected_old:Value,pub expected_new:Option<Value>,started_at:u64}
 #[derive(Clone,Debug)]
