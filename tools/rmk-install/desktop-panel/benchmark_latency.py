@@ -16,6 +16,8 @@ import json,sys,os
 profile='default'
 if sys.argv[1:]==['--help']:
     print('usage: owner {list,telemetry,waybar,open-pinned}')
+elif sys.argv[1:]==['telemetry','--help']:
+    pass
 elif sys.argv[1:]==['list']:
     print(json.dumps({'profiles':[dict(profile_id=profile,alias='Synthetic',device='fixture',owner_identity='rynk:fixture',configured=True,active=True)],'pinned_profile':profile}))
 elif sys.argv[1:]==['telemetry','--profile',profile,'--watch']:
