@@ -455,7 +455,7 @@ impl History {
         bench::panel(egui::Margin::same(12)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("WPM over time").font(bench::display(17.)).color(bench::INK));
+                ui.label(RichText::new("WPM over time").font(bench::display(17.)).color(bench::ink()));
                 for (index, (label, _)) in RANGES.iter().enumerate() {
                     if ui.selectable_label(self.range.is_none() && self.preset == index, *label).clicked() {
                         self.preset = index;
@@ -472,7 +472,7 @@ impl History {
             let total = self.plot(range, idle).total;
             ui.horizontal_wrapped(|ui| {
                 let average = total.average(self.include_idle).map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into());
-                ui.label(RichText::new(format!("{average} WPM average")).font(bench::display(22.)).color(bench::LIME));
+                ui.label(RichText::new(format!("{average} WPM average")).font(bench::display(22.)).color(bench::accent()));
                 let sampled = if idle { total.duration() } else { total.typing_ms };
                 bench::etch(ui, &format!("{} {} sampled", sample_duration(sampled), if idle { "observed" } else { "typing" }));
                 if self.range.is_some() && bench::ghost(ui, "Reset range", true) { self.range = None; }
@@ -481,7 +481,7 @@ impl History {
                 "Wall clock · reported idle = 0 WPM · missing data = gaps"
             } else {
                 "Typing time · observed idle removed · breaks = missing samples"
-            }).font(bench::mono(11.)).color(bench::DIM));
+            }).font(bench::mono(11.)).color(bench::dim()));
             self.chart(ui, range, now);
             let note = if self.storage_error {
                 "Workbench could not read or save some local history."
@@ -490,7 +490,7 @@ impl History {
             } else {
                 "This session only. Saved history needs a verified keyboard identity."
             };
-            ui.label(RichText::new(note).font(bench::mono(10.)).color(bench::DIM));
+            ui.label(RichText::new(note).font(bench::mono(10.)).color(bench::dim()));
         }).response.rect
     }
 
@@ -514,15 +514,15 @@ impl History {
             frame.max - Vec2::new(8., 22.),
         );
         let painter = ui.painter();
-        painter.rect_filled(rect, 4., bench::CASE);
+        painter.rect_filled(rect, 4., bench::case());
         let high = (plot.points.iter().filter_map(|p| p.sample.average(idle))
             .fold(0., f32::max).max(20.) / 20.).ceil() * 20.;
         for fraction in [0., 0.5, 1.] {
             let y = rect.bottom() - rect.height() * fraction;
-            painter.hline(rect.x_range(), y, Stroke::new(1_f32, bench::ETCH_SOFT));
+            painter.hline(rect.x_range(), y, Stroke::new(1_f32, bench::etch_soft()));
             painter.text(
                 Pos2::new(rect.left() - 5., y), Align2::RIGHT_CENTER,
-                format!("{:.0}", high * fraction), bench::mono(9.), bench::DIM,
+                format!("{:.0}", high * fraction), bench::mono(9.), bench::dim(),
             );
         }
         let span = plot.axis_ms.max(1) as f64;
@@ -547,10 +547,10 @@ impl History {
             if next == index + 1 {
                 if !first.break_before {
                     if let Some(last) = previous {
-                        painter.line_segment([last, point], Stroke::new(1.6_f32, bench::LIME));
+                        painter.line_segment([last, point], Stroke::new(1.6_f32, bench::accent()));
                     }
                 }
-                painter.circle_filled(point, 2., bench::LIME);
+                painter.circle_filled(point, 2., bench::accent());
                 previous = Some(point);
             } else {
                 let mut low = point;
@@ -560,8 +560,8 @@ impl History {
                     if p.y < high_point.y { high_point = p; }
                     if p.y > low.y { low = p; }
                 }
-                painter.circle_filled(low, 2., bench::LIME);
-                if high_point.y != low.y { painter.circle_filled(high_point, 2., bench::LIME); }
+                painter.circle_filled(low, 2., bench::accent());
+                if high_point.y != low.y { painter.circle_filled(high_point, 2., bench::accent()); }
                 previous = None;
             }
             index = next;
@@ -574,7 +574,7 @@ impl History {
             let column = px.round() as i32;
             if last_marker == Some(column) { continue; }
             last_marker = Some(column);
-            let stroke = Stroke::new(1.5_f32, bench::CYAN);
+            let stroke = Stroke::new(1.5_f32, bench::cyan());
             for shift in [-2., 2.] {
                 painter.line_segment([
                     Pos2::new((px + shift - 2.).clamp(rect.left(), rect.right()), rect.top() + 9.),
@@ -596,7 +596,7 @@ impl History {
             };
             painter.text(
                 Pos2::new(rect.left() + rect.width() * fraction, rect.bottom() + 5.),
-                align, label, bench::mono(9.), bench::DIM,
+                align, label, bench::mono(9.), bench::dim(),
             );
         }
         if plot.total.average(idle).is_none() {
@@ -604,7 +604,7 @@ impl History {
                 rect.center(), Align2::CENTER_CENTER,
                 if plot.total.duration() > 0 { "No typing in this range" }
                 else { "No WPM samples in this range" },
-                bench::mono(12.), bench::DIM,
+                bench::mono(12.), bench::dim(),
             );
         }
 
@@ -613,7 +613,7 @@ impl History {
             let offset = axis_at(pointer.x);
             if let Some(point) = plot.point_at(offset) {
                 let value = point.sample.average(idle).unwrap_or(0.);
-                painter.vline(pointer.x, rect.y_range(), Stroke::new(1_f32, bench::ETCH));
+                painter.vline(pointer.x, rect.y_range(), Stroke::new(1_f32, bench::etch_color()));
                 response.clone().on_hover_text(format!(
                     "{value:.0} WPM · {}–{} UTC\n{} typing sampled · {} observed in plotted aggregate\nWall span; only reported samples contribute.",
                     wall_stamp(point.wall_start), wall_stamp(point.wall_end),
@@ -634,7 +634,7 @@ impl History {
                 Rect::from_min_max(
                     Pos2::new(start.min(end), rect.top()),
                     Pos2::new(start.max(end), rect.bottom()),
-                ), 0., bench::LIME.gamma_multiply(0.18),
+                ), 0., bench::accent().gamma_multiply(0.18),
             );
             if response.drag_stopped() {
                 drag_start = None;

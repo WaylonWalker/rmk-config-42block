@@ -159,10 +159,10 @@ impl PanelState {
         if self.data.is_none(){self.data=Some(load(GUIDE,MATRIX,CATALOG));}
         let previous=self.model;
         egui::TopBottomPanel::top("assembly-guide-header")
-            .frame(egui::Frame::new().fill(bench::PLATE).inner_margin(egui::Margin::same(12)))
+            .frame(egui::Frame::new().fill(bench::plate_color()).inner_margin(egui::Margin::same(12)))
             .show(ctx,|ui|{
                 ui.horizontal_wrapped(|ui|{
-                    ui.label(RichText::new("ASSEMBLY / WIRING").font(bench::display(22.)).color(bench::LIME));
+                    ui.label(RichText::new("ASSEMBLY / WIRING").font(bench::display(22.)).color(bench::accent()));
                     if ui.button("Close guide").clicked(){self.open=false;}
                     if let Some(Ok(data))=&self.data {
                         egui::ComboBox::from_id_salt("wiring-model")
@@ -201,12 +201,12 @@ impl PanelState {
             if ctx.input(|i|i.key_pressed(egui::Key::End)){self.step=order.len()-1;}
         }
         egui::TopBottomPanel::bottom("assembly-guide-nav")
-            .frame(egui::Frame::new().fill(bench::PLATE).inner_margin(egui::Margin::same(10)))
+            .frame(egui::Frame::new().fill(bench::plate_color()).inner_margin(egui::Margin::same(10)))
             .show(ctx,|ui|{
                 ui.horizontal_wrapped(|ui|{
                     if ui.add_enabled(self.step>0,egui::Button::new("First")).clicked(){self.step=0;}
                     if ui.add_enabled(self.step>0,egui::Button::new("‹ Previous")).clicked(){self.step=bounded_step(self.step,-1,order.len());}
-                    ui.label(RichText::new(format!("{} / {}",self.step+1,order.len())).color(bench::LIME).strong());
+                    ui.label(RichText::new(format!("{} / {}",self.step+1,order.len())).color(bench::accent()).strong());
                     if ui.add_enabled(self.step+1<order.len(),egui::Button::new("Next ›")).clicked(){self.step=bounded_step(self.step,1,order.len());}
                     if ui.add_enabled(self.step+1<order.len(),egui::Button::new("Last")).clicked(){self.step=order.len()-1;}
                     egui::ComboBox::from_id_salt("assembly-guide-step")
@@ -224,15 +224,15 @@ impl PanelState {
             ui.heading(page_label(current,&data.guide,board));
             ui.label(format!("{} · {} intended positions",model.display,model.intended_positions));
             if held {
-                ui.colored_label(bench::ERR,"HOLD · no model wiring or firmware instructions.");
+                ui.colored_label(bench::error(),"HOLD · no model wiring or firmware instructions.");
                 if let Some(reason)=&model.stop_reason{ui.label(reason);}
             } else {
-                ui.colored_label(bench::DIM,"Source-matched reference; physical compatibility unverified.");
+                ui.colored_label(bench::dim(),"Source-matched reference; physical compatibility unverified.");
             }
             ui.separator();
             match current {
                 Page::Mechanical=>{
-                    ui.colored_label(bench::LIME,"CAD assembly sequence not yet approved");
+                    ui.colored_label(bench::accent(),"CAD assembly sequence not yet approved");
                     ui.label("No exact revision-matched exploded assembly or repair sequence is bundled. Do not infer fastener order, component placement, soldering or snap-out instructions from an outline.");
                 }
                 Page::Wire(i)=>{
@@ -251,7 +251,7 @@ impl PanelState {
                             if ui.selectable_value(&mut self.wire_view,WireView::Matrix,"Matrix").changed(){self.viewport.fit();}
                             if ui.selectable_value(&mut self.wire_view,WireView::Schematic,"Schematic").changed(){self.viewport.fit();}
                         });
-                        if physical.is_none(){ui.colored_label(bench::DIM,"CAD key positions HOLD · electrical reference only.");}
+                        if physical.is_none(){ui.colored_label(bench::dim(),"CAD key positions HOLD · electrical reference only.");}
                         if let Some((row,col))=self.selected_cell {
                             ui.label(format!("Selected R{row}/C{col} · {}",if matches(w,Cell{row,col}){"on this net"}else{"not on this net"}));
                         }else if physical.is_some(){ui.small("Select a key to inspect its matrix coordinate.");}
@@ -278,13 +278,13 @@ impl PanelState {
         };
         if ctx.screen_rect().width()>=760. {
             egui::SidePanel::right("assembly-guide-inspector").resizable(false).default_width(300.)
-                .frame(egui::Frame::new().fill(bench::PLATE).inner_margin(egui::Margin::same(12)))
+                .frame(egui::Frame::new().fill(bench::plate_color()).inner_margin(egui::Margin::same(12)))
                 .show(ctx,|ui|{egui::ScrollArea::vertical().show(ui,|ui|details(ui));});
         } else {
             egui::TopBottomPanel::top("assembly-guide-compact-inspector").max_height(200.)
                 .show(ctx,|ui|{egui::ScrollArea::vertical().max_height(180.).show(ui,|ui|details(ui));});
         }
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(bench::CASE).inner_margin(egui::Margin::same(12))).show(ctx,|ui|{
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(bench::case()).inner_margin(egui::Margin::same(12))).show(ctx,|ui|{
             match current {
                 Page::Mechanical=>{
                     if !held && let Some(layout)=physical {

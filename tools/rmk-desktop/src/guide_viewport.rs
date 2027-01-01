@@ -127,8 +127,8 @@ impl Viewport {
         let size=ui.available_size().max(Vec2::new(1.,1.));
         let (rect,response)=ui.allocate_exact_size(size,Sense::click_and_drag());
         let painter=ui.painter().with_clip_rect(rect);
-        painter.rect_filled(rect,8.,bench::PLATE);
-        painter.rect_stroke(rect,8.,Stroke::new(1.0_f32,bench::ETCH),egui::StrokeKind::Inside);
+        painter.rect_filled(rect,8.,bench::plate_color());
+        painter.rect_stroke(rect,8.,Stroke::new(1.0_f32,bench::etch_color()),egui::StrokeKind::Inside);
         if response.hovered() {
             let scroll=ui.input(|i|i.smooth_scroll_delta.y);
             if scroll.is_finite() && scroll.abs()>0.01 {self.change_zoom((scroll*0.0025).exp().clamp(0.5,2.));}
@@ -148,7 +148,7 @@ impl Viewport {
         self.controls(ui);
         if !self.textures.contains_key(&reference) {
             let Ok(decoded)=image::load_from_memory_with_format(reference.png(),image::ImageFormat::Png) else {
-                ui.colored_label(bench::ERR,"Reference unavailable. No substitute geometry.");
+                ui.colored_label(bench::error(),"Reference unavailable. No substitute geometry.");
                 return;
             };
             let rgba=decoded.into_rgba8();
@@ -169,7 +169,7 @@ impl Viewport {
         let (p,r,response)=self.frame(ui,logical);
         let map=|xy|screen_map(xy,bounds,r,underside);
         let scale=r.width()/bounds.width();
-        p.add(egui::Shape::closed_line(layout.outline.iter().map(|[x,y]|map(Pos2::new(*x,*y))).collect(),Stroke::new(1.6_f32,bench::KEY_EDGE)));
+        p.add(egui::Shape::closed_line(layout.outline.iter().map(|[x,y]|map(Pos2::new(*x,*y))).collect(),Stroke::new(1.6_f32,bench::key_edge())));
         let mut nets:Vec<_>=layout.keys.iter().filter(|key|highlighted(key.row,key.col)).collect();
         nets.sort_by_key(|key|if row_net{key.col}else{key.row});
         // Dashed links connect only members of this net, not routing or solder sites.
@@ -178,7 +178,7 @@ impl Viewport {
             let n=((b-a).length()/8.).ceil().max(1.).min(400.)as usize;
             for i in (0..n).step_by(2) {
                 let s=i as f32/n as f32;let e=(i+1)as f32/n as f32;
-                p.line_segment([a+(b-a)*s,a+(b-a)*e],Stroke::new(1.5_f32,bench::LIME));
+                p.line_segment([a+(b-a)*s,a+(b-a)*e],Stroke::new(1.5_f32,bench::accent()));
             }
         }
         for k in &layout.keys {
@@ -189,10 +189,10 @@ impl Viewport {
             // Mirror preserves identity but reverses winding.
             let corners=if underside{[corners[0],corners[3],corners[2],corners[1]]}else{corners};
             let points=bench::rounded_key_quad(corners,(scale*0.11).clamp(1.,6.));
-            p.add(egui::Shape::convex_polygon(points,if active{bench::LIME_DEEP}else{bench::KEY},
-                Stroke::new(if chosen{2.6_f32}else if active{1.8_f32}else{1.0_f32},if chosen||active{bench::LIME}else{bench::KEY_EDGE})));
+            p.add(egui::Shape::convex_polygon(points,if active{bench::accent_fill()}else{bench::key()},
+                Stroke::new(if chosen{2.6_f32}else if active{1.8_f32}else{1.0_f32},if chosen||active{bench::accent()}else{bench::key_edge()})));
             let center=map(k.center());
-            p.text(center,Align2::CENTER_CENTER,format!("{}:{}",k.row,k.col),bench::mono((scale*0.22).clamp(6.,16.)),if active||chosen{bench::INK}else{bench::DIM});
+            p.text(center,Align2::CENTER_CENTER,format!("{}:{}",k.row,k.col),bench::mono((scale*0.22).clamp(6.,16.)),if active||chosen{bench::ink()}else{bench::dim()});
         }
         if response.clicked() && let Some(pos)=response.interact_pointer_pos(){
             let xy=inverse_map(pos,bounds,r,underside);
@@ -212,35 +212,35 @@ impl Viewport {
         for i in 0..cols {
             let c=if underside{cols-1-i}else{i};
             let x=r.left()+(i as f32+1.5)*dx;
-            p.text(Pos2::new(x,r.top()+dy/2.),Align2::CENTER_CENTER,format!("C{c}"),font.clone(),bench::DIM);
+            p.text(Pos2::new(x,r.top()+dy/2.),Align2::CENTER_CENTER,format!("C{c}"),font.clone(),bench::dim());
         }
         for row in 0..rows {
             let y=r.top()+(row as f32+1.5)*dy;
-            p.text(Pos2::new(r.left()+dx/2.,y),Align2::CENTER_CENTER,format!("R{row}"),font.clone(),bench::DIM);
+            p.text(Pos2::new(r.left()+dx/2.,y),Align2::CENTER_CENTER,format!("R{row}"),font.clone(),bench::dim());
             for i in 0..cols {
                 let c=if underside{cols-1-i}else{i};
                 if !occupied(row,c){continue;}
                 let x=r.left()+(i as f32+1.5)*dx;
                 let key=Rect::from_center_size(Pos2::new(x,y),Vec2::new(dx*0.80,dy*0.77));
                 let active=highlighted(row,c);
-                p.rect_filled(key,5.,if active{bench::LIME_DEEP}else{bench::KEY});
-                p.rect_stroke(key,5.,Stroke::new(if active{2.0_f32}else{1.0_f32},if active{bench::LIME}else{bench::KEY_EDGE}),egui::StrokeKind::Inside);
-                p.circle_filled(key.center(),(dx.min(dy)*0.095).max(1.),if active{bench::LIME}else{bench::DIM});
+                p.rect_filled(key,5.,if active{bench::accent_fill()}else{bench::key()});
+                p.rect_stroke(key,5.,Stroke::new(if active{2.0_f32}else{1.0_f32},if active{bench::accent()}else{bench::key_edge()}),egui::StrokeKind::Inside);
+                p.circle_filled(key.center(),(dx.min(dy)*0.095).max(1.),if active{bench::accent()}else{bench::dim()});
             }
         }
     }
     pub(crate) fn hold(&mut self,ui:&mut egui::Ui,title:&str,reason:&str) {
         let (r,_)=ui.allocate_exact_size(ui.available_size().max(Vec2::new(1.,1.)),Sense::hover());
         let p=ui.painter().with_clip_rect(r);
-        p.rect_filled(r,8.,bench::PLATE);
-        p.rect_stroke(r,8.,Stroke::new(1.0_f32,bench::ETCH),egui::StrokeKind::Inside);
+        p.rect_filled(r,8.,bench::plate_color());
+        p.rect_stroke(r,8.,Stroke::new(1.0_f32,bench::etch_color()),egui::StrokeKind::Inside);
         let text_width=(r.width()-40.).max(1.);
-        let title_galley=p.layout(title.to_owned(),bench::display(23.),bench::LIME,text_width);
-        let reason_galley=p.layout(reason.to_owned(),egui::FontId::proportional(15.),bench::DIM,text_width);
+        let title_galley=p.layout(title.to_owned(),bench::display(23.),bench::accent(),text_width);
+        let reason_galley=p.layout(reason.to_owned(),egui::FontId::proportional(15.),bench::dim(),text_width);
         let title_height=title_galley.size().y;
         let top=r.center().y-(title_height+reason_galley.size().y+12.)*0.5;
-        p.galley(Pos2::new(r.center().x-title_galley.size().x*0.5,top),title_galley,bench::LIME);
-        p.galley(Pos2::new(r.center().x-reason_galley.size().x*0.5,top+title_height+12.),reason_galley,bench::DIM);
+        p.galley(Pos2::new(r.center().x-title_galley.size().x*0.5,top),title_galley,bench::accent());
+        p.galley(Pos2::new(r.center().x-reason_galley.size().x*0.5,top+title_height+12.),reason_galley,bench::dim());
     }
 }
 #[cfg(test)]

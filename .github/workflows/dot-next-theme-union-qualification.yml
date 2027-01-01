@@ -1,0 +1,61 @@
+name: Next Workbench theme + rail/diagnostics union proof (source only)
+on:
+  push:
+    branches: [dot/tmk-next-theme-swatches-union-20270101]
+permissions:
+  contents: read
+concurrency:
+  group: next-theme-union-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu,wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/rmk-desktop -> target
+          cache-on-failure: true
+      - name: Native fixture dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr
+      - working-directory: tools/rmk-desktop
+        name: Default and feature-scoped native tests, browser build
+        run: |
+          cargo +stable test --locked --release --target x86_64-unknown-linux-gnu
+          cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --features first-flash-beta,factory-source-beta --bin rmk-desktop
+          cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --features first-flash-beta --bin tmk-first-flash-host
+          cargo +stable build --locked --release --target x86_64-unknown-linux-gnu
+          cargo +stable build --locked --release --target wasm32-unknown-unknown --features web --bin tmk-workbench-web
+      - name: Actual native palette, swatch picker and live Omarchy change
+        run: |
+          bash tools/rmk-desktop/tests/fixtures/native_theme_ui.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop tools/rmk-desktop/tests/fixtures/search_backend.py next-union-proof/theme
+      - name: Actual native four-mode rail switch and exact recovery
+        shell: bash
+        run: |
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s '-screen 0 1440x1000x24' python3 tools/rmk-desktop/tests/fixtures/beta_usb_switch_ui.py tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop next-union-proof/switch
+      - name: Actual focused WASD, duplicate and loss-of-focus diagnostics
+        shell: bash
+        run: |
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s '-screen 0 1440x1000x24' python3 tools/rmk-desktop/tests/fixtures/diagnostic_os_native.py tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop next-union-proof/diagnostics
+      - name: Actual configured layer rarity panel
+        shell: bash
+        run: |
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s '-screen 0 1440x1000x24' python3 tools/rmk-desktop/tests/fixtures/layer_rarity_native.py tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop next-union-proof/rarity
+      - if: always()
+        run: |
+          mkdir -p next-union-proof
+          git rev-parse HEAD > next-union-proof/SOURCE-COMMIT
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: next-union-native-theme-proof
+          path: next-union-proof/
+          if-no-files-found: warn

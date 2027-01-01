@@ -87,7 +87,7 @@ impl Client{
         ui.push_id((&record.identity,"board-actions"),|ui|{
             if self.forget_draft.as_ref()==Some(&record.identity){
                 ui.label(egui::RichText::new("Forget this saved board?").strong().size(12.));
-                ui.label(egui::RichText::new(if managed{"Only its local nickname/record is removed. Managed owner and Bluetooth pairing stay."}else{"Only the local record is removed. Device, Bluetooth pairing and configuration stay."}).size(11.).color(crate::bench::DIM));
+                ui.label(egui::RichText::new(if managed{"Only its local nickname/record is removed. Managed owner and Bluetooth pairing stay."}else{"Only the local record is removed. Device, Bluetooth pairing and configuration stay."}).size(11.).color(crate::bench::dim()));
                 let mut confirm=false;
                 ui.horizontal_wrapped(|ui|{
                     confirm=ui.add_enabled(!self.busy(),egui::Button::new(egui::RichText::new("Forget locally").size(13.)).min_size(egui::Vec2::new(94.,30.))).clicked();

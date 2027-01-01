@@ -3,7 +3,7 @@
 //! bound review; disconnect/unknown applies never become retry buttons.
 use crate::editor_state::{self,BoundReply,Session};
 use crate::extended_editor::{self,Kind};
-use super::{ACCENT,BG,ERR,INK,MUTED,PANEL,bench};
+use super::{bench};
 use eframe::egui::{self,RichText};
 use serde::{Serialize,Deserialize};
 use serde_json::{Value,json};
@@ -463,18 +463,18 @@ impl Panel{
         if !self.open{return None}
         let product=self.selection.as_ref().map(|s|s.session.product.clone());
         let mut action=None;let mut edit=None;let mut submit=None;let mut confirm=false;let mut pair_confirm=false;let mut batch_confirm=false;let mut ext_preview=false;let mut ext_confirm=false;let mut refresh=false;
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(20))).show(ctx,|ui|{
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(bench::case()).inner_margin(egui::Margin::same(20))).show(ctx,|ui|{
             ui.horizontal(|ui|{
                 let title=match self.phase{Phase::ExtLoading(..)|Phase::ExtDraft(_)|Phase::ExtWaiting(_)|Phase::ExtReview(_)|Phase::ExtApplying(..)|Phase::ExtComplete(..)=>"Behavior editor",
                     Phase::BatchWaiting(_)|Phase::BatchReview(_)|Phase::BatchApplying(..)|Phase::BatchComplete(..)=>"Review keyboard changes",Phase::PairWaiting(_)|Phase::PairReview(_)|Phase::PairApplying(..)|Phase::PairComplete(..)=>"Key and combo editor",_=>"Combo editor"};
-                ui.heading(RichText::new(title).font(bench::display(25.)).color(INK));
+                ui.heading(RichText::new(title).font(bench::display(25.)).color(bench::ink()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                     if matches!(self.phase,Phase::Uncertain(_)){
                         if ui.add_enabled(!self.applying(),egui::Button::new("Disconnect to recover")).clicked(){action=Some(Action::Disconnect)}
                     }else if ui.add_enabled(!self.applying(),egui::Button::new("Back to behaviors")).clicked(){action=Some(Action::Back)}
                 });
             });
-            if let Some(s)=&self.selection{ui.label(RichText::new(format!("{} · {} · Guarded USB",s.session.product,s.session.serial)).color(MUTED));}
+            if let Some(s)=&self.selection{ui.label(RichText::new(format!("{} · {} · Guarded USB",s.session.product,s.session.serial)).color(bench::dim()));}
             ui.separator();
             match &mut self.phase{
                 Phase::ExtLoading(..)=>{ui.spinner();ui.label("Reading the keyboard…");},
@@ -490,10 +490,10 @@ impl Panel{
                     egui::ScrollArea::vertical().max_height((ui.available_height()-130.).max(120.)).show(ui,|ui|{
                         ui.columns(2,|cols|{
                             for (i,title,value) in [(0,"Before",&c.intent.old),(1,"After",&c.after)]{
-                                egui::Frame::new().fill(bench::PLATE_RAISE).inner_margin(egui::Margin::same(14)).corner_radius(8)
-                                    .stroke(egui::Stroke::new(1_f32,if i==1{ACCENT}else{bench::ETCH_SOFT})).show(&mut cols[i],|ui|{
+                                egui::Frame::new().fill(bench::raised()).inner_margin(egui::Margin::same(14)).corner_radius(8)
+                                    .stroke(egui::Stroke::new(1_f32,if i==1{bench::accent()}else{bench::etch_soft()})).show(&mut cols[i],|ui|{
                                         ui.set_min_width((ui.available_width()-2.).max(0.));
-                                        ui.heading(RichText::new(title).color(if i==1{ACCENT}else{MUTED}));
+                                        ui.heading(RichText::new(title).color(if i==1{bench::accent()}else{bench::dim()}));
                                         ui.add_space(4.);extended_editor::summarize(ui,c.intent.kind,value);
                                     });
                             }
@@ -514,10 +514,10 @@ impl Panel{
                     else{ui.label("No change will be made. Review the explanation above.");}
                 },
                 Phase::ExtApplying(_,_,_,challenge)=>{ui.spinner();ui.heading("Updating your keyboard…");ui.label("Keep it connected while we check the change.");ui.label(format!("Hold the required keys: {challenge:?}"));},
-                Phase::ExtComplete(kind,index)=>{ui.heading(RichText::new("Behavior change verified").color(ACCENT));ui.label(format!("{} · {}",kind.title(),kind.slot_label(*index)));ui.label("Keyboard updated and checked. Lock restored.");ui.label("Persistence across reboot not tested.");},
+                Phase::ExtComplete(kind,index)=>{ui.heading(RichText::new("Behavior change verified").color(bench::accent()));ui.label(format!("{} · {}",kind.title(),kind.slot_label(*index)));ui.label("Keyboard updated and checked. Lock restored.");ui.label("Persistence across reboot not tested.");},
                 Phase::BatchWaiting(_)=>{ui.spinner();ui.label("Checking your draft and shortcuts. Nothing has been written.");},
                 Phase::BatchApplying(_,_,_,_,challenge)=>{ui.spinner();ui.heading("Updating your keyboard…");ui.label("Hold the highlighted keys.");crate::editor_dialog::batch_diagram(ui,challenge,geometry,product.as_deref());},
-                Phase::BatchComplete(keys,combos)=>{ui.heading(RichText::new("Changes verified").color(ACCENT));ui.label(format!("{keys} keys and {combos} shortcuts updated. Exact readback and lock verified."));ui.label("Reboot persistence not tested.");if ui.button("Read fresh combo table").clicked(){refresh=true;}},
+                Phase::BatchComplete(keys,combos)=>{ui.heading(RichText::new("Changes verified").color(bench::accent()));ui.label(format!("{keys} keys and {combos} shortcuts updated. Exact readback and lock verified."));ui.label("Reboot persistence not tested.");if ui.button("Read fresh combo table").clicked(){refresh=true;}},
                 Phase::BatchReview(c)=>{
                     ui.heading(format!("{} key changes",c.intent.keys.len()));
                     let left=c.receipt.expires_in_seconds.saturating_sub(c.intent.requested.elapsed().as_secs());
@@ -529,7 +529,7 @@ impl Panel{
                     let review=match c.choice{Some(PairChoice::PreservePhysical)=>c.receipt.preserve_physical.as_ref(),Some(PairChoice::PreserveValues)=>c.receipt.preserve_values.as_ref(),None=>None};
                     egui::ScrollArea::vertical().id_salt(("batch-review-details",c.intent.id)).max_height((ui.available_height()-85.).clamp(50.,500.)).show(ui,|ui|{
                         ui.horizontal_wrapped(|ui|for k in &c.intent.keys{
-                            ui.label(RichText::new(format!("{}  →  {}",action_label(&k.old),action_label(&k.new))).strong().color(INK));
+                            ui.label(RichText::new(format!("{}  →  {}",action_label(&k.old),action_label(&k.new))).strong().color(bench::ink()));
                         });
                         if let Some((variant,map))=geometry{if let Some(after)=crate::editor_dialog::batch_map(map,&c.intent.keys){
                             let marks=c.intent.keys.iter().map(|k|(k.row,k.col)).collect::<Vec<_>>();
@@ -537,11 +537,11 @@ impl Panel{
                         }}
                         if let Some(r)=review{for ch in &r.selected{
                             ui.separator();let label=action_label(&ch.after.output);
-                            ui.label(RichText::new(if !ch.before.reachable&&ch.after.reachable{format!("This shortcut will now be usable · {label}")}else if ch.before.reachable&&!ch.after.reachable{format!("This shortcut will no longer be usable · {label}")}else{format!("Shortcut · {label}")}).strong().color(INK));
+                            ui.label(RichText::new(if !ch.before.reachable&&ch.after.reachable{format!("This shortcut will now be usable · {label}")}else if ch.before.reachable&&!ch.after.reachable{format!("This shortcut will no longer be usable · {label}")}else{format!("Shortcut · {label}")}).strong().color(bench::ink()));
                             ui.horizontal_wrapped(|ui|{
-                                for t in &ch.before.triggers{ui.label(RichText::new(action_label(&t.action)).background_color(bench::PLATE_RAISE).color(MUTED));}
+                                for t in &ch.before.triggers{ui.label(RichText::new(action_label(&t.action)).background_color(bench::raised()).color(bench::dim()));}
                                 ui.label("→");
-                                for t in &ch.after.triggers{ui.label(RichText::new(action_label(&t.action)).background_color(bench::PLATE_RAISE).color(ACCENT));}
+                                for t in &ch.after.triggers{ui.label(RichText::new(action_label(&t.action)).background_color(bench::raised()).color(bench::accent()));}
                             });
                         }}
                         ui.separator();ui.label(RichText::new("Hold these keys after applying").strong());crate::editor_dialog::batch_diagram(ui,&c.receipt.challenge,geometry,product.as_deref());
@@ -550,7 +550,7 @@ impl Panel{
                     if let Some((_,map))=geometry{ui.label(format!("Hold {} after applying · {left}s",c.receipt.challenge.iter().map(|&(r,col)|super::face_at(map,0,usize::from(r),usize::from(col))).collect::<Vec<_>>().join(" + ")));}else{ui.label(format!("Review expires in {left}s"));}
                     if ui.add_enabled(left>0&&review.is_some(),egui::Button::new("Apply all changes")).clicked(){batch_confirm=true;}
                 },
-                Phase::PairComplete(choice,steps)=>{ui.heading(RichText::new("Key change verified").color(ACCENT));
+                Phase::PairComplete(choice,steps)=>{ui.heading(RichText::new("Key change verified").color(bench::accent()));
                     ui.label(format!("{steps} reviewed steps verified. Full resulting keymap and combo table read back; lock verified."));
                     ui.label(match choice{PairChoice::PreservePhysical=>"Shortcut remains on the reviewed physical keys.",PairChoice::PreserveValues=>"Combo definitions retain the original key values."});
                     ui.label("Reboot persistence not tested.");if ui.button("Read fresh combo table").clicked(){refresh=true;}},
@@ -574,7 +574,7 @@ impl Panel{
                     let detail_height=(ui.available_height()-85.).clamp(40.,360.);
                     egui::ScrollArea::vertical().id_salt(("pair-review-details",c.intent.id,c.intent.requested)).max_height(detail_height).show(ui,|ui|{
                         for (_,_,title,review,hold) in options{
-                            ui.label(RichText::new(title).strong().color(ACCENT));
+                            ui.label(RichText::new(title).strong().color(bench::accent()));
                             if let Some(r)=review{
                                 ui.label(&r.instruction);
                                 for ch in &r.selected{
@@ -599,14 +599,14 @@ impl Panel{
                 Phase::Idle|Phase::Reading(_)|Phase::AwaitFresh(_)=>{ui.spinner();ui.label("Reading exact combo slots…");},
                 Phase::Ready=>{
                     let Some(t)=&self.table else{return};
-                    if let Some(reason)=&t.reason{ui.label(RichText::new(reason).color(ERR));}
+                    if let Some(reason)=&t.reason{ui.label(RichText::new(reason).color(bench::error()));}
                     ui.label(format!("{} allocated slots · up to {} keys per chord",t.slots.len(),t.max_combo_keys));
                     egui::ScrollArea::vertical().show(ui,|ui|{
                         for (i,d) in t.slots.iter().enumerate(){
-                            egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12)).corner_radius(8).show(ui,|ui|{
+                            egui::Frame::new().fill(bench::plate_color()).inner_margin(egui::Margin::same(12)).corner_radius(8).show(ui,|ui|{
                                 ui.horizontal(|ui|{
-                                    ui.vertical(|ui|{ui.label(RichText::new(format!("Slot {i}")).strong().color(ACCENT));ui.label(brief(d));
-                                        if !d.empty(){ui.label(RichText::new(if d.layer.is_none(){"All layers".into()}else{format!("Layer {}",d.layer.unwrap())}).color(MUTED));}});
+                                    ui.vertical(|ui|{ui.label(RichText::new(format!("Slot {i}")).strong().color(bench::accent()));ui.label(brief(d));
+                                        if !d.empty(){ui.label(RichText::new(if d.layer.is_none(){"All layers".into()}else{format!("Layer {}",d.layer.unwrap())}).color(bench::dim()));}});
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                                         if ui.add_enabled(t.editable&&d.editable(),egui::Button::new(if d.empty(){format!("Add combo {i}")}else{format!("Edit combo {i}")})).clicked(){edit=Some(i as u8)}
                                     });
@@ -637,7 +637,7 @@ impl Panel{
                     if t.ble_enabled{outputs.extend((0..t.num_ble_profiles).map(|n|format!("BLE profile {n}")));}
                     egui::ComboBox::from_id_salt("combo-output").selected_text(&d.output).show_ui(ui,|ui|for name in outputs{ui.selectable_value(&mut d.output,name.clone(),name);});
                     ui.horizontal(|ui|{ui.radio_value(&mut d.base,true,"Base layer");ui.radio_value(&mut d.base,false,"All layers");});
-                    ui.label(RichText::new("Combos match assigned key actions. Review the exact physical trigger keys before applying.").color(MUTED));
+                    ui.label(RichText::new("Combos match assigned key actions. Review the exact physical trigger keys before applying.").color(bench::dim()));
                     let mut distinct=d.triggers.clone();distinct.sort();distinct.dedup();
                     let valid=distinct.len()==d.triggers.len()&&d.triggers.iter().all(|s|editor_state::ordinary(s))&&output_value(&d.output).is_some();
                     if ui.add_enabled(valid,egui::Button::new("Review combo")).clicked(){
@@ -649,14 +649,14 @@ impl Panel{
                 Phase::Previewing(_)=>{ui.spinner();ui.label("Checking combo. No write requested.");},
                 Phase::Review(c)=>{
                     let left=c.receipt.expires_in_seconds.saturating_sub(c.intent.requested.elapsed().as_secs());
-                    ui.heading(format!("Review combo {}",c.intent.slot));ui.label(RichText::new(format!("Expires in {left}s")).color(ACCENT));
+                    ui.heading(format!("Review combo {}",c.intent.slot));ui.label(RichText::new(format!("Expires in {left}s")).color(bench::accent()));
                     ui.horizontal_wrapped(|ui|{
                         for (title,e) in [("Before",&c.receipt.review.before),("After",&c.receipt.review.after)]{
-                            egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12)).corner_radius(8).show(ui,|ui|{
+                            egui::Frame::new().fill(bench::plate_color()).inner_margin(egui::Margin::same(12)).corner_radius(8).show(ui,|ui|{
                                 ui.set_min_width(220.);
-                                ui.label(RichText::new(title).strong().color(ACCENT));
+                                ui.label(RichText::new(title).strong().color(bench::accent()));
                                 if e.empty{ui.label("Unused slot");}else{
-                                    ui.label(RichText::new(scope_label(e.layer)).strong().color(INK));
+                                    ui.label(RichText::new(scope_label(e.layer)).strong().color(bench::ink()));
                                     for tr in &e.triggers{
                                         let locations=tr.coordinates.iter().map(|(r,c)|format!("row {r} / col {c}")).collect::<Vec<_>>().join(", ");
                                         ui.label(format!("{} · {}",action_label(&tr.action),if locations.is_empty(){"No matching physical key".into()}else{locations}));
@@ -667,7 +667,7 @@ impl Panel{
                         }
                     });
                     ui.add_space(8.);
-                    ui.label(RichText::new(&c.receipt.review.warning).color(MUTED));
+                    ui.label(RichText::new(&c.receipt.review.warning).color(bench::dim()));
                     ui.label(format!("Hold challenge keys: {}",c.receipt.challenge.iter().map(|(r,c)|format!("R{r} C{c}")).collect::<Vec<_>>().join(" + ")));
                     ui.horizontal(|ui|{
                         if ui.button("Discard review").clicked(){refresh=true;}
@@ -675,10 +675,10 @@ impl Panel{
                     });
                 },
                 Phase::Applying(..)=>{ui.spinner();ui.heading("Hold the physical challenge");ui.label("Waiting for one write, full readback and relock. Do not disconnect.");},
-                Phase::Complete=>{ui.heading(RichText::new("Combo change verified").color(ACCENT));ui.label("Full combo table and unchanged keymap read back. Lock verified. Reboot persistence not tested.");
+                Phase::Complete=>{ui.heading(RichText::new("Combo change verified").color(bench::accent()));ui.label("Full combo table and unchanged keymap read back. Lock verified. Reboot persistence not tested.");
                     if ui.button("Read fresh combo table").clicked(){refresh=true;}},
-                Phase::Refused(m)|Phase::Stale(m)=>{ui.label(RichText::new(m.as_str()).color(ERR));if ui.button("Read fresh combo table").clicked(){refresh=true;}},
-                Phase::Uncertain(m)=>{ui.heading(RichText::new("Do not retry").color(ERR));ui.label(m.as_str());ui.label("Reconnect the same keyboard and inspect its full combo table and lock.");}
+                Phase::Refused(m)|Phase::Stale(m)=>{ui.label(RichText::new(m.as_str()).color(bench::error()));if ui.button("Read fresh combo table").clicked(){refresh=true;}},
+                Phase::Uncertain(m)=>{ui.heading(RichText::new("Do not retry").color(bench::error()));ui.label(m.as_str());ui.label("Reconnect the same keyboard and inspect its full combo table and lock.");}
             }
         });
         if action.is_some(){return action}

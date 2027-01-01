@@ -248,7 +248,7 @@ impl PanelState{
     }
     fn contents(&mut self,ui:&mut egui::Ui,ctx:&egui::Context,host_quiescent:bool){
         ui.label("Local source beta · no automatic flash");
-        if first_flash::firmware().is_err(){ui.colored_label(crate::ERR,"Exact local catalog unavailable; transfer disabled.");}
+        if first_flash::firmware().is_err(){ui.colored_label(crate::bench::error(),"Exact local catalog unavailable; transfer disabled.");}
         if self.active_transfer(){
             ui.spinner();ui.label(self.status);
             ui.label("Closing or unplugging now may leave the firmware uncertain.");
@@ -276,7 +276,7 @@ impl PanelState{
                 ).small());
             }
             if self.model.is_some_and(|m|m.id=="tmk-sam"){
-                ui.colored_label(crate::ERR,"SAM HOLD: populated switches and wiring not confirmed.");
+                ui.colored_label(crate::bench::error(),"SAM HOLD: populated switches and wiring not confirmed.");
             }
             ui.label("2 · Enter bootloader manually, then choose it");
             if ui.add_enabled(self.model.is_some_and(first_flash::transfer_model_allowed),egui::Button::new("Scan mounted bootloaders")).clicked(){self.scan(ctx);}
@@ -305,8 +305,8 @@ impl PanelState{
             ui.monospace(model.sha256);
             ui.label(first_flash::candidate_id(plan.volume()));
             let admitted=first_flash_transfer::approved_spare(model,plan.volume());
-            if !admitted{ui.colored_label(crate::ERR,"HOLD: no independently approved physical spare/session.");}
-            if !host_quiescent{ui.colored_label(crate::ERR,"Wait for existing owner, editor and maintenance work to finish. No existing operation will be cancelled.");}
+            if !admitted{ui.colored_label(crate::bench::error(),"HOLD: no independently approved physical spare/session.");}
+            if !host_quiescent{ui.colored_label(crate::bench::error(),"Wait for existing owner, editor and maintenance work to finish. No existing operation will be cancelled.");}
             ui.add_enabled_ui(admitted&&host_quiescent,|ui|{
                 ui.checkbox(&mut self.confirmation.physical,"I identified this physical keyboard and controller.");
                 ui.checkbox(&mut self.confirmation.recovery,"I have known-good firmware and verified recovery access.");

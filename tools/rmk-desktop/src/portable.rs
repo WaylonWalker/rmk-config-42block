@@ -4,10 +4,10 @@ use crate::{bench, case_reference};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Shape, Stroke, Vec2};
 use serde::Deserialize;
 
-const INK: Color32 = bench::INK;
-const MUTED: Color32 = bench::DIM;
-const ACCENT: Color32 = bench::LIME;
-const ERR: Color32 = bench::ERR;
+
+
+
+
 
 #[derive(Deserialize)]
 pub(crate) struct Layout {
@@ -68,11 +68,11 @@ pub(crate) fn compact(s: &str) -> String {
 pub(crate) fn inspector_cap(ui: &mut egui::Ui, face: &str) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(56., 56.), egui::Sense::hover());
     let p = ui.painter_at(r);
-    p.rect_filled(r, 9., bench::LIME_DEEP);
-    p.rect_stroke(r, 9., Stroke::new(1.5_f32, ACCENT), egui::StrokeKind::Inside);
+    p.rect_filled(r, 9., bench::accent_fill());
+    p.rect_stroke(r, 9., Stroke::new(1.5_f32, bench::accent()), egui::StrokeKind::Inside);
     let face = compact(face);
     let font = (30. / (face.chars().count().max(1) as f32 * 0.6)).clamp(11., 26.);
-    p.text(r.center(), egui::Align2::CENTER_CENTER, face, bench::mono_bold(font), ACCENT);
+    p.text(r.center(), egui::Align2::CENTER_CENTER, face, bench::mono_bold(font), bench::accent());
 }
 // Pinned RMK 357ec559 rmk-types serde enums, not debug-string parsing.
 // Unknown or newly introduced actions keep their raw debug text as fallback.
@@ -344,7 +344,7 @@ pub(crate) fn render_keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Opti
         Some((key, polygon, polygon2))
     }).collect();
     if keys.is_empty() || keys.len() != variant.keys.len() {
-        ui.label(RichText::new("Device returned invalid or empty key geometry.").color(ERR));
+        ui.label(RichText::new("Device returned invalid or empty key geometry.").color(bench::error()));
         return None;
     }
     let mut picked=None;
@@ -375,17 +375,17 @@ pub(crate) fn render_keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Opti
     // A split seam cannot be inferred from the center of a shared layout.
     bench::plate(&p, plate_rect, scale, None);
     if let Some(case) = reference {
-        p.add(Shape::closed_line(case.points().map(map).collect(), Stroke::new(if hero { 2_f32 } else { 1.5 }, if hero { bench::CASE_EDGE } else { bench::KEY_EDGE })));
+        p.add(Shape::closed_line(case.points().map(map).collect(), Stroke::new(if hero { 2_f32 } else { 1.5 }, if hero { bench::key_edge() } else { bench::key_edge() })));
         p.text(plate_rect.left_top() + Vec2::new(12., 9.), egui::Align2::LEFT_TOP,
             if ui.clip_rect().width() < 470. { "CAD case outline" } else { &case.display_label },
-            bench::mono(10.), bench::DIM);
+            bench::mono(10.), bench::dim());
     } else if let Some(k) = keymap {
         p.text(plate_rect.left_top() + Vec2::new(12., 9.), egui::Align2::LEFT_TOP,
             "Case outline unavailable · keys from device",
-            bench::mono(10.), bench::DIM);
+            bench::mono(10.), bench::dim());
         p.text(plate_rect.left_bottom() + Vec2::new(12., -9.), egui::Align2::LEFT_BOTTOM,
             format!("{} KEYS · {}×{} MATRIX · GEOMETRY FROM DEVICE", variant.keys.len(), k.rows, k.cols),
-            bench::mono(10.), bench::FAINT);
+            bench::mono(10.), bench::faint());
     }
     // Crosshair under the caps, over the plate, for the selected physical key.
     if let Some((row, col)) = selected {
@@ -415,7 +415,7 @@ pub(crate) fn render_keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Opti
         p.add(shape(a));
         if let Some(b) = b { p.add(shape(b)); }
         let center = map(Pos2::new(key.rect.x, key.rect.y));
-        let legend_color = if focused { bench::LIME } else { bench::INK };
+        let legend_color = bench::ink();
         // Tap/hold dual-role legends stack: tap above, hold below a hairline.
         if let Some((tap, hold)) = face.split_once('/') {
             let tap = compact(tap); let hold = compact(hold);
@@ -424,8 +424,8 @@ pub(crate) fn render_keyboard(ui: &mut egui::Ui, variant: &Variant, keymap: Opti
             let tf = fit(&tap, base).max(6.); let hf = fit(&hold, base*0.82).max(5.5);
             p.text(center + Vec2::new(0., -tf*0.42), egui::Align2::CENTER_CENTER, tap, bench::mono_bold(tf), legend_color);
             p.line_segment([center + Vec2::new(-key.rect.w*scale*0.26, tf*0.18), center + Vec2::new(key.rect.w*scale*0.26, tf*0.18)],
-                Stroke::new(1.0_f32, if focused { bench::LIME } else { bench::ETCH }));
-            p.text(center + Vec2::new(0., tf*0.52 + hf*0.3), egui::Align2::CENTER_CENTER, hold, bench::mono(hf), if focused { bench::LIME } else { bench::DIM });
+                Stroke::new(1.0_f32, if focused { bench::accent() } else { bench::etch_color() }));
+            p.text(center + Vec2::new(0., tf*0.52 + hf*0.3), egui::Align2::CENTER_CENTER, hold, bench::mono(hf), if focused { bench::ink() } else { bench::dim() });
         } else {
             let face = compact(&face);
             let base = (scale * 0.30).clamp(7., if hero { 22. } else { 16. });
@@ -491,7 +491,7 @@ pub(crate) fn search_view(ui: &mut egui::Ui, state: &mut SearchState, touch: boo
             state.refresh();
             if !state.query.is_empty() {
                 let count = if touch { state.hits.len().to_string() } else { format!("{} matches", state.hits.len()) };
-                ui.label(RichText::new(count).font(bench::mono(11.)).color(MUTED));
+                ui.label(RichText::new(count).font(bench::mono(11.)).color(bench::dim()));
             }
             if ui.add_enabled(!state.query.is_empty(), egui::Button::new("Clear")
                 .min_size(Vec2::new(0., if touch { 40. } else { 26. }))).clicked()
@@ -503,7 +503,7 @@ pub(crate) fn search_view(ui: &mut egui::Ui, state: &mut SearchState, touch: boo
         });
         if state.query.trim().is_empty() { return; }
         if state.hits.is_empty() {
-            ui.label(RichText::new("No matching keys").color(MUTED));
+            ui.label(RichText::new("No matching keys").color(bench::dim()));
             return;
         }
         if next || previous {
@@ -532,22 +532,22 @@ pub(crate) fn search_view(ui: &mut egui::Ui, state: &mut SearchState, touch: boo
                 let current = state.cursor == index;
                 let painter = ui.painter_at(rect);
                 if current {
-                    painter.rect_filled(rect, 4., bench::LIME_DEEP);
+                    painter.rect_filled(rect, 4., bench::accent_fill());
                 } else if response.hovered() {
-                    painter.rect_filled(rect, 4., bench::PLATE_RAISE);
+                    painter.rect_filled(rect, 4., bench::raised());
                 }
                 painter.text(rect.left_center() + Vec2::new(8., 0.), egui::Align2::LEFT_CENTER,
-                    compact(&hit.face), bench::mono_bold(12.), if current { ACCENT } else { INK });
+                    compact(&hit.face), bench::mono_bold(12.), if current { bench::accent() } else { bench::ink() });
                 let source = format!("L{} {}", hit.layer, hit.layer_name);
                 let context = match &hit.access_name {
                     Some(target) => format!("{source}  →  {target}"),
                     None => source,
                 };
                 painter.text(rect.left_center() + Vec2::new(if touch { 82. } else { 106. }, 0.),
-                    egui::Align2::LEFT_CENTER, context, bench::mono(11.), INK);
+                    egui::Align2::LEFT_CENTER, context, bench::mono(11.), bench::ink());
                 if !touch && rect.width() >= 580. {
                     painter.text(rect.right_center() - Vec2::new(12., 0.), egui::Align2::RIGHT_CENTER,
-                        format!("R{} C{}", hit.row, hit.col), bench::mono(10.), MUTED);
+                        format!("R{} C{}", hit.row, hit.col), bench::mono(10.), bench::dim());
                 }
                 if response.clicked() {
                     state.cursor = index;
@@ -565,8 +565,9 @@ pub(crate) fn search_view(ui: &mut egui::Ui, state: &mut SearchState, touch: boo
 
 pub(crate) fn layer_chip(ui: &mut egui::Ui, label: &str, selected: bool, live: bool, touch: bool) -> bool {
     let label = if live { format!("• {label}") } else { label.into() };
-    let text = RichText::new(label).font(bench::mono_bold(11.))
-        .color(if selected || live { ACCENT } else { INK });
-    ui.add(egui::Button::new(text).selected(selected)
-        .min_size(Vec2::new(0., if touch { 44. } else { 28. }))).clicked()
+    let height=if touch{44.}else{28.};
+    if live&&!selected {
+        let text=RichText::new(&label).font(bench::mono_bold(11.)).color(bench::accent());
+        ui.add(egui::Button::new(text).fill(bench::raised()).stroke(Stroke::new(1.5,bench::accent())).min_size(Vec2::new(0.,height))).clicked()
+    } else {bench::tab(ui,&label,selected,height).clicked()}
 }

@@ -4,10 +4,9 @@ use eframe::egui::{self,Color32,Pos2,Rect,RichText,Shape,Stroke,Vec2};
 use std::collections::BTreeSet;
 
 const MATRIX:&str=include_str!("../assets/wiring/matrix-reference.json");
-const AMBER:Color32=Color32::from_rgb(224,175,85);
-const GREEN:Color32=bench::LIME;
-const BAD:Color32=bench::ERR;
-const DIM:Color32=bench::DIM;
+
+
+
 
 #[derive(Clone,Debug,PartialEq)]
 struct ViewKey {
@@ -174,37 +173,37 @@ impl PanelState {
         for k in &s.keys{for q in k.poly.iter().chain(k.poly2.iter().flatten()){bounds.extend_with(*q);}}
         if let Some(outline)=&s.outline{
             for p in &outline.points{bounds.extend_with(*p);}
-            ui.label(egui::RichText::new(&outline.label).small().color(DIM));
+            ui.label(egui::RichText::new(&outline.label).small().color(bench::dim()));
         }else{
-            ui.label(egui::RichText::new("Case outline unavailable · keys from device").small().color(DIM));
+            ui.label(egui::RichText::new("Case outline unavailable · keys from device").small().color(bench::dim()));
         }
         let width=ui.available_width().max(1.);
         let scale=((width-22.).max(1.)/bounds.width().max(0.1)).min(270./bounds.height().max(0.1)).min(60.);
         let (space,_)=ui.allocate_exact_size(Vec2::new(width,bounds.height()*scale+24.),egui::Sense::hover());
         let painter=ui.painter_at(space);
-        painter.rect_filled(space,10.,bench::PLATE_RAISE);
+        painter.rect_filled(space,10.,bench::raised());
         let origin=space.center()-bounds.center().to_vec2()*scale;
         let map=|xy:Pos2|origin+xy.to_vec2()*scale;
         if let Some(outline)=&s.outline{
-            painter.add(Shape::closed_line(outline.points.iter().copied().map(map).collect(),Stroke::new(1.5_f32,bench::CASE_EDGE)));
+            painter.add(Shape::closed_line(outline.points.iter().copied().map(map).collect(),Stroke::new(1.5_f32,bench::key_edge())));
         }
         for (i,k) in s.keys.iter().enumerate(){
             let e=self.trials[i].evidence;
-            let color=match e{Evidence::ObservedResponse|Evidence::ObservedOsResponse=>GREEN,Evidence::ObservedNoResponse=>BAD,Evidence::Skipped=>AMBER,Evidence::Untested=>bench::KEY_EDGE};
+            let color=match e{Evidence::ObservedResponse|Evidence::ObservedOsResponse=>bench::accent(),Evidence::ObservedNoResponse=>bench::error(),Evidence::Skipped=>bench::warning(),Evidence::Untested=>bench::key_edge()};
             let active=!self.results&&i==self.cursor;
             let flashed=self.os.flash.is_some_and(|(index,until)|index==i&&ui.input(|x|x.time)<until);
-            let fill=if flashed{GREEN}else if active{bench::LIME_DEEP}else{bench::PLATE};
+            let fill=if flashed{bench::accent()}else if active{bench::accent_fill()}else{bench::plate_color()};
             for shape in std::iter::once(&k.poly).chain(k.poly2.iter()){
                 let p:Vec<_>=shape.iter().copied().map(map).collect();
-                painter.add(Shape::convex_polygon(p,fill,Stroke::new(if active{3.0_f32}else{1.6_f32},if active{GREEN}else{color})));
+                painter.add(Shape::convex_polygon(p,fill,Stroke::new(if active{3.0_f32}else{1.6_f32},if active{bench::accent()}else{color})));
             }
             let mid=k.poly.iter().fold(Vec2::ZERO,|sum,p|sum+p.to_vec2())/4.;
             let center=map(Pos2::new(mid.x,mid.y));
             let glyph=match e{Evidence::ObservedResponse=>"✓",Evidence::ObservedOsResponse=>"OS",Evidence::ObservedNoResponse=>"!",Evidence::Skipped=>"–",Evidence::Untested=>""};
-            painter.text(center,egui::Align2::CENTER_CENTER,format!("{} {}",portable::compact(&k.face),glyph),bench::mono_bold((scale*0.25).clamp(8.,15.)),if flashed{bench::PLATE}else if active{GREEN}else{color});
+            painter.text(center,egui::Align2::CENTER_CENTER,format!("{} {}",portable::compact(&k.face),glyph),bench::mono_bold((scale*0.25).clamp(8.,15.)),if flashed{bench::plate_color()}else if active{bench::accent()}else{color});
         }
         ui.horizontal_wrapped(|ui|{
-            ui.colored_label(GREEN,"✓ manual · OS focused response");ui.colored_label(BAD,"! no response");ui.colored_label(AMBER,"– skipped");ui.colored_label(DIM,"Untested");
+            ui.colored_label(bench::accent(),"✓ manual · OS focused response");ui.colored_label(bench::error(),"! no response");ui.colored_label(bench::warning(),"– skipped");ui.colored_label(bench::dim(),"Untested");
         });
     }
     fn focus_meter(&mut self,ui:&mut egui::Ui,s:&Snapshot,live:bool){
@@ -212,7 +211,7 @@ impl PanelState {
         let eligible=self.os.free||s.keys[self.cursor].auto_key.is_some();
         ui.horizontal_wrapped(|ui|{
             if ui.checkbox(&mut self.os.free,"Free typing").changed(){self.os.pending=None;self.os.focus_pending=true;self.os.armed=false;}
-            ui.label(RichText::new("Focused OS key test · any keyboard").small().color(DIM));
+            ui.label(RichText::new("Focused OS key test · any keyboard").small().color(bench::dim()));
         });
         let eligible=eligible||self.os.free;
         let (rect,_)=ui.allocate_exact_size(Vec2::new(ui.available_width().min(420.),46.),egui::Sense::hover());
@@ -240,20 +239,20 @@ impl PanelState {
         }
         let active=self.os.armed&&response.has_focus()&&focused;
         let text=if !eligible{"Manual check required for this binding"}else if !active{"Click to resume focused test"}else if self.os.pending.is_some(){"OS saw expected key · release it"}else if self.os.free{"Focused · type any unique ordinary key"}else{"Focused · press highlighted key"};
-        let edge=if active{GREEN}else{bench::KEY_EDGE};
-        ui.painter().rect_filled(rect,8.,bench::PLATE_RAISE);
+        let edge=if active{bench::accent()}else{bench::key_edge()};
+        ui.painter().rect_filled(rect,8.,bench::raised());
         ui.painter().rect_stroke(rect,8.,Stroke::new(1.5_f32,edge),egui::StrokeKind::Inside);
-        ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,text,bench::display(13.),if active{GREEN}else{DIM});
-        ui.label(RichText::new("OS press + release marks a matching unique key. Any keyboard can emit it; this is not a device-confirmed response. Duplicated, remapped or special bindings need manual observation.").small().color(DIM));
+        ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,text,bench::display(13.),if active{bench::accent()}else{bench::dim()});
+        ui.label(RichText::new("OS press + release marks a matching unique key. Any keyboard can emit it; this is not a device-confirmed response. Duplicated, remapped or special bindings need manual observation.").small().color(bench::dim()));
     }
     fn findings(&self,ui:&mut egui::Ui,reference:Reference){
         let sourced=matches!(reference,Reference::Matched(_));
         match reference{
             Reference::Matched(link)=>{ui.label("Reported coordinates match the selected model's source. Physical wiring still unverified.");ui.hyperlink_to("Model-specific wiring and assembly ↗",link);}
-            Reference::Hold(reason)=>{ui.colored_label(AMBER,reason);ui.hyperlink_to("Assembly overview ↗","https://ticklemykeys.com/assembly/");}
+            Reference::Hold(reason)=>{ui.colored_label(bench::warning(),reason);ui.hyperlink_to("Assembly overview ↗","https://ticklemykeys.com/assembly/");}
         }
         if self.model==Model::Sam{
-            ui.colored_label(AMBER,"No targeted row/column repair while SAM population/overlay is unresolved. Record observations only.");return;
+            ui.colored_label(bench::warning(),"No targeted row/column repair while SAM population/overlay is unresolved. Record observations only.");return;
         }
         let results=diagnostic_core::analyze(&self.trials);
         for f in results.iter().take(8){
@@ -261,7 +260,7 @@ impl PanelState {
                 Finding::NoResponses=>{ui.label("No responses observed anywhere tested. Before opening the board, check selected keyboard, active output (USB or BLE) and test focus.");}
                 Finding::Row(n,count)|Finding::Column(n,count)=>{
                     let axis=if matches!(f,Finding::Row(..)){"row"}else{"column"};
-                    ui.colored_label(AMBER,format!("Reported {axis} {n}: all {count} populated positions had no observed response."));
+                    ui.colored_label(bench::warning(),format!("Reported {axis} {n}: all {count} populated positions had no observed response."));
                     if sourced{ui.label("Possible shared net issue. Power off, disconnect battery if safely accessible, and compare the source wiring with the actual board before inspecting continuity.");}
                     else{ui.label("A reported coordinate pattern only. No physical wire or GPIO is identified.");}
                 }
@@ -274,7 +273,7 @@ impl PanelState {
                 Finding::NoEvidence=>{ui.label("No missing responses recorded. Unknown or skipped positions are not tested.");}
             }
         }
-        ui.label(RichText::new("No firmware reset, flash, binding change or live continuity test is performed here.").small().color(DIM));
+        ui.label(RichText::new("No firmware reset, flash, binding change or live continuity test is performed here.").small().color(bench::dim()));
     }
     pub(super) fn show(&mut self,ctx:&egui::Context,current:Option<Snapshot>,layer:Option<usize>){
         if !self.open{return}
@@ -286,12 +285,12 @@ impl PanelState {
                 if ui.button("Close").clicked(){close=true;}
                 if ui.add_enabled(current.is_some(),egui::Button::new("Reset test")).clicked(){restart=true;}
             });
-            ui.label(RichText::new("Focused OS and manual observed responses · no device scan").small().color(DIM));
+            ui.label(RichText::new("Focused OS and manual observed responses · no device scan").small().color(bench::dim()));
         });
         egui::CentralPanel::default().show(ctx,|ui|{
             egui::ScrollArea::vertical().show(ui,|ui|{
                 if self.invalid{
-                    ui.colored_label(BAD,"The device, layout or connection changed. This test is no longer current.");
+                    ui.colored_label(bench::error(),"The device, layout or connection changed. This test is no longer current.");
                     ui.label("Re-read the selected board, then restart the test. Stale evidence cannot be exported.");return;
                 }
                 let Some(s)=self.snapshot.clone()else{
@@ -299,14 +298,14 @@ impl PanelState {
                     ui.label("Close this page, select the actual keyboard and read its default physical layout. No board is guessed.");return;
                 };
                 let live=layer==Some(s.layer);
-                if !live{self.os.stop();ui.colored_label(AMBER,format!("Return to tested layer {} before recording observations.",s.layer));}
+                if !live{self.os.stop();ui.colored_label(bench::warning(),format!("Return to tested layer {} before recording observations.",s.layer));}
                 ui.horizontal_wrapped(|ui|{
                     ui.label("Confirm physical model:");
                     egui::ComboBox::from_id_salt("diag-model").selected_text(self.model.label()).show_ui(ui,|ui|{
                         for m in Model::ALL{if ui.selectable_value(&mut self.model,m,m.label()).changed(){self.copied=false;}}
                     });
                 });
-                if self.model==Model::Sam{ui.colored_label(AMBER,"SAM HOLD · 18 vs 21 positions and thumb overlay not verified. Skip absent or unverified positions. Mark no response only when you know the actual physical key was pressed; no physical wiring conclusion.");}
+                if self.model==Model::Sam{ui.colored_label(bench::warning(),"SAM HOLD · 18 vs 21 positions and thumb overlay not verified. Skip absent or unverified positions. Mark no response only when you know the actual physical key was pressed; no physical wiring conclusion.");}
                 let n=self.counts();let total=self.trials.len();
                 ui.add(egui::ProgressBar::new((total-n[0]) as f32/total as f32).text(format!("{} / {} reviewed",total-n[0],total)));
                 ui.label(format!("{} observed · {} missing response · {} skipped · {} untested",n[1],n[2],n[3],n[0]));
@@ -337,7 +336,7 @@ impl PanelState {
                     });
                 }
                 ui.add_space(8.);
-                ui.label(RichText::new("Device-confirmed scan is unavailable here. A future explicitly armed Rynk matrix check must verify the current session and relock, and never collect background input.").small().color(DIM));
+                ui.label(RichText::new("Device-confirmed scan is unavailable here. A future explicitly armed Rynk matrix check must verify the current session and relock, and never collect background input.").small().color(bench::dim()));
             });
         });
         if close{*self=Self::default();}else if restart{self.begin(current);}

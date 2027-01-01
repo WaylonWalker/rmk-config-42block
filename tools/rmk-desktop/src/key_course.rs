@@ -321,11 +321,11 @@ impl GameView {
     pub(crate) fn draw(&mut self,ctx:&egui::Context,challenge:Challenge)->bool {
         self.set_challenge(challenge);
         let mut close=false;
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(bench::CASE).inner_margin(egui::Margin::same(16))).show(ctx,|ui|{
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(bench::case()).inner_margin(egui::Margin::same(16))).show(ctx,|ui|{
             ui.horizontal_wrapped(|ui|{
                 if ui.button("Back to Workbench").clicked(){self.pause("");close=true;}
                 ui.heading("Key course");
-                ui.label(RichText::new("Read-only · focused OS logical input").small().color(bench::DIM));
+                ui.label(RichText::new("Read-only · focused OS logical input").small().color(bench::dim()));
             });
             if close{return}
             ui.horizontal_wrapped(|ui|{
@@ -334,11 +334,11 @@ impl GameView {
                 if self.active {if ui.button("Pause").clicked(){self.pause("Paused");self.focus_requested=self.mode==Mode::Course;}}
                 else if self.mode==Mode::Challenge && ui.button(if self.input.counts.is_empty(){"Start"}else{"Resume"}).clicked(){self.start_requested=true;}
                 if ui.button("Reset").clicked(){let mode=self.mode;let c=self.challenge.clone();self.clear();self.mode=mode;self.challenge=c;self.reason="Reset · choose Start";self.focus_requested=self.mode==Mode::Course;}
-                ui.label(RichText::new(if self.active{"Input active"}else if self.reason.is_empty(){"Choose Start or menu action"}else{self.reason}).color(if self.active{bench::LIME}else{bench::DIM}));
+                ui.label(RichText::new(if self.active{"Input active"}else if self.reason.is_empty(){"Choose Start or menu action"}else{self.reason}).color(if self.active{bench::accent()}else{bench::dim()}));
             });
             let (now,window_focused)=ctx.input(|i|(i.time,i.focused));
             egui::ScrollArea::vertical().id_salt("key-course-scroll").show(ui,|ui|{
-                ui.label(RichText::new("A/D move · W/S ladder/menu · Space jump · Ctrl crouch · Shift sprint · approach gate then press 1/2 · Enter select · Esc pause/back").color(bench::INK));
+                ui.label(RichText::new("A/D move · W/S ladder/menu · Space jump · Ctrl crouch · Shift sprint · approach gate then press 1/2 · Enter select · Esc pause/back").color(bench::ink()));
                 let canvas_h=if self.mode==Mode::Course{(ui.available_width()*0.29).clamp(250.,370.)}else{106.};
                 let (rect,response)=ui.allocate_exact_size(Vec2::new(ui.available_width(),canvas_h),Sense::click());
                 if self.mode==Mode::Course {
@@ -384,7 +384,7 @@ impl GameView {
                         }
                     }
                     let p=ui.painter_at(rect);
-                    p.rect_filled(rect,10.,Color32::from_rgb(22,28,32));
+                    p.rect_filled(rect,10.,bench::case());
                     draw_course(&p,rect,&self.course);
                     if self.menu==Menu::Complete&&self.celebration<1.8{draw_confetti(&p,rect,self.celebration);}
                     if self.menu!=Menu::Playing{
@@ -411,11 +411,11 @@ impl GameView {
                         else{self.input.frame(true,now,&current,&events);}
                     }
                     let p=ui.painter_at(rect);
-                    p.rect_filled(rect,10.,Color32::from_rgb(22,28,32));
+                    p.rect_filled(rect,10.,bench::case());
                     let title=if self.challenge.targets().is_empty(){"No direct outputs recognized".into()}else{self.target().map(|k|format!("Next output: {}",k.name())).unwrap_or_else(||"All observable outputs seen".into())};
-                    p.text(rect.center(),Align2::CENTER_CENTER,title,bench::display(24.),bench::LIME);
+                    p.text(rect.center(),Align2::CENTER_CENTER,title,bench::display(24.),bench::accent());
                     if !self.active {
-                        p.text(Pos2::new(rect.center().x,rect.bottom()-14.),Align2::CENTER_BOTTOM,"Choose Start or Resume",bench::mono(12.),bench::DIM);
+                        p.text(Pos2::new(rect.center().x,rect.bottom()-14.),Align2::CENTER_BOTTOM,"Choose Start or Resume",bench::mono(12.),bench::dim());
                     }else{ctx.request_repaint_after(std::time::Duration::from_millis(16));}
                 }
                 ui.add_space(6.);
@@ -424,30 +424,30 @@ impl GameView {
                 });
                 ui.label(RichText::new(format!("Observed controls {}/{} · released {} · cleared {} · max held together {} · held ≥3s {} · course bumps {}",
                     CORE.iter().filter(|k|self.input.seen(**k)).count(),CORE.len(),CORE.iter().filter(|k|self.input.released(**k)).count(),CORE.iter().filter(|k|self.input.cleared(**k)).count(),
-                    self.input.largest_combo,self.input.long_held(now),self.course.bumps)).color(bench::DIM));
+                    self.input.largest_combo,self.input.long_held(now),self.course.bumps)).color(bench::dim()));
                 ui.horizontal_wrapped(|ui|{
                     for (seen,name) in self.input.combos.into_iter().zip(["Move + Shift","Move + Space","Move + Ctrl"]) {
-                        ui.label(RichText::new(format!("{} {name}",if seen{"✓"}else{"○"})).font(bench::mono(11.)).color(if seen{bench::LIME}else{bench::DIM}));
+                        ui.label(RichText::new(format!("{} {name}",if seen{"✓"}else{"○"})).font(bench::mono(11.)).color(if seen{bench::accent()}else{bench::dim()}));
                     }
                 });
-                ui.label(RichText::new("Filled = seen; lime = held; release ✓ = observed up; cleared = focus/reset or missing up. Bumps are game misses, not failed keys.").small().color(bench::DIM));
+                ui.label(RichText::new("Filled = seen; accent = held; release ✓ = observed up; cleared = focus/reset or missing up. Bumps are game misses, not failed keys.").small().color(bench::dim()));
                 if self.mode==Mode::Challenge {
                     let targets=self.challenge.targets();
                     ui.separator();
-                    ui.label(RichText::new(format!("Logical outputs seen {}/{} · released {}/{}",targets.iter().filter(|k|self.input.seen(**k)).count(),targets.len(),targets.iter().filter(|k|self.input.released(**k)).count(),targets.len())).color(bench::INK));
+                    ui.label(RichText::new(format!("Logical outputs seen {}/{} · released {}/{}",targets.iter().filter(|k|self.input.seen(**k)).count(),targets.len(),targets.iter().filter(|k|self.input.released(**k)).count(),targets.len())).color(bench::ink()));
                     if self.challenge.keys.is_empty(){ui.label("No current readable board map · core controls only.");}
                     else {
                         ui.label(format!("Configured labels · {} (snapshot, not physical matrix)",self.challenge.layer));
                         ui.horizontal_wrapped(|ui|{
                             for pos in &self.challenge.keys {
                                 let suffix=match pos.logical{Some(k) if self.input.down(k)=>" · held",Some(k) if self.input.released(k)=>" · released",Some(k) if self.input.seen(k)=>" · seen",Some(_)=>"",None=>" · not individual"};
-                                let color=match pos.logical{Some(k) if self.input.down(k)=>bench::LIME,Some(k) if self.input.seen(k)=>bench::INK,_=>bench::DIM};
+                                let color=match pos.logical{Some(k) if self.input.down(k)=>bench::accent(),Some(k) if self.input.seen(k)=>bench::ink(),_=>bench::dim()};
                                 ui.label(RichText::new(format!("r{}c{} {}{}",pos.row,pos.col,portable::compact(&pos.label),suffix)).font(bench::mono(11.)).color(color));
                             }
                         });
                     }
                 }
-                ui.label(RichText::new("Only this focused window receives OS logical output. Other keyboards can produce the same output; duplicate positions/modifier sides and layer/macro actions cannot be distinguished. No text or event history saved.").small().color(bench::DIM));
+                ui.label(RichText::new("Only this focused window receives OS logical output. Other keyboards can produce the same output; duplicate positions/modifier sides and layer/macro actions cannot be distinguished. No text or event history saved.").small().color(bench::dim()));
             });
         });
         close
@@ -455,8 +455,8 @@ impl GameView {
 }
 fn key_chip(ui:&mut egui::Ui,i:&InputTracker,k:Logical){
     let (rect,_)=ui.allocate_exact_size(Vec2::new(82.,36.),Sense::hover());
-    let color=if i.down(k){bench::LIME}else if i.seen(k){bench::INK}else{bench::DIM};
-    let p=ui.painter_at(rect);p.rect_filled(rect,6.,if i.seen(k){bench::PLATE_RAISE}else{bench::CASE});
+    let color=if i.down(k){bench::accent()}else if i.seen(k){bench::ink()}else{bench::dim()};
+    let p=ui.painter_at(rect);p.rect_filled(rect,6.,if i.seen(k){bench::raised()}else{bench::case()});
     p.rect_stroke(rect,6.,Stroke::new(1.0_f32,color),StrokeKind::Inside);
     p.text(rect.center_top()+Vec2::new(0.,10.),Align2::CENTER_CENTER,k.name(),bench::mono_bold(12.),color);
     let note=if i.down(k){"held"}else if i.released(k){"release ✓"}else if i.cleared(k){"cleared"}else if i.seen(k){"seen"}else{"—"};
@@ -466,25 +466,25 @@ fn draw_menu(ui:&mut egui::Ui,p:&egui::Painter,r:Rect,menu:Menu,selected:usize,f
     let choices=menu.choices();if choices.is_empty(){return None}
     let w=(r.width()-22.).min(342.);let h=94.+choices.len() as f32*29.;
     let card=Rect::from_center_size(r.center(),Vec2::new(w,h));
-    p.rect_filled(card,12.,Color32::from_rgba_unmultiplied(14,20,25,248));
-    p.rect_stroke(card,12.,Stroke::new(1.5_f32,if menu==Menu::Complete{bench::LIME}else{bench::DIM}),StrokeKind::Inside);
+    p.rect_filled(card,12.,bench::plate_color());
+    p.rect_stroke(card,12.,Stroke::new(1.5_f32,if menu==Menu::Complete{bench::accent()}else{bench::dim()}),StrokeKind::Inside);
     let title=match menu{Menu::Title=>"KEY COURSE",Menu::Paused=>"PAUSED",Menu::Complete=>"COURSE COMPLETE!",Menu::Playing=>""};
-    p.text(card.center_top()+Vec2::new(0.,16.),Align2::CENTER_TOP,title,bench::display(21.),bench::LIME);
-    p.text(card.center_top()+Vec2::new(0.,43.),Align2::CENTER_TOP,match menu{Menu::Title=>"Jump · crouch · climb · open both gates",Menu::Paused=>"Inputs released. Pick up where you left off.",Menu::Complete=>"Two gates cleared — nice run!",_=>""},bench::mono(11.),bench::INK);
+    p.text(card.center_top()+Vec2::new(0.,16.),Align2::CENTER_TOP,title,bench::display(21.),bench::accent());
+    p.text(card.center_top()+Vec2::new(0.,43.),Align2::CENTER_TOP,match menu{Menu::Title=>"Jump · crouch · climb · open both gates",Menu::Paused=>"Inputs released. Pick up where you left off.",Menu::Complete=>"Two gates cleared — nice run!",_=>""},bench::mono(11.),bench::ink());
     let mut chosen=None;
     // Overlay widgets must not move the parent layout cursor behind the canvas.
     let mut menu_ui=ui.new_child(egui::UiBuilder::new().id_salt("key-course-menu-overlay").max_rect(card));
     for (i,(action,label)) in choices.iter().enumerate(){
         let rr=Rect::from_center_size(Pos2::new(card.center().x,card.top()+70.+i as f32*29.),Vec2::new(w-30.,25.));
         let chosen_here=focused&&i==selected;
-        let button=egui::Button::new(RichText::new(if chosen_here{format!("›  {label}")}else{label.to_string()}).color(if chosen_here{bench::LIME}else{bench::INK})).fill(if chosen_here{bench::PLATE_RAISE}else{bench::CASE}).stroke(Stroke::new(1.0_f32,if chosen_here{bench::LIME}else{bench::DIM}));
+        let button=egui::Button::new(RichText::new(if chosen_here{format!("›  {label}")}else{label.to_string()}).color(if chosen_here{bench::accent()}else{bench::ink()})).fill(if chosen_here{bench::raised()}else{bench::case()}).stroke(Stroke::new(1.0_f32,if chosen_here{bench::accent()}else{bench::dim()}));
         if menu_ui.put(rr,button).clicked(){chosen=Some(*action);}
     }
-    p.text(card.center_bottom()-Vec2::new(0.,8.),Align2::CENTER_BOTTOM,if focused{"W/S or ↑/↓ select · Enter · Esc"}else{"Click to focus · or choose a button"},bench::mono(10.),bench::DIM);
+    p.text(card.center_bottom()-Vec2::new(0.,8.),Align2::CENTER_BOTTOM,if focused{"W/S or ↑/↓ select · Enter · Esc"}else{"Click to focus · or choose a button"},bench::mono(10.),bench::dim());
     chosen
 }
 fn draw_confetti(p:&egui::Painter,r:Rect,t:f32){
-    let colors=[bench::LIME,Color32::from_rgb(235,182,87),Color32::from_rgb(96,211,211),Color32::from_rgb(244,141,191),Color32::from_rgb(194,174,246)];
+    let colors=[bench::accent(),Color32::from_rgb(235,182,87),Color32::from_rgb(96,211,211),Color32::from_rgb(244,141,191),Color32::from_rgb(194,174,246)];
     // Deterministic bounded animation only, no input/event history or RNG state.
     for j in 0..56{
         let f=j as f32;
@@ -502,38 +502,38 @@ fn draw_course(p:&egui::Painter,r:Rect,c:&Course){
     let left=r.center().x-WIDTH*scale/2.;let ground=r.bottom()-30.;
     let pt=|x:f32,y:f32|Pos2::new(left+x*scale,ground-y*scale);
     let box_at=|x,y,w,h|Rect::from_min_max(pt(x,y+h),pt(x+w,y));
-    p.line_segment([pt(0.,0.),pt(WIDTH,0.)],Stroke::new(2.0_f32,bench::DIM));
+    p.line_segment([pt(0.,0.),pt(WIDTH,0.)],Stroke::new(2.0_f32,bench::dim()));
     for b in BLOCKS {
-        let color=if b.gate==1{Color32::from_rgb(235,182,87)}else if b.gate==2{Color32::from_rgb(96,211,211)}else{bench::PLATE_RAISE};
+        let color=if b.gate==1{bench::warning()}else if b.gate==2{bench::cyan()}else{bench::raised()};
         let rr=box_at(b.x,b.y,b.w,b.h);
         if c.solid(b){p.rect_filled(rr,3.,color);}else{p.rect_stroke(rr,3.,Stroke::new(1.0_f32,color),StrokeKind::Inside);}
 
         if b.gate==0{
-            p.text(pt(b.x+b.w/2.,b.y+b.h+12.),Align2::CENTER_BOTTOM,b.label,bench::mono_bold(11.),bench::DIM);
+            p.text(pt(b.x+b.w/2.,b.y+b.h+12.),Align2::CENTER_BOTTOM,b.label,bench::mono_bold(11.),bench::dim());
         }else{
             let key=Rect::from_center_size(pt(b.x+b.w/2.,177.),Vec2::new(29.,27.));
-            p.rect_filled(key,5.,Color32::from_rgb(22,28,32));
+            p.rect_filled(key,5.,bench::case());
             p.rect_stroke(key,5.,Stroke::new(if c.near_gate()==Some(b.gate){3.0_f32}else{1.5_f32},color),StrokeKind::Inside);
             p.text(key.center(),Align2::CENTER_CENTER,if c.solid(b){b.label}else{"✓"},bench::display(19.),color);
             p.text(pt(b.x+b.w/2.,213.),Align2::CENTER_BOTTOM,if c.solid(b){format!("PRESS [{}]",b.gate)}else{format!("GATE {} OPEN",b.gate)},bench::mono_bold(12.),color);
         }
     }
-    for x in [520.,555.] {p.line_segment([pt(x,0.),pt(x,92.)],Stroke::new(2.0_f32,bench::DIM));}
-    for y in (8..92).step_by(10){p.line_segment([pt(520.,y as f32),pt(555.,y as f32)],Stroke::new(1.5_f32,bench::DIM));}
-    p.text(pt(537.,104.),Align2::CENTER_BOTTOM,"W / S",bench::mono_bold(10.),bench::DIM);
-    let rr=box_at(c.x,c.y,BODY_WIDTH,c.height);p.rect_filled(rr,4.,bench::LIME);
-    p.circle_filled(Pos2::new(rr.right()-6.*scale,rr.top()+9.*scale),2.8*scale,Color32::from_rgb(22,28,32));
-    p.line_segment([pt(WIDTH-8.,0.),pt(WIDTH-8.,80.)],Stroke::new(2.0_f32,bench::LIME));
-    p.text(pt(WIDTH-16.,90.),Align2::RIGHT_BOTTOM,"FINISH",bench::mono_bold(10.),bench::LIME);
+    for x in [520.,555.] {p.line_segment([pt(x,0.),pt(x,92.)],Stroke::new(2.0_f32,bench::dim()));}
+    for y in (8..92).step_by(10){p.line_segment([pt(520.,y as f32),pt(555.,y as f32)],Stroke::new(1.5_f32,bench::dim()));}
+    p.text(pt(537.,104.),Align2::CENTER_BOTTOM,"W / S",bench::mono_bold(10.),bench::dim());
+    let rr=box_at(c.x,c.y,BODY_WIDTH,c.height);p.rect_filled(rr,4.,bench::accent());
+    p.circle_filled(Pos2::new(rr.right()-6.*scale,rr.top()+9.*scale),2.8*scale,bench::accent_ink());
+    p.line_segment([pt(WIDTH-8.,0.),pt(WIDTH-8.,80.)],Stroke::new(2.0_f32,bench::accent()));
+    p.text(pt(WIDTH-16.,90.),Align2::RIGHT_BOTTOM,"FINISH",bench::mono_bold(10.),bench::accent());
 
-    p.text(Pos2::new(r.left()+10.,r.top()+10.),Align2::LEFT_TOP,format!("{}%  ·  Gates {}/2",((c.x/(WIDTH-BODY_WIDTH))*100.) as u32,(c.opened&0b110).count_ones()),bench::mono(12.),bench::INK);
+    p.text(Pos2::new(r.left()+10.,r.top()+10.),Align2::LEFT_TOP,format!("{}%  ·  Gates {}/2",((c.x/(WIDTH-BODY_WIDTH))*100.) as u32,(c.opened&0b110).count_ones()),bench::mono(12.),bench::ink());
     let prompt=match c.feedback{
         Some(GateFeedback::Open(g))=>format!("Gate {g} opened! Keep moving →"),
         Some(GateFeedback::Wrong(g))=>format!("Wrong key — press [{g}] here"),
         Some(GateFeedback::TooFar(g))=>format!("Gate {g}: move closer, then press [{g}]"),
         None=>c.near_gate().map(|g|format!("Gate {g} · PRESS [{g}] to open")).unwrap_or_default()
     };
-    if !prompt.is_empty(){p.text(Pos2::new(r.center().x,r.top()+15.),Align2::CENTER_TOP,prompt,bench::mono_bold(13.),bench::LIME);}
+    if !prompt.is_empty(){p.text(Pos2::new(r.center().x,r.top()+15.),Align2::CENTER_TOP,prompt,bench::mono_bold(13.),bench::accent());}
 }
 
 #[cfg(test)]

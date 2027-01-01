@@ -405,19 +405,19 @@ impl FactoryPanel{
             ui.horizontal(|ui|{if ui.selectable_label(self.draft.diy,"DIY").clicked(){self.draft.diy=true;}
                 if ui.selectable_label(!self.draft.diy,"Catalog model").clicked(){self.draft.diy=false;}});
             if self.draft.diy{
-                ui.horizontal(|ui|{if ui.button("New local model ID").clicked(){match new_uuid(){Ok(s)=>self.draft.model_uuid=s,Err(e)=>self.notice=e}}ui.label(egui::RichText::new("Not a controller serial").color(bench::DIM));});
+                ui.horizontal(|ui|{if ui.button("New local model ID").clicked(){match new_uuid(){Ok(s)=>self.draft.model_uuid=s,Err(e)=>self.notice=e}}ui.label(egui::RichText::new("Not a controller serial").color(bench::dim()));});
                 field(ui,"Model ID",&mut self.draft.model_uuid);
                 field(ui,"Name",&mut self.draft.model_name);field(ui,"Part number",&mut self.draft.part);field(ui,"Revision",&mut self.draft.revision);field(ui,"USB / BT name",&mut self.draft.product);
             }else{
                 egui::ComboBox::from_id_salt("factory_catalog_ref").selected_text(if self.draft.catalog_reference.is_empty(){"Select reference"}else{&self.draft.catalog_reference})
                     .show_ui(ui,|ui|{for n in ["PortaJohn","Shortblock","SAM Rev 1","Wyatt Macro15"]{ui.selectable_value(&mut self.draft.catalog_reference,n.into(),n);}});
-                ui.label(egui::RichText::new("Reference only. Catalog identity not registered for automatic firmware generation.").color(bench::DIM));
+                ui.label(egui::RichText::new("Reference only. Catalog identity not registered for automatic firmware generation.").color(bench::dim()));
             }
         });
     }
     fn geometry_card(&mut self,ui:&mut egui::Ui){
         card(ui,"06","USB connector · optional",|ui|{
-            ui.label(egui::RichText::new("Local metadata, not a verified catalog entry. +X right, +Y away, +Z up from the board's mechanical datum.").color(bench::DIM));
+            ui.label(egui::RichText::new("Local metadata, not a verified catalog entry. +X right, +Y away, +Z up from the board's mechanical datum.").color(bench::dim()));
             egui::ComboBox::from_id_salt("factory_connector").selected_text(if self.draft.connector_kind.is_empty(){"Not measured"}else{&self.draft.connector_kind}).show_ui(ui,|ui|{
                 for (kind,label) in [("","Not measured"),("usb-c","USB-C"),("micro-usb","Micro USB"),("mini-usb","Mini USB"),("usb-a","USB-A")]{ui.selectable_value(&mut self.draft.connector_kind,kind.into(),label);}
             });
@@ -435,7 +435,7 @@ impl FactoryPanel{
     fn wiring_card(&mut self,ui:&mut egui::Ui){
         card(ui,"02","Wiring · nRF52840",|ui|{
             field(ui,"Row GPIO pins",&mut self.draft.row_pins);field(ui,"Column GPIO pins",&mut self.draft.col_pins);
-            ui.label(egui::RichText::new("Diode direction").color(bench::DIM));
+            ui.label(egui::RichText::new("Diode direction").color(bench::dim()));
             ui.horizontal(|ui|{ui.selectable_value(&mut self.draft.row2col,Some(false),"Column to row");ui.selectable_value(&mut self.draft.row2col,Some(true),"Row to column");});
             ui.checkbox(&mut self.draft.wiring_confirmed,"I checked the actual wiring and diode direction");
         });
@@ -446,7 +446,7 @@ impl FactoryPanel{
                 if r>0&&r<=8&&c>0&&c<=12{self.draft.positions=(0..r).flat_map(|x|(0..c).map(move|y|format!("{x},{y}"))).collect::<Vec<_>>().join(" ")}else{self.notice="Enter supported rows and columns first.".into()}}
             path_field(ui,"Populated row,column pairs",&mut self.draft.positions);
             path_field(ui,"Two unlock key positions",&mut self.draft.unlock);
-            ui.label(egui::RichText::new("One layer per line · key names in row/column order").color(bench::DIM));
+            ui.label(egui::RichText::new("One layer per line · key names in row/column order").color(bench::dim()));
             ui.add(egui::TextEdit::multiline(&mut self.draft.layers).desired_width(f32::INFINITY).desired_rows(3).font(bench::mono(13.)));
             ui.horizontal(|ui|{ui.label("Bluetooth profiles");ui.add(egui::DragValue::new(&mut self.draft.ble_profiles).range(1..=5));});
         });
@@ -457,22 +457,22 @@ impl FactoryPanel{
             ui.horizontal_wrapped(|ui|{
                 if ui.button("Save new draft").clicked(){self.notice=match absolute(&self.draft_path).and_then(|p|save_draft(&p,&self.draft)){Ok(())=>"Draft saved locally.".into(),Err(e)=>e};}
                 if ui.button("Load draft").clicked(){match absolute(&self.draft_path).and_then(|p|load_draft(&p)){Ok(d)=>{self.draft=d;self.validated=None;self.notice="Draft loaded.".into()},Err(e)=>self.notice=e}}
-                if ui.button(egui::RichText::new("Validate project").color(bench::LIME)).clicked(){self.start(Kind::Validate)}
+                if ui.button(egui::RichText::new("Validate project").color(bench::accent())).clicked(){self.start(Kind::Validate)}
             });
             path_field(ui,"Portable recovery recipe file",&mut self.recovery_path);
             ui.horizontal_wrapped(|ui|{let valid=self.validated.as_ref().is_some_and(|(old,_,_)|self.draft.body().as_ref().is_ok_and(|b|b==old));
                 if ui.add_enabled(valid,egui::Button::new("Save recovery recipe")).clicked(){self.save_recovery();}if ui.button("Open recovery recipe").clicked(){self.import_recovery();}});
-            ui.label(egui::RichText::new("Includes the keymap and local metadata; no Bluetooth bonds, controller ID or flashing permission.").color(bench::DIM));
+            ui.label(egui::RichText::new("Includes the keymap and local metadata; no Bluetooth bonds, controller ID or flashing permission.").color(bench::dim()));
         });
     }
     fn build_card(&mut self,ui:&mut egui::Ui){
         card(ui,"05","Local build",|ui|{
             path_field(ui,"Pinned repository checkout",&mut self.source_path);path_field(ui,"New source directory",&mut self.output_path);path_field(ui,"Private build cache",&mut self.cache_path);
             ui.checkbox(&mut self.offline,"Offline mode (cached dependencies only)");
-            ui.label(egui::RichText::new("First build may download pinned public dependencies. Tools must already be installed.").color(bench::DIM));
+            ui.label(egui::RichText::new("First build may download pinned public dependencies. Tools must already be installed.").color(bench::dim()));
             let valid=self.validated.as_ref().is_some_and(|(old,_,_)|self.draft.body().as_ref().is_ok_and(|b|b==old));
             ui.horizontal_wrapped(|ui|{
-                if ui.add_enabled(valid,egui::Button::new(egui::RichText::new("Prepare & build").color(bench::LIME))).clicked(){self.start(Kind::Prepare)}
+                if ui.add_enabled(valid,egui::Button::new(egui::RichText::new("Prepare & build").color(bench::accent()))).clicked(){self.start(Kind::Prepare)}
                 if ui.add_enabled(valid,egui::Button::new("Build staged source")).clicked(){self.start(Kind::Build)}
             });
         });
@@ -480,18 +480,18 @@ impl FactoryPanel{
     pub fn show(&mut self,ctx:&egui::Context,ui:&mut egui::Ui){
         self.poll();
         ui.horizontal_wrapped(|ui|{
-            ui.label(egui::RichText::new("Build firmware source").font(bench::display(28.)).color(bench::INK));
-            ui.label(egui::RichText::new("SOURCE ONLY").font(bench::mono_bold(11.)).color(bench::LIME));
+            ui.label(egui::RichText::new("Build firmware source").font(bench::display(28.)).color(bench::ink()));
+            ui.label(egui::RichText::new("SOURCE ONLY").font(bench::mono_bold(11.)).color(bench::accent()));
         });
-        ui.label(egui::RichText::new("Create a portable project and local build. No keyboard connection or flashing.").color(bench::DIM).size(14.));
+        ui.label(egui::RichText::new("Create a portable project and local build. No keyboard connection or flashing.").color(bench::dim()).size(14.));
         if !self.selected_label.is_empty(){ui.label(format!("Selected board: {} · local context only",self.selected_label));}
         ui.add_space(8.);
-        egui::Frame::new().fill(bench::PLATE_RAISE).stroke(egui::Stroke::new(1.,bench::ETCH_SOFT)).corner_radius(10).inner_margin(12).show(ui,|ui|{
+        egui::Frame::new().fill(bench::raised()).stroke(egui::Stroke::new(1.,bench::etch_soft())).corner_radius(10).inner_margin(12).show(ui,|ui|{
             ui.set_min_width((ui.available_width()-12.).max(1.));
             ui.horizontal_wrapped(|ui|{
                 if self.busy(){
                     if std::env::var("TMK_REDUCE_MOTION").ok().as_deref()!=Some("1"){ui.spinner();}
-                    ui.label(egui::RichText::new(display(&self.stage)).strong().color(bench::CYAN));
+                    ui.label(egui::RichText::new(display(&self.stage)).strong().color(bench::cyan()));
                 }
                 ui.label(&self.notice);
                 if self.busy()&&ui.button("Cancel build").clicked(){if let Some(c)=&self.cancel{c.store(true,Ordering::Release);self.notice="Stopping local build…".into();}}
@@ -511,28 +511,28 @@ impl FactoryPanel{
                     self.identity_card(ui);self.wiring_card(ui);self.layout_card(ui);self.draft_card(ui);self.build_card(ui);self.geometry_card(ui);
                 }
             });
-            if let Some(r)=&self.receipt{card(ui,"✓","Result",|ui|{ui.label(egui::RichText::new(if r["build_status"]=="compiled-local-unqualified"{"Verified local build receipt"}else{"Validated project receipt"}).color(bench::LIME));
+            if let Some(r)=&self.receipt{card(ui,"✓","Result",|ui|{ui.label(egui::RichText::new(if r["build_status"]=="compiled-local-unqualified"{"Verified local build receipt"}else{"Validated project receipt"}).color(bench::accent()));
                 if let Some(ms)=r["elapsed_ms"].as_u64(){ui.label(format!("Compile: {:.2}s",ms as f64/1000.0));}
-                ui.label(egui::RichText::new("Source only · No flash authority").color(bench::DIM));});}
+                ui.label(egui::RichText::new("Source only · No flash authority").color(bench::dim()));});}
             if !self.details.is_empty(){ui.collapsing("Technical details",|ui|{ui.monospace(&self.details);});}
         });
     }
 }
 fn card(ui:&mut egui::Ui,number:&str,title:&str,show:impl FnOnce(&mut egui::Ui)){
     let width=(ui.available_width()-24.).max(1.);
-    egui::Frame::new().fill(bench::PLATE).stroke(egui::Stroke::new(1.,bench::ETCH_SOFT)).corner_radius(12).inner_margin(12).show(ui,|ui|{
+    egui::Frame::new().fill(bench::plate_color()).stroke(egui::Stroke::new(1.,bench::etch_soft())).corner_radius(12).inner_margin(12).show(ui,|ui|{
         ui.set_min_width(width);
-        ui.horizontal(|ui|{ui.label(egui::RichText::new(number).font(bench::mono_bold(12.)).color(bench::LIME));ui.label(egui::RichText::new(title).font(bench::display(20.)).color(bench::INK));});
+        ui.horizontal(|ui|{ui.label(egui::RichText::new(number).font(bench::mono_bold(12.)).color(bench::accent()));ui.label(egui::RichText::new(title).font(bench::display(20.)).color(bench::ink()));});
         ui.add_space(6.);
         show(ui)
     });ui.add_space(10.);
 }
 fn field(ui:&mut egui::Ui,label:&str,v:&mut String){ui.horizontal(|ui|{
-    ui.add_sized([125.,22.],egui::Label::new(egui::RichText::new(label).color(bench::DIM)));
+    ui.add_sized([125.,22.],egui::Label::new(egui::RichText::new(label).color(bench::dim())));
     ui.add(egui::TextEdit::singleline(v).desired_width((ui.available_width()-4.).max(80.)));
 });}
 fn path_field(ui:&mut egui::Ui,label:&str,v:&mut String){
-    ui.label(egui::RichText::new(label).color(bench::DIM));
+    ui.label(egui::RichText::new(label).color(bench::dim()));
     ui.add(egui::TextEdit::singleline(v).desired_width(f32::INFINITY));}
 
 #[cfg(test)]

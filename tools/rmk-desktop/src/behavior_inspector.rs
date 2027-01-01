@@ -1,6 +1,6 @@
 //! First-class read-only behavior browser for the exact selected owner.
 //! No edits, unlocking, macro contents, exports or analytics.
-use super::{Status,bench,BG,PANEL,INK,MUTED,ACCENT,ERR,valid_owner_serial};
+use super::{Status,bench,valid_owner_serial};
 use eframe::egui::{self,RichText};
 use serde::Deserialize;
 use serde_json::Value;
@@ -125,46 +125,46 @@ impl Panel{
     }
     pub(crate) fn show(&mut self,ctx:&egui::Context,combo_edit_available:bool)->Option<Action>{
         let mut action=None;
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(20))).show(ctx,|ui|{
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(bench::case()).inner_margin(egui::Margin::same(20))).show(ctx,|ui|{
             ui.horizontal(|ui|{
-                ui.heading(RichText::new("Keyboard behavior").font(bench::display(25.)).color(INK));
+                ui.heading(RichText::new("Keyboard behavior").font(bench::display(25.)).color(bench::ink()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                     if ui.button("Back to keyboard").clicked(){action=Some(Action::Close);}
                     if ui.add_enabled(!self.is_pending(),egui::Button::new("Read again")).clicked(){action=Some(Action::Read);}
                 });
             });
-            ui.label(RichText::new("Live selected owner · inspection only").color(MUTED));
+            ui.label(RichText::new("Live selected owner · inspection only").color(bench::dim()));
             ui.add_space(10.);
-            ui.horizontal_wrapped(|ui|for tab in Tab::ALL{if ui.selectable_label(self.tab==tab,tab.name()).clicked(){self.tab=tab;}});
+            ui.horizontal_wrapped(|ui|for tab in Tab::ALL{if bench::tab(ui,tab.name(),self.tab==tab,28.).clicked(){self.tab=tab;}});
             ui.separator();
             if self.tab==Tab::Combos{
                 if ui.add_enabled(combo_edit_available&&!self.is_pending(),egui::Button::new("Edit combos")).clicked(){action=Some(Action::EditCombos);}
-                if !combo_edit_available{ui.label(RichText::new("Guarded USB required to edit.").color(MUTED));}
+                if !combo_edit_available{ui.label(RichText::new("Guarded USB required to edit.").color(bench::dim()));}
             }
-            if self.is_pending(){ui.spinner();ui.label(RichText::new("Reading keyboard behavior…").color(ACCENT));return}
-            if let Some(e)=&self.error{ui.label(RichText::new(e).color(ERR));return}
+            if self.is_pending(){ui.spinner();ui.label(RichText::new("Reading keyboard behavior…").color(bench::accent()));return}
+            if let Some(e)=&self.error{ui.label(RichText::new(e).color(bench::error()));return}
             let Some(s)=&self.snapshot else{ui.label("Read the selected keyboard to see its actual behavior.");return};
-            ui.label(RichText::new(format!("{} · {} · {}",s.identity.product,s.identity.serial,s.identity.transport.to_uppercase())).color(ACCENT));
+            ui.label(RichText::new(format!("{} · {} · {}",s.identity.product,s.identity.serial,s.identity.transport.to_uppercase())).color(bench::accent()));
             let sec=match self.tab{Tab::Combos=>&s.combos,Tab::Macros=>&s.macros,Tab::Morse=>&s.morse,Tab::Sticky=>&s.sticky,Tab::Forks=>&s.forks};
-            if sec.state!="available"{ui.label(RichText::new(sec.reason.as_deref().unwrap_or("Behavior unavailable")).color(MUTED));return}
-            ui.label(RichText::new(format!("{} {} allocated",sec.slots,if self.tab==Tab::Sticky{"profiles (including default)"}else{"slots"})).color(MUTED));
+            if sec.state!="available"{ui.label(RichText::new(sec.reason.as_deref().unwrap_or("Behavior unavailable")).color(bench::dim()));return}
+            ui.label(RichText::new(format!("{} {} allocated",sec.slots,if self.tab==Tab::Sticky{"profiles (including default)"}else{"slots"})).color(bench::dim()));
             if self.tab==Tab::Macros{
                 ui.label(format!("Macro storage: {} bytes · {}",s.macro_space_bytes,if s.macro_writable{"View only in Workbench"}else{"Read-only firmware"}));
-                ui.label(RichText::new("The local owner reads macro slots to count operations. Macro contents are not returned to Workbench or saved.").color(MUTED));
+                ui.label(RichText::new("The local owner reads macro slots to count operations. Macro contents are not returned to Workbench or saved.").color(bench::dim()));
             }
             if let Some(t)=&s.timings{
                 if self.tab==Tab::Combos{ui.label(format!("Combo timeout: {} ms",num(t,"combo_timeout_ms")));}
                 if self.tab==Tab::Morse{ui.label(format!("Prior idle: {} ms",num(t,"morse_prior_idle_time_ms")));profile(ui,&t["morse_default"]);}
-            }else if matches!(self.tab,Tab::Combos|Tab::Morse){ui.label(RichText::new("Global timing read unavailable").color(MUTED));}
+            }else if matches!(self.tab,Tab::Combos|Tab::Morse){ui.label(RichText::new("Global timing read unavailable").color(bench::dim()));}
             egui::ScrollArea::vertical().show(ui,|ui|{
                 let mut shown=0;
                 for row in &sec.rows{
                     if self.tab!=Tab::Sticky&&row.get("configured").and_then(Value::as_bool)==Some(false)&&!(combo_edit_available&&matches!(self.tab,Tab::Morse|Tab::Forks)){continue}
                     shown+=1;
-                    egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12)).corner_radius(8).show(ui,|ui|{
+                    egui::Frame::new().fill(bench::plate_color()).inner_margin(egui::Margin::same(12)).corner_radius(8).show(ui,|ui|{
                         ui.set_min_width((ui.available_width()-4.).max(1.));
                         let slot=row.get("slot").and_then(Value::as_u64);
-                        ui.label(RichText::new(if self.tab==Tab::Sticky&&slot==Some(255){"Default profile".into()}else{format!("Slot {}",num(row,"slot"))}).strong().color(ACCENT));
+                        ui.label(RichText::new(if self.tab==Tab::Sticky&&slot==Some(255){"Default profile".into()}else{format!("Slot {}",num(row,"slot"))}).strong().color(bench::accent()));
                         let editable_kind=match self.tab{Tab::Morse=>Some(crate::extended_editor::Kind::Morse),Tab::Sticky=>Some(crate::extended_editor::Kind::Sticky),Tab::Forks=>Some(crate::extended_editor::Kind::Fork),_=>None};
                         if let (Some(kind),Some(index))=(editable_kind,slot.and_then(|n|u8::try_from(n).ok())){
                             if ui.add_enabled(combo_edit_available&&!self.is_pending(),egui::Button::new("Edit this slot")).clicked(){action=Some(Action::EditExtended(kind,index));}

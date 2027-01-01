@@ -310,35 +310,35 @@ impl PanelState {
 
     pub(super) fn show(&mut self, ui: &mut egui::Ui, schema: Option<&AgentSchema>, cli: Option<&Path>) {
         let title = RichText::new("Maintenance · first-flash review")
-            .font(super::bench::mono_bold(12.0)).color(super::bench::DIM);
+            .font(super::bench::mono_bold(12.0)).color(super::bench::dim());
         egui::CollapsingHeader::new(title)
             .id_salt("maintenance-first-flash")
             .default_open(false)
             .show(ui, |ui| {
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("PINNED EXPERIMENTAL CATALOG").font(super::bench::mono_bold(10.0)).color(super::ACCENT));
+                    ui.label(RichText::new("PINNED EXPERIMENTAL CATALOG").font(super::bench::mono_bold(10.0)).color(super::bench::accent()));
                     ui.hyperlink_to("ticklemykeys.com/firmware ↗", FIRMWARE_URL);
                     if let Some(tag) = &self.release_tag {
-                        ui.label(RichText::new(tag).font(super::bench::mono(11.0)).color(super::INK));
+                        ui.label(RichText::new(tag).font(super::bench::mono(11.0)).color(super::bench::ink()));
                     } else {
-                        ui.label(RichText::new(EXPECTED_RELEASE).font(super::bench::mono(11.0)).color(super::bench::DIM));
+                        ui.label(RichText::new(EXPECTED_RELEASE).font(super::bench::mono(11.0)).color(super::bench::dim()));
                     }
                 });
                 ui.label(RichText::new("Choose the exact physical model yourself. A matching controller or bootloader label does not establish the keyboard or its wiring.")
-                    .font(FontId::proportional(12.0)).color(super::MUTED));
+                    .font(FontId::proportional(12.0)).color(super::bench::dim()));
                 self.capability_rail(ui, schema);
                 ui.add_space(6.0);
 
                 let Some(schema) = schema else {
                     ui.label(RichText::new("Native CLI schema unavailable. Maintenance actions are not guessed.")
-                        .font(FontId::proportional(12.0)).color(super::ERR));
+                        .font(FontId::proportional(12.0)).color(super::bench::error()));
                     self.transfer_locked(ui);
                     return;
                 };
                 let Some(cli) = cli else {
                     ui.label(RichText::new("No validated sibling tmk command is available.")
-                        .font(FontId::proportional(12.0)).color(super::ERR));
+                        .font(FontId::proportional(12.0)).color(super::bench::error()));
                     self.transfer_locked(ui);
                     return;
                 };
@@ -393,7 +393,7 @@ impl PanelState {
                             model.get("product").and_then(Value::as_str),
                         ) {
                             ui.label(RichText::new(format!("Exact catalog record · {id} · expected product {product} · physical qualification unverified"))
-                                .font(super::bench::mono(11.0)).color(super::INK));
+                                .font(super::bench::mono(11.0)).color(super::bench::ink()));
                         }
                     }
                     self.uf2_picker(ui);
@@ -412,7 +412,7 @@ impl PanelState {
                         let digest = verified.get("uf2_sha256").and_then(Value::as_str).unwrap_or("digest unavailable");
                         let bytes = verified.get("uf2_bytes").and_then(Value::as_u64).unwrap_or(0);
                         ui.label(RichText::new(format!("Exact local asset verified · {bytes} bytes · SHA-256 {digest}"))
-                            .font(super::bench::mono(10.0)).color(super::ACCENT));
+                            .font(super::bench::mono(10.0)).color(super::bench::accent()));
                     }
 
                     ui.horizontal_wrapped(|ui| {
@@ -425,7 +425,7 @@ impl PanelState {
                     });
                     if !self.candidates.is_empty() {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("Candidate · choose explicitly").font(FontId::proportional(12.0)).color(super::INK));
+                            ui.label(RichText::new("Candidate · choose explicitly").font(FontId::proportional(12.0)).color(super::bench::ink()));
                             egui::ComboBox::from_id_salt("maintenance-candidate-select")
                                 .selected_text(self.selected_candidate.clone().unwrap_or_else(|| "Choose candidate…".into()))
                                 .show_ui(ui, |ui| {
@@ -459,7 +459,7 @@ impl PanelState {
                         });
                         if let Some(path) = &self.saved_snapshot {
                             ui.label(RichText::new(format!("Reviewed snapshot · {} · create-only; existing files are not replaced", path.display()))
-                                .font(super::bench::mono(10.0)).color(super::bench::DIM));
+                                .font(super::bench::mono(10.0)).color(super::bench::dim()));
                         }
                     }
 
@@ -488,19 +488,19 @@ impl PanelState {
                         let digest = plan.get("uf2_sha256").and_then(Value::as_str).unwrap_or("—");
                         let bytes = plan.get("uf2_bytes").and_then(Value::as_u64).unwrap_or(0);
                         let candidate = plan.get("candidate_id").and_then(Value::as_str).unwrap_or("—");
-                        egui::Frame::new().fill(super::bench::LIME_DEEP)
-                            .stroke(egui::Stroke::new(1.0_f32, super::ACCENT))
+                        egui::Frame::new().fill(super::bench::accent_fill())
+                            .stroke(egui::Stroke::new(1.0_f32, super::bench::accent()))
                             .inner_margin(egui::Margin::same(9)).corner_radius(5).show(ui, |ui| {
                                 ui.label(RichText::new("REVIEWED · READ ONLY · NO TRANSFER")
-                                    .font(super::bench::mono_bold(11.0)).color(super::ACCENT));
+                                    .font(super::bench::mono_bold(11.0)).color(super::bench::accent()));
                                 ui.label(RichText::new(format!("{} · candidate {} · {bytes} bytes", plan["model_id"], candidate))
-                                    .font(super::bench::mono(11.0)).color(super::INK));
+                                    .font(super::bench::mono(11.0)).color(super::bench::ink()));
                                 ui.label(RichText::new(format!("SHA-256 {digest}"))
-                                    .font(super::bench::mono(10.0)).color(super::INK));
+                                    .font(super::bench::mono(10.0)).color(super::bench::ink()));
                                 ui.label(RichText::new("Physical keyboard identity, wiring, continuous device identity, and recovery remain unverified.")
-                                    .font(FontId::proportional(11.0)).color(super::MUTED));
+                                    .font(FontId::proportional(11.0)).color(super::bench::dim()));
                                 ui.label(RichText::new("flash_authorized=false · transfer_attempted=false · reusable_authorization=false")
-                                    .font(super::bench::mono(10.0)).color(super::ACCENT));
+                                    .font(super::bench::mono(10.0)).color(super::bench::accent()));
                             });
                     }
                 } else {
@@ -517,7 +517,7 @@ impl PanelState {
                 if let Some((message, error)) = &self.message {
                     ui.add_space(4.0);
                     ui.label(RichText::new(message).font(FontId::proportional(12.0))
-                        .color(if *error { super::ERR } else { super::ACCENT }));
+                        .color(if *error { super::bench::error() } else { super::bench::accent() }));
                 }
                 ui.add_space(4.0);
                 self.transfer_locked(ui);
@@ -549,7 +549,7 @@ impl PanelState {
         ui.horizontal_wrapped(|ui| {
             for id in capabilities {
                 let state = schema.map(|schema| capability_state(schema, id)).unwrap_or("schema unavailable");
-                let color = if state == "ready" { super::ACCENT } else { super::bench::DIM };
+                let color = if state == "ready" { super::bench::accent() } else { super::bench::dim() };
                 ui.label(RichText::new(format!("{id} · {state}"))
                     .font(super::bench::mono(10.0)).color(color));
             }
@@ -559,14 +559,14 @@ impl PanelState {
     fn transfer_locked(&self, ui: &mut egui::Ui) {
         ui.collapsing("Firmware transfer availability", |ui| {
             ui.label(RichText::new("Workbench can review the first-flash plan. The native CLI currently exposes no firmware transfer operation.")
-                .font(FontId::proportional(11.0)).color(super::MUTED));
+                .font(FontId::proportional(11.0)).color(super::bench::dim()));
         });
     }
 }
 
 fn step(ui: &mut egui::Ui, number: &str, label: &str) {
-    ui.label(RichText::new(number).font(super::bench::mono_bold(10.0)).color(super::ACCENT));
-    ui.label(RichText::new(label).font(FontId::proportional(12.0)).color(super::INK));
+    ui.label(RichText::new(number).font(super::bench::mono_bold(10.0)).color(super::bench::accent()));
+    ui.label(RichText::new(label).font(FontId::proportional(12.0)).color(super::bench::ink()));
 }
 
 fn advertised(schema: &AgentSchema, id: &str) -> bool {
@@ -586,7 +586,7 @@ fn capability_state(schema: &AgentSchema, id: &str) -> &'static str {
 fn status_label(ui: &mut egui::Ui, schema: &AgentSchema, id: &str) {
     let label = capability_state(schema, id);
     ui.label(RichText::new(label).font(super::bench::mono(10.0)).color(
-        if label == "ready" { super::ACCENT } else { super::bench::DIM },
+        if label == "ready" { super::bench::accent() } else { super::bench::dim() },
     ));
 }
 
