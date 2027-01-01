@@ -25,6 +25,8 @@ mod editor_transport;
 mod editor_dialog;
 #[cfg(target_os="linux")]
 mod edit_access;
+#[cfg(target_os="linux")]
+mod behavior_inspector;
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Stroke, Vec2};
 use serde::Deserialize;
 use portable::*;
@@ -312,6 +314,8 @@ enum Request {
     Connect(u64, Target),
     RefreshShared(u64, u64, PathBuf),
     #[cfg(target_os="linux")]
+    ReadBehaviors(u64,u64,PathBuf),
+    #[cfg(target_os="linux")]
     Edit(u64,PathBuf,editor_transport::Request),
     Owner(u64,PathBuf,OwnerAction),
     Stop,
@@ -321,6 +325,8 @@ enum Event {
     Devices(u64, Result<Discovery, String>),
     Layout(u64, Result<LayoutReply, String>),
     SharedLayout(u64, u64, Result<LayoutReply, String>),
+    #[cfg(target_os="linux")]
+    Behaviors(u64,u64,Result<behavior_inspector::Snapshot,String>),
     #[cfg(target_os="linux")]
     Edit(u64,u64,Result<editor_state::BoundReply,String>),
     Owner(u64,Result<OwnerState,String>),
@@ -582,6 +588,15 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: SyncSender<Even
                 let result=editor_transport::exchange(&path,&request,||epoch.load(Ordering::Acquire)!=generation);
                 let _=events.send(Event::Edit(generation,id,result));
             }
+            #[cfg(target_os="linux")]
+            Ok(Request::ReadBehaviors(generation,id,path))=>{
+                if epoch.load(Ordering::Acquire)!=generation{continue}
+                let result=path.to_str().ok_or("Selected socket unavailable".to_string()).and_then(|p|
+                    capture(&backend,&["--socket",p,"--behaviors"],Duration::from_secs(45),&epoch,generation)
+                        .map_err(|_|"Couldn’t read behavior from the selected owner".into()))
+                    .and_then(|raw|behavior_inspector::Snapshot::parse(&raw));
+                let _=events.send(Event::Behaviors(generation,id,result));ctx.request_repaint();
+            },
             Ok(Request::RefreshShared(generation, request_id, path)) => {
                 if epoch.load(Ordering::Acquire) != generation || latest_refresh.load(Ordering::Acquire)!=request_id { continue; }
                 // A shared layout read is another socket subscriber, not a
@@ -823,6 +838,8 @@ struct Desktop {
     editor_layout_revision:u64,
     #[cfg(target_os="linux")]
     editor_highlight:Option<(editor_state::Selection,serde_json::Value)>,
+    #[cfg(target_os="linux")]
+    behavior_panel:behavior_inspector::Panel,
 }
 impl Desktop {
     fn new(backend: PathBuf, socket: Option<PathBuf>, profile:Option<String>,ctx:egui::Context) -> Self {
@@ -863,6 +880,8 @@ impl Desktop {
             editor_layout_revision:0,
             #[cfg(target_os="linux")]
             editor_highlight:None,
+            #[cfg(target_os="linux")]
+            behavior_panel:behavior_inspector::Panel::default(),
         };
         if this.socket.is_some(){this.connect_shared();}
         else if this.helper.is_some(){this.owner_action(OwnerAction::List);}
@@ -885,7 +904,7 @@ impl Desktop {
         self.training=TrainingState::default();
         self.layer_usage.reset();
         self.wpm_history.reset_observation();
-        #[cfg(target_os="linux")] {self.editor.observe(None);self.editor_highlight=None;}
+        #[cfg(target_os="linux")] {self.editor.observe(None);self.editor_highlight=None;self.behavior_panel.reset();}
         if self.ephemeral_edit.take().is_some(){self.socket=None;}
         self.ephemeral_ble=false;self.ephemeral_usb=false;self.ephemeral_serial=None;self.serial_lease_review=None;
         self.generation += 1;
@@ -1441,6 +1460,18 @@ impl Desktop {
         }
     }
     #[cfg(target_os="linux")]
+    fn read_behavior_panel(&mut self){
+        let selected=self.socket.as_ref().zip(self.status.as_ref()).and_then(|(p,s)|{
+            behavior_inspector::Identity::from_status(s).map(|i|(p.clone(),i))
+        });
+        let id=self.behavior_panel.begin(selected.as_ref().map(|(_,i)|i.clone()));
+        if let (Some(id),Some((path,identity)))=(id,selected){
+            if self.tx.send(Request::ReadBehaviors(self.generation,id,path)).is_err(){
+                self.behavior_panel.receive(id,Err("Selected owner worker unavailable".into()),Some(&identity));
+            }
+        }
+    }
+    #[cfg(target_os="linux")]
     fn bound_edit_owner(&self) -> bool {
         (self.helper.is_none()||self.ephemeral_edit.is_some()) && self.status.as_ref().is_some_and(|status| {
             status.connected && status.transport.as_deref() == Some("usb")
@@ -1575,7 +1606,7 @@ impl Desktop {
     fn firmware_transfer_quiescent(&self,backlog:bool)->bool{
         !backlog&&!self.busy&&!self.ephemeral_usb&&self.ephemeral_edit.is_none()&&self.firmware_mutations.clear()&&
         self.pending_enrollment.is_none()&&self.pending_refresh.is_none()&&
-        !self.training.pending&&!self.editor.active()&&!self.edit_guide_open&&
+        !self.training.pending&&!self.editor.active()&&!self.edit_guide_open&&!self.behavior_panel.is_pending()&&
         self.maintenance.transfer_quiescent()
     }
     fn drain(&mut self) -> bool {
@@ -1619,6 +1650,11 @@ impl Desktop {
                 Event::Registry(g,result) if g==self.generation=>self.apply_registry(result),
                 Event::SerialLease(g,result) if g==self.generation=>self.apply_serial_lease(result),
                 Event::SharedLayout(g,id,result) if g==self.generation=>self.apply_shared_layout(id,result),
+                #[cfg(target_os="linux")]
+                Event::Behaviors(g,id,result) if g==self.generation=>{
+                    let current=self.status.as_ref().and_then(behavior_inspector::Identity::from_status);
+                    self.behavior_panel.receive(id,result,current.as_ref());
+                },
                 #[cfg(target_os="linux")]
                 Event::Edit(g,id,result) if g==self.generation=>self.receive_edit(id,result),
                 Event::Status(g,status) if g==self.generation && self.socket.is_some() => {
@@ -2050,6 +2086,19 @@ impl eframe::App for Desktop {
             }
         }
         let backlog = self.drain();
+        #[cfg(target_os="linux")]
+        {
+            let current=self.status.as_ref().and_then(behavior_inspector::Identity::from_status);
+            self.behavior_panel.observe(current.as_ref());
+            if self.behavior_panel.open{
+                match self.behavior_panel.show(ctx){
+                    Some(behavior_inspector::Action::Close)=>self.behavior_panel.close(),
+                    Some(behavior_inspector::Action::Read)=>self.read_behavior_panel(),
+                    None=>{}
+                }
+                ctx.request_repaint_after(frame_poll_interval(backlog,ctx.input(|i|i.focused)));return
+            }
+        }
         if self.diagnostics.open {
             let snapshot=self.diagnostic_snapshot(self.diagnostics.tested_layer());
             let layer=self.status.as_ref().filter(|s|s.connected).and_then(|s|s.layer);
@@ -2144,6 +2193,7 @@ impl eframe::App for Desktop {
         }
         let mut show_wpm = false;
         let mut show_diagnostics = false;
+        #[cfg(target_os="linux")] let mut show_behaviors=false;
         let diagnostic_available=!self.wiring_guide.open;
         #[cfg(target_os="linux")] let diagnostic_available=diagnostic_available&&!self.editor.active()&&!self.edit_guide_open;
         #[cfg(all(target_os="linux",feature="first-flash-beta"))] let diagnostic_available=diagnostic_available&&!self.firmware_transfer.open;
@@ -2182,6 +2232,8 @@ impl eframe::App for Desktop {
                         if self.practice_open { self.practice.begin(); } else { self.practice.clear(); }
                     }
                     if ui.add_enabled(diagnostic_available&&!self.game_open,egui::Button::new("Diagnostics")).clicked(){show_diagnostics=true;}
+                    #[cfg(target_os="linux")]
+                    if ui.add_enabled(diagnostic_available&&!self.game_open,egui::Button::new("Behaviors")).clicked(){show_behaviors=true;}
                     if (has_board || self.expected_profile.is_some()) && ui.button("WPM history").clicked() {
                         self.practice_open = false;
                         self.practice.clear();
@@ -2192,6 +2244,10 @@ impl eframe::App for Desktop {
                     }
                 });
             });
+        #[cfg(target_os="linux")]
+        if show_behaviors{
+            self.practice_open=false;self.practice.clear();self.read_behavior_panel();ctx.request_repaint();return;
+        }
         if show_diagnostics {
             self.practice_open=false;self.practice.clear();
             self.game_open=false;self.game.clear();
@@ -2744,6 +2800,8 @@ mod tests {
             editor_layout_revision:0,
             #[cfg(target_os="linux")]
             editor_highlight:None,
+            #[cfg(target_os="linux")]
+            behavior_panel:behavior_inspector::Panel::default(),
         };
         (d,requests)
     }

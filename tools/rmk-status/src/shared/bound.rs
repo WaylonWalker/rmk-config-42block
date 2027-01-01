@@ -261,6 +261,13 @@ async fn bound_session<D:RynkDevice>(device:D,transport:&'static str,independent
                     bind_layout_identity(&mut answer,&session,capture);
                     if reply.send(answer).is_err(){bound.invalidate();}
                 },
+                Some(OwnerRequest::Behaviors(reply))=>{
+                    if reply.is_closed(){continue}
+                    if editing.load(Ordering::Acquire){let _=reply.send(behavior_inspection::unavailable("Finish the current edit first"));continue}
+                    let snapshot=status.clone();
+                    let answer=during_topics(&client,labels,state,&mut status,behavior_inspection::inspect(&client,&snapshot)).await;
+                    let _=reply.send(answer);
+                },
                 Some(OwnerRequest::Bound(req,peer_uid,reply))=>{
                     let socket=match live_socket(path,uid){Ok(s)=>s,Err(e)=>{
                         bound.invalidate();let _=reply.send(edit::rejected(e));return Err("Bound socket changed".into())

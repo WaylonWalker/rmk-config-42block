@@ -48,6 +48,21 @@ def handle(conn):
             return
         if command == "status":
             send(f,status);return
+        if command == "behaviors":
+            note("behaviors")
+            def available(rows):
+                return dict(state="available", slots=len(rows), rows=rows)
+            profile = dict(mode="Normal",hold_timeout_ms=180,gap_timeout_ms=160,quick_tap_timeout_ms=None,flow_tap=False,unilateral_tap=None)
+            send(f,dict(schema="tmk.behaviors.v1",connected=True,
+                identity=dict(product=session["product"],serial=session["serial"],transport="usb",generation=1,instance=session["instance"]),
+                combos=available([dict(slot=0,configured=True,triggers=["A","B"],output="C",layer=None)]),
+                macros=available([dict(slot=0,configured=True,encoded_bytes=10,operations=4,text_steps=2)]),
+                morse=available([dict(slot=0,configured=True,patterns=[dict(gesture="Tap · Hold",action="D")],profile=profile)]),
+                sticky=available([dict(slot=255,release_key="AfterRelease",release_on_layer_change=False,wait_timeout_ms=1000,hold_timeout_ms=500,ignore=[])]),
+                forks=available([dict(slot=0,configured=True,trigger="A",positive="Z",negative="A",match_any=dict(modifiers=1,leds=0,mouse=0),match_none=dict(modifiers=0,leds=0,mouse=0),kept_modifiers=0,bindable=False,layers=4294967295)]),
+                timings=dict(combo_timeout_ms=50,tap_interval_ms=200,tap_capslock_interval_ms=20,morse_prior_idle_time_ms=130,morse_default=profile),
+                macro_space_bytes=256,macro_writable=True))
+            return
         if command == "layout":
             with lock:
                 capture+=1;pending=None

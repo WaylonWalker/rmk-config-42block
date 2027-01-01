@@ -7,6 +7,7 @@ mod shared;
 mod edit;
 mod follow;
 mod edit_identity;
+mod behavior_inspection;
 #[cfg(target_os="linux")]
 mod matrix;
 
@@ -41,6 +42,7 @@ struct Options {
     waybar: bool,
     list: bool,
     layout: bool,
+    behaviors: bool,
     exact_device: bool,
     socket: Option<PathBuf>,
     serve: bool,
@@ -78,13 +80,14 @@ Read-only by default. Auto prefers USB; BLE uses already-connected devices.\n\
 --expected-serial SERIAL --expected-product PRODUCT   Required for paired BLE watch; no automatic reconnect or enrollment\n\
 --list          Discover available devices without opening/configuring them\n\
 --layout        Read live physical geometry and complete keymap once (read-only)\n\
+--behaviors     Read behavior summaries from an exact selected private owner socket (read-only)\n\
 --watch         Emit changed JSON lines; reconnect automatically\n\
 --waybar        Format output for a Waybar custom module (combine with --watch)\n\
 Default is one JSON snapshot. No device is a valid disconnected status.\n";
 
 fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String> {
     let mut args = args.into_iter();
-    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, exact_device: false, socket: None, serve: false, stop: false, allow_key_edits: false, key_edit: None, follow: None, bound_edit:None,temporary_bound_edit:false,paired_ble_id:None,selected_usb_serial:None,expected_serial:None,expected_product:None,matrix_check:false };
+    let mut opt = Options { transport: Transport::Auto, device: None, watch: false, waybar: false, list: false, layout: false, behaviors:false, exact_device: false, socket: None, serve: false, stop: false, allow_key_edits: false, key_edit: None, follow: None, bound_edit:None,temporary_bound_edit:false,paired_ble_id:None,selected_usb_serial:None,expected_serial:None,expected_product:None,matrix_check:false };
     let mut follow_serial=None;
     let mut ble_id=None;
     let mut bound_serial=None;
@@ -105,6 +108,7 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
             "--waybar" => opt.waybar = true,
             "--list" => opt.list = true,
             "--layout" => opt.layout = true,
+            "--behaviors" => opt.behaviors = true,
             "--exact-device" => opt.exact_device = true,
             "--socket" => {
                 let path=args.next().ok_or("--socket needs PATH")?;
@@ -164,6 +168,9 @@ fn parse(args: impl IntoIterator<Item=String>) -> Result<Option<Options>, String
             }
             _ => return Err(format!("unknown argument {arg}")),
         }
+    }
+    if opt.behaviors && (opt.socket.is_none()||opt.device.is_some()||opt.transport!=Transport::Auto||opt.watch||opt.waybar||opt.list||opt.layout||opt.exact_device||opt.serve||opt.stop||opt.allow_key_edits||opt.key_edit.is_some()||opt.temporary_bound_edit||opt.selected_usb_serial.is_some()||opt.matrix_check||opt.paired_ble_id.is_some()||follow_serial.is_some()||ble_id.is_some()||bound_serial.is_some()||opt.expected_serial.is_some()||opt.expected_product.is_some()){
+        return Err("--behaviors requires only an explicitly selected private owner --socket; no other mode".into())
     }
     if opt.list && (opt.watch || opt.waybar || opt.layout) { return Err("--list cannot be combined with --watch, --waybar or --layout".into()); }
     if opt.layout && (opt.watch || opt.waybar) { return Err("--layout is a one-shot read and cannot be combined with --watch or --waybar".into()); }
@@ -750,6 +757,15 @@ async fn run_direct(opt:&Options,labels:&[String]){
 mod tests {
     use super::*;
     use rynk::rmk_types::{ble::BleState, connection::UsbState};
+    #[cfg(target_os="linux")]
+    #[test]
+    fn behavior_read_requires_private_owner_socket_only(){
+        assert!(parse(["--socket","/tmp/test.sock","--behaviors"].map(str::to_string)).unwrap().unwrap().behaviors);
+        for extra in ["--layout","--watch","--stop","--list","--waybar","--serve","--allow-key-edits","--matrix-check"]{
+            assert!(parse(["--socket","/tmp/test.sock","--behaviors",extra].map(str::to_string)).is_err());
+        }
+        assert!(parse(["--behaviors"].map(str::to_string)).is_err());
+    }
     #[cfg(target_os="linux")]
     #[test]
     fn matrix_diagnostic_parser_requires_exact_usb_and_excludes_other_modes(){
