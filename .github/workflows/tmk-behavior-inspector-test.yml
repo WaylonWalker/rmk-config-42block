@@ -15,6 +15,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          cache-on-failure: true
           workspaces: |
             tools/rmk-status -> target
             tools/rmk-desktop -> target
@@ -47,22 +48,23 @@ jobs:
           test -S "$socket"
           "$backend" --socket "$socket" --behaviors | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["macros"]["rows"][0]["operations"]==4 and "content" not in d["macros"]["rows"][0]'
           env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x900x24" bash -ec '
-            "$1" --backend "$2" --socket "$3" >"$4/native.log" 2>&1 & app=$!
+            scratch="$4"; fixture_dir="$5"; event_log="$6"
+            "$1" --backend "$2" --socket "$3" >"$scratch/native.log" 2>&1 & app=$!
             trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
             sleep 5
             win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}")
             test -n "$win"; xdotool windowfocus --sync "$win"
-            click(){ python3 "$5/click_fixture_text.py" "$win" "$4/$1.png" "$2"; sleep 1; }
+            click(){ echo "Click $2"; python3 "$fixture_dir/click_fixture_text.py" "$win" "$scratch/$1.png" "$2"; sleep 1; }
             click behaviors "Behaviors"
-            for i in $(seq 1 20); do test "$(grep -cx behaviors "$6")" = 2 && break; sleep .2; done
-            test "$(grep -cx behaviors "$6")" = 2
-            check(){ import -window "$win" "$4/current.png"; convert "$4/current.png" -resize 200% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null | grep -Eqi "$1"; }
+            for i in $(seq 1 20); do test "$(grep -cx behaviors "$event_log")" = 2 && break; sleep .2; done
+            test "$(grep -cx behaviors "$event_log")" = 2
+            check(){ import -window "$win" "$scratch/current.png"; convert "$scratch/current.png" -resize 200% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null >"$scratch/ocr.txt"; grep -Eqi "$1" "$scratch/ocr.txt" || { cat "$scratch/ocr.txt"; return 1; }; }
             check "Combo timeout"
             click macros "Macros"; check "operations"
             click morse "Morse"; check "Prior idle"
             click sticky "Sticky"; check "Default profile"
             click forks "Forks"; check "Trigger"
             click back "Back to keyboard"
-            ! grep -qx preview "$6"; ! grep -qx apply "$6"
+            ! grep -qx preview "$event_log"; ! grep -qx apply "$event_log"
             kill -0 "$app"
           ' _ "$desktop" "$backend" "$socket" "$runtime" "$fixtures" "$log"
