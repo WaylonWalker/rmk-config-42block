@@ -1,7 +1,7 @@
 name: Panel setup and native Qt close qualification
 on:
   push:
-    branches: [dot/tmk-panel-popup-and-merge-plan-20270101]
+    branches: [dot/tmk-panel-popup-and-merge-plan-20270101, dot/tmk-panel-popup-qualified-20270101]
   pull_request:
     paths:
       - 'tools/rmk-install/desktop-panel/**'
@@ -19,6 +19,15 @@ jobs:
       - name: Python setup and two-device regression
         working-directory: tools/rmk-install/desktop-panel
         run: python3 -m unittest -v test_panel
+      - name: Install actual previous immutable public archive and test reviewed upgrade/rollback
+        working-directory: tools/rmk-install/desktop-panel
+        shell: bash
+        run: |
+          set -euo pipefail
+          prior="$RUNNER_TEMP/tmk-panel-prior.tar.gz"
+          curl --fail --silent --show-error --location --retry 2 --output "$prior" https://github.com/WaylonWalker/rmk-config-42block/releases/download/tmk-desktop-panel-72c842c2f0c1/tmk-desktop-panel-72c842c2f0c1.tar.gz
+          printf '%s  %s\n' 3c0330f0b4777b4b16cd77d0d6fdcd1fe63f8147b84569a3b246b17127cbbdfc "$prior" | sha256sum -c -
+          python3 test_panel_upgrade.py "$prior"
       - name: Install native QtQuick fixture runtime (not Quickshell)
         run: |
           sudo apt-get update -qq
