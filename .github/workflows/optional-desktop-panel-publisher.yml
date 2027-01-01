@@ -1,0 +1,157 @@
+name: Reviewed optional desktop panel publisher (explicit dispatch only)
+on:
+  push:
+    branches: [dot/tmk-panel-optional-publisher-20270101]
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: Type exactly PUBLISH OPTIONAL TMK PANEL 72c842c2f0c1
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+env:
+  REVIEWED_SOURCE: 72c842c2f0c1ca49a198630e6a9d2e43b8226e0e
+  REVIEWED_PR_HEAD: 67abbf9f82e20881f4f6311ca1d049f4cbf03183
+  PACKAGE_RUN: '53182323953'
+  PACKAGE_WORKFLOW_HEAD: a45b7e07591f26de07f15cb4915ed4f85aa2424e
+  ARTIFACT_ID: '18417319250'
+  ARCHIVE_TAG: tmk-desktop-panel-72c842c2f0c1
+  ZIP_SHA256: da82580d73f492689e89c5b65adc0a9b3a589aa374fe28797818e24772515cec
+  TARBALL_SHA256: 3c0330f0b4777b4b16cd77d0d6fdcd1fe63f8147b84569a3b246b17127cbbdfc
+concurrency:
+  group: optional-desktop-panel-72c842c2f0c1
+  cancel-in-progress: false
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 72c842c2f0c1ca49a198630e6a9d2e43b8226e0e
+          persist-credentials: false
+      - name: Verify immutable package gates and archive bytes against exact merged source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVIEWED_SOURCE"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > panel-proof.zip
+          python3 - <<'PY'
+          import hashlib,io,json,os,pathlib,subprocess,tarfile,zipfile
+          def api(path):
+              return json.loads(subprocess.check_output(['gh','api',f"repos/{os.environ['GITHUB_REPOSITORY']}/{path}"]))
+          def expect_run(run,head):
+              data=api(f'actions/runs/{run}')
+              assert data['head_sha']==head and data['status']=='completed' and data['conclusion']=='success', (run,data['head_sha'],data['status'],data['conclusion'])
+          for run in (53180899084,53180899098,53180900017,53180899172,53180899148):
+              expect_run(run,os.environ['REVIEWED_PR_HEAD'])
+          expect_run(os.environ['PACKAGE_RUN'],os.environ['PACKAGE_WORKFLOW_HEAD'])
+          detail=api(f"actions/artifacts/{os.environ['ARTIFACT_ID']}")
+          assert detail['workflow_run']['id']==int(os.environ['PACKAGE_RUN'])
+          assert detail['workflow_run']['head_sha']==os.environ['PACKAGE_WORKFLOW_HEAD']
+          assert detail['name']=='qualified-opt-in-desktop-panel' and not detail['expired']
+          assert detail['digest']=='sha256:'+os.environ['ZIP_SHA256']
+          root=os.environ['ARCHIVE_TAG']; archive=root+'.tar.gz'
+          sha=lambda b: hashlib.sha256(b).hexdigest()
+          zdata=pathlib.Path('panel-proof.zip').read_bytes()
+          assert len(zdata)==22496 and sha(zdata)==os.environ['ZIP_SHA256']
+          z=zipfile.ZipFile(io.BytesIO(zdata))
+          assert sorted(z.namelist())==sorted([archive,archive+'.sha256'])
+          data=z.read(archive); digest=sha(data)
+          assert len(data)==22028 and digest==os.environ['TARBALL_SHA256']
+          assert z.read(archive+'.sha256')==(digest+'  '+archive+'\n').encode()
+          expected={'README.md','PLATFORM-PLAN.md','install-panel','tmk-panel','waybar.jsonc','waybar.css','quickshell/shell.qml','quickshell/TmkControl.qml','quickshell/TmkModel.qml','quickshell/TmkIndicator.qml'}
+          t=tarfile.open(fileobj=io.BytesIO(data),mode='r:gz');members=t.getmembers()
+          assert len(members)==12 and {m.name for m in members}=={root+'/'+n for n in expected|{'SHA256SUMS','SOURCE-COMMIT'}}
+          files={}
+          for m in members:
+              assert m.isfile() and '..' not in pathlib.PurePosixPath(m.name).parts
+              name=m.name.split('/',1)[1]
+              assert m.mode==(0o755 if name in {'install-panel','tmk-panel'} else 0o644)
+              files[name]=t.extractfile(m).read()
+          assert files['SOURCE-COMMIT']==(os.environ['REVIEWED_SOURCE']+'\n').encode()
+          sums={n:h for h,n in (l.split('  ') for l in files['SHA256SUMS'].decode().splitlines())}
+          assert set(sums)==set(files)-{'SHA256SUMS'} and all(sha(files[n])==h for n,h in sums.items())
+          for n in expected:
+              source=pathlib.Path('tools/rmk-install/desktop-panel')/n
+              assert source.is_file() and not source.is_symlink()
+              assert source.read_bytes()==files[n],n
+          out=pathlib.Path('verified-panel');out.mkdir()
+          (out/archive).write_bytes(data)
+          (out/(archive+'.sha256')).write_bytes(z.read(archive+'.sha256'))
+          print('Exact source, CI gates, archive and original ten source files verified:',digest)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: exact-panel-verified
+          path: verified-panel/
+          if-no-files-found: error
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dot/tmk-panel-optional-publisher-20270101' && inputs.confirmation == 'PUBLISH OPTIONAL TMK PANEL 72c842c2f0c1'
+    needs: proof
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: exact-panel-verified
+          path: verified-panel
+      - name: Create exact absent tag, verify draft assets, then mark optional prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd verified-panel
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 2
+          sha256sum -c "$ARCHIVE_TAG.tar.gz.sha256"
+          printf '%s  %s\n' "$TARBALL_SHA256" "$ARCHIVE_TAG.tar.gz" | sha256sum -c -
+          python3 - <<'PY'
+          import json,os,urllib.error,urllib.request
+          base=f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/"
+          tag=os.environ['ARCHIVE_TAG']
+          def call(path,data=None):
+              req=urllib.request.Request(base+path,data=None if data is None else json.dumps(data).encode(),headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json','Content-Type':'application/json','X-GitHub-Api-Version':'2022-11-28'})
+              with urllib.request.urlopen(req,timeout=15) as resp: return resp.status,json.load(resp)
+          def absent(path):
+              try: call(path)
+              except urllib.error.HTTPError as e:
+                  if e.code==404: return
+                  raise
+              raise RuntimeError('Existing tag/release; refusing')
+          absent('git/ref/tags/'+tag)
+          absent('releases/tags/'+tag)
+          # Atomic absent-ref creation; GitHub rejects an existing ref. Never
+          # force, update, delete or replace any repo tag.
+          status,payload=call('git/refs',{'ref':'refs/tags/'+tag,'sha':os.environ['REVIEWED_SOURCE']})
+          assert status==201 and payload['ref']=='refs/tags/'+tag and payload['object']['sha']==os.environ['REVIEWED_SOURCE']
+          PY
+          cat > notes.txt <<'NOTES'
+          Standalone opt-in Linux desktop panel for Tickle My Keys. Not a Workbench or firmware update. Version 0.3.1 uses the legacy exact-profile display mode; structured telemetry provides additional preferences when available. Waybar and Quickshell examples are optional. Existing dotfiles, services and enrollment are not changed. Follow the README and verify the archive checksum before installing. Qualified with synthetic owners, not a real USB/BLE keyboard or compositor.
+          NOTES
+          gh release create "$ARCHIVE_TAG" "$ARCHIVE_TAG.tar.gz" "$ARCHIVE_TAG.tar.gz.sha256" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease --latest=false --title "Optional TMK desktop panel · 72c842c2f0c1" --notes-file notes.txt
+          export CHECKSUM_FILE_SHA="$(sha256sum "$ARCHIVE_TAG.tar.gz.sha256" | cut -d' ' -f1)"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$ARCHIVE_TAG" > receipt.json
+          python3 - <<'PY'
+          import json,os,pathlib
+          r=json.load(open('receipt.json')); tag=os.environ['ARCHIVE_TAG']; archive=tag+'.tar.gz'
+          assert r['tag_name']==tag and r['draft'] and r['prerelease']
+          assets={a['name']:a for a in r['assets']}
+          assert set(assets)=={archive,archive+'.sha256'}
+          for name,digest in [(archive,os.environ['TARBALL_SHA256']),(archive+'.sha256',os.environ['CHECKSUM_FILE_SHA'])]:
+              a=assets[name];assert a['state']=='uploaded' and a['digest']=='sha256:'+digest and a['size']==pathlib.Path(name).stat().st_size
+          PY
+          gh release edit "$ARCHIVE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$ARCHIVE_TAG" > final.json
+          python3 - <<'PY'
+          import json,os
+          r=json.load(open('final.json')); assert r['tag_name']==os.environ['ARCHIVE_TAG'] and not r['draft'] and r['prerelease']
+          print('Optional prerelease published:',r['html_url'])
+          PY
