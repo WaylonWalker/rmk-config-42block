@@ -41,6 +41,7 @@ pub(crate) struct BlockedBatchReceipt{
     pub request_id:u64,pub keys:Vec<policy::BatchKey>,pub physical_hold:String,pub values_hold:String,
     pub collisions:Vec<policy::Collision>,pub write_attempted:bool,
 }
+#[derive(Debug)]
 pub(crate) enum BatchPreviewOutcome{Reviewed(BatchReceipt),Blocked(BlockedBatchReceipt)}
 struct Pending{
     binding:Binding,request_id:u64,token:String,deadline:Instant,evidence:Value,

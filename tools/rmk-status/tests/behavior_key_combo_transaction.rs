@@ -156,7 +156,7 @@ async fn four_wasd_changes_one_final_preview_one_challenge_exact_full_readback()
     use behavior_keep_position_policy::BatchKey;
     let f=Fake::new(Fault::None);let mut o=Coordinator::default();
     let keys=["W","A","S","D"].iter().zip(["Up","Left","Down","Right"]).enumerate().map(|(col,(old,new))|BatchKey{row:0,col:col as u8,old:json!(hid(old)),new:json!(hid(new))}).collect();
-    let p=o.preview_batch(&f,&f.binding(),1,keys,||false).await.unwrap();assert!(!p.write_attempted);assert_eq!(f.writes.get(),0);assert_eq!(f.polls.get(),0);
+    let BatchPreviewOutcome::Reviewed(p)=o.preview_batch(&f,&f.binding(),1,keys,||false).await.unwrap()else{panic!("Reviewed exact batch expected")};assert!(!p.write_attempted);assert_eq!(f.writes.get(),0);assert_eq!(f.polls.get(),0);
     let r=o.confirm(&f,&f.binding(),2,1,&p.token,Choice::PreservePhysical,&[0,1],||false).await;
     assert_eq!(r.status,Outcome::Verified);assert_eq!(r.attempted_steps,6);assert_eq!(r.verified_prefix_steps,6);assert_eq!(f.polls.get(),1);assert_eq!(f.locks.get(),1);assert_eq!(f.key_writes.get(),4);
     assert_eq!(f.c.borrow().map.combos[0],chord(&["Up","Left"],"Enter"));assert_eq!(f.c.borrow().map.combos[1],chord(&["Up","Down"],"Escape"));
@@ -168,6 +168,35 @@ async fn challenge_contained_existing_combo_refuses_preview_without_unlock_or_se
     let f=Fake::new(Fault::None);f.c.borrow_mut().map.challenge=vec![(1,0),(1,1)]; // existing Q+E shortcut
     let mut o=Coordinator::default();let keys=["W","A","S","D"].iter().zip(["Up","Left","Down","Right"]).enumerate().map(|(col,(old,new))|BatchKey{row:0,col:col as u8,old:json!(hid(old)),new:json!(hid(new))}).collect();
     let result=o.preview_batch(&f,&f.binding(),1,keys,||false).await;
-    assert!(result.unwrap_err().contains("unlock keys would activate"));
+    let BatchPreviewOutcome::Blocked(p)=result.unwrap()else{panic!("Blocked exact batch expected")};
+    assert!(!p.write_attempted);assert!(p.physical_hold.contains("unlock keys would activate"));assert!(p.values_hold.contains("unlock keys would activate"));
+    let refusal=o.confirm(&f,&f.binding(),2,1,"not-a-token",Choice::PreservePhysical,&[],||false).await;assert_eq!(refusal.status,Outcome::NotAttempted);
     assert_eq!(f.writes.get(),0);assert_eq!(f.polls.get(),0);assert_eq!(f.locks.get(),0);
+}
+
+#[tokio::test]
+async fn ordered_collision_chain_exact_prefix_and_interruption_are_not_retryable(){
+    use behavior_keep_position_policy::BatchKey;
+    let keys=vec![BatchKey{row:0,col:0,old:json!(hid("W")),new:json!(hid("A"))},BatchKey{row:0,col:1,old:json!(hid("A")),new:json!(hid("B"))}];
+    let f=Fake::new(Fault::None);let mut o=Coordinator::default();
+    let BatchPreviewOutcome::Reviewed(p)=o.preview_batch(&f,&f.binding(),1,keys.clone(),||false).await.unwrap()else{panic!("Reviewed dependent batch expected")};
+    assert_eq!(f.writes.get(),0);assert_eq!(f.polls.get(),0);
+    let r=o.confirm(&f,&f.binding(),2,1,&p.token,Choice::PreservePhysical,&[0,1],||false).await;
+    assert_eq!(r.status,Outcome::Verified);assert_eq!(r.planned_steps,4);assert_eq!(r.verified_prefix_steps,4);assert_eq!(f.polls.get(),1);assert_eq!(f.locks.get(),1);
+    assert_eq!(f.c.borrow().map.actions[0],hid("A"));assert_eq!(f.c.borrow().map.actions[1],hid("B"));
+    let f=Fake::new(Fault::WriteError(2));let mut o=Coordinator::default();
+    let BatchPreviewOutcome::Reviewed(p)=o.preview_batch(&f,&f.binding(),1,keys.clone(),||false).await.unwrap()else{panic!("Reviewed dependent batch expected")};
+    let r=o.confirm(&f,&f.binding(),2,1,&p.token,Choice::PreservePhysical,&[0,1],||false).await;
+    assert_eq!(r.status,Outcome::Indeterminate);assert_eq!(r.attempted_steps,2);assert_eq!(r.verified_prefix_steps,1);assert_eq!(r.observed_exact_prefix,Some(2));assert!(r.lock_verified&&r.reconnect);assert_eq!(f.writes.get(),2);
+    f.c.borrow_mut().map.binding.capture_id+=1;assert!(o.preview_batch(&f,&f.binding(),3,keys,||false).await.is_err());assert_eq!(f.writes.get(),2);
+}
+#[tokio::test]
+async fn swap_with_affected_shortcuts_returns_no_token_and_no_writes(){
+    use behavior_keep_position_policy::BatchKey;
+    let f=Fake::new(Fault::None);let mut o=Coordinator::default();
+    let keys=vec![BatchKey{row:0,col:0,old:json!(hid("W")),new:json!(hid("A"))},BatchKey{row:0,col:1,old:json!(hid("A")),new:json!(hid("W"))}];
+    let BatchPreviewOutcome::Blocked(p)=o.preview_batch(&f,&f.binding(),1,keys,||false).await.unwrap()else{panic!("Unsafe affected swap should be blocked")};
+    assert!(!p.write_attempted);assert_eq!(p.collisions.len(),2);assert_eq!(f.polls.get(),0);assert_eq!(f.writes.get(),0);
+    let r=o.confirm(&f,&f.binding(),2,1,"not-a-token",Choice::PreservePhysical,&[],||false).await;
+    assert_eq!(r.status,Outcome::NotAttempted);assert_eq!(f.writes.get(),0);assert_eq!(f.polls.get(),0);
 }
