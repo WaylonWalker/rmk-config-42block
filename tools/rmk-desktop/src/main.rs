@@ -2420,7 +2420,10 @@ fn parse_launch(args: Vec<std::ffi::OsString>) -> Result<(PathBuf, Option<PathBu
     Ok((backend.or_else(|| std::env::var_os("RMK_STATUS_BIN").map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("rmk-status")), socket,profile))
 }
 fn main() -> eframe::Result<()> {
-    let (backend, socket,profile) = match parse_launch(std::env::args_os().skip(1).collect()) {
+    let args:Vec<_>=std::env::args_os().skip(1).collect();
+    #[cfg(all(target_os="linux",feature="theme-cli-lab"))]
+    if args.first().and_then(|a|a.to_str())==Some("--theme-pref"){std::process::exit(bench::theme_preference::command(&args[1..]));}
+    let (backend, socket,profile) = match parse_launch(args) {
         Ok(args) => args,
         Err(e) => { eprintln!("{e}\nUsage: rmk-desktop [--backend PATH] [--socket PATH | --profile ID]"); std::process::exit(2); }
     };
