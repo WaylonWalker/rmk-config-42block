@@ -3,11 +3,13 @@ on:
   pull_request:
     paths:
       - 'tools/rmk-desktop/src/theme.rs'
+      - 'tools/shared-themes/**'
       - '.github/workflows/theme-resolver.yml'
   push:
     branches: [main]
     paths:
       - 'tools/rmk-desktop/src/theme.rs'
+      - 'tools/shared-themes/**'
       - '.github/workflows/theme-resolver.yml'
 permissions:
   contents: read
@@ -24,5 +26,6 @@ jobs:
       - shell: bash
         run: |
           set -euo pipefail
+          python -m unittest discover -s tools/shared-themes -p test_catalog.py
           rustc --edition=2024 --test tools/rmk-desktop/src/theme.rs -o theme-test
           ./theme-test

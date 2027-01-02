@@ -5,6 +5,7 @@ on:
   pull_request:
     paths:
       - 'tools/rmk-install/desktop-panel/**'
+      - 'tools/shared-themes/**'
       - '.github/workflows/panel-setup-qualification.yml'
 permissions:
   contents: read
@@ -18,8 +19,8 @@ jobs:
           persist-credentials: false
       - name: Python setup and two-device regression
         working-directory: tools/rmk-install/desktop-panel
-        run: python3 -m unittest -v test_panel
-      - name: Install actual previous immutable public archive and test reviewed upgrade/rollback
+        run: python3 -m unittest -v test_panel test_theme_panel
+      - name: Install both actual immutable public archives and test reviewed upgrade/rollback
         working-directory: tools/rmk-install/desktop-panel
         shell: bash
         run: |
@@ -27,7 +28,12 @@ jobs:
           prior="$RUNNER_TEMP/tmk-panel-prior.tar.gz"
           curl --fail --silent --show-error --location --retry 2 --output "$prior" https://github.com/WaylonWalker/rmk-config-42block/releases/download/tmk-desktop-panel-72c842c2f0c1/tmk-desktop-panel-72c842c2f0c1.tar.gz
           printf '%s  %s\n' 3c0330f0b4777b4b16cd77d0d6fdcd1fe63f8147b84569a3b246b17127cbbdfc "$prior" | sha256sum -c -
+          prior2="$RUNNER_TEMP/tmk-panel-prior-v2.tar.gz"
+          curl --fail --silent --show-error --location --retry 2 --output "$prior2" https://github.com/WaylonWalker/rmk-config-42block/releases/download/tmk-desktop-panel-0e4feeb19456/tmk-desktop-panel-0e4feeb19456.tar.gz
+          printf '%s  %s\n' 42436bb0aa3c9653cdb95e7e019b7c2324a56a54be26aefb9e268a16486a24e5 "$prior2" | sha256sum -c -
           python3 test_panel_upgrade.py "$prior"
+          python3 test_panel_upgrade.py "$prior2"
+          python3 test_panel_upgrade.py "$prior" "$prior2"
       - name: Install native QtQuick fixture runtime (not Quickshell)
         run: |
           sudo apt-get update -qq
@@ -47,6 +53,12 @@ jobs:
           cp panel-proof.png indicator-proof.png proof/
           git rev-parse HEAD > proof/SOURCE
           (cd proof; sha256sum *.png SOURCE > SHA256SUMS)
+      - name: All shared palette roles and native Qt contrast screenshots
+        run: |
+          python3 tools/shared-themes/test_catalog.py
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0 libdbus-1-3
+          python3 -m pip install PySide6==6.8.3
+          python3 tools/rmk-install/desktop-panel/theme_fixture.py tools/rmk-install/desktop-panel/proof/themes
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: panel-setup-native-qt-proof
