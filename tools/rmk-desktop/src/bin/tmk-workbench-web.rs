@@ -56,6 +56,9 @@ struct BrowserWorkbench {
     practice_open: bool,
     practice: practice::Practice,
     live: Option<web_live::LivePanel>,
+    theme_preference: bench::theme::Preference,
+    theme_applied: Option<bench::theme::Palette>,
+    theme_query: String,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -127,6 +130,9 @@ impl BrowserWorkbench {
             practice_open: false,
             practice: practice::Practice::default(),
             live: web_live::LivePanel::mount(&cc.egui_ctx),
+            theme_preference: web_sys::window().and_then(|w|w.local_storage().ok().flatten()).and_then(|s|s.get_item("tmk-workbench-theme-v1").ok().flatten()).and_then(|s|bench::theme::Preference::from_key(&s)).unwrap_or(bench::theme::Preference::FollowSystem),
+            theme_applied: None,
+            theme_query: String::new(),
         }
     }
     fn select(&mut self, layer: usize, row: usize, col: usize) {
@@ -190,6 +196,11 @@ impl BrowserWorkbench {
 #[cfg(target_arch = "wasm32")]
 impl eframe::App for BrowserWorkbench {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let system_dark=web_sys::window().and_then(|w|w.match_media("(prefers-color-scheme: dark)").ok().flatten()).map_or(true,|m|m.matches());
+        let theme=bench::theme::resolve(self.theme_preference,system_dark,None);
+        bench::set_palette(theme);
+        if self.theme_applied!=Some(theme){let t=if theme.dark{egui::Theme::Dark}else{egui::Theme::Light};ctx.set_theme(t);ctx.set_visuals_of(t,bench::visuals());self.theme_applied=Some(theme);}
+        if self.theme_preference==bench::theme::Preference::FollowSystem{ctx.request_repaint_after(std::time::Duration::from_secs(2));}
         let touch = ctx.screen_rect().width() < 700.;
         egui::TopBottomPanel::top("browser_identity")
             .frame(
@@ -208,7 +219,17 @@ impl eframe::App for BrowserWorkbench {
                         ui.horizontal_wrapped(|ui| {
                             bench::workbench_identity(ui, "PortaJohn");
                             ui.add_space(4.);
-                            bench::etch(ui, "SYNTHETIC DEMO");
+                            // Keep the original mobile header height: the compact theme picker
+                            // replaces the demo badge, rather than wrapping Practice to a new row.
+                            if !touch{bench::etch(ui, "SYNTHETIC DEMO");}
+                            let previous=self.theme_preference;
+                            let theme_label=if touch{"DEMO · Theme"}else{previous.label()};
+                            egui::ComboBox::from_id_salt("browser-theme").width(if touch{92.}else{120.}).selected_text(theme_label).height(280.).show_ui(ui,|ui|{
+                                ui.text_edit_singleline(&mut self.theme_query);
+                                let q=self.theme_query.to_lowercase();
+                                for p in bench::theme::Preference::all().filter(|p|p.label().to_lowercase().contains(&q)||p.key().contains(&q)){ui.selectable_value(&mut self.theme_preference,p,p.label());}
+                            });
+                            if previous!=self.theme_preference{if let Some(storage)=web_sys::window().and_then(|w|w.local_storage().ok().flatten()){let _=storage.set_item("tmk-workbench-theme-v1",self.theme_preference.key());}ctx.request_repaint();}
                             if ui
                                 .add(
                                     egui::Button::new("Practice")
