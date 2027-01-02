@@ -1,7 +1,8 @@
 import QtQuick
 Item {
     width: 350; height: 520
-    property string fixtureTheme: "olive"\n    property var fixtureColors: null
+    property string fixtureTheme: "olive"
+    property var fixtureColors: null
     QtObject {
         id: fake
         property bool busy: false

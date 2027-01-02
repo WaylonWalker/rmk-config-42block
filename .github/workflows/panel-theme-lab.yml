@@ -12,8 +12,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libdbus-1-3\n      - run: python3 -m pip install PySide6==6.8.3
-      - run: python3 tools/shared-themes/test_catalog.py\n      - run: python3 tools/rmk-install/desktop-panel/theme_fixture.py /tmp/tmk-contrast
+      - run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libdbus-1-3
+      - run: python3 -m pip install PySide6==6.8.3
+      - run: python3 tools/shared-themes/test_catalog.py
+      - run: python3 tools/rmk-install/desktop-panel/theme_fixture.py /tmp/tmk-contrast
       - uses: actions/upload-artifact@v4
         with:
           name: actual-panel-contrast-fixtures
