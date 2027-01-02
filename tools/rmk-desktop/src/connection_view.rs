@@ -60,7 +60,7 @@ fn label_status(ui:&mut egui::Ui,signal:Signal){
 }
 pub fn heading(ui:&mut egui::Ui,title:&str,sub:&str){
     ui.horizontal_wrapped(|ui|{ui.label(RichText::new(title).font(bench::display(30.)).color(bench::ink()));ui.add_space(6.);motion_toggle(ui);});
-    ui.label(RichText::new(sub).size(14.).color(bench::dim()));
+    if !sub.is_empty(){ui.label(RichText::new(sub).size(14.).color(bench::dim()));}
     ui.add_space(12.);
 }
 pub fn illustration(ui:&mut egui::Ui,kind:Kind,signal:Signal,id:&str,height:f32){
@@ -139,7 +139,7 @@ pub fn connection_card(ui:&mut egui::Ui,kind:Kind,signal:Signal,id:&str,title:&s
         illustration(ui,kind,signal,id,height);
         ui.add_space(7.);
         ui.label(RichText::new(title).font(bench::display(22.)).color(bench::ink()));
-        ui.label(RichText::new(description).size(13.).color(bench::dim()));
+        if !description.is_empty(){ui.label(RichText::new(description).size(13.).color(bench::dim()));}
         label_status(ui,signal);
         ui.add_space(8.);
         contents(ui);
@@ -156,16 +156,16 @@ pub fn warning(ui:&mut egui::Ui,title:&str,description:&str,details:&[String]){
 pub fn issue_copy(raw:&str)->(&'static str,&'static str){
     let v=raw.to_ascii_lowercase();
     if v.contains("indeterminate")||v.contains("relock")||v.contains("closure not verified")||v.contains("write result"){
-        ("Previous edit needs verification","Do not repeat the change. Reopen the exact keyboard and verify the current layout and lock state.")
+        ("Previous edit needs verification","Do not repeat the change. Reconnect the same keyboard and verify its layout and lock.")
     }else if v.contains("permission")||v.contains("access denied")||v.contains("errno 13"){
-        ("USB access needs permission","Review USB permissions, then check this keyboard again.")
+        ("USB access needs permission","Check USB permissions, then reconnect this keyboard.")
     }else if v.contains("busy")||v.contains("in use")||v.contains("errno 16")||v.contains("already exists"){
-        ("Connection already in use","Close the other configurator or select the saved board. Workbench will not stop another app automatically.")
+        ("Connection already in use","Close the other configurator or choose the saved board.")
     }else if v.contains("protocol version")||v.contains("version mismatch"){
-        ("Firmware uses a different protocol","Use a compatible Workbench version. Do not reset the keyboard to fix this.")
+        ("Firmware uses a different protocol","Use a compatible Workbench version. Do not reset the keyboard.")
     }else if v.contains("disconnect")||v.contains("offline")||v.contains("not found"){
-        ("Keyboard not available","Check the USB data cable or system Bluetooth connection, then select the keyboard again.")
-    }else{("Connection needs attention","Check the selected keyboard and try again. Technical details are available below.")}
+        ("Keyboard not available","Reconnect by USB or Bluetooth, then choose the keyboard again.")
+    }else{("Connection needs attention","Check the selected keyboard and try again.")}
 }
 pub fn errors(ui:&mut egui::Ui,details:&[String]){
     if let Some(last)=details.iter().rev().find(|e|issue_copy(e).0=="Previous edit needs verification").or_else(||details.last()){let (title,desc)=issue_copy(last);ui.add_space(8.);warning(ui,title,desc,details);}

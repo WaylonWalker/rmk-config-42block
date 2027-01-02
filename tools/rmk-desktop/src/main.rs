@@ -197,11 +197,11 @@ enum UsbAvailability { Offline, Checking, Ready, Busy, Recovery, Unknown }
 impl UsbAvailability {
     fn message(self)->&'static str{match self{
         Self::Offline=>"Plug in the keyboard with a USB data cable.",
-        Self::Checking=>"Checking whether this keyboard has a local session. Nothing is being opened.",
-        Self::Ready=>"No local session found. The USB interface will be checked when you open it.",
-        Self::Busy=>"This keyboard has a local session. Close another configurator using it, or select its saved board.",
-        Self::Recovery=>"A previous connection is closed but left its reservation behind.",
-        Self::Unknown=>"The local check was inconclusive. Recheck or try Read only; another app may still own the USB interface."}}
+        Self::Checking=>"Checking this keyboard…",
+        Self::Ready=>"Ready to open.",
+        Self::Busy=>"Another connection is using this keyboard. Close it or choose the saved board.",
+        Self::Recovery=>"A closed connection left a local reservation.",
+        Self::Unknown=>"Could not check the local connection. Try Read only or check again."}}
     fn can_try(self)->bool{matches!(self,Self::Ready|Self::Unknown)}
 }
 fn usb_availability(choice:&UsbChoice,result:Result<SerialLeaseReview,String>)->UsbAvailability{
@@ -1808,10 +1808,8 @@ impl Desktop {
     fn show_usb_replug(&mut self,ui:&mut egui::Ui){
         use connection_view::{Kind,Signal};
         if self.usb_reconnecting{
-            connection_view::heading(ui,"Reconnecting keyboard","Read only. No configuration changes will be made.");
-            connection_view::connection_card(ui,Kind::Usb,Signal::Reading,"replug-reading","Reading your keyboard","Waiting for the same verified USB identity.",|ui|{
-                ui.label("A fresh layout will appear after the device responds.");
-            });
+            connection_view::heading(ui,"Reconnecting keyboard","Read only");
+            connection_view::connection_card(ui,Kind::Usb,Signal::Reading,"replug-reading","Reading keyboard","",|_ui|{});
             return
         }
         let Some(wait)=self.usb_replug.as_ref()else{return};
@@ -1821,7 +1819,7 @@ impl Desktop {
         connection_view::heading(ui,"Reconnect your keyboard",&label);
         connection_view::connection_card(ui,Kind::Usb,Signal::Offline,"replug-wait","USB cable",
             if seen_absent{"Plug this keyboard back in."}else{"Unplug, then reconnect the same USB cable."},|ui|{
-                ui.label(RichText::new("Workbench will reopen this verified identity in read-only mode.").size(13.).color(bench::dim()));
+                ui.label(RichText::new("Reopens in Read only.").size(13.).color(bench::dim()));
                 if bench::ghost(ui,"Cancel reconnect",true){self.cancel_usb_replug();}
             });
     }
@@ -2337,7 +2335,7 @@ impl Desktop {
             None if self.busy=>Signal::Scanning,
             None=>Signal::Waiting,
         };
-        connection_view::connection_card(ui,Kind::Usb,signal,"setup-usb","USB data cable","Open your keyboard or start a protected editing session.",|ui|{
+        connection_view::connection_card(ui,Kind::Usb,signal,"setup-usb","USB data cable","",|ui|{
             if found==0 {ui.label(RichText::new("Plug in a USB data cable.").size(14.).color(bench::ink()));}
             else{
                 ui.label(RichText::new(format!("{found} keyboard{} detected",if found==1{""}else{"s"})).font(bench::display(14.)).color(bench::ink()));
@@ -2351,30 +2349,45 @@ impl Desktop {
                             self.usb_replug=None;self.enrollment_usb=Some(i);self.enrollment_confirmed=false;self.serial_lease_review=None;self.usb_readiness.clear();self.pending_usb_edit=None;
                         }
                         #[cfg(target_os="linux")] if local.is_some(){ui.label(RichText::new("Saved on this computer").size(11.).color(bench::dim()));}
-                        ui.label(RichText::new(d.usb_serial.as_deref().unwrap_or("")).font(bench::mono(10.)).color(bench::dim()));
+                        let duplicate=self.devices.iter().filter(|other|other.eligible_usb()&&other.name==d.name).count()>1;
+                        if duplicate{ui.label(RichText::new(d.usb_serial.as_deref().unwrap_or("")).font(bench::mono(10.)).color(bench::dim()));}
+                        else{ui.collapsing("Identity",|ui|{ui.label(RichText::new(d.usb_serial.as_deref().unwrap_or("")).font(bench::mono(10.)).color(bench::dim()));});}
                     });
                 }
             }
             let usb=self.chosen_usb();
             if let Some(d)=usb{
                 let availability=self.selected_usb_availability(Instant::now());
-                ui.label(RichText::new(availability.message()).size(12.).color(bench::dim()));
                 let can=self.can_inspect_usb(&d)&&availability.can_try();
                 if self.recovering_usb.is_some(){
-                    ui.label(RichText::new("Recovering the previous connection…").size(12.).color(bench::dim()));
-                }else if availability==UsbAvailability::Recovery{
-                    ui.label("Keep the previous reservation as a backup and open this keyboard read only. No other app is stopped.");
-                    let ready=self.recovery_usb_token(Instant::now()).is_some();
-                    if bench::primary(ui,"Recover & open",ready){self.recover_and_open_usb(Instant::now());}
+                    ui.horizontal(|ui|{ui.spinner();ui.label("Recovering connection…");});
+                }else{
+                    match availability{
+                        UsbAvailability::Recovery=>{
+                            ui.label("The previous connection is closed. Workbench will keep its reservation as a backup.");
+                            let ready=self.recovery_usb_token(Instant::now()).is_some();
+                            if bench::primary(ui,"Recover & open",ready){self.recover_and_open_usb(Instant::now());}
+                        }
+                        UsbAvailability::Checking=>{ui.horizontal(|ui|{ui.spinner();ui.label("Checking this keyboard…");});}
+                        UsbAvailability::Busy=>{
+                            ui.label(availability.message());
+                            if bench::primary(ui,"Check again",!self.busy){self.usb_readiness.clear();self.serial_lease_review=None;}
+                        }
+                        UsbAvailability::Offline=>{ui.label(availability.message());}
+                        UsbAvailability::Ready|UsbAvailability::Unknown=>{
+                            if availability==UsbAvailability::Unknown{ui.label(availability.message());}
+                            ui.horizontal_wrapped(|ui|{
+                                if bench::primary(ui,"Read only",can){self.inspect_usb(d.clone());}
+                                #[cfg(target_os="linux")]
+                                if bench::ghost(ui,"Edit",can){self.open_usb_edit(d.clone());}
+                                if bench::ghost(ui,"Check again",!self.busy){self.usb_readiness.clear();self.serial_lease_review=None;}
+                            });
+                            #[cfg(target_os="linux")]
+                            ui.label(RichText::new("Edits require confirmation on the keyboard.").size(11.).color(bench::dim()));
+                        }
+                    }
                 }
-                ui.horizontal_wrapped(|ui|{
-                    if bench::primary(ui,"Read only",can){self.inspect_usb(d.clone());}
-                    #[cfg(target_os="linux")]
-                    if bench::ghost(ui,"Edit",can){self.open_usb_edit(d.clone());}
-                    if bench::ghost(ui,"Check again",!self.busy){self.usb_readiness.clear();self.serial_lease_review=None;}
-                });
-                ui.label(RichText::new("Edit requires confirmation on the keyboard.").size(11.).color(bench::dim()));
-                egui::CollapsingHeader::new("Connection help").default_open(availability==UsbAvailability::Recovery).show(ui,|ui|{
+                egui::CollapsingHeader::new("Connection help").default_open(false).show(ui,|ui|{
                     ui.label("Workbench never stops another app automatically.");
                     if bench::ghost(ui,"Check leftover connection",self.selected_lease_device().is_some()){self.inspect_selected_lease();}
                     if let Some(review)=self.serial_lease_review.clone(){
@@ -2396,10 +2409,10 @@ impl Desktop {
         let paired:Vec<_>=self.devices.iter().enumerate().filter(|(_,d)|d.eligible_ble()&&!self.enrolled_ble_match(d)).map(|(i,d)|(i,d.clone())).collect();
         let count=paired.len();
         let signal=if count>0{Signal::Detected}else if self.busy{Signal::Scanning}else{Signal::Waiting};
-        connection_view::connection_card(ui,Kind::Bluetooth,signal,"setup-ble","Bluetooth","Read a paired keyboard without the cable.",|ui|{
+        connection_view::connection_card(ui,Kind::Bluetooth,signal,"setup-ble","Bluetooth","",|ui|{
             if count==0{
                 ui.label(RichText::new("Pair in system Bluetooth settings.").size(14.).color(bench::ink()));
-                ui.label(RichText::new("Connect the keyboard there, then scan again.").size(12.).color(bench::dim()));
+                ui.label(RichText::new("Connect it there and return here.").size(12.).color(bench::dim()));
             }else{
                 ui.label(RichText::new(format!("{count} paired keyboard{}",if count==1{""}else{"s"})).font(bench::display(14.)).color(bench::ink()));
                 for (i,d) in &paired{
@@ -2413,7 +2426,9 @@ impl Desktop {
                             self.usb_replug=None;self.enrollment_ble=Some(i);self.enrollment_confirmed=false;
                         }
                         #[cfg(target_os="linux")]if local.is_some(){ui.label(RichText::new("Saved on this computer").size(11.).color(bench::dim()));}
-                        ui.label(RichText::new(d.ble_id.as_deref().unwrap_or("")).font(bench::mono(10.)).color(bench::dim()));
+                        let duplicate=paired.iter().filter(|(_,other)|other.name==d.name).count()>1;
+                        if duplicate{ui.label(RichText::new(d.ble_id.as_deref().unwrap_or("")).font(bench::mono(10.)).color(bench::dim()));}
+                        else{ui.collapsing("Identity",|ui|{ui.label(RichText::new(d.ble_id.as_deref().unwrap_or("")).font(bench::mono(10.)).color(bench::dim()));});}
                     });
                 }
             }
@@ -2450,7 +2465,7 @@ impl Desktop {
         });
     }
     fn show_onboarding(&mut self,ui:&mut egui::Ui){
-        connection_view::heading(ui,"Connect your keyboard","Choose USB or Bluetooth. Read first; edit only when you choose.");
+        connection_view::heading(ui,"Connect your keyboard","Choose USB or Bluetooth.");
         connection_view::errors(ui,&self.errors);
         let recovery=self.owner_state.as_ref().and_then(|s|s.socket_recovery.clone());
         let blocked=self.owner_state.as_ref().and_then(|s|s.error.as_deref()).is_some_and(|e|e.contains("Selected owner socket already exists"));
@@ -2471,7 +2486,7 @@ impl Desktop {
         }else if self.owner_state.as_ref().is_some_and(|s|s.service_available){
             ui.horizontal_wrapped(|ui|{
                 if bench::ghost(ui,"Scan devices",!self.busy){self.discover();}
-                ui.label(RichText::new("Discovery does not open or trust a keyboard.").size(12.).color(bench::dim()));
+                ui.label(RichText::new("Devices refresh automatically.").size(12.).color(bench::dim()));
             });ui.add_space(8.);
             if ui.available_width()>=690.{
                 ui.columns(2,|columns|{self.show_setup_usb(&mut columns[0]);self.show_setup_ble(&mut columns[1]);});
@@ -2480,7 +2495,7 @@ impl Desktop {
             }
             ui.add_space(10.);self.show_setup_link(ui);
             #[cfg(target_os="linux")]
-            ui.label(RichText::new("Verified opens are saved locally. Rename or forget a saved board from its card; pairing and owner enrollment are separate.").size(12.).color(bench::dim()));
+            ui.label(RichText::new("Opened boards are saved here automatically.").size(12.).color(bench::dim()));
         }else{
             connection_view::connection_card(ui,connection_view::Kind::Usb,if self.busy{connection_view::Signal::Scanning}else{connection_view::Signal::Unknown},"setup-owner","Prepare connection",
                 if self.busy{"Checking owner service…"}else{"Owner service unavailable. Check setup before opening a keyboard."},|ui|{
@@ -4244,13 +4259,13 @@ impl eframe::App for Desktop {
                     let selected=self.selected.is_some()||self.expected_profile.is_some();
                     let kind=if transport.as_deref()==Some("ble"){Kind::Bluetooth}else{Kind::Usb};
                     let signal=if waiting&&connected{Signal::Reading}else if waiting{Signal::Scanning}else if connected{Signal::Live}else if reported_offline{Signal::Offline}else{Signal::Waiting};
-                    let (title,desc)=if waiting{("Reading keyboard","Waiting for the selected connection to report its geometry and keymap.")}
-                        else if connected{("Keyboard connected","A live management response was received; the layout is not available yet.")}
+                    let (title,desc)=if waiting{("Reading keyboard","")}
+                        else if connected{("Keyboard connected","The layout isn’t ready yet.")}
                         else if selected||self.socket.is_some(){("Reconnect keyboard","Connect the selected keyboard over USB or Bluetooth.")}
                         else{("Connect a keyboard","Select a detected keyboard in the device list.")};
                     connection_view::heading(ui,title,desc);
                     centered_work_area(ui,900.,|ui|{
-                        connection_view::connection_card(ui,kind,signal,"live-empty",if selected{board.as_str()}else{"Management connection"},if connected{"Only the actual reported geometry will be shown."}else{"USB and Bluetooth management links are separate from typing output."},|ui|{
+                        connection_view::connection_card(ui,kind,signal,"live-empty",if selected{board.as_str()}else{"Management connection"},"",|ui|{
                             if !waiting&&!connected&&self.socket.is_some()&&self.helper.is_some(){
                                 if bench::ghost(ui,"Check owner",!self.busy){self.check_owner();}
                             }else if !waiting&&!connected&&self.socket.is_some()&&self.helper.is_none(){
@@ -4258,7 +4273,7 @@ impl eframe::App for Desktop {
                             }else if !waiting&&!connected&&self.helper.is_none()&&self.socket.is_none()&&self.launch_profile.is_none(){
                                 if bench::ghost(ui,"Scan devices",!self.busy){self.discover();}
                             }else if connected&&!waiting&&self.socket.is_some(){
-                                if bench::ghost(ui,"Re-read layout",!self.busy&&(!self.layout_recovery.exhausted()||self.read_only_layout_key().is_some())){self.clear_layout();self.refresh_shared();}
+                                if bench::primary(ui,"Re-read layout",!self.busy&&(!self.layout_recovery.exhausted()||self.read_only_layout_key().is_some())){self.clear_layout();self.refresh_shared();}
                             }
                         });
                     });
