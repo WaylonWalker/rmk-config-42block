@@ -203,7 +203,7 @@ impl PanelState {
             painter.text(center,egui::Align2::CENTER_CENTER,format!("{} {}",portable::compact(&k.face),glyph),bench::mono_bold((scale*0.25).clamp(8.,15.)),if flashed{bench::accent_ink()}else if active{bench::ink()}else if e==Evidence::Untested{bench::dim()}else{color});
         }
         ui.horizontal_wrapped(|ui|{
-            ui.colored_label(bench::accent(),"✓ Observed");ui.colored_label(bench::error(),"! No response");ui.colored_label(bench::warning(),"– Skipped");ui.colored_label(bench::dim(),"Untested");
+            ui.colored_label(bench::accent(),"✓ Observed");ui.colored_label(bench::error(),"! No response observed");ui.colored_label(bench::warning(),"– Skipped");ui.colored_label(bench::dim(),"Untested");
         });
     }
     fn focus_meter(&mut self,ui:&mut egui::Ui,s:&Snapshot,live:bool){
@@ -211,7 +211,7 @@ impl PanelState {
         let eligible=self.os.free||s.keys[self.cursor].auto_key.is_some();
         ui.horizontal_wrapped(|ui|{
             if ui.checkbox(&mut self.os.free,"Free typing").changed(){self.os.pending=None;self.os.focus_pending=true;self.os.armed=false;}
-            ui.label(RichText::new("Any keyboard · OS response only").small().color(bench::dim()));
+            
         });
         let eligible=eligible||self.os.free;
         let (rect,_)=ui.allocate_exact_size(Vec2::new(ui.available_width().min(480.),48.),egui::Sense::hover());
@@ -238,12 +238,12 @@ impl PanelState {
             }else{self.os.pending=None;}
         }
         let active=self.os.armed&&response.has_focus()&&focused;
-        let text=if !eligible{"Manual check required for this binding"}else if !active{"Click to resume focused test"}else if self.os.pending.is_some(){"OS saw expected key · release it"}else if self.os.free{"Focused · type any unique ordinary key"}else{"Focused · press highlighted key"};
+        let text=if !eligible{"Manual check required for this binding"}else if !active{"Click to resume focused test"}else if self.os.pending.is_some(){"OS saw expected key · release it"}else if self.os.free{"Listening · free typing"}else{"Listening · focused"};
         let edge=if active{bench::accent()}else{bench::key_edge()};
         ui.painter().rect_filled(rect,8.,bench::raised());
         ui.painter().rect_stroke(rect,8.,Stroke::new(1.5_f32,edge),egui::StrokeKind::Inside);
         ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,text,bench::display(13.),if active{bench::accent()}else{bench::ink()});
-        ui.label(RichText::new("Press and release to record automatically. This is not a device-confirmed response.").small().color(bench::dim()));
+        ui.label(RichText::new("Press and release to record. Any keyboard can supply these OS responses; not device-confirmed.").small().color(bench::dim()));
     }
     fn findings(&self,ui:&mut egui::Ui,reference:Reference){
         let sourced=matches!(reference,Reference::Matched(_));
@@ -265,7 +265,7 @@ impl PanelState {
                     else{ui.label("A reported coordinate pattern only. No physical wire or GPIO is identified.");}
                 }
                 Finding::Isolated(pos)=>{
-                    ui.label(format!("R{} C{}: isolated missing response near responding positions.",pos.row,pos.col));
+                    ui.label(format!("R{} C{}: no response observed near responding positions.",pos.row,pos.col));
                     if self.model!=Model::Sam{ui.label("Power off. Inspect the switch seating, bent switch pins or loose socket. Try a known-good switch only if the socket is intact; do not force it.");}
                 }
                 Finding::MixedOrIncomplete=>{ui.label("Incomplete or mixed observations. Re-test skipped or uncertain positions; no shared-net diagnosis yet.");}
@@ -308,25 +308,29 @@ impl PanelState {
                 let live=layer==Some(s.layer);
                 if !live{self.os.stop();ui.colored_label(bench::warning(),format!("Return to layer {} before recording observations.",s.layer));}
                 let n=self.counts();let total=self.trials.len();
-                ui.label(RichText::new("Test keys").font(bench::display(21.)).color(bench::ink()));
                 ui.add(egui::ProgressBar::new((total-n[0]) as f32/total as f32).text(format!("{} / {} reviewed",total-n[0],total)));
-                ui.label(format!("{} observed · {} missing response · {} skipped · {} untested",n[1],n[2],n[3],n[0]));
+                ui.label(format!("{} observed · {} no response observed · {} skipped · {} untested",n[1],n[2],n[3],n[0]));
                 self.draw_map(ui,&s);
                 ui.add_space(6.);
                 if !self.results{
                     let k=&s.keys[self.cursor];
                     bench::panel(egui::Margin::same(14)).show(ui,|ui|{
                         ui.set_min_width(ui.available_width());
-                        ui.label(RichText::new(format!("Step {} / {}",self.cursor+1,total)).font(bench::mono(14.)).color(bench::dim()));
-                        ui.label(RichText::new(format!("Press the highlighted key: {}",k.face)).size(22.).strong());
-                        if !k.can_observe{ui.label("This binding may not emit an ordinary key. Check its behavior or skip.");}
-                        else if k.auto_key.is_none(){ui.label("Several keys can produce this response. Check this key manually.");}
+                        ui.horizontal_wrapped(|ui|{
+                            let prompt=if self.os.free{"Try a unique ordinary key".to_owned()}else{format!("Press {}",k.face)};
+                            ui.label(RichText::new(prompt).size(24.).strong());
+                            if !self.os.free{ui.label(RichText::new(format!("Step {} / {}",self.cursor+1,total)).font(bench::mono(12.)).color(bench::dim()));}
+                        });
+                        if !self.os.free{
+                            if !k.can_observe{ui.label("This binding may not emit an ordinary key. Check its behavior or skip.");}
+                            else if k.auto_key.is_none(){ui.label("Several keys can produce this response. Check this key manually.");}
+                        }
                         self.focus_meter(ui,&s,live&&!self.results);
                         if !self.results {
                             let k=&s.keys[self.cursor];
                             ui.horizontal_wrapped(|ui|{
                                 if k.auto_key.is_none()&&bench::ghost(ui,"Works",live){self.observe(Evidence::ObservedResponse);}
-                                if bench::ghost(ui,"No response",live&&k.can_observe){self.observe(Evidence::ObservedNoResponse);}
+                                if bench::ghost(ui,"Record no response",live&&k.can_observe){self.observe(Evidence::ObservedNoResponse);}
                                 if bench::ghost(ui,"Skip / unsure",true){self.observe(Evidence::Skipped);}
                             });
                         }
