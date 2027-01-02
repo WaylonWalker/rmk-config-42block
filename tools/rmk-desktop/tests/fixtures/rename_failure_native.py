@@ -95,11 +95,30 @@ class UI:
     def move(self,p):run("xdotool","mousemove","--window",self.window,str(p[0]),str(p[1]))
     def click(self,p):
         self.move(p);run("xdotool","mousedown","1");time.sleep(.12);run("xdotool","mouseup","1")
+    def verify_hover_label(self,image,pos,phrase):
+        # A tooltip can break full-rail OCR after hover. Use only the
+        # actual previously located center and bounded control label crop;
+        # exact text must still reappear in the fresh screenshot.
+        width={"Rename":62,"Save":54,"Cancel":60,"Try again":78}[phrase]
+        x,y=pos
+        half=width//2-4
+        crop=image.crop((max(0,x-half),max(0,y-10),min(image.width,x+half+1),min(image.height,y+11)))
+        for invert in (True,False):
+            g=ImageOps.autocontrast(crop.convert("L"))
+            if invert:g=ImageOps.invert(g)
+            g=g.resize((g.width*6,g.height*6),getattr(Image,"Resampling",Image).LANCZOS)
+            png=io.BytesIO();g.save(png,format="PNG")
+            raw=run("tesseract","stdin","stdout","--psm","7",input=png.getvalue(),stderr=subprocess.DEVNULL,
+                    env={**os.environ,"OMP_THREAD_LIMIT":"1"}).decode()
+            if " ".join(raw.split()).casefold()==phrase.casefold():return True
+        return False
     def verified_click(self,name,phrases,which=0,pair=False,field=None):
         first=self.find(name,phrases,pair,field);self.move(first[which]);time.sleep(.15)
-        second=self.find(name+"-hover",phrases,pair,field)
-        assert abs(first[which][0]-second[which][0])<=5 and abs(first[which][1]-second[which][1])<=5
-        self.click(second[which])
+        hovered=self.screenshot(name+"-hover")
+        # Verify each visible action at the same observed position; never
+        # retry an actual click, use a guessed coordinate or click a tooltip.
+        assert all(self.verify_hover_label(hovered,first[i],phrase) for i,phrase in enumerate(phrases)),f"Exact hovered label changed: {phrases}"
+        self.click(first[which])
     def draft(self,name,old,new):
         self.verified_click(name+"-rename",["Rename"])
         _,_,p=self.find(name+"-editor",["Save","Cancel"],True,old)
@@ -126,8 +145,11 @@ esac
 """)
         owner.write_text("""#!/bin/sh
 printf 'owner %s\\n' "$*" >> "$AUTOSCAN_FIXTURE/argv.log"
-[ "$*" = list ] || exit 12
-printf '%s\\n' '{"profiles":[],"service_available":true}'
+case "$*" in
+ list) printf '%s\\n' '{"profiles":[],"service_available":true}' ;;
+ status) printf '%s\\n' '{"configured":false,"profile_id":"default","active":false,"enabled":false,"service_available":true}' ;;
+ *) exit 12 ;;
+esac
 """)
         for p in (status,owner):p.chmod(0o700)
         env={**os.environ,"HOME":str(home),"XDG_CONFIG_HOME":str(config),"XDG_RUNTIME_DIR":str(runtime),
@@ -163,11 +185,11 @@ printf '%s\\n' '{"profiles":[],"service_available":true}'
                 ui.find("cancelled-persisted",["Retry Sam","Rename","Forget"])
                 assert memory_hash(memory,"Retry Sam")==saved
                 calls=(root/"argv.log").read_text().splitlines()
-                assert calls and all(c in {"owner list","status --list","status --list --transport usb","status --list --transport ble"} for c in calls),calls
+                assert calls and all(c in {"owner list","owner status","status --list","status --list --transport usb","status --list --transport ble"} for c in calls),calls
                 (OUT/"receipt.json").write_text(json.dumps({"schema":"tmk.nickname-recovery.actual-fixture.v1","source":SOURCE,
                     "actual_worker_lock_failure":True,"record_identity":IDENTITY,"original_file_sha256":original,"saved_file_sha256":saved,
                     "explicit_retry_saved":True,"explicit_cancel_preserved":True,"no_automatic_retry":True,
-                    "only_synthetic_list_calls":True,"device_writes":False,"owner_mutation":False},indent=2)+"\n")
+                    "only_synthetic_read_calls":True,"device_writes":False,"owner_mutation":False},indent=2)+"\n")
             finally:
                 process.terminate()
                 try:process.wait(timeout=8)
