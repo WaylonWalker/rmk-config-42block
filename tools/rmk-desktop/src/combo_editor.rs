@@ -623,6 +623,18 @@ impl Panel{
                     if let Some(note)=&self.preference_note{ui.small(note);}
 
                     let review=match c.choice{Some(PairChoice::PreservePhysical)=>c.receipt.preserve_physical.as_ref(),Some(PairChoice::PreserveValues)=>c.receipt.preserve_values.as_ref(),None=>None};
+                    // Keep the exact physical challenge and consent outside the
+                    // detail scroller. The miniature is sized to the viewport
+                    // and does not participate in keyboard or pointer capture.
+                    ui.separator();
+                    ui.label(RichText::new("Hold these keys after applying").strong());
+                    if let Some((variant,map))=geometry{
+                        crate::behavior_visual::challenge_board(ui,variant,map,product.as_deref(),&c.receipt.challenge);
+                    }else{
+                        ui.label("Physical diagram unavailable.");
+                        ui.collapsing("Challenge details",|ui|{ui.label(format!("Positions: {:?}",c.receipt.challenge));});
+                    }
+                    ui.separator();
                     egui::ScrollArea::vertical().id_salt(("batch-review-details",c.intent.id)).max_height((ui.available_height()-85.).clamp(50.,500.)).show(ui,|ui|{
                         ui.horizontal_wrapped(|ui|for k in &c.intent.keys{
                             ui.label(RichText::new(format!("{}  →  {}",action_label(&k.old),action_label(&k.new))).strong().color(bench::ink()));
@@ -641,7 +653,6 @@ impl Panel{
                                 for t in &ch.after.triggers{ui.label(RichText::new(action_label(&t.action)).background_color(bench::raised()).color(bench::accent()));}
                             });
                         }}
-                        ui.separator();ui.label(RichText::new("Hold these keys after applying").strong());crate::editor_dialog::batch_diagram(ui,&c.receipt.challenge,geometry,product.as_deref());
                         ui.collapsing("Details",|ui|{ui.label("Changes are ordered, not atomic. If a step fails, some changes may remain. No automatic retry.");if let Some(r)=review{ui.label(format!("{} writes; shortcut slots {:?}",r.step_count,r.rewritten_slots));}});
                     });
                     if let Some((_,map))=geometry{ui.label(format!("Hold {} after applying · {left}s",c.receipt.challenge.iter().map(|&(r,col)|super::face_at(map,0,usize::from(r),usize::from(col))).collect::<Vec<_>>().join(" + ")));}else{ui.label(format!("Review expires in {left}s"));}
