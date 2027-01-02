@@ -1,0 +1,51 @@
+name: Exact private optional v2 admission reviewer (source-only)
+on:
+  push:
+    branches: [dot/tmk-optional-v2-admission-review-host-20270102]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  admission:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Exact reviewer source parent
+        run: |
+          test "$(git rev-parse HEAD^)" = "b4afc10104a994d7612e7df020d6fbc885f60508"
+          test "$(git rev-parse HEAD^^{tree})" = "25be36f926bd55b34b2c22945cad978a965941cd"
+      - name: Fetch actual reviewed package and actual prior v1 without publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B - <<'PY'
+          import hashlib,json,os,subprocess
+          from pathlib import Path
+          base=Path(os.environ["RUNNER_TEMP"])
+          exact=[
+              (18486120368,53346596857,"16fdc577abfdfb214e4ced1dd26b65c80239519d",9402844,"612848805daeb2d494713b782c8f643abedc0aa1f0c3a2bdf02a31e7765bfca2","exact-v2.zip"),
+              (18484621093,53343795676,"05af88383db3490939dddf09b5bcf6c850bee2ce",9361050,"d81979ea427e3fb4ed431e603e4eeae7fabdca98ca589a5777f4e502f9648e3f","prior-v1.zip")
+          ]
+          for aid,run,head,size,sha,name in exact:
+              url=f"repos/WaylonWalker/rmk-config-42block/actions/artifacts/{aid}"
+              m=json.loads(subprocess.check_output(["gh","api",url]))
+              assert m["id"]==aid and m["name"]=="private-optional-component-package" and m["workflow_run"]["id"]==run and m["workflow_run"]["head_sha"]==head and not m["expired"]
+              assert m["size_in_bytes"]==size and m["digest"]=="sha256:"+sha
+              raw=subprocess.check_output(["gh","api",url+"/zip"])
+              assert len(raw)==size and hashlib.sha256(raw).hexdigest()==sha
+              (base/name).write_bytes(raw)
+              print(name,size,sha)
+          PY
+      - name: Python 3.10 exact disposable local reviewer with theme but restricted factory
+        run: |
+          /usr/bin/python3 --version
+          /usr/bin/python3 -B tools/rmk-install/test_optional_beta_installer_v2.py "$RUNNER_TEMP/exact-v2.zip" "$RUNNER_TEMP/prior-v1.zip"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Python 3.12 exact disposable no-replace local review/install
+        run: python3 -B tools/rmk-install/test_optional_beta_installer_v2.py "$RUNNER_TEMP/exact-v2.zip" "$RUNNER_TEMP/prior-v1.zip"
