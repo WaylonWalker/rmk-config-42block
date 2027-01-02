@@ -255,6 +255,12 @@ impl Challenge {
 }
 #[derive(Clone,Copy,PartialEq,Eq,Default)]
 enum Mode{#[default]Course,Challenge}
+// The test board is the primary work surface. Size it to available viewport
+// rather than a fixed miniature; short windows remain scrollable.
+fn challenge_canvas_height(width:f32,viewport_height:f32,has_keys:bool)->f32{
+    if !has_keys{return 106.}
+    (width*0.50).min((viewport_height-250.).max(200.)).clamp(200.,540.)
+}
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 enum Menu { #[default] Title, Playing, Paused, Complete }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -381,7 +387,7 @@ impl GameView {
                     ui.label("Press the next logical output. Green = unique output seen. ? = duplicate output; position unknown. Esc pauses.");
                 }
                 let canvas_h=if self.mode==Mode::Course{(ui.available_width()*0.29).clamp(250.,370.)}
-                    else if self.challenge.keys.is_empty(){106.}else{(ui.available_width()*0.30).clamp(180.,285.)};
+                    else{challenge_canvas_height(ui.available_width(),ctx.screen_rect().height(),!self.challenge.keys.is_empty())};
                 let (rect,response)=ui.allocate_exact_size(Vec2::new(ui.available_width(),canvas_h),Sense::click());
                 let mut just_started=false;
                 if self.start_requested{
@@ -469,15 +475,16 @@ impl GameView {
                         p.text(rect.center(),Align2::CENTER_CENTER,"No current readable board map · core controls only",bench::mono(11.),bench::dim());
                         ui.horizontal_wrapped(|ui|for k in CORE{key_chip(ui,&self.input,k);});
                     }
-                    ui.label(RichText::new(format!("Logical outputs seen {}/{} · released {}/{}",
-                        targets.iter().filter(|k|self.input.seen(**k)).count(),targets.len(),targets.iter().filter(|k|self.input.released(**k)).count(),targets.len())).color(bench::ink()));
-                    if !self.challenge.keys.is_empty(){
-                        ui.horizontal_wrapped(|ui|{
+                    // Keep progress aligned with the board and next-output target.
+                    ui.vertical_centered(|ui|{
+                        ui.label(RichText::new(format!("Logical outputs seen {}/{} · released {}/{}",
+                            targets.iter().filter(|k|self.input.seen(**k)).count(),targets.len(),targets.iter().filter(|k|self.input.released(**k)).count(),targets.len())).color(bench::ink()));
+                        if !self.challenge.keys.is_empty(){
                             ui.label(RichText::new(format!("{} · {} duplicate positions",self.challenge.layer,self.challenge.ambiguous_positions())).small().color(bench::dim()));
                             let unmapped=self.challenge.keys.iter().filter(|k|k.logical.is_none()).count();
                             if unmapped>0{ui.label(RichText::new(format!("{unmapped} not individually observable")).small().color(bench::dim()));}
-                        });
-                    }
+                        }
+                    });
                 }
                 egui::CollapsingHeader::new(RichText::new("Details").small().color(bench::dim())).show(ui,|ui|{
                     ui.label(RichText::new(format!("Max held together {} · held ≥3s {}",self.input.largest_combo,self.input.long_held(now))).small().color(bench::dim()));
@@ -519,7 +526,7 @@ fn challenge_board(p:&egui::Painter,rect:Rect,c:&Challenge,input:&InputTracker){
         }
         let center=shape.iter().fold(Vec2::ZERO,|a,p|a+p.to_vec2())/4.;
         let label=portable::compact(&k.label);
-        let size=(scale*0.23).clamp(6.,14.).min((scale*0.8/(label.chars().count().max(1) as f32*0.6)).max(5.));
+        let size=(scale*0.23).clamp(6.,18.).min((scale*0.8/(label.chars().count().max(1) as f32*0.6)).max(5.));
         p.text(map(center.to_pos2()),Align2::CENTER_CENTER,label,bench::mono_bold(size),ink);
         if ambiguous{p.text(map(shape[1])+Vec2::new(-3.,3.),Align2::RIGHT_TOP,"?",bench::mono_bold(9.),bench::cyan());}
     }
@@ -619,6 +626,12 @@ fn draw_course(p:&egui::Painter,r:Rect,c:&Course){
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test] fn challenge_board_height_uses_desktop_space_and_remains_scrollable(){
+        assert_eq!(challenge_canvas_height(1248.,900.,true),540.);
+        assert_eq!(challenge_canvas_height(688.,600.,true),344.);
+        assert_eq!(challenge_canvas_height(420.,340.,true),200.);
+        assert_eq!(challenge_canvas_height(1248.,900.,false),106.);
+    }
     fn set(xs:&[Logical])->BTreeSet<Logical>{xs.iter().copied().collect()}
     #[test] fn input_only_after_focus_fresh_and_actual_release(){
         let space=Logical::Key(Key::Space);let d=Logical::Key(Key::D);let one=Logical::Key(Key::Num1);let two=Logical::Key(Key::Num2);

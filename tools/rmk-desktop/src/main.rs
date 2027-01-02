@@ -1243,6 +1243,7 @@ struct Desktop {
     desktop_rail_collapsed:bool,
     live_key_preview:live_key_preview::Preview,
     practice_open: bool,
+    history_open: bool,
     practice: practice::Practice,
     game_open: bool,
     game: key_course::GameView,
@@ -1322,7 +1323,7 @@ impl Desktop {
              #[cfg(target_os="linux")] takeover_recheck:false,
              #[cfg(target_os="linux")] acquired_edit_session:None,
              enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_reader:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
-            status: None, layer_usage: analytics::LayerUsage::default(), wpm_history: wpm_history::History::default(), status_received: None, device_rail: false,desktop_rail_collapsed:false,live_key_preview:live_key_preview::Preview::default(), practice_open: false, practice: practice::Practice::default(), game_open:false, game:key_course::GameView::default(), agent_cli: None, agent_schema: None,
+            status: None, layer_usage: analytics::LayerUsage::default(), wpm_history: wpm_history::History::default(), status_received: None, device_rail: false,desktop_rail_collapsed:false,live_key_preview:live_key_preview::Preview::default(), practice_open: false, history_open: false, practice: practice::Practice::default(), game_open:false, game:key_course::GameView::default(), agent_cli: None, agent_schema: None,
             route_tx,latest_route,route_seq:0,training:TrainingState::default(),
             maintenance: maintenance::PanelState::with_wake(wake.clone()),
             #[cfg(all(target_os="linux",feature="factory-source-beta"))]
@@ -1401,6 +1402,7 @@ impl Desktop {
     }
     fn reset_session(&mut self) {
         self.live_key_preview.stop();
+        self.history_open=false;
         self.cancel_usb_replug();
         #[cfg(target_os="linux")]{self.remember_intent=None;}
         self.game_open=false;self.game.clear();
@@ -3529,7 +3531,7 @@ impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.theme.apply(ctx);
         #[cfg(target_os="linux")] self.editor.pre_capture(ctx);
-        if !ctx.input(|i|i.focused)||self.practice_open||self.game_open||self.diagnostics.open||self.wiring_guide.open{self.live_key_preview.stop();}
+        if !ctx.input(|i|i.focused)||self.practice_open||self.history_open||self.game_open||self.diagnostics.open||self.wiring_guide.open{self.live_key_preview.stop();}
         #[cfg(target_os="linux")]
         if self.reader_opening||self.editor.active()||self.editor.quick_mode()||self.editor.has_batch()||self.edit_guide_open||self.combo_panel.open||self.behavior_panel.open {self.live_key_preview.stop();}
         #[cfg(all(target_os="linux",feature="first-flash-beta"))]
@@ -3720,7 +3722,13 @@ impl eframe::App for Desktop {
             self.practice_open = false;
             self.practice.clear();
         }
-        let mut show_wpm = false;
+        // History is a real work-surface route, not a scroll shortcut into
+        // the key editor. Never conceal a draft or its guarded access.
+        let history_allowed=(has_board||self.expected_profile.is_some())&&!self.training.pending&&!self.wiring_guide.open;
+        #[cfg(target_os="linux")]let history_allowed=history_allowed&&!self.editor.active()&&!self.editor.quick_mode()&&!self.editor.has_batch()&&!self.edit_guide_open;
+        #[cfg(all(target_os="linux",feature="first-flash-beta"))]let history_allowed=history_allowed&&!self.firmware_transfer.open;
+        if !history_allowed{self.history_open=false;}
+        let mut return_to_keyboard = false;
         let mut show_diagnostics = false;
         #[cfg(target_os="linux")] let mut leave_edit=false;
         #[cfg(target_os="linux")] let mut recheck_edit=false;
@@ -3780,7 +3788,8 @@ impl eframe::App for Desktop {
                 ui.add_space(4.);
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
-                    if bench::tab(ui,"Keyboard",!self.practice_open,28.).clicked()&&self.practice_open{
+                    if bench::tab(ui,"Keyboard",!self.practice_open&&!self.history_open,28.).clicked()&&(self.practice_open||self.history_open){
+                        return_to_keyboard=true;self.history_open=false;
                         self.practice_open=false;self.practice.clear();
                     }
                     let game_allowed=!self.wiring_guide.open;
@@ -3789,20 +3798,24 @@ impl eframe::App for Desktop {
                     #[cfg(all(target_os="linux",feature="first-flash-beta"))]
                     let game_allowed=game_allowed&&!self.firmware_transfer.open;
                     if ui.add_enabled(game_allowed,egui::Button::new("Key course")).clicked(){
-                        self.practice_open=false;self.practice.clear();
+                        self.practice_open=false;self.practice.clear();self.history_open=false;
                         self.game.clear();self.game_open=true;ctx.request_repaint();
                     }
                     if has_board && km.is_some() && bench::tab(ui,"Practice",self.practice_open,28.).clicked() {
+                        self.history_open=false;
                         self.practice_open = !self.practice_open;
                         if self.practice_open { self.practice.begin(); } else { self.practice.clear(); }
                     }
                     if ui.add_enabled(diagnostic_available&&!self.game_open,egui::Button::new("Diagnostics")).clicked(){show_diagnostics=true;}
                     #[cfg(target_os="linux")]
                     if ui.add_enabled(diagnostic_available&&!self.game_open&&behavior_available,egui::Button::new("Behaviors")).clicked(){show_behaviors=true;}
-                    if (has_board || self.expected_profile.is_some()) && ui.button("WPM history").clicked() {
-                        self.practice_open = false;
-                        self.practice.clear();
-                        show_wpm = true;
+                    if has_board||self.expected_profile.is_some(){
+                        let history_tab=ui.add_enabled_ui(history_allowed,|ui|bench::tab(ui,"WPM history",self.history_open,28.)).inner
+                            .on_disabled_hover_text("Finish the current editor or connection action before opening history.");
+                        if history_tab.clicked()&&history_allowed&&!self.history_open{
+                            self.practice_open=false;self.practice.clear();self.history_open=true;
+                            self.live_key_preview.stop();ctx.request_repaint();
+                        }
                     }
                 });
             });
@@ -3811,10 +3824,10 @@ impl eframe::App for Desktop {
         #[cfg(target_os="linux")] if recheck_direct_edit{self.recheck_direct_edit();ctx.request_repaint();return;}
         #[cfg(target_os="linux")]
         if show_behaviors{
-            self.practice_open=false;self.practice.clear();self.read_behavior_panel();ctx.request_repaint();return;
+            self.practice_open=false;self.practice.clear();self.history_open=false;self.read_behavior_panel();ctx.request_repaint();return;
         }
         if show_diagnostics {
-            self.practice_open=false;self.practice.clear();
+            self.practice_open=false;self.practice.clear();self.history_open=false;
             self.game_open=false;self.game.clear();
             let snapshot=self.diagnostic_snapshot(None);
             self.diagnostics.begin(snapshot);
@@ -4008,6 +4021,19 @@ impl eframe::App for Desktop {
         }
         // ---- Work surface: search · layers · plate · inspector · details --
         egui::CentralPanel::default().frame(egui::Frame::new().fill(bench::case()).inner_margin(egui::Margin::symmetric(18, 14))).show(ctx, |ui| {
+            // A top-bar Edit click must return to the keyboard before any
+            // access or capture UI appears; history does not own an editor.
+            #[cfg(target_os="linux")] if self.edit_guide_open{self.history_open=false;}
+            if self.history_open{
+                egui::ScrollArea::vertical().id_salt("typing-history-view").show(ui,|ui|{
+                    centered_work_area(ui,1540.,|ui|{
+                        self.wpm_history.show(ui);
+                        ui.add_space(12.);
+                        self.layer_activity(ui);
+                    });
+                });
+                return;
+            }
             #[cfg(target_os="linux")]
             let guide_available=!self.editor.active() && !self.edit_guide_open;
             #[cfg(not(target_os="linux"))]
@@ -4116,9 +4142,9 @@ impl eframe::App for Desktop {
             let preview_pressed=if self.layout.is_some()&&self.status.as_ref().is_some_and(|s|s.connected){
                 centered_work_area(ui,1540.,|ui|self.live_key_preview.show(ui,preview_mapping))
             }else{self.live_key_preview.stop();Vec::new()};
-            let mut stage = egui::ScrollArea::vertical();
+            let mut stage = egui::ScrollArea::vertical().id_salt("keyboard-work-surface");
             let current_preview = self.search.preview().map(|hit| (hit.layer, hit.row, hit.col));
-            if return_to_board || (current_preview.is_some() && current_preview != before_preview) {
+            if return_to_keyboard || return_to_board || (current_preview.is_some() && current_preview != before_preview) {
                 stage = stage.vertical_scroll_offset(0.);
             }
             stage.show(ui, |ui| {
@@ -4269,11 +4295,6 @@ impl eframe::App for Desktop {
                 connection_view::errors(ui,&details);
                 self.show_technical_notes(ui);
                 ui.add_space(12.);
-                let history = self.wpm_history.show(ui);
-                if show_wpm { ui.scroll_to_rect(history, Some(egui::Align::TOP)); }
-                ui.add_space(8.);
-                self.layer_activity(ui);
-                ui.add_space(4.);
                 self.maintenance.show(ui,self.agent_schema.as_ref(),self.agent_cli.as_deref());
                 ui.add_space(4.);
                 self.agent_capabilities(ui);
@@ -4284,7 +4305,7 @@ impl eframe::App for Desktop {
         });
         let active_layer=self.status.as_ref().filter(|status|status.connected).and_then(|status|status.layer);
         let active_name=self.status.as_ref().and_then(|status|status.layer_name.as_deref());
-        self.training.overlay=training_overlay(ctx,&self.training,active_layer,active_name);
+        self.training.overlay=if self.history_open{false}else{training_overlay(ctx,&self.training,active_layer,active_name)};
         #[cfg(target_os="linux")] {
             if let Some(pos)=quick_select{
                 match self.editor_selection(pos){
@@ -4621,7 +4642,7 @@ mod tests {
              #[cfg(target_os="linux")] takeover_recheck:false,
              #[cfg(target_os="linux")] acquired_edit_session:None,
              enrollment_ble:None,enrollment_confirmed:false,ephemeral_ble:false,ephemeral_usb:false,ephemeral_edit:None,ephemeral_reader:None,ephemeral_serial:None,refresh_seq:0,pending_refresh:None,
-            status:None,layer_usage:analytics::LayerUsage::default(),wpm_history:wpm_history::History::default(),status_received:None,device_rail:false,desktop_rail_collapsed:false,live_key_preview:live_key_preview::Preview::default(),practice_open:false,practice:practice::Practice::default(),game_open:false,game:key_course::GameView::default(),agent_cli:None,agent_schema:None,route_tx:_events.clone(),latest_route:Arc::new(AtomicU64::new(0)),route_seq:0,training:TrainingState::default(),maintenance:maintenance::PanelState::default(),
+            status:None,layer_usage:analytics::LayerUsage::default(),wpm_history:wpm_history::History::default(),status_received:None,device_rail:false,desktop_rail_collapsed:false,live_key_preview:live_key_preview::Preview::default(),practice_open:false,history_open:false,practice:practice::Practice::default(),game_open:false,game:key_course::GameView::default(),agent_cli:None,agent_schema:None,route_tx:_events.clone(),latest_route:Arc::new(AtomicU64::new(0)),route_seq:0,training:TrainingState::default(),maintenance:maintenance::PanelState::default(),
             #[cfg(all(target_os="linux",feature="factory-source-beta"))]
             factory_project: None,diagnostics:maintenance_diagnostics::PanelState::default(),wiring_guide:wiring_guide::PanelState::default(),layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
             preview_layer:None,search:SearchState::default(),selected_key:None,
