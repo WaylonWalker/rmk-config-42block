@@ -109,10 +109,15 @@ fn formerly_unreachable_shortcut_requires_explicit_values_and_reports_activation
     let (r,_)=o.values.unwrap();assert_eq!(r.selected.len(),1);assert!(!r.selected[0].before.reachable&&r.selected[0].after.reachable);
 }
 #[test]
-fn batch_duplicate_new_or_challenge_refused_and_no_unrelated_alternative(){
+fn unrelated_duplicate_new_is_proven_and_ambiguous_or_challenge_edits_refuse(){
     let mut s=snapshot();s.combos=vec![Combo::empty();4];
     let o=batch_options(&s,&wasd());assert!(o.physical.is_some()&&o.values.is_none());
-    let mut keys=wasd();keys[1].new=keys[0].new.clone();let o=batch_options(&s,&keys);assert!(o.physical.is_none()&&o.values.is_none());
+    let mut keys=wasd();keys[1].new=keys[0].new.clone();let o=batch_options(&s,&keys);
+    let (review,plan)=o.physical.unwrap();assert!(o.values.is_none());assert_eq!(review.step_count,4);
+    let mut updated=s.clone();for (n,step) in plan.steps().iter().enumerate(){execute_model(&mut updated,step);assert_eq!(plan.classify_locked_readback(&updated),Readback::ExactPrefix(n+1));}
+    assert_eq!(updated.actions[0],hid("Up"));assert_eq!(updated.actions[1],hid("Up"));assert_eq!(updated.combos,s.combos);
+    let used=snapshot();assert!(batch_options(&used,&keys).physical.is_none());
+    let protected=[BatchKey{row:1,col:3,old:json!(hid("T")),new:json!(hid("Up"))}];let o=batch_options(&s,&protected);assert!(o.physical.is_none()&&o.values.is_none());
     let mut keys=wasd();keys[1].old=json!(hid("B"));let o=batch_options(&s,&keys);assert!(o.physical.is_none()&&o.values.is_none());
 }
 

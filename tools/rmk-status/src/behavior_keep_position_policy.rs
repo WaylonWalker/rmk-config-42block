@@ -198,8 +198,22 @@ pub fn options(s:&Snapshot,row:u8,col:u8,expected_old:Value,replacement:KeyActio
     // quick draft. No affected shortcut now correctly defaults to physical.
     let keys=[BatchKey{row,col,old:expected_old.clone(),new:json!(replacement)}];
     let convert=|choice|batch_plan(s,&keys,choice).map(|(r,mut plan)|{
-        let alternatives=r.selected.iter().filter_map(|ch|(ch.before!=ch.matching_original_values_after).then_some(ch.slot)).collect();
-        plan.review=Review{choice,row,col,old_key:expected_old.clone(),new_key:json!(replacement),selected:r.selected,key_value_alternative_changes:alternatives,step_count:r.step_count,
+        let mut selected=r.selected;
+        if choice==Choice::PreserveValues{
+            // Keep the prior single-key review's output-only references visible
+            // even though action-based outputs are not rewritten or moved.
+            let mut after=s.clone();let i=usize::from(row)*usize::from(s.limits.cols)+usize::from(col);after.actions[i]=replacement;
+            if let (Ok(before),Ok(final_effects))=(batch_effects(s),batch_effects(&after)){
+                for (i,c) in s.combos.iter().enumerate(){
+                    if !p::empty(c)&&(json!(c.output)==expected_old||p::exact(&c.output,&replacement))&&!selected.iter().any(|ch|usize::from(ch.slot)==i){
+                        selected.push(ChordChange{slot:i as u8,before:before[i].clone(),after:final_effects[i].clone(),before_definition:json!(c),after_definition:json!(c),matching_original_values_after:final_effects[i].clone()});
+                    }
+                }
+                selected.sort_by_key(|ch|ch.slot);
+            }
+        }
+        let alternatives=selected.iter().filter_map(|ch|(ch.before!=ch.matching_original_values_after).then_some(ch.slot)).collect();
+        plan.review=Review{choice,row,col,old_key:expected_old.clone(),new_key:json!(replacement),selected,key_value_alternative_changes:alternatives,step_count:r.step_count,
             instruction:if choice==Choice::PreservePhysical{"Keep shortcuts on the same physical keys. Apply only the verified ordered writes. Some changes may remain if a step fails; no automatic rollback."}else{"Keep matching original key values. Combo definitions stay unchanged; shortcuts may stop or start working on specific physical keys."}};
         plan
     });
