@@ -5043,7 +5043,7 @@ esac
         let other=key_surface_id(1,&reply,0,0,1);
         reply.transport=Some("ble".into());
         let transport=key_surface_id(1,&reply,0,0,1);
-        let ctx=egui::Context::default();
+        let ctx=egui::Context::default();bench::install_fonts(&ctx);
         let frame=|ctx:&egui::Context,scope:egui::Id,events:Vec<egui::Event>|{
             let mut id=None;let mut picked=None;
             let _=ctx.run(egui::RawInput{focused:true,events,..Default::default()},|ctx|{
