@@ -219,9 +219,12 @@ impl eframe::App for BrowserWorkbench {
                         ui.horizontal_wrapped(|ui| {
                             bench::workbench_identity(ui, "PortaJohn");
                             ui.add_space(4.);
-                            bench::etch(ui, "SYNTHETIC DEMO");
+                            // Keep the original mobile header height: the compact theme picker
+                            // replaces the demo badge, rather than wrapping Practice to a new row.
+                            if !touch{bench::etch(ui, "SYNTHETIC DEMO");}
                             let previous=self.theme_preference;
-                            egui::ComboBox::from_id_salt("browser-theme").selected_text(previous.label()).height(280.).show_ui(ui,|ui|{
+                            let theme_label=if touch{"DEMO · Theme"}else{previous.label()};
+                            egui::ComboBox::from_id_salt("browser-theme").width(if touch{92.}else{120.}).selected_text(theme_label).height(280.).show_ui(ui,|ui|{
                                 ui.text_edit_singleline(&mut self.theme_query);
                                 let q=self.theme_query.to_lowercase();
                                 for p in bench::theme::Preference::all().filter(|p|p.label().to_lowercase().contains(&q)||p.key().contains(&q)){ui.selectable_value(&mut self.theme_preference,p,p.label());}
