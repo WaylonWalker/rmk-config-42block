@@ -29,36 +29,40 @@ class Terminal(io.StringIO):
 class Tests(unittest.TestCase):
     def test_color_only_on_capable_terminals(self):
         with patch.dict(os.environ,{"TERM":"xterm-256color"},clear=True):
-            self.assertIn("\x1b[",cli.styled("OK","success",Terminal()))
-            self.assertEqual(cli.styled("OK","success",io.StringIO()),"OK")
+            self.assertIn("\x1b[",cli.styled("●","success",Terminal()))
+            self.assertEqual(cli.styled("●","success",io.StringIO()),"●")
             with patch.dict(os.environ,{"NO_COLOR":""}):
-                self.assertEqual(cli.styled("OK","success",Terminal()),"OK")
+                self.assertEqual(cli.styled("●","success",Terminal()),"●")
             with patch.dict(os.environ,{"TERM":"dumb"}):
-                self.assertEqual(cli.styled("OK","success",Terminal()),"OK")
+                self.assertEqual(cli.styled("●","success",Terminal()),"●")
     def test_semantic_roles_use_terminal_palette_and_never_force_contrast(self):
         self.assertEqual(set(cli.TERMINAL_ROLES),{"canvas","surface","raised","ink","muted","accent","accent_ink","accent_fill","border","error","warning","success","heading"})
         terminal=Terminal()
         with patch.dict(os.environ,{"TERM":"xterm-256color"},clear=True):
             for role,code in (("success","1;32"),("warning","1;33"),("error","1;31"),("accent","1;36"),("heading","1")):
-                self.assertEqual(cli.styled(role,role,terminal),f"\x1b[{code}m{role}\x1b[0m")
+                if role=="heading":self.assertEqual(cli.styled(role,role,terminal),f"\x1b[{code}m{role}\x1b[0m")
+                else:
+                    mark=cli.SIGNAL_MARKS[role]
+                    self.assertEqual(cli.styled(role,role,terminal),role)
+                    self.assertEqual(cli.marked(role,role,terminal),f"\x1b[{code}m{mark}\x1b[0m {role}")
             for role in ("canvas","surface","raised","ink","muted","accent_ink","accent_fill","border","38;2;0;0;0","bad"):
                 self.assertEqual(cli.styled("plain",role,terminal),"plain")
-            self.assertEqual(cli.styled("success","success",terminal,machine=True),"success")
+            self.assertEqual(cli.marked("success","success",terminal,machine=True),"success")
             with patch.dict(os.environ,{"NO_COLOR":"","CLICOLOR_FORCE":"1"}):
-                self.assertEqual(cli.styled("success","success",terminal),"success")
+                self.assertEqual(cli.marked("success","success",terminal),"success")
             with patch.dict(os.environ,{"CLICOLOR":"0"}):
-                self.assertEqual(cli.styled("success","success",terminal),"success")
+                self.assertEqual(cli.marked("success","success",terminal),"success")
 
     def test_tui_semantics_keep_labels_and_terminal_preferences_untouched(self):
         f={k:None for k in cli.FIELDS}
         f.update(device="Fixture",profile_id="default",connected=True,transport="usb")
         with patch.dict(os.environ,{"TERM":"xterm-256color"},clear=True),patch("sys.stdout",Terminal()),patch.object(Path,"read_text",side_effect=AssertionError("terminal renderer must not read a theme file")):
             colored=cli.render(f)
-            self.assertIn("\x1b[1;32m● LIVE\x1b[0m",colored)
+            self.assertIn("\x1b[1;32m●\x1b[0m LIVE",colored)
             self.assertNotIn("\x1b[38;",colored)
             self.assertNotIn("\x1b[48;",colored)
             f["connected"]=False
-            self.assertIn("\x1b[1;33m○ OFFLINE\x1b[0m",cli.render(f))
+            self.assertIn("\x1b[1;33m○\x1b[0m OFFLINE",cli.render(f))
             with patch.dict(os.environ,{"NO_COLOR":""}):
                 plain=cli.render(f)
             self.assertNotIn("\x1b",plain);self.assertIn("○ OFFLINE",plain)
@@ -78,6 +82,33 @@ class Tests(unittest.TestCase):
             with patch("sys.stderr",Terminal()) as err:
                 with self.assertRaises(SystemExit) as result:cli.main(["devices","--json","--unknown"])
                 self.assertEqual(result.exception.code,2);self.assertNotIn("\x1b",err.getvalue())
+
+    def test_known_declared_omarchy_terminal_palette_audit(self):
+        audit=json.loads(path.with_name("TERMINAL-CONTRAST-AUDIT.json").read_text())
+        self.assertEqual(audit["revision"],"470ba00c2fc246eaa5903863d9a81c48225687e1")
+        self.assertEqual(len(audit["themes"]),24)
+        def luminance(hexcolor):
+            v=[int(hexcolor[i:i+2],16)/255 for i in (1,3,5)]
+            linear=[x/12.92 if x<=.04045 else ((x+.055)/1.055)**2.4 for x in v]
+            return sum(x*y for x,y in zip(linear,(.2126,.7152,.0722)))
+        failed=set();ink_failure=0
+        for row in audit["themes"]:
+            bg=luminance(row["background"])
+            for role,variants in row["roles"].items():
+                self.assertTrue(variants)
+                for color in variants:
+                    fg=luminance(color["hex"]);ratio=(max(bg,fg)+.05)/(min(bg,fg)+.05)
+                    self.assertAlmostEqual(ratio,color["contrast_ratio"],places=5)
+                    self.assertEqual(ratio>=4.5,color["passes_4_5"])
+                    if ratio<4.5:
+                        failed.add((row["id"],role))
+                        if role=="ink":ink_failure+=1
+        self.assertEqual(len(failed),28)
+        self.assertEqual(len({theme for theme,_ in failed}),13)
+        self.assertEqual(ink_failure,0)
+        # A source palette cannot prove the current host terminal. Marker-only
+        # color is intentional even with a verified chosen Workbench theme.
+        self.assertEqual(cli.styled("READABLE STATUS","warning",Terminal()),"READABLE STATUS")
 
     def test_help_and_completions(self):
         for args in (["--help"],["help","firmware","verify"],["update","--help"]):
