@@ -1,0 +1,91 @@
+name: Read back exact diagnostics proof without rebuilding
+on:
+  push:
+    branches: [dot/tmk-diagnostics-proof-readback-20270102]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  readback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE: 79e2cd285bcb43b21f0dbfbf5eda1e1a5149e8d0
+      TREE: c40a2fa170a98ae0de00b809c9d1fd62fcdd5842
+      ORIGINAL_QA: 7581a9a086b27aee7ed5919e90ccc40d16cee46f
+      ORIGINAL_RUN: '53347274643'
+      ARTIFACT: '18486166676'
+      ZIP_BYTES: '2531420'
+      ZIP_SHA: 49c05777015519595b84a0aa835ebd6c75e8a81b9c5f7759975ccfdc3b80a954
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify pinned immutable artifact and metadata
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^1)" = "$SOURCE"
+          test "$(git rev-parse HEAD^1^{tree})" = "$TREE"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/dot-diagnostics-proof-readback.yml"
+          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT" |
+            jq -e --argjson id "$ARTIFACT" --argjson run "$ORIGINAL_RUN" --arg head "$ORIGINAL_QA" --arg digest "sha256:$ZIP_SHA" --argjson bytes "$ZIP_BYTES" '.id==$id and .workflow_run.id==$run and .workflow_run.head_sha==$head and .digest==$digest and .size_in_bytes==$bytes and .expired==false'
+          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT/zip" > "$RUNNER_TEMP/diag.zip"
+          test "$(wc -c < "$RUNNER_TEMP/diag.zip")" = "$ZIP_BYTES"
+          printf '%s  %s\n' "$ZIP_SHA" "$RUNNER_TEMP/diag.zip" | sha256sum -c -
+      - name: Independent receipt and exact owner trace
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,io,json,os,pathlib,re,struct,zipfile
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])
+          z=zipfile.ZipFile(root/"diag.zip")
+          names=z.namelist()
+          assert len(names)==len(set(names))
+          assert all(not n.startswith("/") and not ".." in n.split("/") for n in names)
+          verified=set()
+          for line in z.read("SEALED-SHA256").decode().splitlines():
+              h,n=line.split(maxsplit=1);n=n.removeprefix("./")
+              assert re.fullmatch(r"[0-9a-f]{64}",h) and n not in verified
+              assert hashlib.sha256(z.read(n)).hexdigest()==h
+              verified.add(n)
+          assert verified==set(names)-{"SEALED-SHA256"}
+          assert z.read("SOURCE-COMMIT").decode().strip()==os.environ["SOURCE"]
+          assert z.read("SOURCE-TREE").decode().strip()==os.environ["TREE"]
+          print("Verified",len(verified),"inner files")
+          print(z.read("PRODUCT-SHA256").decode())
+          products=z.read("PRODUCT-SHA256").decode().splitlines()
+          assert len(products)==2 and all(re.match(r"^[0-9a-f]{64}  tools/rmk-(desktop|status)/target/x86_64-unknown-linux-gnu/release/rmk-(desktop|status)$",p) for p in products)
+          calls=[json.loads(x) for x in z.read("calls.jsonl").decode().splitlines()]
+          assert calls and all(a[0]=="--socket" and a[-1] in ("--layout","--watch") for a in calls)
+          print("Owner calls",len(calls),"operations",sorted({a[-1] for a in calls}))
+          checks={"autofocus":"Listening focused","focus-loss":"Click to resume focused test","still-step1":"Step 1 / 6","duplicate-held":"Step 5 / 6","coverage":"4 observed","free-focus":"Listening free typing","free-one":"1 observed","manual-count":"1 no response observed","manual-works-count":"4 observed","narrow-duplicate":"Step 6 / 6","returned-to-keyboard":"Keyboard"}
+          norm=lambda s:re.sub(r"[^a-z0-9]","",s.lower())
+          for stem,expected in checks.items():
+              png=z.read(stem+".png")
+              assert png[:8]==b"\x89PNG\r\n\x1a\n"
+              w,h=struct.unpack(">II",png[16:24])
+              assert (w,h)==((700,640) if stem=="narrow-duplicate" else (1120,900)),(stem,w,h)
+              assert norm(expected) in norm(z.read(stem+".txt").decode()),stem
+              print(stem,w,h,expected)
+              (root/(stem+".png")).write_bytes(png)
+          PY
+      - name: Read actual key prompt, focused state and manual outcome pixels again
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends tesseract-ocr imagemagick
+          cd "$RUNNER_TEMP"
+          for p in autofocus free-focus manual-count manual-works-count narrow-duplicate; do
+            { convert "$p.png" -resize 250% -colorspace Gray png:- | tesseract stdin stdout --psm 6 2>/dev/null; convert "$p.png" -resize 250% -colorspace Gray -negate png:- | tesseract stdin stdout --psm 11 2>/dev/null; } > "$p.readback.txt"
+            echo "$p"; cat "$p.readback.txt"
+          done
+          python3 - <<'PY'
+          import pathlib,re
+          expected={"autofocus":"Press W","free-focus":"Try a unique ordinary key","manual-count":"1 no response observed","manual-works-count":"4 observed","narrow-duplicate":"Step 6 / 6"}
+          norm=lambda s:re.sub(r"[^a-z0-9]","",s.lower())
+          for stem,value in expected.items():
+              assert norm(value) in norm(pathlib.Path(stem+".readback.txt").read_text()),(stem,value)
+          print("Independent OCR of retained actual screenshots confirms exact hierarchy and manual/duplicate outcomes.")
+          PY
