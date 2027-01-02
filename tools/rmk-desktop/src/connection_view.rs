@@ -38,9 +38,9 @@ fn sample(t:Transition,now:f64,motion:bool)->(f32,bool){
     };
     (progress.clamp(0.,1.),true)
 }
-fn reduced(ui:&egui::Ui)->bool{
-    let setting=ui.ctx().data(|d|d.get_temp::<bool>(egui::Id::new("setup-reduced-motion"))).unwrap_or(false);
-    setting||std::env::var("TMK_REDUCE_MOTION").ok().as_deref()==Some("1")||ui.ctx().style().animation_time<=0.
+pub(crate) fn reduced_motion(ctx:&egui::Context)->bool{
+    let setting=ctx.data(|d|d.get_temp::<bool>(egui::Id::new("setup-reduced-motion"))).unwrap_or(false);
+    setting||std::env::var("TMK_REDUCE_MOTION").ok().as_deref()==Some("1")||ctx.style().animation_time<=0.
 }
 pub fn motion_toggle(ui:&mut egui::Ui){
     let forced=std::env::var("TMK_REDUCE_MOTION").ok().as_deref()==Some("1")||ui.ctx().style().animation_time<=0.;
@@ -68,7 +68,7 @@ pub fn illustration(ui:&mut egui::Ui,kind:Kind,signal:Signal,id:&str,height:f32)
     let (rect,_)=ui.allocate_exact_size(Vec2::new(width,height),egui::Sense::hover());
     let visible=ui.is_rect_visible(rect);
     let now=ui.ctx().input(|i|i.time);
-    let motion=visible&&!reduced(ui)&&ui.ctx().input(|i|i.focused);
+    let motion=visible&&!reduced_motion(ui.ctx())&&ui.ctx().input(|i|i.focused);
     let state_id=ui.id().with(("guided-illustration",id));
     let t=ui.ctx().data_mut(|d|{
         let mut t=d.get_temp::<Transition>(state_id).unwrap_or(Transition{signal,from:0.,at:now});
@@ -185,6 +185,16 @@ pub fn board_identity(ui:&mut egui::Ui,name:&str,detail:&str,identity:&str,selec
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn shared_motion_preference_honors_session_and_style(){
+        let ctx=egui::Context::default();
+        let id=egui::Id::new("setup-reduced-motion");
+        let env_forced=std::env::var("TMK_REDUCE_MOTION").ok().as_deref()==Some("1");
+        let mut style=(*ctx.style()).clone();style.animation_time=0.2;ctx.set_style(style.clone());
+        assert_eq!(reduced_motion(&ctx),env_forced);
+        ctx.data_mut(|d|d.insert_temp(id,true));assert!(reduced_motion(&ctx));
+        ctx.data_mut(|d|d.insert_temp(id,false));assert_eq!(reduced_motion(&ctx),env_forced);
+        style.animation_time=0.;ctx.set_style(style);assert!(reduced_motion(&ctx));
+    }
     #[test]fn motion_finite_and_reduced_exact_endpoints(){
         let t=Transition{signal:Signal::Waiting,from:0.,at:0.};
         assert_eq!(sample(t,0.,false),(0.,false));
