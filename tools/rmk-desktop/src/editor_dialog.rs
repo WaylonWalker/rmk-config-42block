@@ -96,7 +96,7 @@ impl Dialog{
                 if ui.small_button("Remove").clicked(){remove=Some(i);}
             });}
             ui.label(if self.batch.is_empty(){"Select a base-layer key, press the binding, then Enter."}else{"Select another base-layer key to keep editing."});
-            if ui.add_enabled(!self.batch.is_empty()&&!self.quick_target,egui::Button::new("Review changes")).clicked(){action=Some(Action::BatchReview(self.batch.clone()));discard=true;}
+            if ui.add_enabled(!self.batch.is_empty()&&!self.quick_target,egui::Button::new("Review changes")).clicked(){action=Some(Action::BatchReview(self.batch.clone()));}
             if ui.button("Discard draft").clicked(){discard=true;}
         });
         if let Some(i)=remove{self.batch.remove(i);}
@@ -139,7 +139,9 @@ impl Dialog{
         if live!=Some(s){self.note=Some("Read the exact key again; the capture changed".into());return None}
         let candidate=self.candidate.as_deref()?;
         let now=self.now();
-        let request=if s.position.layer==0&&exact_hid(&s.old).is_some()&&ordinary(candidate){self.editor.request_auto_combo_preview(s.clone(),candidate,now)}else{self.editor.request_preview(s.clone(),candidate,now)};
+        // Isolated/complex edit uses only the ordinary guarded one-key path.
+        // It refuses referenced shortcuts rather than silently preserving values.
+        let request=self.editor.request_preview(s.clone(),candidate,now);
         match request{
             Ok(i)=>{self.pending=Some(i.request_id);i.wire().map(|r|Action::Send(Request::Preview(r)))},
             Err(e) if e==FRESH_CAPTURE_REQUIRED=>{
@@ -147,6 +149,14 @@ impl Dialog{
             },
             Err(e)=>{self.note=Some(e.into());None}
         }
+    }
+    fn review_current(&mut self,target:&Selection,live:Option<&Selection>)->Option<Action>{
+        if live!=Some(target){self.note=Some("Read the exact keyboard again. Your draft is still here.".into());return None}
+        if target.position.layer==0&&exact_hid(&target.old).is_some()&&self.candidate.as_deref().is_some_and(ordinary){
+            if self.add_batch(target)&&!self.batch.is_empty(){return Some(Action::BatchReview(self.batch.clone()))}
+            return None
+        }
+        self.request_preview(live)
     }
     fn confirm(&mut self,live:Option<&Selection>)->Option<Action>{
         let now=self.now();
@@ -243,18 +253,20 @@ impl Dialog{
                         if batchable&&self.candidate.as_deref().is_some_and(ordinary){
                             if button(ui,"Add to draft",live==Some(&target),true){self.add_batch(&target);}
                         }
-                        if target.position.layer==0&&exact_hid(&target.old).is_some()&&self.candidate.as_deref().is_some_and(|n|ordinary(n)&&replacement(n).as_ref()!=Some(&target.old))&&self.batch.is_empty(){
-                            muted(ui,"Review both choices: preserve physical shortcut positions or keep the original key values.");
-                            if button(ui,"Review both combo options",live==Some(&target),true){
-                                if let Some(candidate)=self.candidate.clone(){self.close();action=Some(Action::PairedReview(target.clone(),candidate));}
-                            }
+                        let ordinary_base=target.position.layer==0&&exact_hid(&target.old).is_some()&&self.candidate.as_deref().is_some_and(|n|ordinary(n)&&replacement(n).as_ref()!=Some(&target.old))&&self.batch.is_empty();
+                        if ordinary_base{
+                            muted(ui,"Review keeps shortcuts on the same physical keys by default. You can explicitly choose the original-value policy.");
+                            ui.collapsing("Advanced",|ui|{
+                                muted(ui,"Check an isolated key only. The owner refuses if any shortcut refers to this key or its replacement.");
+                                if button(ui,"Check isolated key only",live==Some(&target),false){action=self.request_preview(live);}
+                            });
                         }
                         muted(ui,"Checking a change never unlocks the keyboard or writes a key.");
                         ui.horizontal(|ui|{
                             if button(ui,"Close",true,false){self.close();}
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                                 if button(ui,"Check change",self.batch.is_empty()&&self.candidate.as_deref().is_some_and(|n|replacement(n).as_ref()!=Some(&target.old))&&live==Some(&target),false){
-                                    action=self.request_preview(live);
+                                    action=self.review_current(&target,live);
                                 }
                             });
                         });
@@ -369,6 +381,14 @@ mod tests {
     use super::*;
     use crate::editor_state::{Session,Position,hid};
     fn selection()->Selection{Selection{session:Session{socket:"/tmp/test-owner.sock".into(),product:"shortblock".into(),serial:"rynk:fixture".into(),vendor_id:0x4c4b,product_id:0x4643,instance:"12".repeat(16),generation:1},layout_revision:4,capture_id:3,position:Position{layer:0,row:0,col:0},old:hid("A").unwrap(),rows:1,cols:2,layers:2,in_default_physical_layout:true,physical_positions:vec![(0,0),(0,1)],locked:true,unlocking:false,guarded_single_hid_enabled:true}}
+    #[test]
+    fn ordinary_modal_check_uses_same_batch_review_and_retains_draft_until_admitted(){
+        let mut d=Dialog::default();let s=selection();d.open(s.clone(),"Base".into()).unwrap();d.candidate=Some("B".into());
+        assert!(matches!(d.review_current(&s,Some(&s)),Some(Action::BatchReview(ref keys)) if keys.len()==1));
+        assert!(d.has_batch());assert_eq!(d.batch[0].new,hid("B").unwrap());assert!(d.pending.is_none());
+        let mut d=Dialog::default();d.open(s.clone(),"Base".into()).unwrap();d.candidate=Some("B".into());
+        if let Some(Action::Send(Request::Preview(request)))=d.request_preview(Some(&s)){assert_eq!(request.candidate_name,"B");}else{panic!("Explicit isolated request expected")}
+    }
     #[test]
     fn original_binding_removes_only_that_draft_and_never_requests_write(){
         let mut d=Dialog::default();let s=selection();d.enable_quick();d.quick_select(s.clone());d.candidate=Some("B".into());assert!(d.add_batch(&s));assert_eq!(d.batch.len(),1);

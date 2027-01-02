@@ -2987,7 +2987,11 @@ impl Desktop {
             Some(editor_dialog::Action::Refresh)=>{self.clear_layout();self.refresh_shared();}
             Some(editor_dialog::Action::RefreshEditor(previous))=>self.refresh_for_editor(previous),
             Some(editor_dialog::Action::BatchReview(keys))=>{
-                if let Some(s)=self.combo_selection(){if let Some(request)=self.combo_panel.begin_batch(s,keys){if self.practice_open{self.practice.set_capture_paused(true,ctx.input(|i|i.time));}self.send_combo_request(request);}}
+                if let Some(request)=self.combo_selection().and_then(|s|self.combo_panel.begin_batch(s,keys)){
+                    self.editor.clear_batch();
+                    if self.practice_open{self.practice.set_capture_paused(true,ctx.input(|i|i.time));}
+                    self.send_combo_request(request);
+                }else{self.editor.note("Read the exact keyboard again before review. Your draft is still here.".into());}
             },
             Some(editor_dialog::Action::PairedReview(target,candidate))=>{
                 if let Some(s)=self.combo_selection(){if let Some(request)=self.combo_panel.begin_pair(s,target,candidate){self.send_combo_request(request);}}
