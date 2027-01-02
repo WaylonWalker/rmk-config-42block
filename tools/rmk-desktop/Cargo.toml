@@ -9,6 +9,8 @@ default-run = "rmk-desktop"
 [workspace]
 
 [features]
+# Explicit local appearance helper; absent from ordinary native packages.
+theme-cli-lab = []
 # Explicit local source only; ordinary packages do not enable this.
 first-flash-beta = []
 # Explicit local source builder candidate; not enabled in default packages.

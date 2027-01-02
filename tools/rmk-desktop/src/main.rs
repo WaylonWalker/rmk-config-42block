@@ -4378,7 +4378,10 @@ fn frame_poll_interval(backlog: bool, focused: bool) -> Duration {
     Duration::from_millis(if backlog { 8 } else if focused { 150 } else { 350 })
 }
 fn main() -> eframe::Result<()> {
-    let (backend, socket,profile) = match parse_launch(std::env::args_os().skip(1).collect()) {
+    let args:Vec<_>=std::env::args_os().skip(1).collect();
+    #[cfg(all(target_os="linux",feature="theme-cli-lab"))]
+    if args.first().and_then(|a|a.to_str())==Some("--theme-pref"){std::process::exit(bench::theme_preference::command(&args[1..]));}
+    let (backend, socket,profile) = match parse_launch(args) {
         Ok(args) => args,
         Err(e) => { eprintln!("{e}\nUsage: rmk-desktop [--backend PATH] [--socket PATH | --profile ID]"); std::process::exit(2); }
     };

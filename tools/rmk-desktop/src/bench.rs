@@ -6,6 +6,8 @@ use eframe::egui::{self, Color32, FontFamily, FontId, Pos2, Rect, RichText, Shap
 // Graphite case + one deliberate TMK lime signal.
 #[path="theme.rs"]
 pub mod theme;
+#[cfg(not(target_arch="wasm32"))]
+#[path="theme_preference.rs"] pub mod theme_preference;
 use std::cell::Cell;
 thread_local! { static ACTIVE_PALETTE:Cell<theme::Palette>=Cell::new(theme::Palette::bundled(theme::Preference::Graphite,true)); }
 pub fn palette()->theme::Palette{ACTIVE_PALETTE.with(Cell::get)}
@@ -334,6 +336,7 @@ pub fn tab(ui:&mut egui::Ui,label:&str,selected:bool,height:f32)->egui::Response
 #[cfg(not(target_arch="wasm32"))]
 pub struct ThemeUi {
     preference:theme::Preference, path:Option<std::path::PathBuf>,
+    preference_seen:Option<theme_preference::Observation>, preference_dirty:std::sync::Arc<std::sync::atomic::AtomicBool>,
     watched:Option<std::sync::mpsc::Receiver<Option<theme::Palette>>>,
     omarchy:Option<theme::Palette>, applied:Option<theme::Palette>,
     stop:std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -342,38 +345,38 @@ pub struct ThemeUi {
 }
 #[cfg(not(target_arch="wasm32"))]
 impl ThemeUi {
-    fn default_path()->Option<std::path::PathBuf>{
-        let absolute=|key|std::env::var_os(key).map(std::path::PathBuf::from).filter(|p|p.is_absolute());
-        #[cfg(target_os="windows")] let base=absolute("APPDATA");
-        #[cfg(target_os="macos")] let base=absolute("HOME").map(|p|p.join("Library/Application Support"));
-        #[cfg(not(any(target_os="windows",target_os="macos")))] let base=absolute("XDG_CONFIG_HOME").or_else(||absolute("HOME").map(|p|p.join(".config")));
-        base.map(|p|p.join("ticklemykeys/workbench-theme"))
-    }
     fn blank(path:Option<std::path::PathBuf>)->Self{
-        let preference=path.as_deref().map(theme::load_preference).unwrap_or(theme::Preference::FollowSystem);
-        Self{preference,path,watched:None,omarchy:None,applied:None,stop:Default::default(),follow:std::sync::Arc::new(std::sync::atomic::AtomicBool::new(preference==theme::Preference::FollowSystem)),message:None,query:String::new()}
+        let preference_seen=path.as_deref().map(theme_preference::observe);
+        let preference=preference_seen.map(theme_preference::Observation::effective).unwrap_or(theme::Preference::FollowSystem);
+        Self{preference,path,preference_seen,preference_dirty:Default::default(),watched:None,omarchy:None,applied:None,stop:Default::default(),follow:std::sync::Arc::new(std::sync::atomic::AtomicBool::new(preference==theme::Preference::FollowSystem)),message:None,query:String::new()}
     }
     pub fn new(ctx:&egui::Context)->Self{
-        let mut this=Self::blank(Self::default_path());
+        let mut this=Self::blank(theme_preference::default_path());
         #[cfg(target_os="linux")]
-        if let Some(home)=std::env::var_os("HOME").map(std::path::PathBuf::from).filter(|p|p.is_absolute()&&p.join(".local/state/omarchy/current").is_dir()
+        let mut watcher=std::env::var_os("HOME").map(std::path::PathBuf::from).filter(|p|p.is_absolute()&&p.join(".local/state/omarchy/current").is_dir()
             && (std::env::var_os("OMARCHY_PATH").is_some()||["XDG_CURRENT_DESKTOP","XDG_SESSION_DESKTOP"].into_iter().filter_map(|k|std::env::var(k).ok())
-                .any(|v|v.split(':').any(|d|d.eq_ignore_ascii_case("Hyprland")||d.eq_ignore_ascii_case("Omarchy"))))){
+                .any(|v|v.split(':').any(|d|d.eq_ignore_ascii_case("Hyprland")||d.eq_ignore_ascii_case("Omarchy"))))).map(theme::OmarchyTheme::new);
+        #[cfg(not(target_os="linux"))]
+        let mut watcher:Option<theme::OmarchyTheme>=None;
+        if this.preference==theme::Preference::FollowSystem{this.omarchy=watcher.as_mut().and_then(theme::OmarchyTheme::refresh);}
+        if this.path.is_some()||watcher.is_some(){
             use std::sync::atomic::Ordering::Relaxed;
-            let mut watcher=theme::OmarchyTheme::new(home);
-            this.omarchy=if this.preference==theme::Preference::FollowSystem{watcher.refresh()}else{None};
             let (tx,rx)=std::sync::mpsc::sync_channel(1);this.watched=Some(rx);
-            let (stop,follow,ctx)=(this.stop.clone(),this.follow.clone(),ctx.clone());
+            let (stop,follow,dirty,ctx)=(this.stop.clone(),this.follow.clone(),this.preference_dirty.clone(),ctx.clone());
+            let (path,mut observed)=(this.path.clone(),this.preference_seen);
             std::thread::spawn(move||{
                 let mut last=None;let mut was_follow=false;
                 while !stop.load(Relaxed){
                     std::thread::sleep(std::time::Duration::from_millis(1000));
+                    if stop.load(Relaxed){break}
+                    let now=path.as_deref().map(theme_preference::observe);
+                    if now!=observed{observed=now;dirty.store(true,Relaxed);ctx.request_repaint();}
                     if follow.load(Relaxed){
-                        let now=watcher.refresh();
-                        if !was_follow||now!=last {
-                            if tx.try_send(now).is_ok(){last=now;was_follow=true;ctx.request_repaint();}
+                        if let Some(watcher)=watcher.as_mut(){
+                            let now=watcher.refresh();
+                            if !was_follow||now!=last{if tx.try_send(now).is_ok(){last=now;was_follow=true;ctx.request_repaint();}}
                         }
-                    } else {was_follow=false;}
+                    }else{was_follow=false;}
                 }
             });
         }
@@ -382,6 +385,10 @@ impl ThemeUi {
     #[cfg(test)] pub fn test_default()->Self{Self::blank(None)}
     pub fn apply(&mut self,ctx:&egui::Context){
         use std::sync::atomic::Ordering::Relaxed;
+        if self.preference_dirty.swap(false,Relaxed){
+            let now=self.path.as_deref().map(theme_preference::observe);
+            if now!=self.preference_seen{self.preference_seen=now;self.preference=now.map(theme_preference::Observation::effective).unwrap_or(theme::Preference::FollowSystem);self.message=None;}
+        }
         if let Some(rx)=&self.watched {while let Ok(p)=rx.try_recv(){self.omarchy=p;}}
         self.follow.store(self.preference==theme::Preference::FollowSystem,Relaxed);
         let system_dark=ctx.system_theme().map_or(true,|t|t==egui::Theme::Dark);
@@ -420,8 +427,9 @@ impl ThemeUi {
             }
         });
         if old!=self.preference{
-            let saved=self.path.as_deref().map(|p|theme::save_preference(p,self.preference));
-            self.message=if matches!(saved,Some(Ok(()))){None}else{Some("Theme applied for this session; preference could not be saved.".into())};
+            let saved=self.path.as_deref().map(|p|theme_preference::save(p,self.preference));
+            self.preference_seen=self.path.as_deref().map(theme_preference::observe);
+            self.message=if matches!(saved,Some(Ok(()))){None}else{Some("Theme applied for this session; preference could not be saved or verified.".into())};
             ui.ctx().request_repaint();
         }
         if let Some(m)=&self.message{ui.label(RichText::new(m).color(dim()).small());}
@@ -429,3 +437,26 @@ impl ThemeUi {
 }
 #[cfg(not(target_arch="wasm32"))]
 impl Drop for ThemeUi{fn drop(&mut self){self.stop.store(true,std::sync::atomic::Ordering::Relaxed);}}
+
+#[cfg(all(test,target_os="linux"))]
+mod preference_watch_tests{
+    use super::*;
+    #[test] fn external_atomic_change_and_unsaved_session_override(){
+        use std::sync::atomic::Ordering::Relaxed;
+        let root=std::env::temp_dir().join(format!("tmk-theme-watch-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&root).unwrap();let p=root.join("workbench-theme");
+        theme_preference::save(&p,theme::Preference::Graphite).unwrap();
+        let mut ui=ThemeUi::blank(Some(p.clone()));let ctx=egui::Context::default();
+        ui.apply(&ctx);assert_eq!(ui.preference,theme::Preference::Graphite);
+        ui.preference=theme::Preference::Plum;ui.message=Some("session only".into());
+        ui.preference_dirty.store(true,Relaxed);ui.apply(&ctx);
+        assert_eq!(ui.preference,theme::Preference::Plum);assert!(ui.message.is_some());
+        theme_preference::save(&p,theme::Preference::Graphite).unwrap();
+        ui.preference_dirty.store(true,Relaxed);ui.apply(&ctx);
+        assert_eq!(ui.preference,theme::Preference::Graphite);assert!(ui.message.is_none());
+        theme_preference::save(&p,theme::Preference::Paper).unwrap();
+        ui.preference_dirty.store(true,Relaxed);ui.apply(&ctx);
+        assert_eq!(ui.preference,theme::Preference::Paper);assert!(!palette().dark);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
