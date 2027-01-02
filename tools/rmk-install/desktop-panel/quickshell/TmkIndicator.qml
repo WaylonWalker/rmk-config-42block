@@ -28,7 +28,7 @@ ToolButton {
         return result + (fields.length ? " · " + fields.map(f => values[f]).join(" · ") : "")
     }
     text: status()
-    contentItem: Label { text: root.text; textFormat: Text.PlainText; verticalAlignment: Text.AlignVCenter }
+    // The embedding shell owns the surrounding bar. Use its palette with a\n    // transparent background; never paint a native white tool-button surface.\n    background: Rectangle { color: "transparent"; border.width: root.activeFocus ? 1 : 0; border.color: root.palette.windowText; radius: 5 }\n    contentItem: Label { text: root.text; textFormat: Text.PlainText; verticalAlignment: Text.AlignVCenter; color: root.palette.windowText }
     onClicked: openRequested()
     WheelHandler {
         onWheel: event => {

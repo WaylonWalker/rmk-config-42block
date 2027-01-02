@@ -11,9 +11,26 @@ Rectangle {
     Keys.onEscapePressed: event => {
         if (showClose) { event.accepted = true; closeRequested() }
     }
-    property color surface: palette.window
-    property color ink: palette.windowText
-    property color accent: palette.highlight
+    property color surface: systemPalette.window
+    property color ink: systemPalette.windowText
+    property color accent: systemPalette.highlight
+    readonly property color safeInk: legible(ink, surface, 4.5)
+    readonly property color raised: mix(surface,safeInk,0.075)
+    readonly property color selectedSurface: mix(surface,safeAccent,0.20)
+    readonly property color safeAccent: legible(accent,surface,4.5)
+    readonly property color edge: legible(mix(surface,safeInk,0.45),raised,3)
+    readonly property color muted: legible(mix(surface,safeInk,0.72),surface,4.5)
+    function mix(a,b,t) { return Qt.rgba(a.r+(b.r-a.r)*t,a.g+(b.g-a.g)*t,a.b+(b.b-a.b)*t,1) }
+    function linear(v) { return v<=0.04045 ? v/12.92 : Math.pow((v+0.055)/1.055,2.4) }
+    function lum(c) { return 0.2126*linear(c.r)+0.7152*linear(c.g)+0.0722*linear(c.b) }
+    function ratio(a,b) { let x=lum(a),y=lum(b);return (Math.max(x,y)+0.05)/(Math.min(x,y)+0.05) }
+    function legible(wanted,bg,min) {
+        if (ratio(wanted,bg)>=min) return wanted
+        let black=Qt.rgba(0,0,0,1),white=Qt.rgba(1,1,1,1)
+        let end=ratio(black,bg)>ratio(white,bg)?black:white
+        for(let i=1;i<=100;i++){let c=mix(wanted,end,i/100);if(ratio(c,bg)>=min)return c}
+        return end
+    }
     property string editBoard: ""
     property int editSlot: -1
     property var editGeneration: null
@@ -30,13 +47,79 @@ Rectangle {
     radius: 16
     implicitWidth: 350
     implicitHeight: Math.min(520, content.implicitHeight + 30)
-    SystemPalette { id: palette }
+    SystemPalette { id: systemPalette }
     function value(v, suffix) { return v === null || v === undefined ? "—" : String(v) + (suffix || "") }
     function label(b) {
         if (!b.connected) return "Offline"
         if (b.legacy_text !== undefined) return b.legacy_text
         return (b.layer_name || "L" + value(b.layer)) + " · " + value(b.wpm, " WPM") +
                " · " + (b.bt_name || (b.profile === null ? "BT —" : "BT" + b.profile))
+    }
+    component ThemedLabel: Label {
+        color: root.safeInk
+    }
+    component ThemedButton: Button {
+        id: button
+        readonly property color fill: (checked || highlighted) ? root.selectedSurface : root.raised
+        readonly property color fg: root.legible(root.safeInk,fill,4.5)
+        padding: 8
+        background: Rectangle {
+            radius: 7
+            color: button.fill
+            border.width: button.activeFocus || button.checked || button.highlighted ? 2 : 1
+            border.color: root.legible(button.activeFocus || button.checked || button.highlighted ? root.safeAccent : root.edge,button.fill,3)
+        }
+        contentItem: Label {
+            text: button.text
+            color: button.fg
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            font: button.font
+        }
+    }
+    component ThemedSwitch: Switch {
+        id: sw
+        spacing: 8
+        padding: 5
+        indicator: Rectangle {
+            implicitWidth: 36; implicitHeight: 20; radius: 10
+            x: sw.leftPadding; y: (sw.height-height)/2
+            color: sw.checked ? root.selectedSurface : root.raised
+            border.color: root.legible(sw.checked ? root.safeAccent : root.edge,color,3)
+            border.width: sw.activeFocus ? 2 : 1
+            Rectangle {
+                width: 14; height: 14; radius: 7; y: 3
+                x: sw.checked ? parent.width-width-3 : 3
+                color: root.legible(root.safeInk,parent.color,3)
+            }
+        }
+        contentItem: Label {
+            text: sw.text; color: root.safeInk
+            leftPadding: sw.indicator.width+sw.spacing
+            verticalAlignment: Text.AlignVCenter; font: sw.font
+        }
+    }
+    component ThemedCheckBox: CheckBox {
+        id: box
+        padding: 5; spacing: 5
+        indicator: Rectangle {
+            implicitWidth: 18; implicitHeight: 18; radius: 4
+            x: box.leftPadding; y: (box.height-height)/2
+            color: box.checked ? root.selectedSurface : root.raised
+            border.color: root.legible(box.checked ? root.safeAccent : root.edge,color,3)
+            border.width: box.activeFocus ? 2 : 1
+            Label { anchors.centerIn: parent; text: box.checked ? "✓" : ""; color: root.legible(root.safeInk,parent.color,4.5); font.bold: true }
+        }
+        contentItem: Label { text: box.text; color: root.safeInk; leftPadding: box.indicator.width+box.spacing; verticalAlignment: Text.AlignVCenter; font: box.font }
+    }
+    component ThemedTextField: TextField {
+        id: input
+        color: root.legible(root.safeInk,root.raised,4.5)
+        placeholderTextColor: root.legible(root.muted,root.raised,4.5)
+        selectByMouse: true
+        selectionColor: root.safeAccent
+        selectedTextColor: root.legible(root.surface,root.safeAccent,4.5)
+        background: Rectangle { radius: 7; color: root.raised; border.width: input.activeFocus?2:1; border.color: root.legible(input.activeFocus?root.safeAccent:root.edge,color,3) }
     }
     ScrollView {
         anchors.fill: parent
@@ -48,8 +131,8 @@ Rectangle {
             spacing: 10
             RowLayout {
                 Layout.fillWidth: true
-                Label { Layout.fillWidth: true; text: "Tickle My Keys"; font.pixelSize: 19; font.bold: true; color: root.ink }
-                ToolButton {
+                ThemedLabel { Layout.fillWidth: true; text: "Tickle My Keys"; font.pixelSize: 19; font.bold: true; color: root.safeInk }
+                ThemedButton {
                     objectName: "closePanel"
                     visible: root.showClose
                     text: "×"
@@ -60,18 +143,18 @@ Rectangle {
                     onClicked: root.closeRequested()
                 }
             }
-            Label {
+            ThemedLabel {
                 text: root.model.snapshot.boards.filter(b => b.connected).length + " connected / " + root.model.snapshot.boards.length + " enrolled"
-                color: root.ink; opacity: 0.75
+                color: root.muted
             }
-            Label {
+            ThemedLabel {
                 visible: !root.model.snapshot.available || root.model.error !== ""
                 text: root.model.error || "Owner registry unavailable"
                 wrapMode: Text.Wrap; Layout.fillWidth: true
             }
             Repeater {
                 model: root.model.snapshot.boards
-                delegate: Button {
+                delegate: ThemedButton {
                     required property var modelData
                     Layout.fillWidth: true
                     checkable: true
@@ -79,25 +162,25 @@ Rectangle {
                     onClicked: root.model.action(["select", modelData.id])
                     contentItem: Column {
                         spacing: 4
-                        Label {
+                        ThemedLabel {
                             width: parent.width
                             text: modelData.name; textFormat: Text.PlainText
-                            elide: Text.ElideRight; font.bold: true
+                            elide: Text.ElideRight; font.bold: true; color: root.legible(root.safeInk, root.model.snapshot.selected === modelData.id ? root.selectedSurface : root.raised, 4.5)
                         }
-                        Label {
+                        ThemedLabel {
                             width: parent.width
                             text: root.label(modelData) + (modelData.legacy_text === undefined && modelData.connected ? " · " + root.value(modelData.battery_percent, "%") : "")
-                            textFormat: Text.PlainText; elide: Text.ElideRight
+                            textFormat: Text.PlainText; elide: Text.ElideRight; color: root.legible(root.safeInk, root.model.snapshot.selected === modelData.id ? root.selectedSurface : root.raised, 4.5)
                         }
                     }
                 }
             }
             RowLayout {
-                Label { text: "Size" }
+                ThemedLabel { text: "Size" }
                 Repeater {
                     objectName: "densityChoices"
                     model: ["small", "medium", "large"]
-                    delegate: Button {
+                    delegate: ThemedButton {
                         required property string modelData
                         Layout.fillWidth: true
                         text: modelData.charAt(0).toUpperCase()
@@ -113,13 +196,13 @@ Rectangle {
                     }
                 }
             }
-            Switch {
+            ThemedSwitch {
                 text: "Follow typing (WPM estimate)"
                 visible: root.model.snapshot.controls.follow_activity === true
                 checked: root.model.snapshot.follow
                 onToggled: root.model.action(["follow", checked ? "on" : "off"])
             }
-            Label {
+            ThemedLabel {
                 visible: root.model.snapshot.mode === "legacy-display"
                 text: "Legacy status: field selection and typing follow require a newer TMK helper."
                 wrapMode: Text.WordWrap
@@ -131,7 +214,7 @@ Rectangle {
                 spacing: 5
                 Repeater {
                     model: ["layer","wpm","bt","battery","transport"]
-                    CheckBox {
+                    ThemedCheckBox {
                         required property string modelData
                         text: modelData === "wpm" ? "WPM" : modelData === "bt" ? "BT profile" : modelData
                         checked: root.model.snapshot.fields.indexOf(modelData) >= 0
@@ -143,7 +226,7 @@ Rectangle {
                     }
                 }
             }
-            Button {
+            ThemedButton {
                 Layout.fillWidth: true
                 objectName: "editBtName"
                 text: "Name current Bluetooth slot locally"
@@ -160,19 +243,19 @@ Rectangle {
             ColumnLayout {
                 Layout.fillWidth: true
                 visible: root.editBoard !== ""
-                Label {
+                ThemedLabel {
                     Layout.fillWidth: true
                     text: "Local name for BT " + root.editSlot + " · " + root.editBoard
                     textFormat: Text.PlainText; elide: Text.ElideRight
                 }
-                TextField { id: aliasField; objectName: "btAliasField"; Layout.fillWidth: true; maximumLength: 24; placeholderText: "e.g. Steam Deck" }
-                Label {
+                ThemedTextField { id: aliasField; objectName: "btAliasField"; Layout.fillWidth: true; maximumLength: 24; placeholderText: "e.g. Steam Deck" }
+                ThemedLabel {
                     visible: !root.sameTarget
                     text: "Target changed. Cancel and select the intended keyboard."
                     wrapMode: Text.WordWrap; Layout.fillWidth: true
                 }
                 RowLayout {
-                    Button {
+                    ThemedButton {
                         objectName: "saveBtName"
                         text: "Save"
                         enabled: root.model.busy !== true && root.sameTarget && aliasField.text.trim() !== ""
@@ -181,7 +264,7 @@ Rectangle {
                             root.editBoard = ""
                         }
                     }
-                    Button {
+                    ThemedButton {
                         objectName: "clearBtName"
                         text: "Clear"
                         enabled: root.model.busy !== true && root.sameTarget
@@ -190,16 +273,16 @@ Rectangle {
                             root.editBoard = ""
                         }
                     }
-                    Button { text: "Cancel"; onClicked: root.editBoard = "" }
+                    ThemedButton { text: "Cancel"; onClicked: root.editBoard = "" }
                 }
             }
-            Label {
+            ThemedLabel {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 text: "Layer and Bluetooth controls are read-only on the current owner. Select profiles using the keyboard."
-                opacity: 0.75
+                color: root.muted
             }
-            Button {
+            ThemedButton {
                 Layout.fillWidth: true
                 text: "Open Workbench"
                 onClicked: root.model.action(root.model.snapshot.selected ? ["open","--profile",root.model.snapshot.selected] : ["open"])
