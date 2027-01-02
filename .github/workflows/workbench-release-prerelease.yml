@@ -1,0 +1,372 @@
+name: Publish explicitly approved immutable Workbench prerelease
+on:
+  push:
+    branches: [dot/tmk-workbench-final-themed-publish-20270102]
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: tmk-workbench-beta-67a58b918599
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/dot/tmk-workbench-final-themed-publish-20270102' && github.event.before == '67a58b918599a58d6f67fcc4b1db9866e98ac0fa' && github.event.after == github.sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_COMMIT: 67a58b918599a58d6f67fcc4b1db9866e98ac0fa
+      SOURCE_TREE: c739fc5956634fb68230fa91ad068c3d0acf3906
+      TAG: tmk-workbench-beta-67a58b918599
+      APPROVED_RECEIPTS_JSON: '[{"tree":"ae6f1a416974ddc78199daf72d590bfa6b3caf27","files":[".github/workflows/dot-final-workbench-parallel-qa.yml","tools/rmk-desktop/tests/fixtures/autoscan_native.sh","tools/rmk-desktop/tests/fixtures/behavior_fake_batch_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_combo_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_fallback_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_fork_create_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_practice_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_recovery_batch_owner.py","tools/rmk-desktop/tests/fixtures/behavior_visual_fake_owner.py","tools/rmk-desktop/tests/fixtures/behavior_visual_native.sh","tools/rmk-desktop/tests/fixtures/beta_usb_switch_ui.py","tools/rmk-desktop/tests/fixtures/check_practice_input.py","tools/rmk-desktop/tests/fixtures/click_batch_text.py","tools/rmk-desktop/tests/fixtures/click_behavior_refresh.py","tools/rmk-desktop/tests/fixtures/click_behavior_tab.py","tools/rmk-desktop/tests/fixtures/click_fallback_text.py","tools/rmk-desktop/tests/fixtures/click_fork_create_text.py","tools/rmk-desktop/tests/fixtures/click_legacy_fixture_text.py","tools/rmk-desktop/tests/fixtures/click_practice_text.py","tools/rmk-desktop/tests/fixtures/click_recovery_batch_text.py","tools/rmk-desktop/tests/fixtures/guided_setup_qa.sh","tools/rmk-desktop/tests/fixtures/key_course_autostart_native.sh","tools/rmk-desktop/tests/fixtures/key_course_selected_native.sh","tools/rmk-desktop/tests/fixtures/rail_exact_click.py","tools/rmk-desktop/tests/fixtures/recovery_matrix_native.sh"],"run":53338257312,"path":".github/workflows/dot-final-workbench-parallel-qa.yml","branch":"dot/tmk-final-archive-parallel-qa-v5-20270101","name":"factory","head":"102d831575e7ebee71119f95235bd12c45061dfb","run_conclusion":"failure","job":165184475919,"required":["Verify immutable source parent","Exact first-flash and factory-source feature tests, separate from ordinary package","Actual selected-only factory host feature fixture (synthetic)","Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"],"artifact":{"id":18482435808,"name":"final-factory-source-feature-proof","size":958657,"sha":"70456498056b8a337065c2e95fdfa6521135a851add3906b90cb27e85188844d"}},{"tree":"ae6f1a416974ddc78199daf72d590bfa6b3caf27","files":[".github/workflows/dot-final-workbench-parallel-qa.yml","tools/rmk-desktop/tests/fixtures/autoscan_native.sh","tools/rmk-desktop/tests/fixtures/behavior_fake_batch_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_combo_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_fallback_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_fork_create_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_practice_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_recovery_batch_owner.py","tools/rmk-desktop/tests/fixtures/behavior_visual_fake_owner.py","tools/rmk-desktop/tests/fixtures/behavior_visual_native.sh","tools/rmk-desktop/tests/fixtures/beta_usb_switch_ui.py","tools/rmk-desktop/tests/fixtures/check_practice_input.py","tools/rmk-desktop/tests/fixtures/click_batch_text.py","tools/rmk-desktop/tests/fixtures/click_behavior_refresh.py","tools/rmk-desktop/tests/fixtures/click_behavior_tab.py","tools/rmk-desktop/tests/fixtures/click_fallback_text.py","tools/rmk-desktop/tests/fixtures/click_fork_create_text.py","tools/rmk-desktop/tests/fixtures/click_legacy_fixture_text.py","tools/rmk-desktop/tests/fixtures/click_practice_text.py","tools/rmk-desktop/tests/fixtures/click_recovery_batch_text.py","tools/rmk-desktop/tests/fixtures/guided_setup_qa.sh","tools/rmk-desktop/tests/fixtures/key_course_autostart_native.sh","tools/rmk-desktop/tests/fixtures/key_course_selected_native.sh","tools/rmk-desktop/tests/fixtures/rail_exact_click.py","tools/rmk-desktop/tests/fixtures/recovery_matrix_native.sh"],"run":53338257312,"path":".github/workflows/dot-final-workbench-parallel-qa.yml","branch":"dot/tmk-final-archive-parallel-qa-v5-20270101","name":"archive","head":"102d831575e7ebee71119f95235bd12c45061dfb","run_conclusion":"failure","job":165184476274,"required":["Verify immutable source parent","Build only exact ordinary binaries (no experimental features)","Test exact portable wrapper boundary and managed handoff fixtures","Verify ELF portable glibc floor, no firmware outputs","Assemble standalone archive without installer or service mutation","Verify extracted package helper refusal and exact source parity","Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"],"artifact":{"id":18481627405,"name":"exact-reviewed-standalone-workbench-build-only","size":8726782,"sha":"47f288fe53a77577237ee8f5b983037b780fb7b24149f9b5266e3b9d2b347568"}},{"tree":"ae6f1a416974ddc78199daf72d590bfa6b3caf27","files":[".github/workflows/dot-final-workbench-parallel-qa.yml","tools/rmk-desktop/tests/fixtures/autoscan_native.sh","tools/rmk-desktop/tests/fixtures/behavior_fake_batch_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_combo_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_fallback_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_fork_create_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_practice_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_recovery_batch_owner.py","tools/rmk-desktop/tests/fixtures/behavior_visual_fake_owner.py","tools/rmk-desktop/tests/fixtures/behavior_visual_native.sh","tools/rmk-desktop/tests/fixtures/beta_usb_switch_ui.py","tools/rmk-desktop/tests/fixtures/check_practice_input.py","tools/rmk-desktop/tests/fixtures/click_batch_text.py","tools/rmk-desktop/tests/fixtures/click_behavior_refresh.py","tools/rmk-desktop/tests/fixtures/click_behavior_tab.py","tools/rmk-desktop/tests/fixtures/click_fallback_text.py","tools/rmk-desktop/tests/fixtures/click_fork_create_text.py","tools/rmk-desktop/tests/fixtures/click_legacy_fixture_text.py","tools/rmk-desktop/tests/fixtures/click_practice_text.py","tools/rmk-desktop/tests/fixtures/click_recovery_batch_text.py","tools/rmk-desktop/tests/fixtures/guided_setup_qa.sh","tools/rmk-desktop/tests/fixtures/key_course_autostart_native.sh","tools/rmk-desktop/tests/fixtures/key_course_selected_native.sh","tools/rmk-desktop/tests/fixtures/rail_exact_click.py","tools/rmk-desktop/tests/fixtures/recovery_matrix_native.sh"],"run":53338257312,"path":".github/workflows/dot-final-workbench-parallel-qa.yml","branch":"dot/tmk-final-archive-parallel-qa-v5-20270101","name":"native-unit","head":"102d831575e7ebee71119f95235bd12c45061dfb","run_conclusion":"failure","job":165184476326,"required":["Verify immutable source parent","Exact default native and owner tests","Browser WebAssembly build (not shipped in this archive)"]},{"tree":"ae6f1a416974ddc78199daf72d590bfa6b3caf27","files":[".github/workflows/dot-final-workbench-parallel-qa.yml","tools/rmk-desktop/tests/fixtures/autoscan_native.sh","tools/rmk-desktop/tests/fixtures/behavior_fake_batch_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_combo_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_fallback_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_fork_create_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_practice_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_recovery_batch_owner.py","tools/rmk-desktop/tests/fixtures/behavior_visual_fake_owner.py","tools/rmk-desktop/tests/fixtures/behavior_visual_native.sh","tools/rmk-desktop/tests/fixtures/beta_usb_switch_ui.py","tools/rmk-desktop/tests/fixtures/check_practice_input.py","tools/rmk-desktop/tests/fixtures/click_batch_text.py","tools/rmk-desktop/tests/fixtures/click_behavior_refresh.py","tools/rmk-desktop/tests/fixtures/click_behavior_tab.py","tools/rmk-desktop/tests/fixtures/click_fallback_text.py","tools/rmk-desktop/tests/fixtures/click_fork_create_text.py","tools/rmk-desktop/tests/fixtures/click_legacy_fixture_text.py","tools/rmk-desktop/tests/fixtures/click_practice_text.py","tools/rmk-desktop/tests/fixtures/click_recovery_batch_text.py","tools/rmk-desktop/tests/fixtures/guided_setup_qa.sh","tools/rmk-desktop/tests/fixtures/key_course_autostart_native.sh","tools/rmk-desktop/tests/fixtures/key_course_selected_native.sh","tools/rmk-desktop/tests/fixtures/rail_exact_click.py","tools/rmk-desktop/tests/fixtures/recovery_matrix_native.sh"],"run":53338257312,"path":".github/workflows/dot-final-workbench-parallel-qa.yml","branch":"dot/tmk-final-archive-parallel-qa-v5-20270101","name":"cli","head":"102d831575e7ebee71119f95235bd12c45061dfb","run_conclusion":"failure","job":165184476632,"required":["Verify exact runtime source and QA-only child","Actual installed per-tag CLI synthetic Unix owner qualification","Existing behavior CLI and beta terminal regression fixtures"]},{"tree":"ae6f1a416974ddc78199daf72d590bfa6b3caf27","files":[".github/workflows/dot-final-workbench-parallel-qa.yml","tools/rmk-desktop/tests/fixtures/autoscan_native.sh","tools/rmk-desktop/tests/fixtures/behavior_fake_batch_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_combo_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_fallback_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_fork_create_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_practice_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_recovery_batch_owner.py","tools/rmk-desktop/tests/fixtures/behavior_visual_fake_owner.py","tools/rmk-desktop/tests/fixtures/behavior_visual_native.sh","tools/rmk-desktop/tests/fixtures/beta_usb_switch_ui.py","tools/rmk-desktop/tests/fixtures/check_practice_input.py","tools/rmk-desktop/tests/fixtures/click_batch_text.py","tools/rmk-desktop/tests/fixtures/click_behavior_refresh.py","tools/rmk-desktop/tests/fixtures/click_behavior_tab.py","tools/rmk-desktop/tests/fixtures/click_fallback_text.py","tools/rmk-desktop/tests/fixtures/click_fork_create_text.py","tools/rmk-desktop/tests/fixtures/click_legacy_fixture_text.py","tools/rmk-desktop/tests/fixtures/click_practice_text.py","tools/rmk-desktop/tests/fixtures/click_recovery_batch_text.py","tools/rmk-desktop/tests/fixtures/guided_setup_qa.sh","tools/rmk-desktop/tests/fixtures/key_course_autostart_native.sh","tools/rmk-desktop/tests/fixtures/key_course_selected_native.sh","tools/rmk-desktop/tests/fixtures/rail_exact_click.py","tools/rmk-desktop/tests/fixtures/recovery_matrix_native.sh"],"run":53338257312,"path":".github/workflows/dot-final-workbench-parallel-qa.yml","branch":"dot/tmk-final-archive-parallel-qa-v5-20270101","name":"native-drafts","head":"102d831575e7ebee71119f95235bd12c45061dfb","run_conclusion":"failure","job":165185999393,"required":["Verify immutable source parent","Run actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093","Verify and use exact extracted ordinary package binaries for all actual fixtures","Actual native draft four successive keys and exact apply with synthetic owner","Actual draft review cancel, restore, apply and stale refusal","Actual native fork creation from allocated empty slot and cancel","Verify actual ordinary fixture binaries remain exact","Seal exact extracted binary receipt and actual shard proof","Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"],"artifact":{"id":18482054192,"name":"final-native-drafts-synthetic","size":11622837,"sha":"df51f8e1270362db025d012e4fd7a0706de172d19b2091a64b189c12bad271f2"}},{"tree":"ae6f1a416974ddc78199daf72d590bfa6b3caf27","files":[".github/workflows/dot-final-workbench-parallel-qa.yml","tools/rmk-desktop/tests/fixtures/autoscan_native.sh","tools/rmk-desktop/tests/fixtures/behavior_fake_batch_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_combo_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_fallback_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_fork_create_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_practice_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_recovery_batch_owner.py","tools/rmk-desktop/tests/fixtures/behavior_visual_fake_owner.py","tools/rmk-desktop/tests/fixtures/behavior_visual_native.sh","tools/rmk-desktop/tests/fixtures/beta_usb_switch_ui.py","tools/rmk-desktop/tests/fixtures/check_practice_input.py","tools/rmk-desktop/tests/fixtures/click_batch_text.py","tools/rmk-desktop/tests/fixtures/click_behavior_refresh.py","tools/rmk-desktop/tests/fixtures/click_behavior_tab.py","tools/rmk-desktop/tests/fixtures/click_fallback_text.py","tools/rmk-desktop/tests/fixtures/click_fork_create_text.py","tools/rmk-desktop/tests/fixtures/click_legacy_fixture_text.py","tools/rmk-desktop/tests/fixtures/click_practice_text.py","tools/rmk-desktop/tests/fixtures/click_recovery_batch_text.py","tools/rmk-desktop/tests/fixtures/guided_setup_qa.sh","tools/rmk-desktop/tests/fixtures/key_course_autostart_native.sh","tools/rmk-desktop/tests/fixtures/key_course_selected_native.sh","tools/rmk-desktop/tests/fixtures/rail_exact_click.py","tools/rmk-desktop/tests/fixtures/recovery_matrix_native.sh"],"run":53338257312,"path":".github/workflows/dot-final-workbench-parallel-qa.yml","branch":"dot/tmk-final-archive-parallel-qa-v5-20270101","name":"native-connection","head":"102d831575e7ebee71119f95235bd12c45061dfb","run_conclusion":"failure","job":165185999459,"required":["Verify immutable source parent","Run actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093","Verify and use exact extracted ordinary package binaries for all actual fixtures","Actual native managed owner read-only recovery matrix","Actual native guided connection","Actual native direct-read transition and failed prior release (synthetic only)","Actual native guided rename, cancel and local forget persistence","Actual native four-mode rail switch and exact recovery","Verify actual ordinary fixture binaries remain exact","Seal exact extracted binary receipt and actual shard proof","Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"],"artifact":{"id":18481887566,"name":"final-native-connection-synthetic","size":9413013,"sha":"3b813f4d3705c77a99ea58f2784c72ae51a937ef3981bf2e0a9a5f9da0c9c54f"}},{"tree":"ae6f1a416974ddc78199daf72d590bfa6b3caf27","files":[".github/workflows/dot-final-workbench-parallel-qa.yml","tools/rmk-desktop/tests/fixtures/autoscan_native.sh","tools/rmk-desktop/tests/fixtures/behavior_fake_batch_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_combo_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_fallback_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_fork_create_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_practice_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_recovery_batch_owner.py","tools/rmk-desktop/tests/fixtures/behavior_visual_fake_owner.py","tools/rmk-desktop/tests/fixtures/behavior_visual_native.sh","tools/rmk-desktop/tests/fixtures/beta_usb_switch_ui.py","tools/rmk-desktop/tests/fixtures/check_practice_input.py","tools/rmk-desktop/tests/fixtures/click_batch_text.py","tools/rmk-desktop/tests/fixtures/click_behavior_refresh.py","tools/rmk-desktop/tests/fixtures/click_behavior_tab.py","tools/rmk-desktop/tests/fixtures/click_fallback_text.py","tools/rmk-desktop/tests/fixtures/click_fork_create_text.py","tools/rmk-desktop/tests/fixtures/click_legacy_fixture_text.py","tools/rmk-desktop/tests/fixtures/click_practice_text.py","tools/rmk-desktop/tests/fixtures/click_recovery_batch_text.py","tools/rmk-desktop/tests/fixtures/guided_setup_qa.sh","tools/rmk-desktop/tests/fixtures/key_course_autostart_native.sh","tools/rmk-desktop/tests/fixtures/key_course_selected_native.sh","tools/rmk-desktop/tests/fixtures/rail_exact_click.py","tools/rmk-desktop/tests/fixtures/recovery_matrix_native.sh"],"run":53338257312,"path":".github/workflows/dot-final-workbench-parallel-qa.yml","branch":"dot/tmk-final-archive-parallel-qa-v5-20270101","name":"native-behaviors-core","head":"102d831575e7ebee71119f95235bd12c45061dfb","run_conclusion":"failure","job":165185999480,"required":["Verify immutable source parent","Run actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093","Verify and use exact extracted ordinary package binaries for all actual fixtures","Actual native first-class combo add edit delete with synthetic owner only","Actual native paired key and combo choice with synthetic owner only","Actual native paired original-value choice with synthetic owner only","Actual native sticky slot structured edit with synthetic owner only","Actual native Morse slot structured edit with synthetic owner only","Actual native fork slot structured edit with synthetic owner only","Verify actual ordinary fixture binaries remain exact","Seal exact extracted binary receipt and actual shard proof","Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"],"artifact":{"id":18482850131,"name":"final-native-behaviors-core-synthetic","size":3231652,"sha":"236aa752bb6bb790168f9a457f9c96a7d3ba2b0135d74d948a501798a9956d8c"}},{"tree":"ae6f1a416974ddc78199daf72d590bfa6b3caf27","files":[".github/workflows/dot-final-workbench-parallel-qa.yml","tools/rmk-desktop/tests/fixtures/autoscan_native.sh","tools/rmk-desktop/tests/fixtures/behavior_fake_batch_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_combo_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_fallback_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_fork_create_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_practice_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_recovery_batch_owner.py","tools/rmk-desktop/tests/fixtures/behavior_visual_fake_owner.py","tools/rmk-desktop/tests/fixtures/behavior_visual_native.sh","tools/rmk-desktop/tests/fixtures/beta_usb_switch_ui.py","tools/rmk-desktop/tests/fixtures/check_practice_input.py","tools/rmk-desktop/tests/fixtures/click_batch_text.py","tools/rmk-desktop/tests/fixtures/click_behavior_refresh.py","tools/rmk-desktop/tests/fixtures/click_behavior_tab.py","tools/rmk-desktop/tests/fixtures/click_fallback_text.py","tools/rmk-desktop/tests/fixtures/click_fork_create_text.py","tools/rmk-desktop/tests/fixtures/click_legacy_fixture_text.py","tools/rmk-desktop/tests/fixtures/click_practice_text.py","tools/rmk-desktop/tests/fixtures/click_recovery_batch_text.py","tools/rmk-desktop/tests/fixtures/guided_setup_qa.sh","tools/rmk-desktop/tests/fixtures/key_course_autostart_native.sh","tools/rmk-desktop/tests/fixtures/key_course_selected_native.sh","tools/rmk-desktop/tests/fixtures/rail_exact_click.py","tools/rmk-desktop/tests/fixtures/recovery_matrix_native.sh"],"run":53338257312,"path":".github/workflows/dot-final-workbench-parallel-qa.yml","branch":"dot/tmk-final-archive-parallel-qa-v5-20270101","name":"native-theme-live","head":"102d831575e7ebee71119f95235bd12c45061dfb","run_conclusion":"failure","job":165185999499,"required":["Verify immutable source parent","Run actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093","Verify and use exact extracted ordinary package binaries for all actual fixtures","Actual native palette, swatch picker and live Omarchy change","Actual focused WASD, duplicate and loss-of-focus diagnostics","Actual configured layer rarity panel","Actual opt-in focused OS live key preview and safe focus loss","Verify actual ordinary fixture binaries remain exact","Seal exact extracted binary receipt and actual shard proof","Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"],"artifact":{"id":18481558121,"name":"final-native-theme-live-synthetic","size":4816022,"sha":"1cb82a787c89e1e4c8e7b2a626dc8a9bcace88148b39e77225873a2d73a304a2"}},{"tree":"ae6f1a416974ddc78199daf72d590bfa6b3caf27","files":[".github/workflows/dot-final-workbench-parallel-qa.yml","tools/rmk-desktop/tests/fixtures/autoscan_native.sh","tools/rmk-desktop/tests/fixtures/behavior_fake_batch_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_combo_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_fallback_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_fork_create_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_practice_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_recovery_batch_owner.py","tools/rmk-desktop/tests/fixtures/behavior_visual_fake_owner.py","tools/rmk-desktop/tests/fixtures/behavior_visual_native.sh","tools/rmk-desktop/tests/fixtures/beta_usb_switch_ui.py","tools/rmk-desktop/tests/fixtures/check_practice_input.py","tools/rmk-desktop/tests/fixtures/click_batch_text.py","tools/rmk-desktop/tests/fixtures/click_behavior_refresh.py","tools/rmk-desktop/tests/fixtures/click_behavior_tab.py","tools/rmk-desktop/tests/fixtures/click_fallback_text.py","tools/rmk-desktop/tests/fixtures/click_fork_create_text.py","tools/rmk-desktop/tests/fixtures/click_legacy_fixture_text.py","tools/rmk-desktop/tests/fixtures/click_practice_text.py","tools/rmk-desktop/tests/fixtures/click_recovery_batch_text.py","tools/rmk-desktop/tests/fixtures/guided_setup_qa.sh","tools/rmk-desktop/tests/fixtures/key_course_autostart_native.sh","tools/rmk-desktop/tests/fixtures/key_course_selected_native.sh","tools/rmk-desktop/tests/fixtures/rail_exact_click.py","tools/rmk-desktop/tests/fixtures/recovery_matrix_native.sh"],"run":53338257312,"path":".github/workflows/dot-final-workbench-parallel-qa.yml","branch":"dot/tmk-final-archive-parallel-qa-v5-20270101","name":"native-game-visual","head":"102d831575e7ebee71119f95235bd12c45061dfb","run_conclusion":"failure","job":165185999518,"required":["Verify immutable source parent","Run actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093","Verify and use exact extracted ordinary package binaries for all actual fixtures","Actual WPM plot with synthetic wall history","Actual key course autostart, ladder bypass refusal and 11 controls","Actual selected all-key logical positions and focus safety","Actual visual behavior cards, empty state and exact recovery","Verify actual ordinary fixture binaries remain exact","Seal exact extracted binary receipt and actual shard proof","Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"],"artifact":{"id":18482776522,"name":"final-native-game-visual-synthetic","size":2712421,"sha":"6830261c2ebc3692fac7bfde80aeef734226e4cd5520f95a3c6bc01fe8729eff"}},{"head":"2952b4dcbc06d807a2faad4c5c17be178662cdc6","tree":"b7f0d3e9c877fbd181385faf6a1ff26dd8315298","files":[".github/workflows/dot-final-repair-practice-fallback-v5.yml","tools/rmk-desktop/tests/fixtures/behavior_fake_fallback_owner.py","tools/rmk-desktop/tests/fixtures/behavior_fake_practice_owner.py","tools/rmk-desktop/tests/fixtures/check_practice_input.py","tools/rmk-desktop/tests/fixtures/click_fallback_text.py","tools/rmk-desktop/tests/fixtures/click_practice_text.py"],"run":53340002113,"path":".github/workflows/dot-final-repair-practice-fallback-v5.yml","branch":"dot/tmk-final-repair-practice-fallback-v5-20270102","name":"native-drafts-practice-fallback-repair","run_conclusion":"success","job":165190055139,"required":["Verify immutable source parent","Run actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093","Verify and use exact extracted ordinary package binaries for all actual fixtures","Actual native practice pause and repeated typing after draft capture","Actual native fallback on upper layer and pending base draft","Verify actual ordinary fixture binaries remain exact","Seal exact extracted binary receipt and actual shard proof","Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"],"artifact":{"id":18483021989,"name":"repaired-native-drafts-practice-fallback-synthetic","size":2708532,"sha":"fc7e886ad383c51d3ea6dc0eed54fb0e7c12ebd1f6edb9e02f603e24d3b895b9"}}]'
+      APPROVED_ARCHIVE_RUN: "53338257312"
+      APPROVED_ARCHIVE_JOB: "165184476274"
+      APPROVED_ARCHIVE_HEAD: 102d831575e7ebee71119f95235bd12c45061dfb
+      APPROVED_ARCHIVE_TREE: ae6f1a416974ddc78199daf72d590bfa6b3caf27
+      APPROVED_ARCHIVE_ID: "18481627405"
+      EXPECTED_OUTER_BYTES: "8726782"
+      EXPECTED_OUTER_ZIP_SHA256: 47f288fe53a77577237ee8f5b983037b780fb7b24149f9b5266e3b9d2b347568
+      EXPECTED_BYTES: "8735841"
+      EXPECTED_SHA256: 403cdbb774755d6813ace7904f3ba74f66a59f2ffd687726567f7ff0d4784bd5
+      EXPECTED_SIDECAR_SHA256: 99a19d5a9fb5139f7c9be1ab6eaac33d2466e25f5533003a9b5c826aa57ad875
+      EXPECTED_INNER_MANIFEST_SHA256: 2dc6b2e5522936310a814a3b4bcfa5014aba7989a29ee101cdd695f4635597c2
+      EXPECTED_BETA_CLI_MANIFEST_SHA256: 88a8fcea59cf8f72519688354eee9edeb883c1eb5bb4380a3a1f88399ae71ffb
+      EXPECTED_DESKTOP_SHA256: e8bdc53ed6ef795e8678651aaa22f5f03cf26b0dc18afd6a8b78446972d99ab2
+      EXPECTED_STATUS_SHA256: 982254e7be992f86839244b13b0a62a3d43a9787866cce8067d661b6d511fcf2
+      EXPECTED_PREVIOUS_ID: "506908068"
+      EXPECTED_LATEST: tmk-tools-v0.3.3
+      EXPECTED_LATEST_ID: "506851882"
+    steps:
+      - name: Verify pinned build-only artifact and exact source
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          test "$GITHUB_REPOSITORY" = "WaylonWalker/rmk-config-42block"
+          python3 - <<'PY'
+          import os,json,subprocess,re
+          e=os.environ
+          def gh(path): return json.loads(subprocess.check_output(['gh','api',f"repos/{e['GITHUB_REPOSITORY']}/"+path]))
+          source=gh('commits/'+e['SOURCE_COMMIT']); publisher=gh('commits/'+e['GITHUB_SHA'])
+          assert source['sha']==e['SOURCE_COMMIT'] and source['commit']['tree']['sha']==e['SOURCE_TREE']
+          assert publisher['sha']==e['GITHUB_SHA'] and [p['sha'] for p in publisher['parents']]==[e['SOURCE_COMMIT']]
+          assert [f['filename'] for f in publisher['files']]==['.github/workflows/workbench-release-prerelease.yml']
+          specs=json.loads(e['APPROVED_RECEIPTS_JSON'])
+          expected={'archive','native-unit','cli','factory','native-connection','native-behaviors-core','native-drafts','native-game-visual','native-theme-live','native-drafts-practice-fallback-repair'}
+          repair='native-drafts-practice-fallback-repair'
+          failed={'Actual native practice pause and repeated typing after draft capture','Actual native fallback on upper layer and pending base draft'}
+          assert len(specs)==len(expected) and {s['name'] for s in specs}==expected and len({s['job'] for s in specs})==len(expected)
+          for spec in specs:
+              run=gh('actions/runs/'+str(spec['run']))
+              assert (run['id'],run['head_sha'],run['head_branch'],run['path'],run['event'],run['status'],run['conclusion'])==(spec['run'],spec['head'],spec['branch'],spec['path'],'push','completed',spec['run_conclusion'])
+              qa=gh('commits/'+spec['head'])
+              assert qa['sha']==spec['head'] and qa['commit']['tree']['sha']==spec['tree'] and [p['sha'] for p in qa['parents']]==[e['SOURCE_COMMIT']]
+              assert {f['filename'] for f in qa['files']}==set(spec['files']) and spec['path'] in spec['files']
+              assert all(p.startswith('.github/workflows/') or p.startswith('tools/rmk-desktop/tests/fixtures/') for p in spec['files'])
+              if spec['name']==repair:
+                  assert spec['run']!=int(e['APPROVED_ARCHIVE_RUN']) and spec['run_conclusion']=='success' and failed<=set(spec['required'])
+              else:
+                  assert run['id']==int(e['APPROVED_ARCHIVE_RUN']) and run['head_sha']==e['APPROVED_ARCHIVE_HEAD'] and qa['commit']['tree']['sha']==e['APPROVED_ARCHIVE_TREE']
+                  assert spec['run_conclusion']=='failure'
+              job=gh('actions/jobs/'+str(spec['job']))
+              assert job['id']==spec['job'] and job['run_id']==run['id'] and job.get('head_sha',run['head_sha'])==run['head_sha']
+              assert job['name']==spec['name'] and job['status']=='completed' and job['conclusion']==('failure' if spec['name']=='native-drafts' else 'success')
+              steps={s['name']:s for s in job['steps']}
+              actual_failed={s['name'] for s in job['steps'] if s['conclusion']=='failure'}
+              if spec['name']=='native-drafts':
+                  assert actual_failed==failed and not(set(spec['required'])&failed)
+                  assert {'Actual native draft four successive keys and exact apply with synthetic owner','Actual draft review cancel, restore, apply and stale refusal','Actual native fork creation from allocated empty slot and cancel','Verify actual ordinary fixture binaries remain exact','Seal exact extracted binary receipt and actual shard proof'}<=set(spec['required'])
+              else: assert not actual_failed
+              assert len(spec['required'])==len(set(spec['required'])) and all(steps[n]['status']=='completed' and steps[n]['conclusion']=='success' for n in spec['required'])
+              proof=spec.get('artifact')
+              if spec['name'] in ('native-unit','cli'): assert proof is None; continue
+              assert type(proof['id']) is int and proof['id']>0 and type(proof['size']) is int and proof['size']>0 and re.fullmatch('[0-9a-f]{64}',proof['sha'])
+              a=gh('actions/artifacts/'+str(proof['id']))
+              assert (a['id'],a['name'],a['size_in_bytes'],a['digest'],a['expired'])==(proof['id'],proof['name'],proof['size'],'sha256:'+proof['sha'],False)
+              assert a['workflow_run']['id']==run['id'] and a['workflow_run']['head_sha']==run['head_sha']
+              if spec['name']=='archive':
+                  assert proof['id']==int(e['APPROVED_ARCHIVE_ID']) and spec['job']==int(e['APPROVED_ARCHIVE_JOB']) and proof['size']==int(e['EXPECTED_OUTER_BYTES']) and proof['sha']==e['EXPECTED_OUTER_ZIP_SHA256']
+                  filename='approved.zip'
+              else: filename='proof-'+spec['name']+'.zip'
+              with open(filename,'wb') as out: subprocess.check_call(['gh','api',f"repos/{e['GITHUB_REPOSITORY']}/actions/artifacts/{proof['id']}/zip"],stdout=out)
+          PY
+          python3 - <<'PY'
+          import os,zipfile,tarfile,hashlib,pathlib,stat,re,subprocess,json,posixpath
+          e=os.environ;tag=e['TAG']; archive=tag+'.tar.gz';sidecar=archive+'.sha256'
+          assert pathlib.Path('approved.zip').stat().st_size==int(e['EXPECTED_OUTER_BYTES'])
+          assert hashlib.file_digest(open('approved.zip','rb'),'sha256').hexdigest()==e['EXPECTED_OUTER_ZIP_SHA256']
+          roots={
+              'native-connection':{'guided','autoscan','recovery','switch'},
+              'native-behaviors-core':{'combo-native-proof','paired-native-proof','paired-values-native-proof','extended-native-proof','morse-native-proof','fork-native-proof'},
+              'native-drafts':{'batch-native-proof','practice-proof','batch-recovery-proof','fallback-proof','fork-create-proof'},
+              'native-drafts-practice-fallback-repair':{'practice-proof','fallback-proof'},
+              'native-game-visual':{'wpm-proof','game-course','game-selected','behavior-visual'},
+              'native-theme-live':{'theme','diagnostics','rarity','live'},
+          }
+          for spec in json.loads(e['APPROVED_RECEIPTS_JSON']):
+              proof=spec.get('artifact')
+              if not proof or spec['name']=='archive':continue
+              path=pathlib.Path('proof-'+spec['name']+'.zip')
+              assert path.stat().st_size==proof['size'] and hashlib.file_digest(open(path,'rb'),'sha256').hexdigest()==proof['sha']
+              with zipfile.ZipFile(path) as z:
+                  names=[n for n in z.namelist() if not n.endswith('/')]
+                  assert len(names)==len(set(names))
+                  if spec['name']=='factory':
+                      assert z.read('SOURCE-COMMIT').decode()==e['SOURCE_COMMIT']+'\n'
+                      assert z.read('SOURCE-TREE').decode()==e['SOURCE_TREE']+'\n'
+                      feature=z.read('FEATURE-BINARIES-SHA256').decode().splitlines()
+                      assert [row.split()[0] for row in feature]==['ff4b9997be73932c582a0cf6836a61e0c91b5a289defa8dc8d15a942ff55cc06','69fe4c526e997fa26420a53e0dfbee7ace483ed9736cdfcdf30e035ce160e39c']
+                      assert 'Selected board: autoscan-sam - local context only' in z.read('factory-source.txt').decode()
+                      rows=z.read('SHA256SUMS').decode().splitlines()
+                      assert rows and {row.split('  ',1)[1] for row in rows}=={n for n in names if n.endswith('.png')}
+                      for row in rows:
+                          h,f=row.split('  ',1);assert hashlib.sha256(z.read(f)).hexdigest()==h
+                  else:
+                      prefix='native-package-proof/'
+                      assert z.read(prefix+'SOURCE-COMMIT').decode()==e['SOURCE_COMMIT']+'\n'
+                      assert z.read(prefix+'ARCHIVE-SHA256').decode()==f"{e['EXPECTED_SHA256']}  {archive}\n"
+                      assert z.read(prefix+'PACKAGE-BINARIES-SHA256').decode()==f"{e['EXPECTED_DESKTOP_SHA256']}  rmk-desktop\n{e['EXPECTED_STATUS_SHA256']}  rmk-status\n"
+                      assert z.read(prefix+'SHARD').decode()==spec['name']+'\n'
+                      assert z.read(prefix+'RUN-ID').decode()==str(spec['run'])+'\n'
+                      rows=z.read('SHA256SUMS').decode().splitlines();entries={}
+                      for row in rows:
+                          h,f=row.split('  ',1);f=posixpath.normpath(f)
+                          assert not f.startswith(('../','/')) and f not in entries and re.fullmatch('[0-9a-f]{64}',h)
+                          entries[f]=h
+                      assert set(entries)==set(names)-{'SHA256SUMS'}
+                      for f,h in entries.items():assert hashlib.sha256(z.read(f)).hexdigest()==h
+                      assert {f.split('/')[1] for f in entries if f.startswith('proof/')}==roots[spec['name']]
+                      if spec['name']=='native-drafts-practice-fallback-repair':
+                          # Independently retain the original 300px exact
+                          # input comparison, despite the tighter OCR crop.
+                          # These sealed screenshots are 8-bit RGB PNG.
+                          import struct,zlib
+                          def original_pixels(name):
+                              data=z.read('proof/practice-proof/'+name)
+                              expected_png={'typed-after.png':'bc548d96f766de9dc327480762fc88d0cb0e0f0874001cfafdea5a3b7f779306','cancel-capture.png':'f4719765d227812901eb985695dc5c9d768e1a3bd1a76ea3d9067996b31d3b75'}
+                              assert hashlib.sha256(data).hexdigest()==expected_png[name] and data[:8]==b'\x89PNG\r\n\x1a\n'
+                              p=8;payload=[];header=None
+                              while p<len(data):
+                                  n=struct.unpack_from('>I',data,p)[0];kind=data[p+4:p+8];chunk=data[p+8:p+8+n]
+                                  assert len(chunk)==n and p+12+n<=len(data)
+                                  assert zlib.crc32(kind+chunk)&0xffffffff==struct.unpack_from('>I',data,p+8+n)[0]
+                                  p+=12+n
+                                  if kind==b'IHDR':header=struct.unpack('>IIBBBBB',chunk)
+                                  if kind==b'IDAT':payload.append(chunk)
+                                  if kind==b'IEND':break
+                              assert p==len(data) and header==(1340,920,8,2,0,0,0)
+                              w,h=header[:2];stride=w*3
+                              raw=zlib.decompress(b''.join(payload));assert len(raw)==h*(stride+1)
+                              rows=[];prior=bytes(stride)
+                              for y in range(h):
+                                  offset=y*(stride+1);f=raw[offset];row=bytearray(raw[offset+1:offset+1+stride])
+                                  assert 0<=f<=4
+                                  for i in range(stride):
+                                      left=row[i-3] if i>=3 else 0;up=prior[i];corner=prior[i-3] if i>=3 else 0
+                                      if f==1:v=left
+                                      elif f==2:v=up
+                                      elif f==3:v=(left+up)//2
+                                      elif f==4:
+                                          mid=left+up-corner;pa,pb,pc=abs(mid-left),abs(mid-up),abs(mid-corner)
+                                          v=left if pa<=pb and pa<=pc else up if pb<=pc else corner
+                                      else:v=0
+                                      row[i]=(row[i]+v)&255
+                                  prior=bytes(row);rows.append(prior)
+                              def lime(x,y):
+                                  r,g,b=rows[y][x*3:x*3+3];return r>130 and g>160 and b<120
+                              border=[y for y in range(80,500) if sum(lime(x,y) for x in range(30,1330))>1300*.75]
+                              assert border;top,bottom=border[0],border[-1];assert 28<=bottom-top<=45
+                              edges=[x for x in range(30,1330) if sum(lime(x,y) for y in range(top,bottom+1))>(bottom-top)*.65]
+                              assert len(edges)>=2 and edges[-1]-edges[0]>850
+                              left=edges[0]+6
+                              return b''.join(row[left*3:(left+300)*3] for row in rows[top+1:bottom-1])
+                          before=original_pixels('typed-after.png');after=original_pixels('cancel-capture.png')
+                          assert before==after and len(before)==300*35*3 and hashlib.sha256(before).hexdigest()=='23c6a99c9616826ef7551c0bd2fa75646604779921628cdf37544a1ef61a268a'
+              print('Verified exact proof',spec['name'],proof['id'])
+          with zipfile.ZipFile('approved.zip') as z:
+              assert sorted(z.namelist())==sorted([archive,sidecar])
+              assert all(not i.is_dir() and (i.create_system!=3 or stat.S_IFMT(i.external_attr>>16) in (0,stat.S_IFREG)) for i in z.infolist())
+              assert z.getinfo(archive).file_size==int(e['EXPECTED_BYTES']) and z.getinfo(sidecar).file_size<512
+              with z.open(archive) as f,open(archive,'wb') as out:
+                  for chunk in iter(lambda:f.read(1024*1024),b''):out.write(chunk)
+              pathlib.Path(sidecar).write_bytes(z.read(sidecar))
+          h=hashlib.file_digest(open(archive,'rb'),'sha256').hexdigest()
+          assert h==e['EXPECTED_SHA256']
+          assert pathlib.Path(sidecar).read_text()==f'{h}  {archive}\n'
+          assert hashlib.file_digest(open(sidecar,'rb'),'sha256').hexdigest()==e['EXPECTED_SIDECAR_SHA256']
+          expected={'README.md','SOURCE-COMMIT','VERSION','rmk-desktop','rmk-status','start-workbench.sh','tmk-rmk-owner','owner-inspect-source','tmk-rmk-owner.service','tmk-rmk-owner@.service','KEY-COURSE.md','MATRIX-CHECK-SAM.md','SAM-GUARDED-USB-EDIT-BETA.md','SAM-GUARDED-EXISTING-LAYERS.md','GUARDED-COMBO-REFERENCE-DETAILS.md','SELECTED-USB-STALE-LEASE-RECOVERY.md','WAYLAND-RESPONSIVENESS.md','ASSEMBLY-GUIDE.md','SAM-ADVANCED-PRESERVE-COMBO.md','SAM-MOMENTARY-UNDO.md','TAKE-CONTROL.md','DIRECT-EDIT-TEARDOWN.md','AUTO-DISCOVERY.md','SHA256SUMS','tmk','tmk-beta-owner-read','tmk-agent-source','keymap_inventory.py','KEYMAP-INVENTORY.md','BETA-CLI-MANIFEST.json','BETA-CLI.md','BEHAVIOR-CLI.md'}
+          with tarfile.open(archive,'r:gz') as t:
+              members=t.getmembers(); assert len(members)==len(expected)+1
+              assert sum(m.isdir() and m.name.rstrip('/')==tag for m in members)==1
+              files={m.name:m for m in members if m.isfile()}
+              assert set(files)=={tag+'/'+n for n in expected}
+              assert all(m.isfile() or m.isdir() for m in members)
+              assert t.extractfile(tag+'/SOURCE-COMMIT').read().decode()==e['SOURCE_COMMIT']+'\n'
+              assert t.extractfile(tag+'/VERSION').read().decode()=='0.3.2\n'
+              manifest=t.extractfile(tag+'/SHA256SUMS').read()
+              assert hashlib.sha256(manifest).hexdigest()==e['EXPECTED_INNER_MANIFEST_SHA256']
+              rows=manifest.decode().splitlines()
+              hashes={line.split('  ',1)[1]:line.split('  ',1)[0] for line in rows}
+              assert len(rows)==len(hashes) and set(hashes)==expected-{'SHA256SUMS'}
+              for n,d in hashes.items():
+                  with t.extractfile(tag+'/'+n) as f: assert hashlib.file_digest(f,'sha256').hexdigest()==d
+              assert hashes['rmk-desktop']==e['EXPECTED_DESKTOP_SHA256'] and hashes['rmk-status']==e['EXPECTED_STATUS_SHA256']
+              executable={'rmk-desktop','rmk-status','start-workbench.sh','tmk-rmk-owner','owner-inspect-source','tmk','tmk-beta-owner-read'}
+              assert all(m.mode==(0o755 if n in executable else 0o644) for n,m in ((n,files[tag+'/'+n]) for n in expected))
+              assert all(re.fullmatch(r'[0-9a-f]{64}  [A-Za-z0-9._@-]+',row) for row in rows)
+              def blob(b):return hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()
+              approved_blobs={"tmk-rmk-owner":"5c6ae54c3536499d7743f1d3fb6cade29d4c3c62","owner-inspect-source":"823cffab707d70e9362decbb7dd10413212b2fd9","start-workbench.sh":"0c257b18cb5fc970c02820f431e34c69d204b84c","tmk":"e07fae6889568cd4c4cf2d1323883a4aa6ff0d08","tmk-beta-owner-read":"e07fae6889568cd4c4cf2d1323883a4aa6ff0d08","tmk-agent-source":"ab5f96eb446a942d2d1e4fcc0ac2dae52dc25b94","keymap_inventory.py":"a465a0d2d79aa953fe555e460eddb9768ccc0156","KEYMAP-INVENTORY.md":"3747dd0d38d4e505ed3e99d5caa601e50314c418","BEHAVIOR-CLI.md":"cf33871f79825b3e818b5c95b0a6992afcec1b52","BETA-CLI.md":"335690808065778112f4693ba0dcc4db016570ab","tmk-rmk-owner.service":"391e075d535fdc268f0b065f2ec26dfe6f540b43","tmk-rmk-owner@.service":"b4f48b91c3cca969ad6fc467e7ba3ba7af4122ad","KEY-COURSE.md":"b3bd96a80b71575210d3223f5df03b4bf46961d4","README.md":"b3bf4df3d587ffe57d98274f2a44b11bb9fd8910"}
+              for n,sha in approved_blobs.items(): assert blob(t.extractfile(tag+'/'+n).read())==sha, 'source blob mismatch: '+n
+              cli_bytes=t.extractfile(tag+'/BETA-CLI-MANIFEST.json').read()
+              assert hashlib.sha256(cli_bytes).hexdigest()==e['EXPECTED_BETA_CLI_MANIFEST_SHA256']==hashes['BETA-CLI-MANIFEST.json']
+              def unique(pairs):
+                  result={}
+                  for k,v in pairs:
+                      assert k not in result; result[k]=v
+                  return result
+              cli=json.loads(cli_bytes,object_pairs_hook=unique)
+              assert set(cli)=={'schema','source_commit','tag','version','wire_protocol','files'}
+              assert cli['schema']=='tmk.beta-cli.package.v1' and cli['source_commit']==e['SOURCE_COMMIT'] and cli['tag']==tag and cli['version']=='0.3.2' and cli['wire_protocol']=='0.4'
+              expected_cli={'tmk','tmk-beta-owner-read','tmk-agent-source','owner-inspect-source','rmk-status','SOURCE-COMMIT','VERSION','tmk-rmk-owner.service','tmk-rmk-owner@.service','keymap_inventory.py','KEYMAP-INVENTORY.md'}
+              assert cli['files']=={n:hashes[n] for n in expected_cli}
+              for n,floor in [('rmk-desktop','2.35'),('rmk-status','2.34')]:
+                  data=t.extractfile(tag+'/'+n).read(); assert data[:6]==b'\x7fELF\x02\x01'
+                  path=pathlib.Path('elf-'+n); path.write_bytes(data)
+                  versions=re.findall(r'GLIBC_(\d+(?:\.\d+)+)',subprocess.check_output(['readelf','--version-info',str(path)],text=True))
+                  assert max(versions,key=lambda x:tuple(map(int,x.split('.'))))==floor
+                  path.unlink()
+          print('Exact approved archive and source, all checksums verified')
+          PY
+      - name: Create only the approved absent tag and draft prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          absent() {
+            local output
+            if output=$(gh api "$1" 2>&1); then
+              printf 'Refusing existing target: %s\n' "$1"; exit 1
+            fi
+            [[ "$output" == *"(HTTP 404)"* ]] || { printf '%s\n' "$output"; exit 1; }
+          }
+          absent "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG"
+          # Authenticated list includes draft releases; tag lookup alone does not.
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > before-release-pages.json
+          python3 - <<'PY'
+          import json,os
+          pages=json.load(open("before-release-pages.json")); assert isinstance(pages,list) and all(isinstance(page,list) for page in pages)
+          assert not [r for page in pages for r in page if r.get("tag_name")==os.environ["TAG"]], "Refusing existing exact tag release or draft"
+          PY
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > old-latest.json
+          python3 - <<'PY'
+          import os,json
+          r=json.load(open('old-latest.json')); assert r['tag_name']==os.environ['EXPECTED_LATEST'] and str(r['id'])==os.environ['EXPECTED_LATEST_ID'] and not r['prerelease'] and not r['draft']
+          PY
+          gh api "repos/$GITHUB_REPOSITORY/releases/$EXPECTED_PREVIOUS_ID" > previous-beta.json
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/tmk-workbench-beta-a57a6d6cfe71" > previous-beta-tag.json
+          python3 - <<'PY'
+          import json,os
+          p=json.load(open('previous-beta.json')); assert str(p['id'])==os.environ['EXPECTED_PREVIOUS_ID'] and p['tag_name']=='tmk-workbench-beta-a57a6d6cfe71' and not p['draft'] and p['prerelease']
+          t=json.load(open('previous-beta-tag.json')); assert t['object']['type']=='commit' and t['object']['sha']=='a57a6d6cfe71c03468b9b4fb14c4ad906139361f'
+          expected={(985908219,'tmk-workbench-beta-a57a6d6cfe71.tar.gz',8582653,'sha256:075cb611012de25b511739d8c22df7fd825f3d4b6fe23d4d49fc42f04f5414c0'),(985908220,'tmk-workbench-beta-a57a6d6cfe71.tar.gz.sha256',105,'sha256:e78c720b9188105dd157e60c3c25b2bc44fd204d4f21115bfd1fef0c0f34b444')}
+          assert {(a['id'],a['name'],a['size'],a['digest']) for a in p['assets']}==expected
+          PY
+          for id in 985908219 985908220; do
+            gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "previous-$id"
+          done
+          printf '%s  %s\n' 075cb611012de25b511739d8c22df7fd825f3d4b6fe23d4d49fc42f04f5414c0 previous-985908219 e78c720b9188105dd157e60c3c25b2bc44fd204d4f21115bfd1fef0c0f34b444 previous-985908220 | sha256sum -c
+          cat > notes.md <<'EOF'
+          Optional standalone Linux x86_64 Workbench beta for Rynk 0.4. Built on Ubuntu22.04; verified glibc requirements desktop2.35 and status2.34. Requires glibc2.35+, libdbus and a graphical runtime. Other platforms are not qualified here. Binary Cargo package version remains 0.3.2. Stable installer and services are untouched. No firmware or experimental first-flash feature.
+
+          This beta includes persistent boards navigation, exact read-only USB board switching and recovery, selectable local color themes and swatches, optional focus-only live key preview, focused diagnostics, configured-layer rarity, readable behavior cards with mapped chord previews, and a clearer automatically starting key course with a W/S ladder checkpoint and all-key logical coverage. Guarded key/shortcut draft review, practice while editing, recovery and individual upper-layer fallback are separately scoped. Ordinary base-layer drafts support 1–8 keys and at most four affected shortcuts; ordered writes are not atomic. Existing Sticky, Morse and Fork slots are guarded; macro contents remain read-only. Local board nicknames use stable exact identity controls, never firmware name writes. No arbitrary forced takeover, configuration or firmware mutation on launch. Each permitted write remains subject to exact selected identity, explicit review, physical confirmation, readback/relock, and uncertain closure holds later operations. Synthetic native tests do not establish physical key identity or persistence.
+
+          The optional read-only CLI lives inside this exact beta folder, not the stable PATH. See included README, BETA-CLI and BEHAVIOR-CLI. Run its explicit tmk path for schema, skill show, read-only discovery/status/events/layout/behavior queries. Management, enrollment, service mutation, configuration writes, flashing and skill installation are refused. No stable current link is read or changed.
+
+          SAM physical matrix/thumb mapping, actual Hyprland/NVIDIA hardware, and physical write qualification remain HOLD. Existing allocated layer and behavior slots only; the optional factory feature is separately tested but not included in this ordinary archive. No firmware, no default install script or service mutation.
+          EOF
+          printf '\nSource: %s\nArchive SHA256: %s\n' "$SOURCE_COMMIT" "$EXPECTED_SHA256" >> notes.md
+          # Atomically claim the absent tag at the reviewed commit; never adopt a racing tag.
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$SOURCE_COMMIT" > tag-created.json
+          python3 - <<'PY'
+          import os,json
+          e=os.environ; t=json.load(open("tag-created.json"))
+          assert t["ref"]=="refs/tags/"+e["TAG"] and t["object"]["type"]=="commit" and t["object"]["sha"]==e["SOURCE_COMMIT"]
+          PY
+          gh release create "$TAG" "$TAG.tar.gz" "$TAG.tar.gz.sha256" --repo "$GITHUB_REPOSITORY" --verify-tag --title "TMK Workbench beta (Rynk 0.4) · themes, boards navigation, game and guarded editor" --notes-file notes.md --draft --prerelease --latest=false
+          # Do not use /releases/tags on a draft. Resolve a unique numeric ID
+          # in the authenticated release listing, then verify that exact draft.
+          id=
+          # Bounded read-only retry for a newly created draft becoming visible.
+          for attempt in 1 2 3 4 5; do
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > after-release-pages.json
+            if id=$(python3 - <<'PY'
+          import json,os,sys
+          pages=json.load(open("after-release-pages.json")); assert isinstance(pages,list) and all(isinstance(page,list) for page in pages)
+          matches=[r for page in pages for r in page if r.get("tag_name")==os.environ["TAG"]]
+          if not matches: sys.exit(4)
+          assert len(matches)==1 and matches[0]["draft"] is True and matches[0]["prerelease"] is True
+          id=matches[0]["id"]; assert type(id) is int and id>0; print(id)
+          PY
+            ); then break; else rc=$?; [[ "$rc" = 4 ]] || exit "$rc"; fi
+            sleep 1
+          done
+          [[ "$id" =~ ^[1-9][0-9]*$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/$id" > draft.json
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" > tag.json
+          python3 - <<'PY'
+          import os,json
+          e=os.environ;r=json.load(open('draft.json'));t=json.load(open('tag.json'))
+          assert r['tag_name']==e['TAG'] and r['prerelease'] and r['draft'] and type(r['id']) is int and r['id']>0
+          assert t['object']['type']=='commit' and t['object']['sha']==e['SOURCE_COMMIT']
+          assets={a['name']:a for a in r['assets']}; assert len(r['assets'])==2 and set(assets)=={e['TAG']+'.tar.gz',e['TAG']+'.tar.gz.sha256'}
+          for n,d,size in [(e['TAG']+'.tar.gz',e['EXPECTED_SHA256'],int(e['EXPECTED_BYTES'])),(e['TAG']+'.tar.gz.sha256',e['EXPECTED_SIDECAR_SHA256'],len(f"{e['EXPECTED_SHA256']}  {e['TAG']}.tar.gz\n".encode()))]:
+              a=assets[n];assert a['size']==size and a['digest']=='sha256:'+d and a['state']=='uploaded'
+          print(r['id'])
+          PY
+          # Read the uploaded draft bytes through the authenticated asset API.
+          for suffix in tar.gz tar.gz.sha256; do
+            name="$TAG.$suffix"
+            id=$(python3 -c 'import json,sys; print(next(a["id"] for a in json.load(open("draft.json"))["assets"] if a["name"]==sys.argv[1]))' "$name")
+            gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "uploaded-$name"
+            cmp "$name" "uploaded-$name"
+          done
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > draft-latest.json
+          python3 - <<'PY'
+          import json,os
+          a=json.load(open('old-latest.json'));b=json.load(open('draft-latest.json'))
+          assert (a['id'],a['tag_name'])==(b['id'],b['tag_name']) and str(b['id'])==os.environ['EXPECTED_LATEST_ID'] and b['tag_name']==os.environ['EXPECTED_LATEST']
+          PY
+      - name: Publish only the independently verified draft; keep stable latest
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          id=$(python3 -c 'import json; print(json.load(open("draft.json"))["id"])')
+          gh api "repos/$GITHUB_REPOSITORY/releases/$id" > pre-publish.json
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" > pre-publish-tag.json
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > pre-publish-latest.json
+          gh api "repos/$GITHUB_REPOSITORY/releases/$EXPECTED_PREVIOUS_ID" > pre-previous-beta.json
+          python3 - <<'PY'
+          import json,os
+          d=json.load(open('draft.json'));r=json.load(open('pre-publish.json'));t=json.load(open('pre-publish-tag.json'))
+          assert d['id']==r['id'] and r['tag_name']==os.environ['TAG'] and r['prerelease'] and r['draft']
+          assert t['object']['type']=='commit' and t['object']['sha']==os.environ['SOURCE_COMMIT']
+          previous=json.load(open('previous-beta.json')); current=json.load(open('pre-previous-beta.json')); assert previous['id']==current['id'] and previous['tag_name']==current['tag_name'] and not current['draft'] and current['prerelease']
+          snapshot=lambda x:{(v['id'],v['name'],v['size'],v['digest'],v['state']) for v in x['assets']}
+          assert snapshot(previous)==snapshot(current)
+          assert snapshot(d)==snapshot(r) and len(r['assets'])==2
+          latest=json.load(open('pre-publish-latest.json')); assert latest['tag_name']==os.environ['EXPECTED_LATEST'] and str(latest['id'])==os.environ['EXPECTED_LATEST_ID'] and not latest['draft'] and not latest['prerelease']
+          PY
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -F prerelease=true -f make_latest=false > published.json
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > final-latest.json
+          gh api "repos/$GITHUB_REPOSITORY/releases/$EXPECTED_PREVIOUS_ID" > final-previous-beta.json
+          python3 - <<'PY'
+          import os,json
+          e=os.environ; d=json.load(open('draft.json'));r=json.load(open('published.json'));a=json.load(open('old-latest.json'));b=json.load(open('final-latest.json'))
+          assert r['id']==d['id'] and r['tag_name']==e['TAG'] and r['prerelease'] and not r['draft']
+          assert {(v['id'],v['name'],v['size'],v['digest']) for v in r['assets']}=={(v['id'],v['name'],v['size'],v['digest']) for v in d['assets']}
+          assert (a['id'],a['tag_name'])==(b['id'],b['tag_name']) and b['tag_name']==e['EXPECTED_LATEST'] and str(b['id'])==e['EXPECTED_LATEST_ID'] and not b['prerelease'] and not b['draft']
+          old=json.load(open('previous-beta.json')); current=json.load(open('final-previous-beta.json'))
+          assert old['id']==current['id'] and old['tag_name']==current['tag_name'] and not current['draft'] and current['prerelease'] and {(v['id'],v['name'],v['size'],v['digest']) for v in old['assets']}=={(v['id'],v['name'],v['size'],v['digest']) for v in current['assets']}
+          print(r['html_url'])
+          PY
