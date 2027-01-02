@@ -1,0 +1,74 @@
+name: Exact firmware action labels and behavior cards qualification
+on:
+  push:
+    branches: [dot/tmk-behavior-user-action-labels-actual-v3-20270102]
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Exact source
+        run: |
+          test "$(git rev-parse HEAD^)" = 890a0cb1195dbfad834391e74518c3dbf704a58c
+          test "$(git rev-parse HEAD^^{tree})" = 51b4a2705b1942eff7bc365fcd94c6cff73172fb
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: tools/rmk-status -> target
+      - run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config
+      - name: Full backend unit and guarded transaction tests
+        run: cd tools/rmk-status && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Exact source
+        run: |
+          test "$(git rev-parse HEAD^)" = 890a0cb1195dbfad834391e74518c3dbf704a58c
+          test "$(git rev-parse HEAD^^{tree})" = 51b4a2705b1942eff7bc365fcd94c6cff73172fb
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            tools/rmk-desktop -> target
+            tools/rmk-status -> target
+      - run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev libdbus-1-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr python3-pil
+      - name: Full native guarded state, preference and blocked draft tests
+        run: cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop
+      - name: Production non-test compile
+        run: |
+          (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop)
+          (cd tools/rmk-status && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu)
+      - name: Actual behavior cards known and unknown firmware context
+        run: |
+          mkdir -p user-action-proof
+          bash tools/rmk-desktop/tests/fixtures/behavior_visual_native.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status "$PWD/user-action-proof/actual"
+      - name: Seal source and actual proof
+        if: always()
+        run: |
+          mkdir -p user-action-proof
+          git rev-parse HEAD^ > user-action-proof/SOURCE-COMMIT
+          (cd user-action-proof; find . -type f ! -path './SHA256SUMS' -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: firmware-action-labels-actual-proof
+          path: user-action-proof/
