@@ -1,0 +1,131 @@
+name: Actual guided assembly and available maintenance UX
+on:
+  push:
+    branches: [dot/tmk-wiring-maintenance-ux-qa-20270102]
+permissions:
+  contents: read
+jobs:
+  visual-ux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      SOURCE_COMMIT: 3f16dd7a880f46d878ea5d6fbbd6ff6905715662
+      SOURCE_TREE: 2bd36def67e0aeb206d21c5853fbf4285a679654
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify immutable source parent
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD^^{tree})" = "$SOURCE_TREE"
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          targets: x86_64-unknown-linux-gnu,wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            tools/rmk-desktop -> target
+            tools/rmk-status -> target
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr ffmpeg
+      - name: Exact default native and owner tests
+        id: native_tests
+        run: |
+          (cd tools/rmk-status && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu)
+          (cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu)
+      - name: Build ordinary exact candidate for actual fixture
+        id: build_candidate
+        run: |
+          (cd tools/rmk-status && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu)
+          (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop)
+          sha256sum tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status > "$RUNNER_TEMP/product.sha256"
+      - name: Actual read-only wiring guide and maintenance screenshots
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+          backend="$PWD/tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status"
+          proof="$RUNNER_TEMP/wiring-maintenance-proof";mkdir -p "$proof"
+          temp=$(mktemp -d);export HOME="$temp/home" XDG_RUNTIME_DIR="$temp/runtime" XDG_STATE_HOME="$temp/state" XDG_DATA_HOME="$temp/data" XDG_CONFIG_HOME="$temp/config"
+          mkdir -p "$HOME" "$XDG_RUNTIME_DIR/tmk-rmk" "$XDG_STATE_HOME" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME/ticklemykeys";chmod 700 "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR/tmk-rmk"
+          printf 'graphite\n' > "$XDG_CONFIG_HOME/ticklemykeys/workbench-theme"
+          socket="$XDG_RUNTIME_DIR/tmk-rmk/editor.sock";fixtures="$PWD/tools/rmk-desktop/tests/fixtures"
+          python3 "$fixtures/editor_fake_owner.py" "$socket" "$proof/events.txt" >"$proof/owner.log" 2>&1 & owner=$!
+          trap 'kill "$owner" 2>/dev/null || true; wait "$owner" 2>/dev/null || true; rm -rf "$temp"' EXIT
+          for _ in $(seq 1 50); do test -S "$socket" && break; sleep .1; done; test -S "$socket"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 TMK_NO_UPDATE_CHECK=1 xvfb-run -a -s '-screen 0 1440x1000x24' bash -euc '
+            "$1" --backend "$5" --socket "$2" >"$4/native.log" 2>&1 & app=$!
+            trap "kill $app 2>/dev/null || true;wait $app 2>/dev/null || true" EXIT
+            sleep 5;win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1;exit}");test -n "$win"
+            proof="$4";fixture="$3/click_legacy_fixture_text.py";xdotool windowsize --sync "$win" 1120 900;xdotool windowfocus --sync "$win"
+            snap(){ import -window "$win" "$proof/$1.png"; convert "$proof/$1.png" -resize 220% -colorspace Gray png:-|tesseract stdin stdout --psm 11 2>/dev/null >"$proof/$1.ocr"; }
+            click(){ python3 "$fixture" "$win" "$proof/$1-click.png" "$2";sleep .7; }
+            click guide "Assembly / wiring guide";snap choose-model
+            grep -Fqi "Choose your physical model" "$proof/choose-model.ocr"
+            click porta "PortaJohn";snap porta-overview
+            grep -Fqi "PortaJohn" "$proof/porta-overview.ocr"
+            xdotool key Right;sleep .6;snap porta-controller
+            xdotool key Right;sleep .6;snap porta-mechanical
+            xdotool key Right;sleep .6;snap porta-wire
+            grep -Fqi "Wire 1" "$proof/porta-wire.ocr"
+            convert "$proof/porta-wire.png" -crop 300x115+812+95 +repage -resize 400% -colorspace Gray -negate png:- | tesseract stdin stdout --psm 6 2>/dev/null > "$proof/porta-wire-scope.ocr"
+            tr "\n" " " < "$proof/porta-wire-scope.ocr" | grep -Fqi "physical compatibility unverified"
+            xdotool windowsize --sync "$win" 700 640;sleep .6;snap porta-narrow
+            grep -Fqi "Wire 1" "$proof/porta-narrow.ocr"
+            tr "\n" " " < "$proof/porta-narrow.ocr" | grep -Fqi "source-listed row GPIO"
+            xdotool windowsize --sync "$win" 1120 900;sleep .7
+            python3 "$fixture" "$win" "$proof/model-header.png" "PortaJohn" --header
+            sleep .6
+            click sam "TMK SAM Rev 1";snap sam-hold
+            grep -Fqi "Model review needed" "$proof/sam-hold.ocr"
+            tr "\n" " " < "$proof/sam-hold.ocr" | grep -Fqi "No wiring or firmware instructions"
+            ! grep -Fqi "Wire 1" "$proof/sam-hold.ocr"
+            # Actual top-right close icon was measured from the exact
+            # rendered Graphite fixture. Verify inactive→hover accent before clicking.
+            accent_pixels(){ convert "$1" -crop 33x33+1075+12 +repage -depth 8 rgb:- | python3 -c "import sys;b=sys.stdin.buffer.read();print(sum(b[i:i+3]==bytes((213,242,90)) for i in range(0,len(b),3)))"; }
+            test "$(accent_pixels "$proof/sam-hold.png")" -lt 5
+            xdotool mousemove --window "$win" 1091 28;sleep .8
+            for i in 1 2 3 4; do snap close-hover; if [ "$(accent_pixels "$proof/close-hover.png")" -ge 10 ]; then break;fi;sleep .4;done
+            test "$(accent_pixels "$proof/close-hover.png")" -ge 10
+            xdotool mousedown 1;sleep .15;xdotool mouseup 1;sleep .5;snap close-return
+            grep -Fqi "Keyboard" "$proof/close-return.ocr"
+            ! grep -Fqi "Assembly & wiring" "$proof/close-return.ocr"
+            xdotool mousemove --window "$win" 900 750;xdotool click --repeat 22 5;sleep .5
+            click maintenance "Maintenance"
+            xdotool mousemove --window "$win" 900 750;xdotool click --repeat 12 5;sleep .6;snap maintenance-desktop
+            grep -Fqi "Review firmware" "$proof/maintenance-desktop.ocr"
+            tr "\n" " " < "$proof/maintenance-desktop.ocr" | grep -Fqi "cannot review firmware files"
+            grep -Fqi "View the firmware guide" "$proof/maintenance-desktop.ocr"
+            xdotool windowsize --sync "$win" 700 640;sleep .6
+            xdotool mousemove --window "$win" 600 490;xdotool click --repeat 20 5;sleep .6;snap maintenance-narrow
+            grep -Fqi "Review firmware" "$proof/maintenance-narrow.ocr"
+            tr "\n" " " < "$proof/maintenance-narrow.ocr" | grep -Fqi "cannot review firmware files"
+            kill -0 "$app"
+          ' _ "$bin" "$socket" "$fixtures" "$proof" "$backend"
+          ! grep -Eq '^(preview|apply)' "$proof/events.txt"
+      - name: Seal exact source and candidate binaries
+        if: always()
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/wiring-maintenance-proof";test -d "$proof"
+          sha256sum -c "$RUNNER_TEMP/product.sha256"
+          cp "$RUNNER_TEMP/product.sha256" "$proof/PRODUCT-SHA256"
+          printf '%s\n' "$SOURCE_COMMIT" > "$proof/SOURCE-COMMIT"
+          printf '%s\n' "$SOURCE_TREE" > "$proof/SOURCE-TREE"
+          (cd "$proof";find . -type f ! -name SEALED-SHA256 -print0 | sort -z | xargs -0 sha256sum > SEALED-SHA256;sha256sum -c SEALED-SHA256)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: exact-wiring-maintenance-ux-proof
+          path: ${{ runner.temp }}/wiring-maintenance-proof/
+          if-no-files-found: error
+      - name: Compile optional read-only first-flash review feature
+        if: (success() || failure()) && steps.build_candidate.outcome == 'success'
+        run: |
+          (cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --features first-flash-beta --bin rmk-desktop)
