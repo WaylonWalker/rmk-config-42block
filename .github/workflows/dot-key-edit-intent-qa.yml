@@ -1,0 +1,66 @@
+name: Direct key click local navigation and guarded transition
+on:
+  push:
+    branches: [dot/tmk-direct-key-edit-next-qa2-20270102]
+permissions:
+  contents: read
+jobs:
+  direct-key-native:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    env:
+      SOURCE_COMMIT: c65d1a487cd8ddf1cb24b633f53804af27394f8a
+      SOURCE_TREE: 8dee238da7035940b28106ca7d568b79580f838c
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact source and QA-only child
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD^^{tree})" = "$SOURCE_TREE"
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: tools/rmk-desktop -> target
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr ffmpeg python3-pil
+      - name: Locked all native tests, fresh exact target and no write
+        run: cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop
+      - name: Build ordinary native desktop
+        id: build
+        run: |
+          cd tools/rmk-desktop
+          cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop
+          mkdir -p "$RUNNER_TEMP/key-intent-proof"
+          printf '%s\n' "$SOURCE_COMMIT" > "$RUNNER_TEMP/key-intent-proof/SOURCE-COMMIT"
+          printf '%s\n' "$SOURCE_TREE" > "$RUNNER_TEMP/key-intent-proof/SOURCE-TREE"
+          sha256sum target/x86_64-unknown-linux-gnu/release/rmk-desktop > "$RUNNER_TEMP/key-intent-proof/DESKTOP-SHA256"
+      - name: Actual 1623x1058 read-only transition and direct click, cancel and verified teardown
+        run: env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1623x1058x24" bash tools/rmk-desktop/tests/fixtures/key_edit_intent_native.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$RUNNER_TEMP/key-intent-proof/wide" no 1623x1058
+      - name: Actual 900x700 narrow exact selection
+        if: always() && steps.build.outcome == 'success'
+        run: env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1440x1000x24" bash tools/rmk-desktop/tests/fixtures/key_edit_intent_native.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$RUNNER_TEMP/key-intent-proof/narrow" no 900x700
+      - name: Actual changed binding refuses old selected key and no write
+        if: always() && steps.build.outcome == 'success'
+        run: env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1623x1058x24" bash tools/rmk-desktop/tests/fixtures/key_edit_intent_native.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$RUNNER_TEMP/key-intent-proof/mismatch" yes 1623x1058
+      - name: Seal exact executable and synthetic native receipts
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          (cd tools/rmk-desktop && sha256sum -c "$RUNNER_TEMP/key-intent-proof/DESKTOP-SHA256")
+          cd "$RUNNER_TEMP/key-intent-proof"
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.build.outcome == 'success'
+        with:
+          name: key-intent-actual-native-proof
+          path: ${{ runner.temp }}/key-intent-proof/
+          if-no-files-found: error
