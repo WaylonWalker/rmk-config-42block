@@ -161,9 +161,16 @@ impl PanelState {
         egui::TopBottomPanel::top("assembly-guide-header")
             .frame(egui::Frame::new().fill(bench::plate_color()).inner_margin(egui::Margin::same(12)))
             .show(ctx,|ui|{
-                ui.horizontal_wrapped(|ui|{
-                    ui.label(RichText::new("ASSEMBLY / WIRING").font(bench::display(22.)).color(bench::accent()));
-                    if ui.button("Close guide").clicked(){self.open=false;}
+                ui.horizontal(|ui|{
+                    if bench::back_icon(ui,"Back to Workbench"){self.open=false;}
+                    ui.heading("Assembly & wiring");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                        if bench::close_icon(ui,"Close assembly guide"){self.open=false;}
+                    });
+                });
+                if self.model.is_some() {
+                    ui.horizontal_wrapped(|ui|{
+                    ui.label("Your physical model");
                     if let Some(Ok(data))=&self.data {
                         egui::ComboBox::from_id_salt("wiring-model")
                             .selected_text(self.model.and_then(|i|data.guide.boards.get(i)).map(|m|m.display.as_str()).unwrap_or("Choose the physical model"))
@@ -172,8 +179,9 @@ impl PanelState {
                                 for (i,m) in data.guide.boards.iter().enumerate(){ui.selectable_value(&mut self.model,Some(i),&m.display);}
                             });
                     }
-                });
-                ui.small("Offline reference · no connection or flash · isolate USB and battery before continuity checks.");
+                    });
+                }
+                ui.small("Offline reference · no device changes · disconnect USB and battery before continuity checks.");
             });
         if previous!=self.model {self.step=0;self.underside=false;self.wire_view=WireView::Physical;self.selected_cell=None;self.viewport.fit();}
         if ctx.input(|i|i.key_pressed(egui::Key::Escape))&&!ctx.wants_keyboard_input(){self.open=false;}
@@ -183,8 +191,25 @@ impl PanelState {
         };
         let Some(model)=self.model.and_then(|i|data.guide.boards.get(i)) else {
             egui::CentralPanel::default().show(ctx,|ui|{
-                ui.hyperlink_to("Website assembly guide","https://ticklemykeys.com/assembly/");
-                self.viewport.hold(ui,"Select the physical keyboard","A controller name, USB ID or bootloader does not identify a board. Choose the actual model and confirm switch count.");
+                egui::ScrollArea::vertical().show(ui,|ui|{
+                    ui.vertical_centered(|ui|{
+                        ui.add_space(18.);
+                        ui.heading("Choose your physical model");
+                        ui.label("Match the board in front of you and confirm its switch count.");
+                        ui.small("A USB ID, controller name or bootloader alone cannot identify the keyboard.");
+                        ui.add_space(16.);
+                        for (i,m) in data.guide.boards.iter().enumerate(){
+                            let label=if m.display.contains("intended positions"){m.display.clone()}else{format!("{} · {} positions",m.display,m.intended_positions)};
+                            if ui.add_sized(egui::vec2(ui.available_width().min(440.),38.),egui::Button::new(label)
+                                .fill(bench::raised()).stroke(egui::Stroke::new(1.,bench::etch_soft()))).clicked(){
+                                self.model=Some(i);self.step=0;self.underside=false;self.wire_view=WireView::Physical;
+                                self.selected_cell=None;self.viewport.fit();ctx.request_repaint();
+                            }
+                        }
+                        ui.add_space(10.);
+                        ui.hyperlink_to("Don't know your model? View the assembly guide","https://ticklemykeys.com/assembly/");
+                    });
+                });
             });
             return None;
         };
@@ -207,11 +232,11 @@ impl PanelState {
                     if ui.add_enabled(self.step>0,egui::Button::new("First")).clicked(){self.step=0;}
                     if ui.add_enabled(self.step>0,egui::Button::new("‹ Previous")).clicked(){self.step=bounded_step(self.step,-1,order.len());}
                     ui.label(RichText::new(format!("{} / {}",self.step+1,order.len())).color(bench::accent()).strong());
-                    if ui.add_enabled(self.step+1<order.len(),egui::Button::new("Next ›")).clicked(){self.step=bounded_step(self.step,1,order.len());}
                     if ui.add_enabled(self.step+1<order.len(),egui::Button::new("Last")).clicked(){self.step=order.len()-1;}
                     egui::ComboBox::from_id_salt("assembly-guide-step")
                         .selected_text(page_label(order[self.step],&data.guide,board))
                         .show_ui(ui,|ui|{for (i,p) in order.iter().enumerate(){ui.selectable_value(&mut self.step,i,page_label(*p,&data.guide,board));}});
+                    if bench::primary(ui,"Next ›",self.step+1<order.len()){self.step=bounded_step(self.step,1,order.len());}
                 });
                 ui.add(egui::ProgressBar::new((self.step+1)as f32/order.len()as f32).desired_width(ui.available_width()));
                 ui.small("Step position, not completion · ← → navigate · Home/End jump · Esc close");
@@ -222,24 +247,24 @@ impl PanelState {
         let held=model.wiring_status!="source_matched_physical_unverified";
         let mut details=|ui:&mut egui::Ui|{
             ui.heading(page_label(current,&data.guide,board));
-            ui.label(format!("{} · {} intended positions",model.display,model.intended_positions));
+            if !matches!(current,Page::Wire(_)){ui.label(format!("{} · {} intended positions",model.display,model.intended_positions));}
             if held {
-                ui.colored_label(bench::error(),"HOLD · no model wiring or firmware instructions.");
+                ui.colored_label(bench::warning(),"Model review needed");
+                ui.label("No wiring or firmware instructions for this model.");
                 if let Some(reason)=&model.stop_reason{ui.label(reason);}
             } else {
-                ui.colored_label(bench::dim(),"Source-matched reference; physical compatibility unverified.");
+                ui.small("Source wiring diagram · physical compatibility unverified.");
             }
             ui.separator();
             match current {
                 Page::Mechanical=>{
-                    ui.colored_label(bench::accent(),"CAD assembly sequence not yet approved");
+                    ui.colored_label(bench::warning(),"Assembly sequence not yet approved");
                     ui.label("No exact revision-matched exploded assembly or repair sequence is bundled. Do not infer fastener order, component placement, soldering or snap-out instructions from an outline.");
                 }
                 Page::Wire(i)=>{
                     if let Some(w)=board.and_then(|b|b.wire_order.get(i)) {
-                        ui.label(RichText::new(format!("{} → {}",w.net,w.gpio)).font(bench::mono_bold(20.)));
-                        ui.label(if w.terminal=="diode_cathode"{"Join the banded diode cathodes to the verified row GPIO."}else{"Join the column-side switch terminals to the verified column GPIO."});
-                        ui.label("Diode direction: column → switch → anode → banded cathode → row.");
+                        ui.label(if w.terminal=="diode_cathode"{"Join the banded diode cathodes to the source-listed row GPIO."}else{"Join the column-side switch terminals to the source-listed column GPIO."});
+                        ui.small("Diode direction: column → switch → anode → banded cathode → row.");
                         ui.label(format!("{} populated cells · check continuity and isolation before continuing.",w.positions));
                         ui.horizontal(|ui|{
                             if ui.selectable_value(&mut self.underside,false,"Typing side").changed(){self.viewport.fit();}
@@ -261,10 +286,12 @@ impl PanelState {
             }
             ui.separator();
             if !held {
-                if let Some(url)=&model.wiring_link{ui.hyperlink_to("Website wiring reference",url);}
-                if let Some(url)=&model.schematic_link{ui.hyperlink_to("Original electrical SVG",url);}
-                ui.hyperlink_to("Pinned firmware source",&model.source_config);
-                ui.hyperlink_to("Manual first flash reference","https://ticklemykeys.com/workbench/#first-flash");
+                ui.collapsing("Source links", |ui|{
+                    if let Some(url)=&model.wiring_link{ui.hyperlink_to("Website wiring reference",url);}
+                    if let Some(url)=&model.schematic_link{ui.hyperlink_to("Original electrical SVG",url);}
+                    ui.hyperlink_to("Pinned firmware source",&model.source_config);
+                    ui.hyperlink_to("Manual first flash reference","https://ticklemykeys.com/workbench/#first-flash");
+                });
             }
             #[cfg(all(target_os="linux",feature="first-flash-beta"))]
             if let Some(id)=setup_model_id(model) {
@@ -276,13 +303,34 @@ impl PanelState {
             }
             ui.collapsing("Reference license",|ui|{ui.label(LICENSE);});
         };
+        // With no meaningful reference image, show the actual instruction
+        // instead of a large placeholder canvas.
+        let visual=!held&&match current {
+            Page::Wire(_)|Page::Check(1|8)=>true,
+            Page::Mechanical=>physical.is_some()||Reference::mechanical(&model.id).is_some(),
+            _=>false,
+        };
+        if !visual {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(bench::case()).inner_margin(egui::Margin::same(16))).show(ctx,|ui|{
+                egui::ScrollArea::vertical().show(ui,|ui|{
+                    ui.vertical_centered(|ui|{
+                        ui.add_space(16.);
+                        ui.allocate_ui_with_layout(egui::vec2(ui.available_width().min(560.),0.),egui::Layout::top_down(egui::Align::Min),|ui|{
+                            ui.set_max_width(560.);
+                            bench::panel(egui::Margin::same(18)).show(ui,|ui|details(ui));
+                        });
+                    });
+                });
+            });
+            return chosen;
+        }
         if ctx.screen_rect().width()>=760. {
             egui::SidePanel::right("assembly-guide-inspector").resizable(false).default_width(300.)
                 .frame(egui::Frame::new().fill(bench::plate_color()).inner_margin(egui::Margin::same(12)))
                 .show(ctx,|ui|{egui::ScrollArea::vertical().show(ui,|ui|details(ui));});
         } else {
-            egui::TopBottomPanel::top("assembly-guide-compact-inspector").max_height(200.)
-                .show(ctx,|ui|{egui::ScrollArea::vertical().max_height(180.).show(ui,|ui|details(ui));});
+            egui::TopBottomPanel::top("assembly-guide-compact-inspector").default_height(166.).min_height(136.).max_height(230.).resizable(true)
+                .show(ctx,|ui|{egui::ScrollArea::vertical().show(ui,|ui|details(ui));});
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(bench::case()).inner_margin(egui::Margin::same(12))).show(ctx,|ui|{
             match current {

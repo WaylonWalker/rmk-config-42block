@@ -309,39 +309,36 @@ impl PanelState {
     }
 
     pub(super) fn show(&mut self, ui: &mut egui::Ui, schema: Option<&AgentSchema>, cli: Option<&Path>) {
-        let title = RichText::new("Maintenance · first-flash review")
-            .font(super::bench::mono_bold(12.0)).color(super::bench::dim());
+        let title = RichText::new("Maintenance")
+            .font(super::bench::display(15.0)).color(super::bench::ink());
         egui::CollapsingHeader::new(title)
             .id_salt("maintenance-first-flash")
             .default_open(false)
             .show(ui, |ui| {
                 ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("PINNED EXPERIMENTAL CATALOG").font(super::bench::mono_bold(10.0)).color(super::bench::accent()));
-                    ui.hyperlink_to("ticklemykeys.com/firmware ↗", FIRMWARE_URL);
-                    if let Some(tag) = &self.release_tag {
-                        ui.label(RichText::new(tag).font(super::bench::mono(11.0)).color(super::bench::ink()));
-                    } else {
-                        ui.label(RichText::new(EXPECTED_RELEASE).font(super::bench::mono(11.0)).color(super::bench::dim()));
-                    }
+                let available=schema.is_some_and(|schema|advertised(schema,"firmware.catalog"))&&cli.is_some();
+                if !available {
+                    ui.heading("Review firmware");
+                    ui.label("This installation cannot review firmware files. Nothing has been transferred.");
+                    ui.hyperlink_to("View the firmware guide",FIRMWARE_URL);
+                    ui.collapsing("Technical details",|ui|{
+                        if schema.is_none(){ui.small("Native CLI schema unavailable. Maintenance actions are not guessed.");}
+                        else if cli.is_none(){ui.small("No validated sibling tmk command is available.");}
+                        else {ui.small("The installed schema does not advertise firmware.catalog.");}
+                        self.capability_rail(ui,schema);
+                        self.transfer_locked(ui);
+                    });
+                    return;
+                }
+                ui.heading("Review firmware");
+                ui.label("Choose the exact physical model. The controller or bootloader alone does not establish the keyboard or its wiring.");
+                ui.hyperlink_to("Firmware guide",FIRMWARE_URL);
+                ui.collapsing("Technical details",|ui|{
+                    ui.label(format!("Pinned experimental catalog · {}",self.release_tag.as_deref().unwrap_or(EXPECTED_RELEASE)));
+                    self.capability_rail(ui,schema);
                 });
-                ui.label(RichText::new("Choose the exact physical model yourself. A matching controller or bootloader label does not establish the keyboard or its wiring.")
-                    .font(FontId::proportional(12.0)).color(super::bench::dim()));
-                self.capability_rail(ui, schema);
                 ui.add_space(6.0);
-
-                let Some(schema) = schema else {
-                    ui.label(RichText::new("Native CLI schema unavailable. Maintenance actions are not guessed.")
-                        .font(FontId::proportional(12.0)).color(super::bench::error()));
-                    self.transfer_locked(ui);
-                    return;
-                };
-                let Some(cli) = cli else {
-                    ui.label(RichText::new("No validated sibling tmk command is available.")
-                        .font(FontId::proportional(12.0)).color(super::bench::error()));
-                    self.transfer_locked(ui);
-                    return;
-                };
+                let (Some(schema),Some(cli))=(schema,cli) else{return;};
 
                 ui.horizontal_wrapped(|ui| {
                     step(ui, "01", "Catalog");
