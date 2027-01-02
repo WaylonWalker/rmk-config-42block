@@ -1,7 +1,7 @@
 name: Qualification-only actual local nickname failure recovery
 on:
   push:
-    branches: [dot/tmk-rename-failure-actual-fixture-retest-20270102]
+    branches: [dot/tmk-rename-failure-actual-fixture-field-20270102]
 permissions:
   contents: read
 jobs:
@@ -12,12 +12,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-          fetch-depth: 4
+          fetch-depth: 6
       - name: Exact runtime and QA-only changes
         run: |
-          test "$(git rev-parse HEAD~3)" = 0877c7170c443bbb3f24c0831f2610ab58ffb20d
-          test "$(git rev-parse HEAD~3^{tree})" = ca6a337496f8bf74259926945b20331eed751cc4
-          ! git diff --name-only HEAD~3 HEAD | grep '^tools/.*/src/'
+          test "$(git rev-parse HEAD~5)" = 0877c7170c443bbb3f24c0831f2610ab58ffb20d
+          test "$(git rev-parse HEAD~5^{tree})" = ca6a337496f8bf74259926945b20331eed751cc4
+          ! git diff --name-only HEAD~5 HEAD | grep '^tools/.*/src/'
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
         with:
           targets: x86_64-unknown-linux-gnu
