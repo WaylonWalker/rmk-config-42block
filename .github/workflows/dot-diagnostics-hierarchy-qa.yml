@@ -1,0 +1,66 @@
+name: Actual focused diagnostics hierarchy and manual observations
+on:
+  push:
+    branches: [dot/tmk-diagnostics-hierarchy-qa-20270102]
+permissions:
+  contents: read
+jobs:
+  visual-ux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      SOURCE_COMMIT: 79e2cd285bcb43b21f0dbfbf5eda1e1a5149e8d0
+      SOURCE_TREE: c40a2fa170a98ae0de00b809c9d1fd62fcdd5842
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify immutable source parent
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD^^{tree})" = "$SOURCE_TREE"
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          targets: x86_64-unknown-linux-gnu,wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            tools/rmk-desktop -> target
+            tools/rmk-status -> target
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr ffmpeg
+      - name: Exact default native and owner tests
+        id: native_tests
+        run: |
+          (cd tools/rmk-status && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu)
+          (cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu)
+      - name: Build ordinary exact candidate for actual fixture
+        id: build_candidate
+        run: |
+          (cd tools/rmk-status && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu)
+          (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop)
+          sha256sum tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status > "$RUNNER_TEMP/product.sha256"
+      - name: Actual keyboard diagnostics focused auto/manual, duplicate and loss-of-focus safety
+        run: |
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s '-screen 0 1440x1000x24' python3 tools/rmk-desktop/tests/fixtures/diagnostic_os_native.py tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$RUNNER_TEMP/diag-proof"
+      - name: Seal exact source and candidate binaries
+        if: always()
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/diag-proof"; test -d "$root"
+          sha256sum -c "$RUNNER_TEMP/product.sha256"
+          cp "$RUNNER_TEMP/product.sha256" "$root/PRODUCT-SHA256"
+          printf '%s\n' "$SOURCE_COMMIT" > "$root/SOURCE-COMMIT"
+          printf '%s\n' "$SOURCE_TREE" > "$root/SOURCE-TREE"
+          (cd "$root"; find . -type f ! -name SEALED-SHA256 -print0 | sort -z | xargs -0 sha256sum > SEALED-SHA256; sha256sum -c SEALED-SHA256)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: exact-diagnostics-hierarchy-proof
+          path: ${{ runner.temp }}/diag-proof/
+          if-no-files-found: error

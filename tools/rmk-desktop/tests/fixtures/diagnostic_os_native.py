@@ -82,7 +82,7 @@ with tempfile.TemporaryDirectory(prefix="tmk-diag-os-") as temp:
             subprocess.run(["xdotool","windowfocus","--sync",win],check=True)
             wait(lambda:seen(win,"Diagnostics"))
             click(win,"Diagnostics","open-diagnostics")
-            wait(lambda:seen(win,"Focused · press highlighted key","autofocus"))
+            wait(lambda:seen(win,"Listening · focused","autofocus"))
             assert seen(win,"Step 1 / 6","step1")
             # A held expected key must not advance on focus loss or release
             # delivered elsewhere, nor should coming back silently rearm.
@@ -96,7 +96,7 @@ with tempfile.TemporaryDirectory(prefix="tmk-diag-os-") as temp:
             wait(lambda:seen(win,"Click to resume focused test","focus-loss"))
             key("w");time.sleep(.3);assert seen(win,"Step 1 / 6","still-step1")
             click(win,"Click to resume focused test","resume")
-            wait(lambda:seen(win,"Focused · press highlighted key"))
+            wait(lambda:seen(win,"Listening · focused"))
             for index,ch in enumerate("wasd",start=2):
                 key(ch);wait(lambda:seen(win,f"Step {index} / 6",f"advance-{index}"))
             # Q appears twice. Both physical positions remain untested; OS Q
@@ -109,9 +109,30 @@ with tempfile.TemporaryDirectory(prefix="tmk-diag-os-") as temp:
             assert seen(win,"4 observed","coverage")
             click(win,"Reset test","free-reset");wait(lambda:seen(win,"Step 1 / 6","free-start"))
             click(win,"Free typing","free-switch")
-            wait(lambda:seen(win,"Focused · type any unique ordinary key","free-focus"))
+            wait(lambda:seen(win,"Listening · type a unique ordinary key","free-focus"))
             key("d");wait(lambda:seen(win,"1 observed","free-one"))
             key("q");time.sleep(.4);assert seen(win,"1 observed","free-duplicate")
+            # Manual evidence is explicit, not automatic or hardware-confirmed.
+            click(win,"Reset test","manual-reset");wait(lambda:seen(win,"Step 1 / 6","manual-start"))
+            click(win,"Record no response","manual-no-response");wait(lambda:seen(win,"Step 2 / 6","manual-advance"))
+            assert seen(win,"1 no response observed","manual-count")
+            wait(lambda:seen(win,"Click to resume focused test","manual-resume-needed"))
+            click(win,"Click to resume focused test","manual-resume")
+            wait(lambda:seen(win,"Listening · focused","manual-listening"))
+            # Advance via real keyboard to the duplicate. Its value still
+            # cannot automatically identify one physical position; manual Works is explicit.
+            for index,ch in enumerate("asd",start=3):
+                key(ch);wait(lambda:seen(win,f"Step {index} / 6",f"manual-auto-{index}"))
+            wait(lambda:seen(win,"Manual check required","manual-duplicate"))
+            click(win,"Works","manual-works");wait(lambda:seen(win,"Step 6 / 6","manual-works-next"))
+            assert seen(win,"4 observed","manual-works-count")
+            # Narrow actual route retains explicit manual observation; duplicate
+            # Q must still not auto-advance after resizing.
+            subprocess.run(["xdotool","windowsize","--sync",win,"700","640"],check=True)
+            wait(lambda:seen(win,"Step 6 / 6","narrow-manual"))
+            assert seen(win,"1 no response observed","narrow-count")
+            key("q");time.sleep(.4);assert seen(win,"Step 6 / 6","narrow-duplicate")
+            subprocess.run(["xdotool","windowsize","--sync",win,"1120","900"],check=True)
             assert app.poll() is None
             # New ordinary route-level close icon: require exact tooltip
             # before clicking known top-right position; return to keyboard.
