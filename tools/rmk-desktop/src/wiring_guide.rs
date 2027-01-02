@@ -37,6 +37,14 @@ struct Catalog { schema_version: u32, release_version: String, source_sha: Strin
 #[derive(Deserialize)] struct Counts { intended_positions: usize }
 struct Data { guide: Guide, matrix: Matrix }
 
+fn model_label(model:&Model)->String {
+    if model.display.contains(&format!("{} intended positions",model.intended_positions)) ||
+        model.display.contains(&format!("{} keys",model.intended_positions)) {
+        model.display.clone()
+    } else {
+        format!("{} · {} intended positions",model.display,model.intended_positions)
+    }
+}
 fn wire_index(w: &Wire) -> Option<(bool,usize)> {
     let row = w.net.starts_with('R');
     if !row && !w.net.starts_with('C') { return None; }
@@ -161,26 +169,31 @@ impl PanelState {
         egui::TopBottomPanel::top("assembly-guide-header")
             .frame(egui::Frame::new().fill(bench::plate_color()).inner_margin(egui::Margin::same(12)))
             .show(ctx,|ui|{
+                let inline_model=ctx.screen_rect().width()>=680.;
+                let mut choose_model=|ui:&mut egui::Ui|{
+                    if self.model.is_some() {
+                        ui.label("Physical model");
+                        if let Some(Ok(data))=&self.data {
+                            egui::ComboBox::from_id_salt("wiring-model")
+                                .selected_text(self.model.and_then(|i|data.guide.boards.get(i)).map(|m|m.display.as_str()).unwrap_or("Choose the physical model"))
+                                .show_ui(ui,|ui|{
+                                    ui.selectable_value(&mut self.model,None,"I don't know");
+                                    for (i,m) in data.guide.boards.iter().enumerate(){ui.selectable_value(&mut self.model,Some(i),&m.display);}
+                                });
+                        }
+                    }
+                };
+                let mut close=false;
                 ui.horizontal(|ui|{
-                    if bench::back_icon(ui,"Back to Workbench"){self.open=false;}
+                    if bench::back_icon(ui,"Back to Workbench"){close=true;}
                     ui.heading("Assembly & wiring");
+                    if inline_model{choose_model(ui);}
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                        if bench::close_icon(ui,"Close assembly guide"){self.open=false;}
+                        if bench::close_icon(ui,"Close assembly guide"){close=true;}
                     });
                 });
-                if self.model.is_some() {
-                    ui.horizontal_wrapped(|ui|{
-                    ui.label("Your physical model");
-                    if let Some(Ok(data))=&self.data {
-                        egui::ComboBox::from_id_salt("wiring-model")
-                            .selected_text(self.model.and_then(|i|data.guide.boards.get(i)).map(|m|m.display.as_str()).unwrap_or("Choose the physical model"))
-                            .show_ui(ui,|ui|{
-                                ui.selectable_value(&mut self.model,None,"I don't know");
-                                for (i,m) in data.guide.boards.iter().enumerate(){ui.selectable_value(&mut self.model,Some(i),&m.display);}
-                            });
-                    }
-                    });
-                }
+                if !inline_model{ui.horizontal_wrapped(|ui|choose_model(ui));}
+                if close{self.open=false;}
                 ui.small("Offline reference · no device changes · disconnect USB and battery before continuity checks.");
             });
         if previous!=self.model {self.step=0;self.underside=false;self.wire_view=WireView::Physical;self.selected_cell=None;self.viewport.fit();}
@@ -199,7 +212,7 @@ impl PanelState {
                         ui.small("A USB ID, controller name or bootloader alone cannot identify the keyboard.");
                         ui.add_space(16.);
                         for (i,m) in data.guide.boards.iter().enumerate(){
-                            let label=if m.display.contains("intended positions"){m.display.clone()}else{format!("{} · {} positions",m.display,m.intended_positions)};
+                            let label=model_label(m);
                             if ui.add_sized(egui::vec2(ui.available_width().min(440.),38.),egui::Button::new(label)
                                 .fill(bench::raised()).stroke(egui::Stroke::new(1.,bench::etch_soft()))).clicked(){
                                 self.model=Some(i);self.step=0;self.underside=false;self.wire_view=WireView::Physical;
@@ -247,7 +260,7 @@ impl PanelState {
         let held=model.wiring_status!="source_matched_physical_unverified";
         let mut details=|ui:&mut egui::Ui|{
             ui.heading(page_label(current,&data.guide,board));
-            if !matches!(current,Page::Wire(_)){ui.label(format!("{} · {} intended positions",model.display,model.intended_positions));}
+            if !matches!(current,Page::Wire(_)){ui.label(model_label(model));}
             if held {
                 ui.colored_label(bench::warning(),"Model review needed");
                 ui.label("No wiring or firmware instructions for this model.");
@@ -329,7 +342,7 @@ impl PanelState {
                 .frame(egui::Frame::new().fill(bench::plate_color()).inner_margin(egui::Margin::same(12)))
                 .show(ctx,|ui|{egui::ScrollArea::vertical().show(ui,|ui|details(ui));});
         } else {
-            egui::TopBottomPanel::top("assembly-guide-compact-inspector").default_height(166.).min_height(136.).max_height(230.).resizable(true)
+            egui::TopBottomPanel::top("assembly-guide-compact-inspector").default_height(150.).min_height(136.).max_height(230.).resizable(true)
                 .show(ctx,|ui|{egui::ScrollArea::vertical().show(ui,|ui|details(ui));});
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(bench::case()).inner_margin(egui::Margin::same(12))).show(ctx,|ui|{
@@ -369,6 +382,17 @@ impl PanelState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn model_picker_labels_keep_one_source_count() {
+        let data=load(GUIDE,MATRIX,CATALOG).unwrap();
+        for model in &data.guide.boards {
+            let label=model_label(model);
+            assert!(label.contains(&model.display));
+            let count=format!("{} intended positions",model.intended_positions);
+            if model.display.contains(&count)||model.display.contains(&format!("{} keys",model.intended_positions)){
+                assert_eq!(label,model.display);
+            } else {assert!(label.ends_with(&count));}
+        }
+    }
     #[test] fn exact_bundle_and_gates() {
         let d=load(GUIDE,MATRIX,CATALOG).unwrap();
         assert_eq!(d.guide.boards.len(),6);
