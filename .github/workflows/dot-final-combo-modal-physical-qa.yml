@@ -1,0 +1,222 @@
+name: Exact native physical shortcut drafts and collision recovery
+on:
+  push:
+    branches: [dot/tmk-combo-modal-physical-actual-qa-20270102]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      SOURCE_COMMIT: 0c569e9eb5a5124b67e7a47f1251cdca4a725992
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Exact source
+        run: |
+          test "$(git rev-parse HEAD^)" = 0c569e9eb5a5124b67e7a47f1251cdca4a725992
+          test "$(git rev-parse HEAD^^{tree})" = 20dd1ab1662199d13fb633b6f2080cdfd7bb57ea
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            tools/rmk-desktop -> target
+            tools/rmk-status -> target
+      - run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev libdbus-1-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr
+      - name: Full native guarded state, preference and blocked draft tests
+        run: cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop
+      - name: Production non-test compile
+        run: |
+          (cd tools/rmk-desktop && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop)
+          (cd tools/rmk-status && cargo +stable build --locked --release --target x86_64-unknown-linux-gnu)
+
+      - name: Actual native draft four successive keys and exact apply with synthetic owner
+        run: |
+          set -euo pipefail
+          mkdir -p batch-native-proof
+          temp=$(mktemp -d)
+          trap 'rm -rf "$temp"' EXIT
+          for mode in physical new_reachable; do
+            scratch="$temp/$mode"
+            mkdir -p "$scratch/home" "$scratch/state" "$scratch/config" "$scratch/run"
+            chmod 700 "$scratch/run"
+            export HOME="$scratch/home" XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" XDG_RUNTIME_DIR="$scratch/run"
+            mkdir -p "$XDG_CONFIG_HOME/ticklemykeys"; printf 'graphite\n' > "$XDG_CONFIG_HOME/ticklemykeys/workbench-theme"
+            socket="$XDG_RUNTIME_DIR/tmk-rmk/editor.sock"
+            bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+            backend="$PWD/tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status"
+            fixtures="$PWD/tools/rmk-desktop/tests/fixtures"
+            proof="$PWD/batch-native-proof/$mode"; mkdir -p "$proof"
+            log="$proof/events.txt"
+            TMK_BATCH_FIXTURE="$mode" python3 "$fixtures/behavior_fake_batch_owner.py" "$socket" "$log" >"$proof/owner.log" 2>&1 &
+            owner=$!
+            for _ in $(seq 1 50); do test -S "$socket" && break; sleep .1; done
+            test -S "$socket"
+            env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1440x1000x24" bash -ec '
+              bin="$1"; socket="$2"; fixtures="$3"; proof="$4"; log="$5"; mode="$6"; backend="$7"
+              "$bin" --backend "$backend" --socket "$socket" >"$proof/native.log" 2>&1 &
+              app=$!
+              trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+              sleep 6; kill -0 "$app"
+              win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}");test -n "$win"
+              xdotool windowsize --sync "$win" 1340 920; xdotool windowfocus --sync "$win"
+              click(){ python3 "$fixtures/click_batch_text.py" "$win" "$proof/$1.png" "$2" "${@:3}"; sleep .6; }
+              check(){ convert "$proof/$1.png" -resize 200% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null >"$proof/$1.ocr"; grep -Eqi "$2" "$proof/$1.ocr" || { cat "$proof/$1.ocr"; return 1; }; }
+              wait_event(){ for i in $(seq 1 80); do grep -qx "$1" "$log" && return 0; sleep .2; done; cat "$log"; return 1; }
+              click enable "Edit keys"
+              for item in W:Up A:Left S:Down D:Right; do
+                old="${item%:*}"; new="${item#*:}"
+                if [[ "$old" = W || "$old" = A ]];then
+                  click "select-$old" "$old" --exact-case
+                else
+                  import -window "$win" "$proof/select-$old.png"
+                  python3 -c "import json,sys,subprocess; a=json.load(open(sys.argv[1]+\"/select-W.png.click.json\")); b=json.load(open(sys.argv[1]+\"/select-A.png.click.json\")); delta=b[0]-a[0]; assert 35<=delta<=150 and abs(a[1]-b[1])<8; x=a[0]+delta*int(sys.argv[3]); subprocess.run([\"xdotool\",\"mousemove\",\"--window\",sys.argv[2],str(x),str(a[1]),\"click\",\"1\"],check=True)" "$proof" "$win" "$( [ "$old" = S ] && echo 2 || echo 3 )"
+                  sleep .6
+                fi
+                xdotool key "$new"; sleep .4
+                import -window "$win" "$proof/capture-$old.png"
+                xdotool key Return; sleep .6
+                import -window "$win" "$proof/draft-$old.png"
+                ! grep -q "^preview:\|^apply:" "$log"
+              done
+              check draft-D "4 of 8 keys"
+              click review "Review changes"; wait_event preview:batch
+              ! grep -q "^apply:" "$log"
+              import -window "$win" "$proof/review.png"
+              check review "4 key changes"
+              if [ "$mode" = new_reachable ]; then
+                click choose-values "Keep matching original key values"
+                click remember-policy "Use this policy for future reviews"
+                test "$(cat "$XDG_CONFIG_HOME/ticklemykeys/shortcut-policy-v1")" = preserve_values
+                import -window "$win" "$proof/values.png";check values "shortcut will now be usable"
+              fi
+              ! grep -q "^apply:" "$log"
+              click apply "Apply all changes"
+              choice=preserve_physical; if [ "$mode" = new_reachable ];then choice=preserve_values;fi
+              wait_event "apply:batch:$choice"
+              sleep .6;import -window "$win" "$proof/verified.png";check verified "Changes verified"
+              test "$(grep -cx preview:batch "$log")" = 1;test "$(grep -cx "apply:batch:$choice" "$log")" = 1
+              kill -0 "$app"
+            ' _ "$bin" "$socket" "$fixtures" "$proof" "$log" "$mode" "$backend"
+            kill "$owner" 2>/dev/null || true;wait "$owner" 2>/dev/null || true
+          done
+          printf '%s\n' "$SOURCE_COMMIT" > batch-native-proof/SOURCE-COMMIT
+          (cd batch-native-proof; find . -type f -name '*.png' -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+      - name: Actual native individual Check change honors saved physical or value policy
+        run: |
+          set -euo pipefail
+          mkdir -p single-native-proof
+          temp=$(mktemp -d)
+          trap 'rm -rf "$temp"' EXIT
+          for mode in single_physical single_values; do
+            scratch="$temp/$mode"
+            mkdir -p "$scratch/home" "$scratch/state" "$scratch/config" "$scratch/run"
+            chmod 700 "$scratch/run"
+            export HOME="$scratch/home" XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" XDG_RUNTIME_DIR="$scratch/run"
+            mkdir -p "$XDG_CONFIG_HOME/ticklemykeys"; printf 'graphite\n' > "$XDG_CONFIG_HOME/ticklemykeys/workbench-theme"
+            if [ "$mode" = single_values ];then printf "preserve_values\n" >"$XDG_CONFIG_HOME/ticklemykeys/shortcut-policy-v1";fi
+            socket="$XDG_RUNTIME_DIR/tmk-rmk/editor.sock"
+            bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+            backend="$PWD/tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status"
+            fixtures="$PWD/tools/rmk-desktop/tests/fixtures"
+            proof="$PWD/single-native-proof/$mode"; mkdir -p "$proof"
+            log="$proof/events.txt"
+            TMK_BATCH_FIXTURE="$mode" python3 "$fixtures/behavior_fake_batch_owner.py" "$socket" "$log" >"$proof/owner.log" 2>&1 &
+            owner=$!
+            for _ in $(seq 1 50); do test -S "$socket" && break; sleep .1; done
+            test -S "$socket"
+            env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1440x1000x24" bash -ec '
+              bin="$1"; socket="$2"; fixtures="$3"; proof="$4"; log="$5"; mode="$6"; backend="$7"
+              "$bin" --backend "$backend" --socket "$socket" >"$proof/native.log" 2>&1 &
+              app=$!
+              trap "kill $app 2>/dev/null || true; wait $app 2>/dev/null || true" EXIT
+              sleep 6; kill -0 "$app"
+              win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}");test -n "$win"
+              xdotool windowsize --sync "$win" 1340 920; xdotool windowfocus --sync "$win"
+              click(){ python3 "$fixtures/click_batch_text.py" "$win" "$proof/$1.png" "$2" "${@:3}"; sleep .6; }
+              check(){ convert "$proof/$1.png" -resize 200% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null >"$proof/$1.ocr"; grep -Eqi "$2" "$proof/$1.ocr" || { cat "$proof/$1.ocr"; return 1; }; }
+              wait_event(){ for i in $(seq 1 80); do grep -qx "$1" "$log" && return 0; sleep .2; done; cat "$log"; return 1; }
+              click select-W W --exact-case
+              click open-editor "Edit this key"
+              xdotool key Up; sleep .5
+              import -window "$win" "$proof/candidate.png"
+              ! grep -q "^preview:\|^apply:" "$log"
+              click check "Check change"; wait_event preview:batch
+              ! grep -q "^apply:" "$log"
+              import -window "$win" "$proof/review.png"
+              check review "1 key changes|1 key change"
+              ! grep -q "^apply:" "$log"
+              click apply "Apply all changes"
+              choice=preserve_physical; if [ "$mode" = single_values ];then choice=preserve_values;fi
+              wait_event "apply:batch:$choice"
+              sleep .6;import -window "$win" "$proof/verified.png";check verified "Changes verified"
+              test "$(grep -cx preview:batch "$log")" = 1;test "$(grep -cx "apply:batch:$choice" "$log")" = 1
+              kill -0 "$app"
+            ' _ "$bin" "$socket" "$fixtures" "$proof" "$log" "$mode" "$backend"
+            kill "$owner" 2>/dev/null || true;wait "$owner" 2>/dev/null || true
+          done
+          printf '%s\n' "$SOURCE_COMMIT" > single-native-proof/SOURCE-COMMIT
+          (cd single-native-proof; find . -type f -name '*.png' -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+      - name: Actual native ambiguous collision preserves exact draft and removes original binding
+        run: |
+          set -euo pipefail
+          mkdir -p collision-proof
+          temp=$(mktemp -d)
+          export HOME="$temp/home" XDG_STATE_HOME="$temp/state" XDG_CONFIG_HOME="$temp/config" XDG_RUNTIME_DIR="$temp/run"
+          mkdir -p "$HOME" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME/ticklemykeys" "$XDG_RUNTIME_DIR";chmod 700 "$XDG_RUNTIME_DIR"
+          printf 'graphite\n' >"$XDG_CONFIG_HOME/ticklemykeys/workbench-theme"
+          socket="$XDG_RUNTIME_DIR/tmk-rmk/editor.sock"
+          bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+          backend="$PWD/tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status"
+          fixtures="$PWD/tools/rmk-desktop/tests/fixtures"
+          proof="$PWD/collision-proof";log="$proof/events.txt"
+          TMK_BATCH_FIXTURE=collision python3 "$fixtures/behavior_fake_batch_owner.py" "$socket" "$log" >"$proof/owner.log" 2>&1 &
+          owner=$!;trap 'kill "$owner" 2>/dev/null || true;wait "$owner" 2>/dev/null || true;rm -rf "$temp"' EXIT
+          for _ in $(seq 1 60);do test -S "$socket"&&break;sleep .1;done;test -S "$socket"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1440x1000x24" bash -euc '
+            bin="$1";backend="$2";socket="$3";fixtures="$4";proof="$5";log="$proof/events.txt"
+            "$bin" --backend "$backend" --socket "$socket" >"$proof/native.log" 2>&1 & app=$!
+            trap "kill $app 2>/dev/null || true;wait $app 2>/dev/null || true" EXIT
+            sleep 6;win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}");test -n "$win"
+            xdotool windowsize --sync "$win" 1340 920;xdotool windowfocus --sync "$win"
+            click(){ python3 "$fixtures/click_batch_text.py" "$win" "$proof/$1.png" "$2" "${@:3}";sleep .6; }
+            check(){ import -window "$win" "$proof/$1.png";convert "$proof/$1.png" -resize 220% -colorspace Gray png:-|tesseract stdin stdout --psm 11 2>/dev/null >"$proof/$1.ocr";grep -Eqi "$2" "$proof/$1.ocr"; }
+            click enable "Edit keys";click select-W W --exact-case
+            xdotool key a;sleep .4;xdotool key Return;sleep .6
+            check draft "1 of 8 keys"
+            click review "Review changes";sleep 1
+            check blocked "Your draft is still here"
+            grep -Eqi "A would match 2 physical keys" "$proof/blocked.ocr"
+            ! grep -Eqi "Apply all changes" "$proof/blocked.ocr"
+            test "$(grep -cx preview:batch "$log")" = 1;! grep -q "apply:" "$log"
+            click edit-draft "Edit draft";sleep 2
+            xdotool mousemove --window "$win" 1150 450;xdotool click --repeat 16 4;sleep .7
+            check restored "1 of 8 keys"
+            # Both draft keycaps now say A. Click the previously verified W
+            # physical location only after confirming its new rendered glyph.
+            python3 "$fixtures/click_collision_origin.py" "$win" "$proof/select-W.png.click.json" "$proof/restore-origin.png"
+            xdotool key w;sleep .4;xdotool key Return;sleep .6
+            check original "0 of 8 keys"
+            grep -Eqi "Original binding restored" "$proof/original.ocr"
+            test "$(grep -cx preview:batch "$log")" = 1;! grep -q "apply:" "$log"
+            kill -0 "$app"
+          ' _ "$bin" "$backend" "$socket" "$fixtures" "$proof"
+      - name: Seal exact source and actual proof
+        if: always()
+        run: |
+          mkdir -p collision-actual-proof
+          git rev-parse HEAD^ > collision-actual-proof/SOURCE-COMMIT
+          for part in batch-native-proof single-native-proof collision-proof; do if [ -d "$part" ];then cp -a "$part" collision-actual-proof/;fi;done
+          (cd collision-actual-proof; find . -type f ! -path './SHA256SUMS' -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: exact-collision-draft-actual-proof
+          path: collision-actual-proof/
