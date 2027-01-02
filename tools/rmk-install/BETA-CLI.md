@@ -115,3 +115,39 @@ candidate. It is not available as a CLI command; there is no inferred
 public installer URL. Any later combined package requires new exact source,
 archive and manifest pins and separate qualification; never widen the
 ordinary 32-file allowlist.
+
+
+### Future optional local Workbench theme component (source qualification only)
+
+The ordinary beta does not expose theme preference commands. A separately
+qualified and explicitly staged native `theme-cli-lab` build may advertise
+`theme.list`, `theme.get`, and `theme.set` in the exact package-local
+`tmk schema --json`. Do not infer availability from the theme catalog alone.
+The optional `THEME-PREFERENCE-MANIFEST.json` root marker binds the exact
+source commit, tag, desktop SHA-256, and shared catalog SHA-256; the same
+root `SHA256SUMS` must verify both the marker and executable. The installer
+must be separately reviewed against that expanded inventory; no current
+installer claims support for this component.
+
+When admitted, use the absolute package-local entrypoint from the registry:
+
+```text
+tmk theme list --json
+tmk theme get --json
+tmk theme set KEY --json
+```
+
+List the exact available key and ask the user before a local preference
+change. Set writes only the Workbench preference, not keyboard, owner,
+system, or terminal configuration. Machine output is `tmk.theme.preference.v1`
+with explicit no-device/no-owner changes, catalog SHA-256, and the verified
+preference. If a set result becomes uncertain, inspect with `get`;
+never automatically repeat the write. In terminals, the terminal retains
+its foreground/background and machine-readable output is uncolored.
+
+Explicit staging requires both reviewed digests:
+`--theme-desktop-sha256` and `--theme-catalog-sha256`; supplying only one,
+an unreviewed catalog, a non-feature executable, or mismatched bytes refuses
+before staging. Default and other optional component inventories remain
+unchanged unless this marker is explicitly requested. This is source-only
+contract work, not a release or hardware qualification.

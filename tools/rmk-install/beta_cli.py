@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shlex
 import stat
+import subprocess
 import sys
 import types
 
@@ -280,6 +281,159 @@ def run_firmware_review(meta,argv):
         os.execve(fd,[str(path),*args],env)
     finally:os.close(fd)
 
+# Explicit future local-theme component. Ordinary and existing optional
+# packages never acquire these verbs without a separately staged marker.
+THEME_MARKER="THEME-PREFERENCE-MANIFEST.json"
+THEME_COMPONENT="theme-cli-lab"
+THEME_CATALOG_SHA="8be58140927108b06ebdf901a14f049adebffd4dc6678573f4bf797e56078177"
+THEME_SCHEMA="tmk.theme.preference.v1"
+THEME_KEY=re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+THEME_OPERATIONS={"theme.list","theme.get","theme.set"}
+THEME_PATHS={("theme",),("theme","list"),("theme","get"),("theme","set")}
+THEME_HELP={
+    ("theme",):"Local Workbench theme: list, get, set KEY. Terminal colors and keyboards are unchanged.",
+    ("theme","list"):"tmk theme list [--json]",
+    ("theme","get"):"tmk theme get [--json]",
+    ("theme","set"):"tmk theme set KEY [--json] · explicit local Workbench preference only",
+}
+
+def theme_binary_valid(data):
+    return (data.startswith(b"\x7fELF") and b"--theme-pref" in data
+            and THEME_SCHEMA.encode() in data and THEME_CATALOG_SHA.encode() in data)
+
+def theme_admission(manifest,sums):
+    try:
+        raw=owned(HERE/THEME_MARKER,16384)
+        need(sums.get(THEME_MARKER)==digest(raw),"Theme component marker checksum mismatch")
+        meta=component_json(raw)
+        need(type(meta) is dict and set(meta)=={"schema","component","source_commit","tag","desktop_sha256","catalog_sha256"}
+             and meta["schema"]=="tmk.theme.component.v1" and meta["component"]==THEME_COMPONENT
+             and meta["source_commit"]==manifest["source_commit"] and meta["tag"]==manifest["tag"]
+             and meta["catalog_sha256"]==THEME_CATALOG_SHA and valid_sha(meta["desktop_sha256"]),
+             "Theme component identity mismatch")
+        desktop=owned(HERE/"rmk-desktop",64*MAX)
+        need(digest(desktop)==meta["desktop_sha256"]==sums.get("rmk-desktop")
+             and bool((HERE/"rmk-desktop").lstat().st_mode&0o111) and theme_binary_valid(desktop),
+             "Theme feature executable mismatch")
+        return meta
+    except (OSError,ValueError,TypeError,KeyError):
+        return None
+
+def theme_args(argv):
+    args=list(argv)
+    machine=bool(args and args[-1]=="--json")
+    if machine:args.pop()
+    need(args and ((len(args)==1 and args[0] in ("list","get"))
+         or (len(args)==2 and args[0]=="set" and THEME_KEY.fullmatch(args[1]))),
+         "Use theme list/get/set KEY [--json]; choose a key from theme list")
+    return args,machine
+
+def theme_common():
+    return {"schema":THEME_SCHEMA,"scope":"workbench-local","device_changes":False,
+            "owner_changes":False,"catalog_sha256":THEME_CATALOG_SHA}
+
+def theme_preference(p):
+    need(type(p) is dict and set(p)=={"key","label","state"} and
+         isinstance(p["key"],str) and THEME_KEY.fullmatch(p["key"]) and
+         isinstance(p["label"],str) and 0<len(p["label"])<=128 and p["label"].isprintable() and
+         p["state"] in ("default","saved","invalid","unavailable"),"Malformed theme preference")
+    return p
+
+def theme_response(raw,operation,returncode):
+    need(len(raw)<=128*1024,"Oversized local theme response")
+    d=component_json(raw);common=theme_common()
+    need(type(d) is dict and all(k in d for k in common) and
+         d["schema"]==common["schema"] and d["scope"]==common["scope"]
+         and d["catalog_sha256"]==common["catalog_sha256"]
+         and d["device_changes"] is False and d["owner_changes"] is False,
+         "Unverified local theme response")
+    keys=set(common)
+    if returncode!=0:
+        need(d.get("status") in ("refused","unverified") and type(d.get("reason")) is str
+             and 0<len(d["reason"])<=200 and d["reason"].isprintable(),"Malformed local theme refusal")
+        expected=keys|{"status","reason"}|({"changed"} if d["status"]=="unverified" else set())
+        need(set(d)==expected and (d["status"]!="unverified" or d["changed"] is None),"Malformed local theme failure")
+        return d
+    if operation=="schema":
+        need(set(d)==keys|{"operations","aliases"} and d["operations"]==["list","get","set"]
+             and d["aliases"]=={"markata-dark":"default-dark","markata-light":"default-light"},
+             "Malformed local theme schema")
+    elif operation=="list":
+        need(set(d)==keys|{"themes","preference"} and type(d["themes"]) is list and 1<=len(d["themes"])<=256,
+             "Malformed local theme list")
+        pref=theme_preference(d["preference"]);seen={}
+        for row in d["themes"]:
+            need(type(row) is dict and set(row)=={"key","label"} and isinstance(row["key"],str) and
+                 THEME_KEY.fullmatch(row["key"]) and row["key"] not in seen and isinstance(row["label"],str)
+                 and 0<len(row["label"])<=128 and row["label"].isprintable(),"Malformed theme catalog row")
+            seen[row["key"]]=row["label"]
+        need(seen.get(pref["key"])==pref["label"],"Current preference not in verified theme list")
+    elif operation=="get":
+        need(set(d)==keys|{"preference"},"Malformed local theme read");theme_preference(d["preference"])
+    elif operation=="set":
+        need(set(d)==keys|{"status","preference"} and d["status"]=="saved" and
+             theme_preference(d["preference"])["state"]=="saved","Unverified local theme save")
+    else:raise ValueError("Unsupported local theme operation")
+    return d
+
+def theme_exec(meta,args):
+    # Descriptor launch has exact verified bytes, never a second pathname,
+    # shell, PATH helper, library injection, or desktop/owner fallback.
+    path=HERE/"rmk-desktop";fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK)
+    try:
+        before=os.fstat(fd)
+        need(stat.S_ISREG(before.st_mode) and before.st_uid==os.getuid() and before.st_nlink==1
+             and not before.st_mode&0o7022 and bool(before.st_mode&0o111) and before.st_size<=64*MAX,
+             "Unsafe local theme executable")
+        with os.fdopen(os.dup(fd),"rb") as f:data=f.read(64*MAX+1)
+        after=os.fstat(fd)
+        need((before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns,before.st_ctime_ns)==
+             (after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns,after.st_ctime_ns) and
+             len(data)==before.st_size and digest(data)==meta["desktop_sha256"] and theme_binary_valid(data),
+             "Local theme executable changed")
+        env={"HOME":os.environ["HOME"],"PATH":"/usr/bin:/bin","LC_ALL":"C"}
+        if os.environ.get("XDG_CONFIG_HOME"):env["XDG_CONFIG_HOME"]=os.environ["XDG_CONFIG_HOME"]
+        # Native early headless route validates its own private local config
+        # path and atomic write. No system or terminal theme is changed.
+        result=subprocess.run([f"/proc/self/fd/{fd}","--theme-pref",*args],pass_fds=(fd,),
+                              cwd=HERE,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL,timeout=10,check=False)
+        return result.returncode,theme_response(result.stdout,args[0],result.returncode)
+    finally:os.close(fd)
+
+def run_theme(meta,argv):
+    args,machine=theme_args(argv)
+    operation=args[0];started=False
+    try:
+        canonical=None
+        if operation=="set":
+            code,schema=theme_exec(meta,["schema"])
+            need(code==0,"Local theme schema unavailable")
+            canonical=schema["aliases"].get(args[1],args[1])
+            started=True
+        code,result=theme_exec(meta,args)
+        if operation=="set" and code==0:
+            need(result["preference"]["key"]==canonical,"Local theme selection was not verified")
+    except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
+        code=1;result={**theme_common(),"status":"unverified" if started else "refused",
+                      "reason":"Could not confirm the local theme save; inspect theme get before another explicit set." if started else
+                               "Local theme component or preference unavailable."}
+        if started:result["changed"]=None
+    if machine:
+        print(json.dumps(result,separators=(",",":"),allow_nan=False))
+    elif code!=0:
+        print(result["reason"],file=sys.stderr)
+    elif operation=="list":
+        p=result["preference"]
+        print("Workbench theme · "+p["label"]+" ("+p["state"]+")")
+        for row in result["themes"]:print(("* " if p["key"]==row["key"] else "  ")+row["key"]+" · "+row["label"])
+        print("Terminal palette unchanged.")
+    elif operation=="get":
+        p=result["preference"];print(p["key"]+" · "+p["label"]+" ("+p["state"]+")")
+    else:
+        p=result["preference"];print("Workbench theme saved: "+p["label"]+" ("+p["key"]+"). Terminal palette unchanged.")
+    return 0 if code==0 else 1
+
 def profile_args(args):
     return len(args)==2 and args[0]=="--profile" and PROFILE.fullmatch(args[1])
 
@@ -308,7 +462,7 @@ def read_owner(argv):
     need(exact_owner_route(argv),"Unsupported beta owner command; read-only exact selection required")
     os.execv(sys.executable,[sys.executable,"-I","-B",str(HERE/"owner-inspect-source"),*argv])
 
-def admitted_schema(cli, factory, firmware, operations):
+def admitted_schema(cli, factory, firmware, operations, theme=None):
     """One authority for both schema and skill; only exact admitted operations."""
     schema=cli.native_schema()
     all_ids={x["id"] for x in schema["operations"]}
@@ -318,7 +472,7 @@ def admitted_schema(cli, factory, firmware, operations):
             flags=list(row["optional_flags"])
             if row["id"] in ("skill.show","skill.reference"):flags.append("--json")
             admitted.append({**row,"argv":[str(HERE/"tmk"),*row["argv"][1:]],"optional_flags":flags})
-    unavailable=set(schema["unavailable"])|(all_ids-operations)|REVIEW_OPERATIONS
+    unavailable=set(schema["unavailable"])|(all_ids-operations)|REVIEW_OPERATIONS|THEME_OPERATIONS
     if firmware:
         for name,args,access,scope,flags in (
             ("firmware.catalog",["firmware","catalog","--json"],"read","exact-package",[]),
@@ -327,12 +481,23 @@ def admitted_schema(cli, factory, firmware, operations):
         ):
             admitted.append({"id":name,"argv":[str(HERE/"tmk"),*args],"access":access,"scope":scope,"optional_flags":flags})
         unavailable-=REVIEW_OPERATIONS
+    if theme:
+        for name,args,access in (
+            ("theme.list",["theme","list","--json"],"read-local-theme-preference"),
+            ("theme.get",["theme","get","--json"],"read-local-theme-preference"),
+            ("theme.set",["theme","set","KEY","--json"],"explicit-local-preference-write"),
+        ):
+            admitted.append({"id":name,"argv":[str(HERE/"tmk"),*args],"access":access,
+                             "scope":"workbench-local","optional_flags":[]})
+        unavailable-=THEME_OPERATIONS
+    schema["theme_component"]={"admitted":bool(theme),"scope":"workbench-local","device_changes":False,
+                              "owner_changes":False,"terminal_palette_changes":False}
     schema["operations"]=admitted
     schema["unavailable"]=sorted(unavailable)
     schema["factory_component"]={"admitted":bool(factory),"source_only":True,"flash_authority":False}
     schema["factory_runtime"]={"python_minimum":"3.11","available":sys.version_info >= (3,11)}
     schema["firmware_review_component"]={"admitted":bool(firmware),"read_only":True,"transfer_admitted":False,"local_receipt_explicit":True}
-    schema["note"]="Optional beta-local package; exactly listed read-only owner and, when admitted, explicit local source-build operations. Stable package/service management and firmware writes are unavailable."
+    schema["note"]="Optional beta-local package; exactly listed read-only owner and, when admitted, explicit local source-build or local theme-preference operations. Stable package/service management and firmware writes are unavailable."
     return schema
 
 
@@ -373,6 +538,14 @@ def skill_descriptor(manifest, schema):
                               "build_receipt.loadable_payload":["tmk.factory-loadable-payload.v1"]},
             "python_minimum":"3.11","source_only":True,"flash_authority":False,
         }
+    if schema["theme_component"]["admitted"]:
+        guides["theme"]={"operations":[name for name in ("theme.list","theme.get","theme.set") if name in argv],
+            "steps":["List the exact native theme keys, not an invented palette or name.",
+                     "Get the current local Workbench preference; invalid or unavailable is not saved.",
+                     "Only after explicit user approval, set one exact available key. Never retry an uncertain save automatically.",
+                     "This changes only the local Workbench preference, not keyboard, owner, OS or terminal palette."],
+            "output_schema":THEME_SCHEMA,"device_changes":False,"owner_changes":False,
+            "terminal_palette_changes":False}
     return {
         "schema":"tmk.agent.skill.v1","source_commit":manifest["source_commit"],
         "tag":manifest["tag"],"wire_protocol":manifest["wire_protocol"],
@@ -381,7 +554,7 @@ def skill_descriptor(manifest, schema):
         "unavailable":schema["unavailable"],"unimplemented":schema["unimplemented"],
         "component_status":{"factory":schema["factory_component"],
                             "factory_runtime":schema["factory_runtime"],
-                            "firmware_review":schema["firmware_review_component"]},
+                            "firmware_review":schema["firmware_review_component"],"theme":schema["theme_component"]},
         "optional_guides":guides,
         "rules":[
             "Use the exact absolute beta-local argv; never fall back to stable tmk or call private helpers directly.",
@@ -407,7 +580,7 @@ def skill_text(doc):
     if doc["component_status"]["factory"]["admitted"] is False and not doc["component_status"]["factory_runtime"]["available"]:
         lines.append("Factory runtime needs Python 3.11+; no factory source commands are admitted on this runtime.")
     for key,title in (("firmware_review","Optional verified Rynk 0.4 firmware review, read-only"),
-                      ("factory","Optional verified source-only factory component")):
+                      ("factory","Optional verified source-only factory component"),("theme","Optional verified local Workbench theme preference")):
         guide=doc["optional_guides"].get(key)
         if guide:
             lines.extend(["",title]+["  "+shlex.join(argv[name]) for name in guide["operations"]])
@@ -434,10 +607,11 @@ def read_cli(manifest,loaded,sums,argv):
     cli.firmware_available=lambda _files:False
     factory=factory_admission(manifest,sums)
     firmware=firmware_review_admission(manifest,sums)
+    theme=theme_admission(manifest,sums)
     # Never use the canonical source-checkout/adjacent fallback in an installed beta.
     cli.factory_bundle=lambda:factory
     operations=OPERATIONS|(FACTORY_OPERATIONS if factory else set())
-    paths=PATHS|(FACTORY_PATHS if factory else set())|(REVIEW_PATHS if firmware else set())
+    paths=PATHS|(FACTORY_PATHS if factory else set())|(REVIEW_PATHS if firmware else set())|(THEME_PATHS if theme else set())
     parser,_=cli.parse([])
     children=parser._tmk_command_parsers
     def help_text():
@@ -447,6 +621,7 @@ def read_cli(manifest,loaded,sums,argv):
         if factory:print("Optional: factory · local source build only (Python 3.11+)")
         elif sys.version_info < (3,11) and (HERE/"FACTORY-COMPONENT.json").is_file():print("Optional factory unavailable: Python 3.11+ required.")
         if firmware:print("Optional: firmware · catalog, scan, review only")
+        if theme:print("Optional: theme · list, get, set local Workbench preference only")
         print("Run tmk help <command> for the selected command, or skill show --json for the exact installed agent guide.")
     if not argv or argv==["--help"] or argv==["-h"] or argv==["help"]:
         help_text();return 0
@@ -455,12 +630,12 @@ def read_cli(manifest,loaded,sums,argv):
     if argv in (["--version-json"],["version","--json"]):
         print(json.dumps({k:v for k,v in manifest.items() if k!="files"},separators=(",",":")));return 0
     if argv in (["--skill"],["skill","show"],["--skill","--json"],["skill","show","--json"]):
-        doc=skill_descriptor(manifest,admitted_schema(cli,factory,firmware,operations))
+        doc=skill_descriptor(manifest,admitted_schema(cli,factory,firmware,operations,theme))
         if argv[-1]=="--json":print(json.dumps(doc,separators=(",",":")))
         else:print(skill_text(doc),end="")
         return 0
     if argv==["schema"] or argv==["schema","--json"]:
-        print(json.dumps(admitted_schema(cli,factory,firmware,operations),separators=(",",":")));return 0
+        print(json.dumps(admitted_schema(cli,factory,firmware,operations,theme),separators=(",",":")));return 0
     if len(argv)==2 and argv[0]=="completions" and argv[1] in ("bash","fish","zsh"):
         original=cli.completion_tree
         allowed={" ".join(x) for x in paths}
@@ -477,6 +652,9 @@ def read_cli(manifest,loaded,sums,argv):
             tree["firmware catalog"]=["--help","-h","--json"]
             tree["firmware scan"]=["--help","-h","--json"]
             tree["firmware review"]=["--help","-h","--model","--candidate","--uf2","--receipt","--json"]
+        if theme:
+            tree[""]=sorted(set(tree[""]+["theme"]));tree["theme"]=["--help","-h","list","get","set"]
+            for name in ("list","get","set"):tree["theme "+name]=["--help","-h","--json"]
         cli.completion_tree=lambda *_args,**_kwargs:tree
         print(cli.shell_completions(parser,argv[1]),end="");return 0
     if argv in (["help","skill"],["help","skill","show"],["skill","--help"],["skill","-h"],["skill","show","--help"],["skill","show","-h"]):
@@ -487,11 +665,19 @@ def read_cli(manifest,loaded,sums,argv):
         path=tuple(argv[1:])
         need(path in paths,"Unsupported beta help topic")
         if path in REVIEW_HELP:print(REVIEW_HELP[path]);return 0
+        if path in THEME_HELP:print(THEME_HELP[path]);return 0
         if path in (("config",),):print("config inspect-binding or config inspect-layer");return 0
         children[path].print_help();return 0
     # Validate top-level and nested route BEFORE using the original parser;
     # its help includes operations not admitted by this optional package.
     top=argv[0];prefix=(top,)
+    if top=="theme":
+        need(theme is not None,"Exact local Workbench theme component is not admitted in this package")
+        tail=argv[1:]
+        if not tail or tail in (["--help"],["-h"]):print(THEME_HELP[("theme",)]);return 0
+        if len(tail)==2 and tail[1] in ("--help","-h") and ("theme",tail[0]) in THEME_HELP:
+            print(THEME_HELP[("theme",tail[0])]);return 0
+        return run_theme(theme,tail)
     if top=="firmware":
         need(firmware is not None,"Exact read-only firmware review component is not admitted in this package")
         tail=argv[1:]
