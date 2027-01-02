@@ -1,0 +1,40 @@
+import os,sys
+from pathlib import Path
+os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
+os.environ.setdefault("QT_QUICK_BACKEND","software")
+from PySide6.QtCore import QUrl,QObject
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickView
+from PySide6.QtTest import QTest
+
+root=Path(__file__).resolve().parent
+app=QGuiApplication([])
+view=QQuickView()
+view.engine().addImportPath(str(root/"quickshell"))
+view.setSource(QUrl.fromLocalFile(str(root/"quickshell"/"ThemeFixture.qml")))
+assert view.status()==QQuickView.Status.Ready,[e.toString() for e in view.errors()]
+view.resize(350,520);view.show()
+panel=view.rootObject().findChild(QObject,"themePanel")
+assert panel is not None
+def lum(c):
+    lin=lambda v:v/12.92 if v<=.04045 else ((v+.055)/1.055)**2.4
+    return .2126*lin(c.redF())+.7152*lin(c.greenF())+.0722*lin(c.blueF())
+def ratio(a,b):
+    x,y=lum(a),lum(b);return (max(x,y)+.05)/(min(x,y)+.05)
+out=Path(sys.argv[1]);out.mkdir(parents=True,exist_ok=True)
+for mode in ("olive","light","night"):
+    view.rootObject().setProperty("fixtureTheme",mode)
+    QTest.qWait(250);app.processEvents()
+    ink,surface,raised,muted,accent,edge=[panel.property(k) for k in ("safeInk","surface","raised","muted","safeAccent","edge")]
+    assert ratio(ink,surface)>=4.49,(mode,"ink",ratio(ink,surface))
+    assert ratio(muted,surface)>=4.49,(mode,"muted",ratio(muted,surface))
+    assert ratio(accent,surface)>=4.49,(mode,"accent",ratio(accent,surface))
+    assert ratio(edge,raised)>=2.99,(mode,"edge",ratio(edge,raised))
+    image=view.grabWindow();assert not image.isNull()
+    assert image.save(str(out/(mode+".png")))
+    if mode=="olive":
+        # Actual dark panel should not have a large white native control surface.
+        bright=sum(1 for y in range(image.height()) for x in range(image.width())
+                   if min(image.pixelColor(x,y).red(),image.pixelColor(x,y).green(),image.pixelColor(x,y).blue())>245)
+        assert bright<image.width()*image.height()*0.09,bright
+    print(mode,{"ink":ratio(ink,surface),"muted":ratio(muted,surface),"accent":ratio(accent,surface),"edge":ratio(edge,raised)})

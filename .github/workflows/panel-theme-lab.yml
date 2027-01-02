@@ -1,0 +1,20 @@
+name: Experimental panel theme contrast fixture
+on:
+  push:
+    branches: [dot/tmk-theme-parity-20270102]
+permissions:
+  contents: read
+jobs:
+  qt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: python3 -m pip install PySide6==6.8.3
+      - run: python3 tools/rmk-install/desktop-panel/theme_fixture.py /tmp/tmk-contrast
+      - uses: actions/upload-artifact@v4
+        with:
+          name: actual-panel-contrast-fixtures
+          path: /tmp/tmk-contrast/*.png
