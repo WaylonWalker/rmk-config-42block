@@ -1,0 +1,29 @@
+name: Experimental native and browser theme parity
+on:
+  push:
+    branches: [dot/tmk-native-theme-catalog-20270102]
+permissions:
+  contents: read
+jobs:
+  native-wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: stable
+          targets: x86_64-unknown-linux-gnu,wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/rmk-desktop
+          key: shared-theme-catalog
+      - run: python3 tools/shared-themes/test_catalog.py
+      - name: Native catalog and complete existing tests
+        working-directory: tools/rmk-desktop
+        run: cargo test --locked --target x86_64-unknown-linux-gnu
+      - name: Browser compile uses same catalog
+        working-directory: tools/rmk-desktop
+        run: cargo check --locked --target wasm32-unknown-unknown --features web --bin tmk-workbench-web
