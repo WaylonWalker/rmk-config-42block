@@ -1,0 +1,56 @@
+name: Experimental V5 browser theme helper parity
+
+on:
+  push:
+    branches: [dot/tmk-v5-theme-helper-20270102]
+
+concurrency:
+  group: workbench-browser-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/rmk-desktop -> target
+      - name: Install pinned wasm-bindgen
+        run: cargo install wasm-bindgen-cli --version 0.2.131 --locked
+      - name: Build static demo
+        run: bash tools/rmk-desktop/web/build.sh
+      - name: Test pinned Rynk codec
+        run: |
+          rustc +stable --edition=2024 --test tools/rmk-desktop/src/web_hid.rs -o "$RUNNER_TEMP/tmk-web-hid-test"
+          "$RUNNER_TEMP/tmk-web-hid-test"
+      - name: Test browser transport and CDP startup regressions
+        timeout-minutes: 3
+        run: |
+          node --test \
+            tools/rmk-desktop/web/web-hid-exact-frame.test.mjs \
+            tools/rmk-desktop/web/smoke-startup.test.mjs \
+            tools/rmk-desktop/web/web-hid-lifecycle.test.mjs
+      - name: Smoke test the WebHID fixture and offline demo in Chrome
+        env:
+          TMK_CHROMIUM: google-chrome
+        run: |
+          mkdir -p workbench-browser-proof
+          node tools/rmk-desktop/web/smoke.mjs \
+            "file://$PWD/tools/rmk-desktop/web-dist/index.html" "$PWD/workbench-browser-proof/browser"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tmk-workbench-browser-candidate
+          path: tools/rmk-desktop/web-dist
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tmk-workbench-browser-screenshots
+          path: workbench-browser-proof/

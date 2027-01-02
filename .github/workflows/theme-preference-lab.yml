@@ -1,0 +1,48 @@
+name: Experimental V5 local theme helper
+on:
+  push:
+    branches: [dot/tmk-v5-theme-helper-20270102]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: stable
+          targets: x86_64-unknown-linux-gnu,wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/rmk-desktop
+          key: shared-theme-catalog
+      - name: Default build remains local UI only
+        working-directory: tools/rmk-desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --target x86_64-unknown-linux-gnu
+          cargo build --locked --target x86_64-unknown-linux-gnu
+          if target/x86_64-unknown-linux-gnu/debug/rmk-desktop --theme-pref schema; then exit 1; fi
+      - name: Opt-in native helper and filesystem tests
+        working-directory: tools/rmk-desktop
+        run: |
+          cargo test --locked --target x86_64-unknown-linux-gnu --features theme-cli-lab
+          cargo build --locked --target x86_64-unknown-linux-gnu --features theme-cli-lab
+      - run: python3 tools/rmk-desktop/tests/fixtures/theme_pref_cli.py tools/rmk-desktop/target/x86_64-unknown-linux-gnu/debug/rmk-desktop
+      - name: Browser build unaffected
+        working-directory: tools/rmk-desktop
+        run: cargo check --locked --target wasm32-unknown-unknown --features web --bin tmk-workbench-web
+      - name: Actual same-process native watcher
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libgl1-mesa-dev libxkbcommon-x11-dev xvfb xauth x11-utils imagemagick
+          bash tools/rmk-desktop/tests/fixtures/native_theme_cli_live.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/debug/rmk-desktop tools/rmk-desktop/tests/fixtures/search_backend.py /tmp/tmk-theme-cli-proof
+      - uses: actions/upload-artifact@v4
+        with:
+          name: actual-headless-theme-live-proof
+          path: /tmp/tmk-theme-cli-proof
