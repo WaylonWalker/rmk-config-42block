@@ -770,7 +770,7 @@ impl FactoryPanel{
             ui.set_min_width((ui.available_width()-12.).max(1.));
             ui.horizontal_wrapped(|ui|{
                 if self.busy(){
-                    if std::env::var("TMK_REDUCE_MOTION").ok().as_deref()!=Some("1"){ui.spinner();}
+                    if !crate::connection_view::reduced_motion(ctx){ui.spinner();}
                     ui.label(egui::RichText::new(display(&self.stage)).strong().color(bench::cyan()));
                 }
                 if self.notice=="Build tools need attention."&&!self.busy(){if let Some(Err(hint))=&self.doctor_result{ui.label("Build tools:");ui.label(hint);}else{ui.label(&self.notice);}}else{ui.label(&self.notice);}
@@ -778,7 +778,7 @@ impl FactoryPanel{
             });
         });
         ui.add_space(8.);
-        if self.busy()&&std::env::var("TMK_REDUCE_MOTION").ok().as_deref()!=Some("1"){ctx.request_repaint_after(Duration::from_millis(60));}
+        if self.busy()&&!crate::connection_view::reduced_motion(ctx){ctx.request_repaint_after(Duration::from_millis(60));}
         let enabled=!self.busy()&&!self.blocked;
         egui::ScrollArea::vertical().show(ui,|ui|{
             ui.add_enabled_ui(enabled,|ui|{
