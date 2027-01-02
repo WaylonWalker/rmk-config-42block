@@ -2988,6 +2988,16 @@ impl Desktop {
         self.open_editor(pos);
     }
     #[cfg(target_os="linux")]
+    fn cancel_key_edit_on_escape(&mut self,ctx:&egui::Context){
+        // The focused access dialog owns Escape before queued acquisition
+        // events can open the next editor. Do not consume another panel's
+        // keys, or any input when this application is unfocused.
+        if self.edit_guide_open&&!self.editor.active()&&ctx.input(|i|i.focused)&&
+            ctx.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Escape)){
+            self.close_key_edit_guide();
+        }
+    }
+    #[cfg(target_os="linux")]
     fn close_key_edit_guide(&mut self){
         let cancel_opening=self.key_edit_intent.as_ref().is_some_and(|i|i.opening&&i.generation==self.generation&&
             self.ephemeral_edit.as_ref().is_some_and(|(p,s)|p==&i.snapshot.choice.product&&s==&i.snapshot.choice.serial));
@@ -3606,6 +3616,7 @@ fn follow_live_highlight_is_distinct_from_selected_manual_layer(){
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.theme.apply(ctx);
+        #[cfg(target_os="linux")] self.cancel_key_edit_on_escape(ctx);
         #[cfg(target_os="linux")] self.editor.pre_capture(ctx);
         if !ctx.input(|i|i.focused)||self.practice_open||self.game_open||self.diagnostics.open||self.wiring_guide.open{self.live_key_preview.stop();}
         #[cfg(target_os="linux")]
@@ -3633,7 +3644,6 @@ impl eframe::App for Desktop {
         #[cfg(target_os="linux")] {self.remembered.poll();self.advance_usb_edit();self.tick_take_control(Instant::now());self.tick_direct_edit_recovery(Instant::now());}
         self.tick_watch_recovery(Instant::now(),backlog);
         self.tick_layout_recovery(Instant::now(),backlog);
-        #[cfg(target_os="linux")]self.advance_key_edit_intent();
         if !backlog{self.schedule_recovery_repaint(ctx,Instant::now());}
         #[cfg(target_os="linux")]
         {
@@ -4417,6 +4427,13 @@ impl eframe::App for Desktop {
                     }
                 }
             }
+            // Finish navigation only *after* this frame's access-dialog
+            // Cancel/Close response. A press aimed at the waiting modal
+            // cannot transfer to the new editor when capture arrives.
+            if self.edit_guide_open&&ctx.input(|i|i.focused&&!i.pointer.any_down()){
+                self.advance_key_edit_intent();
+                if self.editor.active(){ctx.request_repaint();return}
+            }
             self.show_editor(ctx);
         }
         #[cfg(all(target_os="linux",feature="first-flash-beta"))]
@@ -5077,6 +5094,38 @@ esac
         assert_eq!(frame(&ctx,layer,enter(true)).1,None,"old focus must not activate a changed target");
         frame(&ctx,layer,enter(false));ctx.memory_mut(|mem|mem.request_focus(new_id));
         assert_eq!(frame(&ctx,layer,enter(true)).1,Some((0,0)),"explicit new focus must retain keyboard activation");
+    }
+    #[cfg(target_os="linux")]
+    #[test]
+    fn focused_escape_cancels_exact_pending_key_navigation_before_late_acquisition_events(){
+        let(mut d,requests)=test_viewer();
+        let status=serde_json::from_value(serde_json::json!({"connected":true,"device":"shortblock","transport":"usb","direct_serial":"rynk:fixture"})).unwrap();
+        let layout=serde_json::from_value(serde_json::json!({"connected":true,"device":"shortblock","transport":"usb","direct_serial":"rynk:fixture",
+            "layout":{"default_variant":0,"variants":[{"name":"fixture","keys":[{"row":0,"col":0,"rect":{"x":0,"y":0,"w":1,"h":1}}]}]},
+            "keymap":{"rows":1,"cols":1,"layers":1,"labels":["A"],"actions":[{"Single":{"Key":{"Hid":"A"}}}]}})).unwrap();
+        let p=editor_state::Position{layer:0,row:0,col:0};
+        let snapshot=key_edit_intent::Snapshot::capture(&status,&layout,0,p).unwrap();
+        let old=d.generation;let path=PathBuf::from("/tmp/gui-edit-fixture.sock");
+        d.ephemeral_edit=Some(("shortblock".into(),"rynk:fixture".into()));
+        d.direct_edit_pending=Some((old,snapshot.choice.clone(),path.clone()));
+        d.socket=Some(path);
+        d.key_edit_intent=Some(key_edit_intent::Intent{snapshot,label:"A".into(),generation:old,opening:true});d.edit_guide_open=true;
+        let ctx=egui::Context::default();
+        let escape=||vec![egui::Event::Key{key:egui::Key::Escape,physical_key:Some(egui::Key::Escape),pressed:true,repeat:false,modifiers:egui::Modifiers::NONE}];
+        let _=ctx.run(egui::RawInput{focused:false,events:escape(),..Default::default()},|ctx|d.cancel_key_edit_on_escape(ctx));
+        assert!(d.key_edit_intent.is_some()&&requests.try_recv().is_err());
+        let _=ctx.run(egui::RawInput{focused:true,events:escape(),..Default::default()},|ctx|d.cancel_key_edit_on_escape(ctx));
+        assert!(d.key_edit_intent.is_none()&&!d.edit_guide_open&&!d.editor.active());
+        assert_eq!(d.generation,old+1);
+        assert!(matches!(requests.try_recv(),Ok(Request::Stop)));
+        assert!(d.direct_edit_pending.is_some(),"pending cleanup fence must remain until exact closure");
+        d.route_tx.send(Event::Status(old,status)).unwrap();
+        d.route_tx.send(Event::SharedLayout(old,1,Ok(layout))).unwrap();
+        d.drain();
+        assert!(d.status.is_none()&&d.layout.is_none()&&!d.editor.active()&&requests.try_recv().is_err());
+        d.direct_edit_finished(old,false);
+        assert!(d.direct_edit_uncertain&&d.direct_edit_pending.is_some());
+        assert!(!d.board_switch_quiescent());
     }
     #[cfg(target_os="linux")]
     #[test]
