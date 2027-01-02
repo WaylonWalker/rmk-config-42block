@@ -54,3 +54,41 @@ is not an authenticity claim against a malicious actor controlling the same
 user's filesystem. The official outer pinned installer provides package
 provenance. Physical USB/BLE operation remains separate from synthetic
 qualification.
+
+
+## Separate theme-only package variant (source candidate)
+
+The ordinary flat32 beta remains read-only with no local theme CLI command.
+The separately qualified theme-only variant has exactly the same 32 flat files
+plus a single root `THEME-PREFERENCE-MANIFEST.json`; it does not include or
+admit factory source/build, firmware review/transfer, profile switching,
+device writes, owner management or hidden toolchain dependencies. The native
+feature is `theme-cli-lab` only. Local theme controls need no Python 3.11+,
+Rust or compiler installation; the supported beta CLI interpreter remains
+Python 3.10 or newer.
+
+The packaging step accepts explicit `--theme-desktop-sha256` and
+`--theme-catalog-sha256` together. It stages the single marker only for the
+exact expected flat ordinary base inventory and a feature ELF with the durable
+catalog-specific native capability marker. Actual package qualification must
+also verify the typed headless schema and real installed CLI. The ordinary
+32-file default staging has no marker. The exact release archive/sidecar and
+allowlist must be reviewed separately, not a general widening of the current
+ordinary installer.
+
+When the exact package-local schema admits these operations, use its absolute
+entrypoint:
+
+    tmk theme list --json
+    tmk theme get --json
+    tmk theme set KEY --json
+
+Use an exact available key; ask the user before an explicit local preference
+write. Read the current preference following uncertainty, never automatically
+repeat a save. The actual native helper returns `tmk.theme.preference.v1` with
+catalog identity, exact preference or explicit refusal. Theme changes affect
+only the local Workbench appearance. Keyboard, owner, OS and terminal palettes
+remain unchanged; JSON remains plain and no unsigned source helper fallback is
+allowed. `tmk skill show --json` in the admitted theme-only package includes
+the exact local routes. No current installer or release is claimed by this
+source candidate.
