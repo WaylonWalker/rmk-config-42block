@@ -301,7 +301,29 @@ try {
   await wait(200);
   if (alternative === await png()) throw new Error('Closing the sheet did not clear selection');
   if (errors.length) throw new Error(JSON.stringify(errors));
-  console.log('Chromium passed typed telemetry, identity refusal, disconnect, offline, desktop result navigation and touch interaction');
+  // Browser appearance is origin-local. Check actual rendering of an exact
+  // persisted shared key and both system color-scheme modes; no device writes.
+  await evaluate('localStorage.setItem("tmk-workbench-theme-v1","miasma")');
+  await send('Page.navigate', { url });
+  await until('document.getElementById("boot")?.hidden === true', 'Explicit theme did not boot');
+  await wait(300);
+  const miasma = await png();
+  await writeFile(out + '-theme-miasma.png', Buffer.from(miasma, 'base64'));
+  if (await evaluate('localStorage.getItem("tmk-workbench-theme-v1")') !== 'miasma') throw new Error('Local explicit theme was not retained');
+  await evaluate('localStorage.setItem("tmk-workbench-theme-v1","system")');
+  await send('Emulation.setEmulatedMedia', {features:[{name:'prefers-color-scheme',value:'light'}]});
+  await send('Page.navigate', { url });
+  await until('document.getElementById("boot")?.hidden === true', 'System theme did not boot');
+  await wait(300);
+  const systemLight = await png();
+  await writeFile(out + '-theme-system-light.png', Buffer.from(systemLight, 'base64'));
+  await send('Emulation.setEmulatedMedia', {features:[{name:'prefers-color-scheme',value:'dark'}]});
+  await wait(2300);
+  const systemDark = await png();
+  await writeFile(out + '-theme-system-dark.png', Buffer.from(systemDark, 'base64'));
+  if (miasma===systemLight || systemLight===systemDark) throw new Error('Actual browser theme did not change');
+  if (errors.length) throw new Error(JSON.stringify(errors));
+  console.log('Chromium passed typed telemetry, identity refusal, disconnect, offline, desktop result navigation, touch interaction and shared appearance');
 
   }
 } finally {
