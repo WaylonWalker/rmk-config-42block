@@ -1,0 +1,56 @@
+name: Exact release theme ELF marker diagnostic (non-shipping)
+on:
+  push:
+    branches: [dot/tmk-optional-theme-elf-marker-diagnostic-20270102]
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - run: |
+          test "$(git rev-parse HEAD^)" = "866796baa1a65cd821b29807ce747f6df99e6d68"
+          test "$(git rev-parse HEAD^^{tree})" = "cdc31be848c0d915984a6657291d80a7abf9c288"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            tools/rmk-desktop -> target
+            tools/rmk-status -> target
+          cache-on-failure: true
+      - name: Native dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev
+      - name: Actual exact combined release ELF marker diagnostic
+        run: |
+          set -euo pipefail
+          (cd tools/rmk-desktop && cargo +stable build --locked --release --features factory-source-beta,first-flash-review-beta,theme-cli-lab --bin rmk-desktop --target x86_64-unknown-linux-gnu)
+          mkdir -p "$RUNNER_TEMP/marker-diagnostic"
+          python3 -B - "$RUNNER_TEMP/marker-diagnostic" <<'PY'
+          import hashlib,json,os,runpy,stat,subprocess,sys,tempfile
+          from pathlib import Path
+          out=Path(sys.argv[1]);path=Path("tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop").resolve()
+          data=path.read_bytes();policy=runpy.run_path("tools/rmk-install/beta_cli.py");markers=[b"--theme-pref",policy["THEME_SCHEMA"].encode(),policy["THEME_CATALOG_SHA"].encode()]
+          report={"source":"866796baa1a65cd821b29807ce747f6df99e6d68","sha256":hashlib.sha256(data).hexdigest(),"bytes":len(data),"mode":format(stat.S_IMODE(path.stat().st_mode),"04o"),"elf":data.startswith(b"\x7fELF"),"markers":{m.decode():m in data for m in markers},"current_stage_predicate":policy["theme_binary_valid"](data)}
+          with tempfile.TemporaryDirectory() as td:
+              env={"HOME":td,"XDG_CONFIG_HOME":td+"/config","PATH":"/usr/bin:/bin","LC_ALL":"C"}
+              result=subprocess.run([str(path),"--theme-pref","schema"],env=env,capture_output=True,timeout=10,check=True)
+              typed=policy["theme_response"](result.stdout,"schema",result.returncode)
+              assert not (Path(td)/"config").exists()
+          report["actual_typed_headless_schema"]=typed
+          (out/"exact-release-marker-diagnostic.json").write_text(json.dumps(report,indent=2,sort_keys=True)+"\n")
+          print(json.dumps(report,indent=2,sort_keys=True))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exact-release-marker-diagnostic
+          path: ${{ runner.temp }}/marker-diagnostic/
+          if-no-files-found: error
