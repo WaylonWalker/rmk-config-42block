@@ -124,7 +124,8 @@ qualified and explicitly staged native `theme-cli-lab` build may advertise
 `theme.list`, `theme.get`, and `theme.set` in the exact package-local
 `tmk schema --json`. Do not infer availability from the theme catalog alone.
 The optional `THEME-PREFERENCE-MANIFEST.json` root marker binds the exact
-source commit, tag, desktop SHA-256, and shared catalog SHA-256; the same
+source commit, tag, desktop SHA-256, shared catalog SHA-256, and dedicated
+feature capability marker emitted by the native typed schema; the same
 root `SHA256SUMS` must verify both the marker and executable. The installer
 must be separately reviewed against that expanded inventory; no current
 installer claims support for this component.
@@ -147,7 +148,8 @@ its foreground/background and machine-readable output is uncolored.
 
 Explicit staging requires both reviewed digests:
 `--theme-desktop-sha256` and `--theme-catalog-sha256`; supplying only one,
-an unreviewed catalog, a non-feature executable, or mismatched bytes refuses
+an unreviewed catalog, the missing dedicated capability marker (incidental
+flag strings are not a capability), a non-feature executable, or mismatched bytes refuses
 before staging. Default and other optional component inventories remain
 unchanged unless this marker is explicitly requested. This is source-only
 contract work, not a release or hardware qualification.

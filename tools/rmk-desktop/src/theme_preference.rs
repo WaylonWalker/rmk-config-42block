@@ -127,6 +127,9 @@ mod platform{
 pub fn command(args:&[std::ffi::OsString])->i32{
     use serde_json::json;
     const SCHEMA:&str="tmk.theme.preference.v1";
+    // Explicitly serialized capability record; unlike an incidental argument
+    // string comparison, this remains present in an optimized feature ELF.
+    const CAPABILITY_MARKER:&str="TMK_THEME_FEATURE_V1:8be58140927108b06ebdf901a14f049adebffd4dc6678573f4bf797e56078177";
     let mut result=json!({"schema":SCHEMA,"scope":"workbench-local","device_changes":false,"owner_changes":false,"catalog_sha256":"8be58140927108b06ebdf901a14f049adebffd4dc6678573f4bf797e56078177"});
     let verb=args.first().and_then(|v|v.to_str());let path=default_path();
     let current=||path.as_deref().map(observe);
@@ -136,7 +139,7 @@ pub fn command(args:&[std::ffi::OsString])->i32{
         json!({"key":p.key(),"label":p.label(),"state":state})
     };
     let code=match(verb,args.len()){
-        (Some("schema"),1)=>{result["operations"]=json!(["list","get","set"]);result["aliases"]=json!({"markata-dark":"default-dark","markata-light":"default-light"});0},
+        (Some("schema"),1)=>{result["operations"]=json!(["list","get","set"]);result["aliases"]=json!({"markata-dark":"default-dark","markata-light":"default-light"});result["capability_marker"]=json!(CAPABILITY_MARKER);0},
         (Some("list"),1)=>{result["themes"]=json!(Preference::all().map(|p|json!({"key":p.key(),"label":p.label()})).collect::<Vec<_>>());result["preference"]=describe(current());0},
         (Some("get"),1)=>{result["preference"]=describe(current());0},
         (Some("set"),2)=>match(path.as_deref(),args[1].to_str().and_then(Preference::from_key)){

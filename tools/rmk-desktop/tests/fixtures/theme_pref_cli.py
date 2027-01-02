@@ -14,7 +14,8 @@ with tempfile.TemporaryDirectory() as td:
   assert d["schema"]=="tmk.theme.preference.v1" and d["scope"]=="workbench-local" and d["catalog_sha256"]==expected
   assert d["device_changes"] is False and d["owner_changes"] is False
   return d
- assert call("schema")["operations"]==["list","get","set"]
+ schema=call("schema");assert schema["operations"]==["list","get","set"]
+ assert schema["capability_marker"]=="TMK_THEME_FEATURE_V1:"+expected
  assert call("get")["preference"]=={"key":"system","label":"Follow system","state":"default"}
  rows=call("list")["themes"];assert len(rows)==99 and len({r["key"] for r in rows})==99
  assert all("markata" not in r["label"].lower() and "omarchy" not in r["label"].lower() for r in rows)

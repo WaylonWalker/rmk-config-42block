@@ -123,7 +123,7 @@ def stage(root,factory_desktop_sha256=None,review_dir=None,review_desktop_sha256
     if theme_desktop_sha256 is not None:
         receipt={"schema":"tmk.theme.component.v1","component":POLICY["THEME_COMPONENT"],
                  "source_commit":source,"tag":tag,"desktop_sha256":theme_desktop_sha256,
-                 "catalog_sha256":theme_catalog_sha256}
+                 "catalog_sha256":theme_catalog_sha256,"capability_marker":POLICY["THEME_FEATURE_MARKER"]}
         write_new(root/POLICY["THEME_MARKER"],(json.dumps(receipt,sort_keys=True,separators=(",",":"))+"\n").encode(),0o644)
     # Only explicitly staged component directories are omitted from the
     # basename-only root checksum list; exact marker hashes pin nested files.

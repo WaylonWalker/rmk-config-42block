@@ -287,6 +287,7 @@ THEME_MARKER="THEME-PREFERENCE-MANIFEST.json"
 THEME_COMPONENT="theme-cli-lab"
 THEME_CATALOG_SHA="8be58140927108b06ebdf901a14f049adebffd4dc6678573f4bf797e56078177"
 THEME_SCHEMA="tmk.theme.preference.v1"
+THEME_FEATURE_MARKER="TMK_THEME_FEATURE_V1:"+THEME_CATALOG_SHA
 THEME_KEY=re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 THEME_OPERATIONS={"theme.list","theme.get","theme.set"}
 THEME_PATHS={("theme",),("theme","list"),("theme","get"),("theme","set")}
@@ -298,7 +299,7 @@ THEME_HELP={
 }
 
 def theme_binary_valid(data):
-    return (data.startswith(b"\x7fELF") and b"--theme-pref" in data
+    return (data.startswith(b"\x7fELF") and THEME_FEATURE_MARKER.encode() in data
             and THEME_SCHEMA.encode() in data and THEME_CATALOG_SHA.encode() in data)
 
 def theme_admission(manifest,sums):
@@ -306,10 +307,11 @@ def theme_admission(manifest,sums):
         raw=owned(HERE/THEME_MARKER,16384)
         need(sums.get(THEME_MARKER)==digest(raw),"Theme component marker checksum mismatch")
         meta=component_json(raw)
-        need(type(meta) is dict and set(meta)=={"schema","component","source_commit","tag","desktop_sha256","catalog_sha256"}
+        need(type(meta) is dict and set(meta)=={"schema","component","source_commit","tag","desktop_sha256","catalog_sha256","capability_marker"}
              and meta["schema"]=="tmk.theme.component.v1" and meta["component"]==THEME_COMPONENT
              and meta["source_commit"]==manifest["source_commit"] and meta["tag"]==manifest["tag"]
-             and meta["catalog_sha256"]==THEME_CATALOG_SHA and valid_sha(meta["desktop_sha256"]),
+             and meta["catalog_sha256"]==THEME_CATALOG_SHA and meta["capability_marker"]==THEME_FEATURE_MARKER
+             and valid_sha(meta["desktop_sha256"]),
              "Theme component identity mismatch")
         desktop=owned(HERE/"rmk-desktop",64*MAX)
         need(digest(desktop)==meta["desktop_sha256"]==sums.get("rmk-desktop")
@@ -355,7 +357,8 @@ def theme_response(raw,operation,returncode):
         need(set(d)==expected and (d["status"]!="unverified" or d["changed"] is None),"Malformed local theme failure")
         return d
     if operation=="schema":
-        need(set(d)==keys|{"operations","aliases"} and d["operations"]==["list","get","set"]
+        need(set(d)==keys|{"operations","aliases","capability_marker"} and d["operations"]==["list","get","set"]
+             and d["capability_marker"]==THEME_FEATURE_MARKER
              and d["aliases"]=={"markata-dark":"default-dark","markata-light":"default-light"},
              "Malformed local theme schema")
     elif operation=="list":

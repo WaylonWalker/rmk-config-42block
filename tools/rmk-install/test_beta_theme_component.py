@@ -9,6 +9,7 @@ POLICY=fixtures.POLICY
 G=POLICY["theme_exec"].__globals__
 KEYS=POLICY["THEME_OPERATIONS"]
 HASH=POLICY["THEME_CATALOG_SHA"]
+MARKER=POLICY["THEME_FEATURE_MARKER"]
 COMMON=POLICY["theme_common"]()
 
 class ThemeComponent(unittest.TestCase):
@@ -16,7 +17,7 @@ class ThemeComponent(unittest.TestCase):
         fixtures.ReviewComponent.setUp(self)
         self.env["PATH"]=str(Path(sys.executable).parent)+":/usr/bin:/bin"
         p=self.install/"rmk-desktop"
-        p.write_bytes(b"\x7fELF synthetic Firmware review --theme-pref tmk.theme.preference.v1 "+HASH.encode())
+        p.write_bytes(b"\x7fELF synthetic Firmware review tmk.theme.preference.v1 "+MARKER.encode())
         p.chmod(0o755)
     tearDown=fixtures.ReviewComponent.tearDown
     stage=fixtures.ReviewComponent.stage
@@ -54,7 +55,7 @@ class ThemeComponent(unittest.TestCase):
         m=self.install/POLICY["THEME_MARKER"];raw=m.read_bytes()
         d=json.loads(raw)
         self.assertEqual(d,{"schema":"tmk.theme.component.v1","component":"theme-cli-lab","source_commit":self.source,
-                          "tag":self.install.name,"desktop_sha256":fixtures.sha(self.install/"rmk-desktop"),"catalog_sha256":HASH})
+                          "tag":self.install.name,"desktop_sha256":fixtures.sha(self.install/"rmk-desktop"),"catalog_sha256":HASH,"capability_marker":MARKER})
         self.assertIn("--json",self.call("help","theme","set").stdout)
         # Synthetic marker bytes are not a qualified ELF; the wrapper must
         # refuse execution, never fall back to another native/helper binary.
@@ -74,6 +75,13 @@ class ThemeComponent(unittest.TestCase):
         self.stage("--theme-desktop-sha256",fixtures.sha(self.install/"rmk-desktop"),"--theme-catalog-sha256","0"*64,ok=False)
         self.assertFalse((self.install/"tmk").exists())
         self.assertFalse((self.install/POLICY["THEME_MARKER"]).exists())
+        # Optimized helper parsing need not retain the incidental flag string.
+        # Conversely, incidental strings cannot substitute for the dedicated
+        # marker that the actual feature schema emits.
+        desktop=self.install/"rmk-desktop"
+        desktop.write_bytes(b"\x7fELF synthetic Firmware review --theme-pref tmk.theme.preference.v1 "+HASH.encode())
+        self.stage(*self.theme_flags(),ok=False)
+        self.assertFalse((self.install/"tmk").exists())
     def test_exact_descriptor_open_and_safe_environment(self):
         self.stage(*self.theme_flags())
         meta=json.loads((self.install/POLICY["THEME_MARKER"]).read_text())
@@ -109,8 +117,11 @@ class ThemeReceipts(unittest.TestCase):
         self.assertEqual(validate(raw(refusal),"set",1),refusal)
         with self.assertRaises(ValueError):validate(raw({**refusal,"changed":True}),"set",1)
         self.assertEqual(POLICY["theme_args"](["set","2bit-demichrome","--json"]),(["set","2bit-demichrome"],True))
+        schema={**COMMON,"operations":["list","get","set"],"aliases":{"markata-dark":"default-dark","markata-light":"default-light"},"capability_marker":MARKER}
+        self.assertEqual(validate(raw(schema),"schema",0),schema)
+        with self.assertRaises(ValueError):validate(raw({**schema,"capability_marker":"incidental"}),"schema",0)
     def test_set_alias_verified_and_uncertain_never_retried(self):
-        schema={**COMMON,"operations":["list","get","set"],"aliases":{"markata-dark":"default-dark","markata-light":"default-light"}}
+        schema={**COMMON,"operations":["list","get","set"],"aliases":{"markata-dark":"default-dark","markata-light":"default-light"},"capability_marker":MARKER}
         saved={**COMMON,"status":"saved","preference":{"key":"default-dark","label":"Default Dark","state":"saved"}}
         calls=[]
         def execute(meta,args):
