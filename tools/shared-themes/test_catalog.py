@@ -26,9 +26,9 @@ class ThemeCatalog(unittest.TestCase):
             c=r["roles"];self.assertEqual(set(c),{"canvas","surface","raised","ink","muted","accent","accent_ink","accent_fill","border","error","warning","success"})
             for fg in ("ink","muted","accent","error","warning","success"):
                 for bg in ("canvas","surface","raised"):
-                    self.assertGreaterEqual(ratio(c[fg],c[bg]),4.5,(r["id"],fg,bg))
-            self.assertGreaterEqual(ratio(c["ink"],c["accent_fill"]),4.5,r["id"])
-            self.assertGreaterEqual(ratio(c["accent_ink"],c["accent"]),4.5,r["id"])
+                    self.assertGreaterEqual(ratio(c[fg],c[bg]),5.0,(r["id"],fg,bg))
+            self.assertGreaterEqual(ratio(c["ink"],c["accent_fill"]),5.0,r["id"])
+            self.assertGreaterEqual(ratio(c["accent_ink"],c["accent"]),5.0,r["id"])
             for bg in ("canvas","surface","raised","accent_fill"):
                 self.assertGreaterEqual(ratio(c["border"],c[bg]),3,(r["id"],bg))
         self.assertEqual(d["aliases"],{"markata-dark":"default-dark","markata-light":"default-light"})

@@ -6,6 +6,7 @@ Item {
     QtObject {
         id: fake
         property bool busy: false
+        readonly property var selectedBoard: snapshot.boards[0]
         property string error: ""
         property var snapshot: ({
             schema: 1,available:true,mode:"structured",selected:"default",density:"small",follow:false,fields:["layer","wpm","bt"],
@@ -13,6 +14,7 @@ Item {
         })
         function action(a) {}
     }
+    TmkIndicator { visible: false; tmkModel: fake }
     TmkControl {
         objectName: "themePanel"
         anchors.fill: parent; model: fake; showClose: true

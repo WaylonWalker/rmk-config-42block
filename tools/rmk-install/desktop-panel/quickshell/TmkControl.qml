@@ -14,12 +14,12 @@ Rectangle {
     property color surface: systemPalette.window
     property color ink: systemPalette.windowText
     property color accent: systemPalette.highlight
-    readonly property color safeInk: legible(ink, surface, 4.5)
+    readonly property color safeInk: legible(ink, surface, 5.5)
     readonly property color raised: mix(surface,safeInk,0.075)
     readonly property color selectedSurface: mix(surface,safeAccent,0.20)
-    readonly property color safeAccent: legible(accent,surface,4.5)
+    readonly property color safeAccent: legible(accent,surface,5.5)
     readonly property color edge: legible(mix(surface,safeInk,0.45),raised,3)
-    readonly property color muted: legible(mix(surface,safeInk,0.72),surface,4.5)
+    readonly property color muted: legible(mix(surface,safeInk,0.72),surface,5.5)
     function mix(a,b,t) { return Qt.rgba(a.r+(b.r-a.r)*t,a.g+(b.g-a.g)*t,a.b+(b.b-a.b)*t,1) }
     function linear(v) { return v<=0.04045 ? v/12.92 : Math.pow((v+0.055)/1.055,2.4) }
     function lum(c) { return 0.2126*linear(c.r)+0.7152*linear(c.g)+0.0722*linear(c.b) }
@@ -61,7 +61,7 @@ Rectangle {
     component ThemedButton: Button {
         id: button
         readonly property color fill: (checked || highlighted) ? root.selectedSurface : root.raised
-        readonly property color fg: root.legible(root.safeInk,fill,4.5)
+        readonly property color fg: root.legible(root.safeInk,fill,5.5)
         padding: 8
         background: Rectangle {
             radius: 7
@@ -108,17 +108,17 @@ Rectangle {
             color: box.checked ? root.selectedSurface : root.raised
             border.color: root.legible(box.checked ? root.safeAccent : root.edge,color,3)
             border.width: box.activeFocus ? 2 : 1
-            Label { anchors.centerIn: parent; text: box.checked ? "✓" : ""; color: root.legible(root.safeInk,parent.color,4.5); font.bold: true }
+            Label { anchors.centerIn: parent; text: box.checked ? "✓" : ""; color: root.legible(root.safeInk,parent.color,5.5); font.bold: true }
         }
         contentItem: Label { text: box.text; color: root.safeInk; leftPadding: box.indicator.width+box.spacing; verticalAlignment: Text.AlignVCenter; font: box.font }
     }
     component ThemedTextField: TextField {
         id: input
-        color: root.legible(root.safeInk,root.raised,4.5)
-        placeholderTextColor: root.legible(root.muted,root.raised,4.5)
+        color: root.legible(root.safeInk,root.raised,5.5)
+        placeholderTextColor: root.legible(root.muted,root.raised,5.5)
         selectByMouse: true
         selectionColor: root.safeAccent
-        selectedTextColor: root.legible(root.surface,root.safeAccent,4.5)
+        selectedTextColor: root.legible(root.surface,root.safeAccent,5.5)
         background: Rectangle { radius: 7; color: root.raised; border.width: input.activeFocus?2:1; border.color: root.legible(input.activeFocus?root.safeAccent:root.edge,color,3) }
     }
     ScrollView {
@@ -165,12 +165,12 @@ Rectangle {
                         ThemedLabel {
                             width: parent.width
                             text: modelData.name; textFormat: Text.PlainText
-                            elide: Text.ElideRight; font.bold: true; color: root.legible(root.safeInk, root.model.snapshot.selected === modelData.id ? root.selectedSurface : root.raised, 4.5)
+                            elide: Text.ElideRight; font.bold: true; color: root.legible(root.safeInk, root.model.snapshot.selected === modelData.id ? root.selectedSurface : root.raised, 5.5)
                         }
                         ThemedLabel {
                             width: parent.width
                             text: root.label(modelData) + (modelData.legacy_text === undefined && modelData.connected ? " · " + root.value(modelData.battery_percent, "%") : "")
-                            textFormat: Text.PlainText; elide: Text.ElideRight; color: root.legible(root.safeInk, root.model.snapshot.selected === modelData.id ? root.selectedSurface : root.raised, 4.5)
+                            textFormat: Text.PlainText; elide: Text.ElideRight; color: root.legible(root.safeInk, root.model.snapshot.selected === modelData.id ? root.selectedSurface : root.raised, 5.5)
                         }
                     }
                 }

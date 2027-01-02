@@ -16,6 +16,8 @@ assert view.status()==QQuickView.Status.Ready,[e.toString() for e in view.errors
 view.resize(350,520);view.show()
 panel=view.rootObject().findChild(QObject,"themePanel")
 assert panel is not None
+close=panel.findChild(QObject,"closePanel");assert close is not None
+close.forceActiveFocus();app.processEvents();assert close.property("activeFocus")
 def lum(c):
     lin=lambda v:v/12.92 if v<=.04045 else ((v+.055)/1.055)**2.4
     return .2126*lin(c.redF())+.7152*lin(c.greenF())+.0722*lin(c.blueF())
