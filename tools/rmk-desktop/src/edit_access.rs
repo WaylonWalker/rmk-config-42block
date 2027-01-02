@@ -75,8 +75,8 @@ pub(crate) fn guide(
             if let Some(message)=notice{ui.label(message);return}
             let checking=takeover_message.is_some_and(|m|m.starts_with("Checking whether"));
             let (copy,offer,waiting)=match access{
-                Access::ReadOnly if can_start_guarded=>("Open Edit for this keyboard. No keys will change yet.",Some(("Open Edit",Next::StartGuarded)),false),
-                Access::ReadOnly if can_takeover=>("Open Edit for this keyboard. Its read-only connection pauses until you close Edit.",Some(("Open Edit",Next::TakeControl)),false),
+                Access::ReadOnly if can_start_guarded=>("No keys will change until you review and confirm.",Some(("Open Edit",Next::StartGuarded)),false),
+                Access::ReadOnly if can_takeover=>("The read-only connection pauses while Edit is open.",Some(("Open Edit",Next::TakeControl)),false),
                 Access::ReadOnly if checking=>("Checking this keyboard…",None,true),
                 Access::ReadOnly if takeover_message.is_some()=>("This connection is not ready for Edit. Check it again.",Some(("Check again",Next::CheckTakeControl)),false),
                 Access::ReadOnly=>("Choose this keyboard's USB connection to edit it.",Some(("Choose keyboard",Next::Devices)),false),
