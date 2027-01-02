@@ -1,0 +1,38 @@
+name: Exact optional shared motion unit qualification
+on:
+  push:
+    branches: [dot/tmk-optional-factory-shared-motion-qa-20270102]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      SOURCE_COMMIT: c88298a7d2025871a536c272b6d8872adc90f921
+      SOURCE_TREE: 9d1491c773b7d851d7863d56abe3211291dd9173
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact source parent and isolated QA change
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD^^{tree})" = "$SOURCE_TREE"
+          test "$(git diff --name-only HEAD^ HEAD | wc -l)" = 1
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: 1.101.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: tools/rmk-desktop -> target
+      - name: Native and pinned ARM prerequisites (CI only)
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr
+      - name: Exact factory feature and combined feature test; source desktop only
+        run: |
+          (cd tools/rmk-desktop && cargo +1.101.0 test --locked --release --target x86_64-unknown-linux-gnu --features factory-source-beta,first-flash-review-beta --bin rmk-desktop)
