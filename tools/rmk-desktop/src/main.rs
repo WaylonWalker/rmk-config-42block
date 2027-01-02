@@ -198,7 +198,7 @@ impl UsbAvailability {
     fn message(self)->&'static str{match self{
         Self::Offline=>"Plug in the keyboard with a USB data cable.",
         Self::Checking=>"Checking this keyboard…",
-        Self::Ready=>"Ready to open.",
+        Self::Ready=>"USB interface will be checked when opened.",
         Self::Busy=>"Another connection is using this keyboard. Close it or choose the saved board.",
         Self::Recovery=>"A closed connection left a local reservation.",
         Self::Unknown=>"Could not check the local connection. Try Read only or check again."}}
@@ -2375,7 +2375,7 @@ impl Desktop {
                         }
                         UsbAvailability::Offline=>{ui.label(availability.message());}
                         UsbAvailability::Ready|UsbAvailability::Unknown=>{
-                            if availability==UsbAvailability::Unknown{ui.label(availability.message());}
+                            ui.label(RichText::new(availability.message()).size(12.).color(bench::dim()));
                             ui.horizontal_wrapped(|ui|{
                                 if bench::primary(ui,"Read only",can){self.inspect_usb(d.clone());}
                                 #[cfg(target_os="linux")]
