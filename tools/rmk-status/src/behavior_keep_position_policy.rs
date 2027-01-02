@@ -441,6 +441,9 @@ mod ordered_batch_tests{
                 Step::Key{row,col,new,..}=>map.actions[usize::from(*row)*usize::from(map.limits.cols)+usize::from(*col)]=*new
             }
             assert_eq!(plan.classify_locked_readback(&map),Readback::ExactPrefix(i+1));
+            let before=batch_effects(s).unwrap();let current=batch_effects(&map).unwrap();
+            for (original,now) in before.iter().zip(&current){assert!(!challenge_can_trigger(now,&map.challenge));if ambiguous(now){assert_eq!(now,original)}else if now.reachable{assert_eq!(sorted_keys(now),sorted_keys(original));}}
+
         }map
     }
     #[test]fn sam_wasd_to_arrows_preserves_unique_physical_shortcuts(){
@@ -466,7 +469,10 @@ mod ordered_batch_tests{
         let (_,plan)=batch_plan(&s,&keys,Choice::PreservePhysical).unwrap();
         assert_eq!(plan.rewritten_slots(),vec![0,1]);
         let writes=plan.steps().iter().filter_map(|x|if let Step::Key{col,..}=x{Some(*col)}else{None}).collect::<Vec<_>>();
-        assert_eq!(writes,vec![3,2]);let final_map=apply_prefix(&s,&plan);
+        let mut written= writes.clone();written.sort_unstable();assert_eq!(written,vec![2,3]);let final_map=apply_prefix(&s,&plan);
+        // The solver may rewrite a chord first so a temporary duplicate is
+        // not referenced by any shortcut; the exact prefix proof, not a
+        // guessed row ordering, establishes safety.
         assert_eq!(final_map.actions[2],hid("B"));assert_eq!(final_map.actions[3],hid("C"));
     }
     #[test]fn affected_swap_cycle_requires_hold_but_unrelated_swap_has_exact_prefix(){
@@ -476,8 +482,13 @@ mod ordered_batch_tests{
         let mut unused=s.clone();unused.combos[0]=chord("D","E",None);unused.combos[1]=Combo::empty();
         let (_,plan)=batch_plan(&unused,&keys,Choice::PreservePhysical).unwrap();
         assert_eq!(plan.steps().len(),2);apply_prefix(&unused,&plan);
-        let cycle=fixture(&["Escape","F","A","B","C","D","E"],1,vec![chord("A","D",None),chord("B","E",None)]);
-        let keys=[key(2,"A","B"),key(3,"B","C"),key(4,"C","A")];assert!(batch_plan(&cycle,&keys,Choice::PreservePhysical).is_err());
+        let cycle=fixture(&["Escape","F","A","B","C","D","E","G"],1,vec![chord("A","D",None),chord("B","E",None)]);
+        let keys=[key(2,"A","B"),key(3,"B","C"),key(4,"C","A")];
+        // C has no existing shortcut trigger; an exact order can temporarily
+        // duplicate that ordinary value after the relevant rewrite.
+        let (_,safe)=batch_plan(&cycle,&keys,Choice::PreservePhysical).unwrap();apply_prefix(&cycle,&safe);
+        let mut fully_referenced=cycle.clone();fully_referenced.combos[2]=chord("C","G",None);
+        assert!(batch_plan(&fully_referenced,&keys,Choice::PreservePhysical).is_err());
     }
     #[test]fn transparent_upper_layers_preserve_disjoint_exact_scopes(){
         let s=fixture(&["Escape","F","W","A","Q"],2,vec![chord("W","A",Some(0)),chord("W","A",Some(1))]);
