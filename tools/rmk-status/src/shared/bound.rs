@@ -203,7 +203,11 @@ impl BoundState {
                 let ticket=match self.gate.begin_batch_preview(uid,socket,&id.session,id.capture_id,id.request_id,&old,now()){Ok(t)=>t,Err(e)=>{self.invalidate();return (edit::rejected(e),false)}};
                 self.pending=None;self.undo=None;self.combo.invalidate();self.extended.invalidate();
                 match self.paired.preview_batch(link,&binding,id.request_id,req.keys,&cancelled).await{
-                    Ok(p) if !cancelled()=>{
+                    Ok(crate::behavior_key_combo_transaction::BatchPreviewOutcome::Blocked(p)) if !cancelled()=>{
+                        self.invalidate();
+                        (envelope(json!({"ok":false,"stage":"batch_blocked","receipt":p})),false)
+                    },
+                    Ok(crate::behavior_key_combo_transaction::BatchPreviewOutcome::Reviewed(p)) if !cancelled()=>{
                         let new=json!(p.keys.iter().map(|k|json!({"row":k.row,"col":k.col,"key":k.new})).collect::<Vec<_>>());
                         if let Err(e)=self.gate.finish_behavior_preview(&ticket,new,&p.token,&p.challenge,p.expires_in_seconds,now()){
                             self.invalidate();return (envelope(edit::rejected(e)),false)

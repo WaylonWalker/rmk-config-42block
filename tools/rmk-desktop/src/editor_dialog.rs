@@ -55,13 +55,14 @@ impl Dialog{
     }
     pub fn pre_capture(&mut self,ctx:&egui::Context){
         if !self.quick_mode||!self.quick_target{return}
+        if !ctx.input(|i|i.focused){self.cancel_quick_target();self.note=Some("Binding capture paused. Select the key again to continue.".into());return}
         let Some(target)=self.target.clone()else{return};
         let events=ctx.input_mut(|i|{let events=i.events.clone();i.events.retain(|e|!matches!(e,egui::Event::Key{..}|egui::Event::Text(_)));events});
         for event in events{if let egui::Event::Key{key,pressed:true,repeat:false,modifiers,..}=event{
             if modifiers.ctrl||modifiers.alt||modifiers.shift||modifiers.mac_cmd||modifiers.command{self.note=Some("Modified bindings aren’t available in quick edit yet.".into());continue}
             if key==egui::Key::Escape{self.quick_target=false;self.candidate=None;return}
             if key==egui::Key::Enter&&self.candidate.is_some(){if self.add_batch(&target){self.quick_target=false;return}}
-            if let Some(n)=capture_name(key).filter(|n|candidate_allowed(&target,n)&&replacement(n).as_ref()!=Some(&target.old)){self.candidate=Some(n);self.note=None;}
+            if let Some(n)=capture_name(key).filter(|n|candidate_allowed(&target,n)){self.candidate=Some(n);self.note=None;}
         }}
     }
     pub fn observe(&mut self,live:Option<&Selection>){
@@ -71,9 +72,14 @@ impl Dialog{
     fn add_batch(&mut self,target:&Selection)->bool{
         let Some(candidate)=self.candidate.as_deref().filter(|s|ordinary(s))else{return false};
         let Some(new)=replacement(candidate)else{return false};
-        if target.position.layer!=0||exact_hid(&target.old).is_none()||new==target.old{return false}
+        if target.position.layer!=0||exact_hid(&target.old).is_none(){return false}
         if self.batch_origin.as_ref().is_some_and(|o|o.session!=target.session||o.capture_id!=target.capture_id||o.layout_revision!=target.layout_revision){self.clear_batch();}
         let (row,col)=(target.position.row,target.position.col);
+        if new==target.old{
+            self.batch.retain(|k|(k.row,k.col)!=(row,col));
+            self.batch_origin=if self.batch.is_empty(){None}else{Some(target.clone())};
+            self.open=false;self.capture=false;self.quick_target=false;self.note=Some("Original binding restored in your draft. Nothing was written.".into());return true
+        }
         if !self.batch.iter().any(|k|(k.row,k.col)==(row,col))&&self.batch.len()>=8{return false}
         self.batch.retain(|k|(k.row,k.col)!=(row,col));self.batch.push(crate::combo_editor::BatchKey{row,col,old:target.old.clone(),new});self.batch.sort_by_key(|k|(k.row,k.col));
         self.batch_origin=Some(target.clone());self.open=false;self.capture=false;self.quick_target=false;true
@@ -163,18 +169,19 @@ impl Dialog{
                 if modifiers.ctrl||modifiers.alt||modifiers.shift||modifiers.mac_cmd||modifiers.command{self.note=Some("Modified bindings aren’t supported in this editor yet.".into());continue}
                 if key==egui::Key::Escape{self.open=false;self.capture=false;return None}
                 if key==egui::Key::Enter&&self.candidate.is_some(){if self.add_batch(&target){return None}}
-                if let Some(n)=capture_name(key).filter(|n|candidate_allowed(&target,n)&&replacement(n).as_ref()!=Some(&target.old)){
+                if let Some(n)=capture_name(key).filter(|n|candidate_allowed(&target,n)){
                     self.candidate=Some(n);self.note=None;
                 }
             }}
             if mods.ctrl||mods.alt||mods.shift||mods.mac_cmd{self.note=Some("Release modifiers for an ordinary key binding.".into());}
         }
+        let dialog_width=(ctx.screen_rect().width()-48.).clamp(280.,620.);
         let response=egui::Modal::new(egui::Id::new("guarded-key-editor"))
             .backdrop_color(Color32::from_black_alpha(155))
             .frame(egui::Frame::new().fill(bench::plate_color()).stroke(Stroke::new(1_f32,bench::etch_color()))
               .corner_radius(14).inner_margin(egui::Margin::same(20)))
             .show(ctx,|ui|{
-                ui.set_width(620.);ui.set_max_width(620.);
+                ui.set_width(dialog_width);ui.set_max_width(dialog_width);
                 ui.horizontal(|ui|{
                     ui.label(RichText::new("EDIT KEY").size(12.).strong().color(bench::accent()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
@@ -208,7 +215,7 @@ impl Dialog{
                     Phase::Idle=>{
                         ui.label(RichText::new("CHOOSE A REPLACEMENT").size(12.).strong().color(bench::dim()));
                         if batchable{if ui.selectable_label(self.capture,"Capture a key · Enter to draft").clicked(){self.capture=true;}}
-                        let search=ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search allowed key names, letters, digits…").desired_width(600.));if search.gained_focus(){self.capture=false;}
+                        let search=ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search allowed key names, letters, digits…").desired_width((dialog_width-20.).max(180.)));if search.gained_focus(){self.capture=false;}
                         if target.layers>1{
                             ui.horizontal_wrapped(|ui|{
                                 if candidate_allowed(&target,"Transparent")&&ui.selectable_label(self.candidate.as_deref()==Some("Transparent"),"Transparent · fall through").clicked(){self.candidate=Some("Transparent".into());}
@@ -227,7 +234,7 @@ impl Dialog{
                         egui::ScrollArea::vertical().max_height(110.).show(ui,|ui|{
                             ui.horizontal_wrapped(|ui|for n in names.iter().filter(|s|q.is_empty()||
                                 s.to_ascii_lowercase().contains(&q)||hid_label(s).to_ascii_lowercase().contains(&q)){
-                                if ui.add_enabled(candidate_allowed(&target,n)&&replacement(n).as_ref()!=Some(&target.old),
+                                if ui.add_enabled(candidate_allowed(&target,n)&&(batchable||replacement(n).as_ref()!=Some(&target.old)),
                                     egui::Button::new(hid_label(n)).selected(self.candidate.as_ref()==Some(n)).min_size(Vec2::new(45.,32.))).clicked(){
                                     self.candidate=Some(n.clone());
                                 }
@@ -236,7 +243,7 @@ impl Dialog{
                         if batchable&&self.candidate.as_deref().is_some_and(ordinary){
                             if button(ui,"Add to draft",live==Some(&target),true){self.add_batch(&target);}
                         }
-                        if target.position.layer==0&&exact_hid(&target.old).is_some()&&self.candidate.as_deref().is_some_and(ordinary)&&self.batch.is_empty(){
+                        if target.position.layer==0&&exact_hid(&target.old).is_some()&&self.candidate.as_deref().is_some_and(|n|ordinary(n)&&replacement(n).as_ref()!=Some(&target.old))&&self.batch.is_empty(){
                             muted(ui,"Review both choices: preserve physical shortcut positions or keep the original key values.");
                             if button(ui,"Review both combo options",live==Some(&target),true){
                                 if let Some(candidate)=self.candidate.clone(){self.close();action=Some(Action::PairedReview(target.clone(),candidate));}
@@ -246,7 +253,7 @@ impl Dialog{
                         ui.horizontal(|ui|{
                             if button(ui,"Close",true,false){self.close();}
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                                if button(ui,"Check change",self.batch.is_empty()&&self.candidate.is_some()&&live==Some(&target),false){
+                                if button(ui,"Check change",self.batch.is_empty()&&self.candidate.as_deref().is_some_and(|n|replacement(n).as_ref()!=Some(&target.old))&&live==Some(&target),false){
                                     action=self.request_preview(live);
                                 }
                             });
@@ -362,6 +369,13 @@ mod tests {
     use super::*;
     use crate::editor_state::{Session,Position,hid};
     fn selection()->Selection{Selection{session:Session{socket:"/tmp/test-owner.sock".into(),product:"shortblock".into(),serial:"rynk:fixture".into(),vendor_id:0x4c4b,product_id:0x4643,instance:"12".repeat(16),generation:1},layout_revision:4,capture_id:3,position:Position{layer:0,row:0,col:0},old:hid("A").unwrap(),rows:1,cols:2,layers:2,in_default_physical_layout:true,physical_positions:vec![(0,0),(0,1)],locked:true,unlocking:false,guarded_single_hid_enabled:true}}
+    #[test]
+    fn original_binding_removes_only_that_draft_and_never_requests_write(){
+        let mut d=Dialog::default();let s=selection();d.enable_quick();d.quick_select(s.clone());d.candidate=Some("B".into());assert!(d.add_batch(&s));assert_eq!(d.batch.len(),1);
+        let mut second=s.clone();second.position.col=1;second.old=hid("C").unwrap();d.quick_select(second.clone());d.candidate=Some("D".into());assert!(d.add_batch(&second));assert_eq!(d.batch.len(),2);
+        d.quick_select(s.clone());d.candidate=Some("A".into());assert!(d.add_batch(&s));assert_eq!(d.batch.len(),1);assert_eq!(d.batch[0].col,1);assert!(d.pending.is_none());
+        d.quick_select(second.clone());d.candidate=Some("C".into());assert!(d.add_batch(&second));assert!(d.batch.is_empty());assert!(d.batch_origin.is_none());assert!(d.pending.is_none());
+    }
     #[test]
     fn quick_scope_is_base_ordinary_only(){
         let mut s=selection();assert!(Dialog::supports_quick(&s));

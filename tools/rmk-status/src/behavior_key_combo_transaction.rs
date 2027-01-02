@@ -36,6 +36,12 @@ pub(crate) struct PreviewReceipt{
 }
 #[derive(Clone,Debug,Serialize)]
 pub(crate) struct BatchReceipt{pub token:String,pub request_id:u64,pub expires_in_seconds:u64,pub keys:Vec<policy::BatchKey>,pub preserve_physical:Option<policy::BatchReview>,pub preserve_values:Option<policy::BatchReview>,pub physical_hold:Option<String>,pub values_hold:Option<String>,pub challenge:Vec<(u8,u8)>,pub write_attempted:bool}
+#[derive(Clone,Debug,Serialize)]
+pub(crate) struct BlockedBatchReceipt{
+    pub request_id:u64,pub keys:Vec<policy::BatchKey>,pub physical_hold:String,pub values_hold:String,
+    pub collisions:Vec<policy::Collision>,pub write_attempted:bool,
+}
+pub(crate) enum BatchPreviewOutcome{Reviewed(BatchReceipt),Blocked(BlockedBatchReceipt)}
 struct Pending{
     binding:Binding,request_id:u64,token:String,deadline:Instant,evidence:Value,
     challenge:Vec<(u8,u8)>,physical:Option<Plan>,values:Option<Plan>,
@@ -86,20 +92,27 @@ impl Coordinator{
             challenge,physical:options.physical,values:options.values});
         Ok(receipt)
     }
-    pub(crate) async fn preview_batch<L:Link>(&mut self,link:&L,binding:&Binding,request_id:u64,keys:Vec<policy::BatchKey>,cancelled:impl Fn()->bool)->Result<BatchReceipt,String>{
+    pub(crate) async fn preview_batch<L:Link>(&mut self,link:&L,binding:&Binding,request_id:u64,keys:Vec<policy::BatchKey>,cancelled:impl Fn()->bool)->Result<BatchPreviewOutcome,String>{
         self.pending=None;
         if self.poisoned||cancelled()||request_id<=self.last_request||binding.capture_id<=self.last_capture||self.session.as_ref().is_some_and(|s|!s.same_session(binding)){return Err("Fresh exact owner capture required".into())}
         self.last_request=request_id;self.last_capture=binding.capture_id;self.session=Some(binding.clone());
         let capture=tx::inspect(link,binding).await?;if cancelled(){return Err("Review cancelled".into())}
         let options=policy::batch_options(&capture.map,&keys);
-        if options.physical.is_none()&&options.values.is_none(){return Err(format!("No safe batch preview: {}",options.physical_hold.as_deref().unwrap_or("Unavailable")))}
+        if options.physical.is_none()&&options.values.is_none(){
+            // An exact read-only diagnosis, deliberately without a token or
+            // pending plan. The owner gate will invalidate this capture.
+            let collisions=policy::batch_collisions(&capture.map,&keys);
+            return Ok(BatchPreviewOutcome::Blocked(BlockedBatchReceipt{request_id,keys,
+                physical_hold:options.physical_hold.unwrap_or_else(||"Same-position shortcut plan unavailable".into()),
+                values_hold:options.values_hold.unwrap_or_else(||"Original-value shortcut plan unavailable".into()),collisions,write_attempted:false}))
+        }
         let nonce=NONCE.fetch_update(Ordering::Relaxed,Ordering::Relaxed,|n|n.checked_add(1)).map_err(|_|"Review counter exhausted")?;
         let now=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_|"Clock failed")?.as_nanos();let token=format!("{now:x}-{nonce:x}");
         let challenge=capture.map.challenge.clone();
         let (physical_review,physical)=options.physical.map(|(r,p)|(Some(r),Some(p))).unwrap_or((None,None));
         let (values_review,values)=options.values.map(|(r,p)|(Some(r),Some(p))).unwrap_or((None,None));
         self.pending=Some(Pending{binding:binding.clone(),request_id,token:token.clone(),deadline:Instant::now()+TTL,evidence:capture.evidence,challenge:challenge.clone(),physical,values});
-        Ok(BatchReceipt{token,request_id,expires_in_seconds:TTL.as_secs(),keys,preserve_physical:physical_review,preserve_values:values_review,physical_hold:options.physical_hold,values_hold:options.values_hold,challenge,write_attempted:false})
+        Ok(BatchPreviewOutcome::Reviewed(BatchReceipt{token,request_id,expires_in_seconds:TTL.as_secs(),keys,preserve_physical:physical_review,preserve_values:values_review,physical_hold:options.physical_hold,values_hold:options.values_hold,challenge,write_attempted:false}))
     }
     /// One authenticated explicit confirmation. Choice and exact rewritten
     /// slot set must match the stored option. No draft bytes at apply.

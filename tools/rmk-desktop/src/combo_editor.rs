@@ -7,7 +7,7 @@ use super::{bench};
 use eframe::egui::{self,RichText};
 use serde::{Serialize,Deserialize};
 use serde_json::{Value,json};
-use std::time::Instant;
+use std::{time::Instant,path::{Path,PathBuf},fs,io::Write};
 
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub(crate) struct Selection{
@@ -24,6 +24,36 @@ pub(crate) struct Apply{identity:Identity,slot:u8,expected_old:Value,expected_ne
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(rename_all="snake_case")]
 enum PairChoice{PreservePhysical,PreserveValues}
+fn policy_path()->Option<PathBuf>{
+    let root=std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p|p.is_absolute())
+        .or_else(||std::env::var_os("HOME").map(PathBuf::from).filter(|p|p.is_absolute()).map(|p|p.join(".config")))?;
+    Some(root.join("ticklemykeys").join("shortcut-policy-v1"))
+}
+fn read_preference(path:&Path)->PairChoice{
+    let value=fs::symlink_metadata(path).ok().filter(|m|m.is_file()&&m.len()<=64).and_then(|_|fs::read_to_string(path).ok());
+    match value.as_deref().map(str::trim){Some("preserve_values")=>PairChoice::PreserveValues,_=>PairChoice::PreservePhysical}
+}
+fn persist_preference(path:&Path,choice:PairChoice)->std::io::Result<()>{
+    let parent=path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;fs::create_dir_all(parent)?;
+    if let Ok(m)=fs::symlink_metadata(path){if !m.is_file(){return Err(std::io::ErrorKind::InvalidData.into())}}
+    let tmp=path.with_extension(format!("tmp-{}",std::process::id()));
+    let mut opts=fs::OpenOptions::new();opts.write(true).create_new(true);
+    #[cfg(unix)] {use std::os::unix::fs::OpenOptionsExt;opts.mode(0o600);}
+    let mut file=opts.open(&tmp)?;
+    let value=match choice{PairChoice::PreservePhysical=>"preserve_physical\n",PairChoice::PreserveValues=>"preserve_values\n"};
+    let result=(||{file.write_all(value.as_bytes())?;file.sync_all()?;drop(file);fs::rename(&tmp,path)})();
+    if result.is_err(){let _=fs::remove_file(tmp);}result
+}
+fn preferred_default()->PairChoice{
+    #[cfg(test)]{PairChoice::PreservePhysical}
+    #[cfg(not(test))]{policy_path().as_deref().map(read_preference).unwrap_or(PairChoice::PreservePhysical)}
+}
+fn choose_preference(preferred:PairChoice,physical:bool,values:bool,equivalent:bool)->Option<PairChoice>{
+    match preferred{
+        PairChoice::PreservePhysical=>physical.then_some(PairChoice::PreservePhysical),
+        PairChoice::PreserveValues=>if values{Some(PairChoice::PreserveValues)}else if physical&&equivalent{Some(PairChoice::PreservePhysical)}else{None},
+    }
+}
 #[derive(Clone,Debug,Serialize)]
 pub(crate) struct PairPreview{identity:Identity,row:u8,col:u8,expected_old:Value,candidate_name:String}
 #[derive(Clone,Debug,Serialize)]
@@ -109,14 +139,15 @@ fn unique_physical(rc:&[(u8,u8)],physical:&[(u8,u8)])->bool{
     let mut v=rc.to_vec();v.sort_unstable();v.dedup();
     v.len()==rc.len()&&rc.iter().all(|x|physical.contains(x))
 }
-fn effect_matches(e:&Effect,definition:&Value,physical:&[(u8,u8)])->bool{
+fn effect_matches_mode(e:&Effect,definition:&Value,physical:&[(u8,u8)],display_ambiguous:bool)->bool{
     let Ok(d)=serde_json::from_value::<Definition>(definition.clone())else{return false};
     if e.empty!=d.empty()||e.layer!=d.layer||e.output!=d.output||e.triggers.len()!=d.actions.len(){return false}
     if e.empty{return !e.reachable}
-    if !e.triggers.iter().zip(d.actions).all(|(t,a)|t.action==a&&t.coordinates.len()<=1&&unique_physical(&t.coordinates,physical)){return false}
+    if !e.triggers.iter().zip(d.actions).all(|(t,a)|t.action==a&&(display_ambiguous||t.coordinates.len()<=1)&&unique_physical(&t.coordinates,physical)){return false}
     let coordinates=e.triggers.iter().flat_map(|t|t.coordinates.iter().copied()).collect::<Vec<_>>();
-    unique_physical(&coordinates,physical)&&e.reachable==e.triggers.iter().all(|t|t.coordinates.len()==1)
+    unique_physical(&coordinates,physical)&&e.reachable==e.triggers.iter().all(|t|if display_ambiguous{!t.coordinates.is_empty()}else{t.coordinates.len()==1})
 }
+fn effect_matches(e:&Effect,definition:&Value,physical:&[(u8,u8)])->bool{effect_matches_mode(e,definition,physical,false)}
 struct DraftUi{slot:u8,triggers:Vec<String>,output:String,base:bool}
 #[derive(Clone)]
 struct Intent{slot:u8,old:Value,new:Value,request_id:u64,requested:Instant}
@@ -140,7 +171,7 @@ fn pair_review_valid(r:&PairReview,i:&PairIntent,c:PairChoice,slots:&[u8],physic
         r.instruction.is_empty()||r.instruction.len()>4096||r.key_value_alternative_changes.len()>64{return false}
     let mut ids=r.selected.iter().map(|x|x.slot).collect::<Vec<_>>();ids.sort_unstable();ids.dedup();
     if ids.len()!=r.selected.len()||!r.selected.iter().all(|x|effect_matches(&x.before,&x.before_definition,physical)&&
-        effect_matches(&x.after,&x.after_definition,physical)&&effect_matches(&x.matching_original_values_after,&x.before_definition,physical)){return false}
+        effect_matches(&x.after,&x.after_definition,physical)&&effect_matches_mode(&x.matching_original_values_after,&x.before_definition,physical,true)){return false}
     match c{PairChoice::PreserveValues=>r.step_count==1&&r.selected.iter().all(|x|x.before_definition==x.after_definition),
         PairChoice::PreservePhysical=>r.step_count==slots.len()+1&&slots.len()<=4&&ids==slots&&r.selected.iter().all(|x|x.before_definition!=x.after_definition)}
 }
@@ -153,21 +184,66 @@ struct BatchReview{choice:PairChoice,keys:Vec<BatchKey>,selected:Vec<PairChord>,
 #[serde(deny_unknown_fields)]
 struct BatchReceipt{token:String,request_id:u64,expires_in_seconds:u64,keys:Vec<BatchKey>,preserve_physical:Option<BatchReview>,preserve_values:Option<BatchReview>,physical_hold:Option<String>,values_hold:Option<String>,challenge:Vec<(u8,u8)>,write_attempted:bool}
 struct BatchConfirm{intent:BatchIntent,receipt:BatchReceipt,choice:Option<PairChoice>}
+#[derive(Clone,Debug,PartialEq,Eq,Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Collision{action:Value,before:Vec<(u8,u8)>,after:Vec<(u8,u8)>,draft_positions:Vec<(u8,u8)>}
+#[derive(Clone,Debug,Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BlockedBatch{request_id:u64,keys:Vec<BatchKey>,physical_hold:String,values_hold:String,collisions:Vec<Collision>,write_attempted:bool}
+fn local_collisions(keys:&[BatchKey],geometry:Option<(&super::Variant,&super::Keymap)>)->Vec<Collision>{
+    let Some((variant,map))=geometry else{return vec![]};
+    let Some(after)=crate::editor_dialog::batch_map(map,keys)else{return vec![]};
+    let mut physical=variant.keys.iter().filter_map(|k|Some((u8::try_from(k.row).ok()?,u8::try_from(k.col).ok()?))).collect::<Vec<_>>();physical.sort_unstable();
+    let draft=keys.iter().map(|k|(k.row,k.col)).collect::<Vec<_>>();
+    let mut seen=Vec::new();let mut result=Vec::new();
+    for k in keys{for action in [&k.old,&k.new]{
+        if seen.contains(action){continue}seen.push(action.clone());
+        let matches=|m:&super::Keymap|physical.iter().copied().filter(|&(r,c)|m.action(0,usize::from(r),usize::from(c))==Some(action)).collect::<Vec<_>>();
+        let before=matches(map);let after=matches(&after);
+        if before.len()<=1&&after.len()<=1&&(before.is_empty()||after.is_empty()||before==after){continue}
+        let draft_positions=draft.iter().copied().filter(|rc|before.contains(rc)||after.contains(rc)).collect();
+        result.push(Collision{action:action.clone(),before,after,draft_positions});
+    }}result
+}
+fn show_collision_diagram(ui:&mut egui::Ui,keys:&[BatchKey],collisions:&[Collision],geometry:Option<(&super::Variant,&super::Keymap)>,product:Option<&str>){
+    if collisions.is_empty(){return}
+    // Never draw guessed key positions. Owner diagnostics are exact, and
+    // we also compare their locations against the current visible map.
+    let local=local_collisions(keys,geometry);
+    if local!=collisions{ui.label("Read the keyboard again to show exact conflicting keys.");return}
+    for c in collisions{
+        let name=action_label(&c.action);
+        if c.after.len()>1{ui.label(RichText::new(format!("{name} would match {} physical keys",c.after.len())).strong().color(bench::ink()));ui.label("Keep this binding on one highlighted key, or change the other matching key in your draft.");}
+        else if c.before.len()>1{ui.label(RichText::new(format!("{name} already matches {} physical keys",c.before.len())).strong());ui.label("An existing shortcut cannot identify a single original key. Make that assignment unique before preserving positions.");}
+        else{ui.label(RichText::new(format!("{name} moves between physical keys")).strong());ui.label("Review the highlighted positions; this combination may require an order the firmware cannot safely represent.");}
+        if let Some((v,map))=geometry{if let Some(after)=crate::editor_dialog::batch_map(map,keys){
+            ui.columns(2,|cols|{
+                cols[0].label("Before");crate::editor_dialog::batch_diagram(&mut cols[0],&c.before,Some((v,map)),product);
+                cols[1].label("Draft");crate::editor_dialog::batch_diagram(&mut cols[1],&c.after,Some((v,&after)),product);
+            });
+        }}else{ui.label("Physical diagram unavailable until the exact keyboard is read.");}
+    }
+}
+fn blocked_valid(p:&BlockedBatch,i:&BatchIntent,physical:&[(u8,u8)])->bool{
+    let draft=i.keys.iter().map(|k|(k.row,k.col)).collect::<Vec<_>>();
+    p.request_id==i.id&&p.keys==i.keys&&!p.write_attempted&&p.physical_hold.len()<=4096&&!p.physical_hold.is_empty()&&p.values_hold.len()<=4096&&!p.values_hold.is_empty()&&p.collisions.len()<=16&&
+        p.collisions.iter().all(|c|editor_state::exact_hid(&c.action).is_some()&&i.keys.iter().any(|k|k.old==c.action||k.new==c.action)&&unique_physical(&c.before,physical)&&unique_physical(&c.after,physical)&&unique_physical(&c.draft_positions,physical)&&c.draft_positions.iter().all(|rc|draft.contains(rc)&&(c.before.contains(rc)||c.after.contains(rc))))
+}
 fn batch_review_valid(r:&BatchReview,i:&BatchIntent,choice:PairChoice,physical:&[(u8,u8)])->bool{
     if r.choice!=choice||r.keys!=i.keys||r.selected.len()>64||r.rewritten_slots.len()>4||!r.rewritten_slots.windows(2).all(|w|w[0]<w[1])||
         r.step_count!=i.keys.len()+r.rewritten_slots.len(){return false}
     let ids=r.selected.iter().map(|x|x.slot).collect::<Vec<_>>();
-    if !ids.windows(2).all(|w|w[0]<w[1])||!r.selected.iter().all(|x|effect_matches(&x.before,&x.before_definition,physical)&&effect_matches(&x.after,&x.after_definition,physical)&&effect_matches(&x.matching_original_values_after,&x.before_definition,physical)){return false}
+    if !ids.windows(2).all(|w|w[0]<w[1])||!r.selected.iter().all(|x|effect_matches(&x.before,&x.before_definition,physical)&&effect_matches(&x.after,&x.after_definition,physical)&&effect_matches_mode(&x.matching_original_values_after,&x.before_definition,physical,true)){return false}
     match choice{PairChoice::PreservePhysical=>ids==r.rewritten_slots&&r.selected.iter().all(|x|x.before_definition!=x.after_definition),
         PairChoice::PreserveValues=>r.rewritten_slots.is_empty()&&r.selected.iter().all(|x|x.before_definition==x.after_definition)}
 }
 struct ExtIntent{kind:Kind,index:u8,old:Value,request_id:u64,requested:Instant}
 struct ExtConfirm{intent:ExtIntent,after:Value,token:Option<String>,expires:u64,challenge:Vec<(u8,u8)>,review:Value}
-enum Phase{BatchWaiting(BatchIntent),BatchReview(BatchConfirm),BatchApplying(BatchIntent,PairChoice,u64,usize,Vec<(u8,u8)>),BatchComplete(usize,usize),ExtLoading(Kind,u8,u64),ExtDraft(extended_editor::Draft),ExtWaiting(ExtIntent),ExtReview(ExtConfirm),ExtApplying(Kind,u8,u64,Vec<(u8,u8)>),ExtComplete(Kind,u8),PairWaiting(PairIntent),PairReview(PairConfirm),PairApplying(PairIntent,PairChoice,u64,usize,Vec<(u8,u8)>),PairComplete(PairChoice,usize),Idle,Reading(u64),Ready,Draft(DraftUi),Previewing(Intent),Review(Confirm),Applying(Confirm,u64),Complete,
+enum Phase{BatchWaiting(BatchIntent),BatchBlocked(BlockedBatch),BatchReview(BatchConfirm),BatchApplying(BatchIntent,PairChoice,u64,usize,Vec<(u8,u8)>),BatchComplete(usize,usize),ExtLoading(Kind,u8,u64),ExtDraft(extended_editor::Draft),ExtWaiting(ExtIntent),ExtReview(ExtConfirm),ExtApplying(Kind,u8,u64,Vec<(u8,u8)>),ExtComplete(Kind,u8),PairWaiting(PairIntent),PairReview(PairConfirm),PairApplying(PairIntent,PairChoice,u64,usize,Vec<(u8,u8)>),PairComplete(PairChoice,usize),Idle,Reading(u64),Ready,Draft(DraftUi),Previewing(Intent),Review(Confirm),Applying(Confirm,u64),Complete,
     Refused(String),Uncertain(String),Stale(String),AwaitFresh(Selection)}
 pub(crate) enum Action{Send(Request),Back,BackKeyboard(Option<(Selection,Vec<BatchKey>)>),Refresh,Disconnect}
-pub(crate) struct Panel{pub open:bool,selection:Option<Selection>,seq:u64,phase:Phase,table:Option<Inspect>,inflight_apply:Option<u64>,batch_recover:Option<(Selection,Vec<BatchKey>)>}
-impl Default for Panel{fn default()->Self{Self{open:false,selection:None,seq:0,phase:Phase::Idle,table:None,inflight_apply:None,batch_recover:None}}}
+pub(crate) struct Panel{pub open:bool,selection:Option<Selection>,seq:u64,phase:Phase,table:Option<Inspect>,inflight_apply:Option<u64>,batch_recover:Option<(Selection,Vec<BatchKey>)>,preferred:PairChoice,preference_note:Option<String>}
+impl Default for Panel{fn default()->Self{Self{open:false,selection:None,seq:0,phase:Phase::Idle,table:None,inflight_apply:None,batch_recover:None,preferred:preferred_default(),preference_note:None}}}
 impl Panel{
     pub(crate) fn reset(&mut self){self.open=false;self.selection=None;self.phase=Phase::Idle;self.table=None;self.inflight_apply=None;self.batch_recover=None;}
     pub(crate) fn pending(&self)->bool{self.inflight_apply.is_some()||matches!(self.phase,Phase::Reading(_)|Phase::Previewing(_)|Phase::Applying(..)|Phase::PairWaiting(_)|Phase::PairApplying(..)|Phase::BatchWaiting(_)|Phase::BatchApplying(..)|Phase::ExtLoading(..)|Phase::ExtWaiting(_)|Phase::ExtApplying(..))}
@@ -289,6 +365,11 @@ impl Panel{
                 let i=i.clone();self.phase=Phase::Refused("Draft could not be checked. Read the keyboard again.".into());
                 if let Ok(reply)=result{if !reply.matches(&s.session,s.capture_id,id){return}let v=reply.result();
                     if let Some(e)=refusal(v){self.phase=Phase::Refused(e);return}
+                    if v["ok"]==false&&v["stage"]=="batch_blocked"{
+                        if let Ok(p)=serde_json::from_value::<BlockedBatch>(v["receipt"].clone()){
+                            if blocked_valid(&p,&i,&s.physical){self.phase=Phase::BatchBlocked(p);}
+                        }return
+                    }
                     if v["ok"]!=true||v["stage"]!="batch_preview"{return}
                     if let Ok(p)=serde_json::from_value::<BatchReceipt>(v["receipt"].clone()){
                         let valid=p.keys==i.keys&&p.request_id==id&&!p.write_attempted&&!p.token.is_empty()&&p.token.len()<=64&&p.token.bytes().all(|b|b.is_ascii_hexdigit()||b==b'-')&&
@@ -296,7 +377,7 @@ impl Panel{
                             !i.keys.iter().any(|k|p.challenge.contains(&(k.row,k.col)))&&
                             p.preserve_physical.as_ref().is_none_or(|r|batch_review_valid(r,&i,PairChoice::PreservePhysical,&s.physical))&&
                             p.preserve_values.as_ref().is_none_or(|r|batch_review_valid(r,&i,PairChoice::PreserveValues,&s.physical))&&(p.preserve_physical.is_some()||p.preserve_values.is_some());
-                        if valid{let choice=p.preserve_physical.as_ref().map(|_|PairChoice::PreservePhysical);self.phase=Phase::BatchReview(BatchConfirm{intent:i,receipt:p,choice});}
+                        if valid{let choice=choose_preference(self.preferred,p.preserve_physical.is_some(),p.preserve_values.is_some(),p.values_hold.is_none());self.phase=Phase::BatchReview(BatchConfirm{intent:i,receipt:p,choice});}
                     }
                 }
             },
@@ -333,7 +414,7 @@ impl Panel{
                             p.preserve_values.as_ref().is_none_or(|r|pair_review_valid(r,&i,PairChoice::PreserveValues,&[],&s.physical))&&
                             p.recommended==p.preserve_physical.as_ref().map(|_|PairChoice::PreservePhysical)&&
                             (p.preserve_physical.is_some()||p.preserve_values.is_some());
-                        if valid{let choice=p.recommended;self.phase=Phase::PairReview(PairConfirm{intent:i,receipt:p,choice});}
+                        if valid{let choice=choose_preference(self.preferred,p.preserve_physical.is_some(),p.preserve_values.is_some(),false);self.phase=Phase::PairReview(PairConfirm{intent:i,receipt:p,choice});}
                     }
                 }
             },
@@ -463,11 +544,11 @@ impl Panel{
         if !self.open{return None}
         let product=self.selection.as_ref().map(|s|s.session.product.clone());
         let batch_flow=self.batch_recover.is_some()||matches!(self.phase,Phase::BatchWaiting(_)|Phase::BatchReview(_)|Phase::BatchApplying(..)|Phase::BatchComplete(..));
-        let mut action=None;let mut edit=None;let mut submit=None;let mut confirm=false;let mut pair_confirm=false;let mut batch_confirm=false;let mut ext_preview=false;let mut ext_confirm=false;let mut refresh=false;
+        let mut action=None;let mut preference=None;let mut edit=None;let mut submit=None;let mut confirm=false;let mut pair_confirm=false;let mut batch_confirm=false;let mut ext_preview=false;let mut ext_confirm=false;let mut refresh=false;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(bench::case()).inner_margin(egui::Margin::same(20))).show(ctx,|ui|{
             ui.horizontal(|ui|{
                 let title=match self.phase{Phase::ExtLoading(..)|Phase::ExtDraft(_)|Phase::ExtWaiting(_)|Phase::ExtReview(_)|Phase::ExtApplying(..)|Phase::ExtComplete(..)=>"Behavior editor",
-                    Phase::BatchWaiting(_)|Phase::BatchReview(_)|Phase::BatchApplying(..)|Phase::BatchComplete(..)=>"Review keyboard changes",Phase::PairWaiting(_)|Phase::PairReview(_)|Phase::PairApplying(..)|Phase::PairComplete(..)=>"Key and combo editor",_=>"Combo editor"};
+                    Phase::BatchWaiting(_)|Phase::BatchBlocked(_)|Phase::BatchReview(_)|Phase::BatchApplying(..)|Phase::BatchComplete(..)=>"Review keyboard changes",Phase::PairWaiting(_)|Phase::PairReview(_)|Phase::PairApplying(..)|Phase::PairComplete(..)=>"Key and combo editor",_=>"Combo editor"};
                 ui.heading(RichText::new(title).font(bench::display(25.)).color(bench::ink()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                     if matches!(self.phase,Phase::Uncertain(_)){
@@ -518,16 +599,29 @@ impl Panel{
                 Phase::ExtApplying(_,_,_,challenge)=>{ui.spinner();ui.heading("Updating your keyboard…");ui.label("Keep it connected while we check the change.");ui.label(format!("Hold the required keys: {challenge:?}"));},
                 Phase::ExtComplete(kind,index)=>{ui.heading(RichText::new("Behavior change verified").color(bench::accent()));ui.label(format!("{} · {}",kind.title(),kind.slot_label(*index)));ui.label("Keyboard updated and checked. Lock restored.");ui.label("Persistence across reboot not tested.");},
                 Phase::BatchWaiting(_)=>{ui.spinner();ui.label("Checking your draft and shortcuts. Nothing has been written.");},
+                Phase::BatchBlocked(p)=>{
+                    ui.heading("Your draft is still here");
+                    ui.label("Nothing was written. The keyboard matches shortcuts by key value, so some assignments cannot keep their original physical positions safely.");
+                    egui::ScrollArea::vertical().id_salt(("batch-blocked",p.request_id)).max_height((ui.available_height()-60.).max(80.)).show(ui,|ui|{
+                        show_collision_diagram(ui,&p.keys,&p.collisions,geometry,product.as_deref());
+                        if p.collisions.is_empty(){ui.label("Choose a smaller set of edits or revise the affected shortcut. The available firmware could not prove this exact order.");}
+                        ui.collapsing("Why this draft is held",|ui|{ui.label(format!("Same physical keys: {}",p.physical_hold));ui.label(format!("Original key values: {}",p.values_hold));});
+                    });
+                    if ui.button("Edit draft").clicked(){action=Some(Action::BackKeyboard(self.batch_recover.clone()));}
+                },
                 Phase::BatchApplying(_,_,_,_,challenge)=>{ui.spinner();ui.heading("Updating your keyboard…");ui.label("Hold the highlighted keys.");crate::editor_dialog::batch_diagram(ui,challenge,geometry,product.as_deref());},
                 Phase::BatchComplete(keys,combos)=>{ui.heading(RichText::new("Changes verified").color(bench::accent()));ui.label(format!("{keys} keys and {combos} shortcuts updated. Exact readback and lock verified."));ui.label("Reboot persistence not tested.");if ui.button("Done").clicked(){action=Some(Action::BackKeyboard(None));}},
                 Phase::BatchReview(c)=>{
                     ui.heading(format!("{} key changes",c.intent.keys.len()));
                     let left=c.receipt.expires_in_seconds.saturating_sub(c.intent.requested.elapsed().as_secs());
-                    if c.receipt.preserve_values.is_some(){
+                    if c.receipt.preserve_values.is_some()||c.receipt.physical_hold.is_some()||c.receipt.values_hold.is_some(){
                         ui.add_enabled_ui(c.receipt.preserve_physical.is_some(),|ui|{ui.radio_value(&mut c.choice,Some(PairChoice::PreservePhysical),"Keep shortcuts on the same keys");});
-                        ui.radio_value(&mut c.choice,Some(PairChoice::PreserveValues),"Keep matching original key values");
+                        ui.add_enabled_ui(c.receipt.preserve_values.is_some(),|ui|{ui.radio_value(&mut c.choice,Some(PairChoice::PreserveValues),"Keep matching original key values");});
                     }
-                    if c.receipt.preserve_physical.is_none(){ui.label(c.receipt.physical_hold.as_deref().unwrap_or("Same-position shortcuts cannot be preserved safely."));}
+                    if c.receipt.preserve_physical.is_none(){ui.label("The same physical shortcut cannot be safely preserved with these assignments. Edit the draft, or explicitly choose the verified original-value option.");}
+                    if let Some(chosen)=c.choice{if chosen!=self.preferred&&ui.small_button("Use this policy for future reviews").clicked(){preference=Some(chosen);}}
+                    if let Some(note)=&self.preference_note{ui.small(note);}
+
                     let review=match c.choice{Some(PairChoice::PreservePhysical)=>c.receipt.preserve_physical.as_ref(),Some(PairChoice::PreserveValues)=>c.receipt.preserve_values.as_ref(),None=>None};
                     egui::ScrollArea::vertical().id_salt(("batch-review-details",c.intent.id)).max_height((ui.available_height()-85.).clamp(50.,500.)).show(ui,|ui|{
                         ui.horizontal_wrapped(|ui|for k in &c.intent.keys{
@@ -537,6 +631,7 @@ impl Panel{
                             let marks=c.intent.keys.iter().map(|k|(k.row,k.col)).collect::<Vec<_>>();
                             ui.columns(2,|cols|{cols[0].label("Before");crate::editor_dialog::batch_diagram(&mut cols[0],&marks,Some((variant,map)),product.as_deref());cols[1].label("After");crate::editor_dialog::batch_diagram(&mut cols[1],&marks,Some((variant,&after)),product.as_deref());});
                         }}
+                        if c.receipt.preserve_physical.is_none(){let collisions=local_collisions(&c.intent.keys,geometry);show_collision_diagram(ui,&c.intent.keys,&collisions,geometry,product.as_deref());}
                         if let Some(r)=review{for ch in &r.selected{
                             ui.separator();let label=action_label(&ch.after.output);
                             ui.label(RichText::new(if !ch.before.reachable&&ch.after.reachable{format!("This shortcut will now be usable · {label}")}else if ch.before.reachable&&!ch.after.reachable{format!("This shortcut will no longer be usable · {label}")}else{format!("Shortcut · {label}")}).strong().color(bench::ink()));
@@ -572,6 +667,8 @@ impl Panel{
                     for (choice,label,_,review,_) in options{
                         ui.add_enabled_ui(review.is_some(),|ui|{ui.radio_value(&mut c.choice,Some(choice),label);});
                     }
+                    if let Some(chosen)=c.choice{if chosen!=self.preferred&&ui.small_button("Use this policy for future reviews").clicked(){preference=Some(chosen);}}
+                    if let Some(note)=&self.preference_note{ui.small(note);}
                     ui.separator();
                     let detail_height=(ui.available_height()-85.).clamp(40.,360.);
                     egui::ScrollArea::vertical().id_salt(("pair-review-details",c.intent.id,c.intent.requested)).max_height(detail_height).show(ui,|ui|{
@@ -679,7 +776,13 @@ impl Panel{
                 Phase::Applying(..)=>{ui.spinner();ui.heading("Hold the physical challenge");ui.label("Waiting for one write, full readback and relock. Do not disconnect.");},
                 Phase::Complete=>{ui.heading(RichText::new("Combo change verified").color(bench::accent()));ui.label("Full combo table and unchanged keymap read back. Lock verified. Reboot persistence not tested.");
                     if ui.button("Read fresh combo table").clicked(){refresh=true;}},
-                Phase::Refused(m)|Phase::Stale(m)=>{ui.label(RichText::new(m.as_str()).color(bench::error()));if ui.button("Read fresh combo table").clicked(){refresh=true;}},
+                Phase::Refused(m)|Phase::Stale(m)=>{
+                    if batch_flow&&self.batch_recover.is_some(){
+                        ui.heading("Your draft is still here");ui.label("No write was requested by this review. Read the exact keyboard again to revise your changes.");
+                        ui.collapsing("Details",|ui|{ui.label(m.as_str());});
+                        if ui.button("Edit draft").clicked(){action=Some(Action::BackKeyboard(self.batch_recover.clone()));}
+                    }else{ui.label(RichText::new(m.as_str()).color(bench::error()));if ui.button("Read fresh combo table").clicked(){refresh=true;}}
+                },
                 Phase::Uncertain(m)=>{ui.heading(RichText::new("Do not retry").color(bench::error()));ui.label(m.as_str());ui.label("Reconnect the same keyboard and inspect its full combo table and lock.");}
             }
         });
@@ -688,6 +791,7 @@ impl Panel{
         if let Some((slot,d))=submit{action=self.submit_draft(d,slot).map(Action::Send)}
         if confirm{action=self.confirm().map(Action::Send)}
         if pair_confirm{action=self.confirm_pair().map(Action::Send)}
+        if let Some(choice)=preference{match policy_path().ok_or(std::io::ErrorKind::NotFound.into()).and_then(|path|persist_preference(&path,choice)){Ok(())=>{self.preferred=choice;self.preference_note=Some("Shortcut policy saved on this computer.".into());},Err(_)=>self.preference_note=Some("Could not save preference. Your current review choice is unchanged.".into())}}
         if batch_confirm{action=self.confirm_batch().map(Action::Send)}
         if ext_preview{action=self.submit_extended().map(Action::Send)}
         if ext_confirm{action=self.confirm_extended().map(Action::Send)}
@@ -704,6 +808,26 @@ mod tests{
         physical:vec![(0,0),(0,1),(0,2)],triggers:vec!["A".into(),"B".into(),"C".into()]}}
     fn envelope(s:&Selection,id:u64,v:Value)->BoundReply{
         serde_json::from_value(json!({"session":s.session,"capture_id":s.capture_id,"request_id":id,"result":v})).unwrap()
+    }
+    #[test]
+    fn blocked_batch_is_exact_display_only_and_retains_draft(){
+        let s=selected();let keys=vec![BatchKey{row:0,col:0,old:editor_state::hid("A").unwrap(),new:editor_state::hid("B").unwrap()}];
+        let mut panel=Panel::default();let req=panel.begin_batch(s.clone(),keys.clone()).unwrap();let id=req.request_id();
+        let result=json!({"ok":false,"stage":"batch_blocked","receipt":{"request_id":id,"keys":keys,"physical_hold":"Duplicate action","values_hold":"Existing shortcut uses this action","collisions":[{"action":editor_state::hid("B").unwrap(),"before":[[0,1]],"after":[[0,0],[0,1]],"draft_positions":[[0,0]]}],"write_attempted":false}});
+        panel.receive(id,Ok(envelope(&s,id,result)),Some(&s));
+        assert!(matches!(panel.phase,Phase::BatchBlocked(_)));assert!(panel.confirm_batch().is_none());assert_eq!(panel.batch_recover,Some((s,keys)));
+    }
+    #[test]
+    fn shortcut_preference_never_silently_falls_back_to_different_semantics(){
+        assert_eq!(choose_preference(PairChoice::PreservePhysical,true,true,false),Some(PairChoice::PreservePhysical));
+        assert_eq!(choose_preference(PairChoice::PreservePhysical,false,true,false),None);
+        assert_eq!(choose_preference(PairChoice::PreserveValues,true,true,false),Some(PairChoice::PreserveValues));
+        assert_eq!(choose_preference(PairChoice::PreserveValues,true,false,false),None);
+        assert_eq!(choose_preference(PairChoice::PreserveValues,true,false,true),Some(PairChoice::PreservePhysical));
+        let root=std::env::temp_dir().join(format!("tmk-shortcut-pref-test-{}",std::process::id()));let _=fs::remove_dir_all(&root);let path=root.join("shortcut-policy-v1");
+        assert_eq!(read_preference(&path),PairChoice::PreservePhysical);
+        persist_preference(&path,PairChoice::PreserveValues).unwrap();assert_eq!(read_preference(&path),PairChoice::PreserveValues);
+        persist_preference(&path,PairChoice::PreservePhysical).unwrap();assert_eq!(read_preference(&path),PairChoice::PreservePhysical);fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn batch_cancel_retains_only_local_draft_before_confirmation(){
