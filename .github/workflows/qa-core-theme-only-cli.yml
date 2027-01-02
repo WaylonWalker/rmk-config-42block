@@ -1,0 +1,33 @@
+name: Qualification-only narrow core theme CLI flat33 host fixtures
+on:
+  push:
+    branches: [dot/tmk-core-theme-only-cli-fix-host-20270102]
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Exact source parent
+        run: |
+          test "$(git rev-parse HEAD^)" = "d562e316635f039b65a7ca9d6d2660aded59a59f"
+          test "$(git rev-parse HEAD^^{tree})" = "ccb4500d7b9d084ff97d2877010ebdbf407a1d87"
+      - name: Python 3.10 ordinary32 and explicit theme-only33 package boundary
+        run: |
+          /usr/bin/python3 --version
+          /usr/bin/python3 -B tools/rmk-install/test_beta_theme_only.py
+          /usr/bin/python3 -B tools/rmk-install/test_beta_cli_ux.py
+          /usr/bin/python3 -B tools/rmk-install/test_beta_cli_package.py
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Python 3.12 same narrow theme boundary and real owner inspection regression
+        run: |
+          python3 -B tools/rmk-install/test_beta_theme_only.py
+          python3 -B tools/rmk-install/test_beta_cli_ux.py
+          python3 -B tools/rmk-install/test_beta_cli_package.py
