@@ -1,0 +1,38 @@
+name: Qualification-only optional theme CLI wrapper host fixtures
+on:
+  push:
+    branches: [dot/tmk-optional-theme-cli-wrapper-host-20270102]
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Exact source parent
+        run: |
+          test "$(git rev-parse HEAD^)" = "2911ef6cf81a641a9dfe383c31e57ecc9e890b9f"
+          test "$(git rev-parse HEAD^^{tree})" = "546f364abc8afb589d4a437d15f0ed870a8716b3"
+      - name: System Python 3.10 ordinary and opt-in component fixtures
+        run: |
+          /usr/bin/python3 --version
+          /usr/bin/python3 -B tools/rmk-install/test_beta_theme_component.py
+          /usr/bin/python3 -B tools/rmk-install/test_beta_review_component.py
+          /usr/bin/python3 -B tools/rmk-install/test_beta_skill.py
+          /usr/bin/python3 -B tools/rmk-install/test_beta_cli_ux.py
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Exact source component fixtures
+        run: |
+          python3 -B tools/rmk-install/test_beta_theme_component.py
+          python3 -B tools/rmk-install/test_beta_cli_package.py
+          python3 -B tools/rmk-install/test_beta_cli_ux.py
+          python3 -B tools/rmk-install/test_factory_cli.py
+          python3 -B tools/rmk-install/test_beta_factory_component.py
+          python3 -B tools/rmk-install/test_beta_review_component.py
+          python3 -B tools/rmk-install/test_beta_skill.py
