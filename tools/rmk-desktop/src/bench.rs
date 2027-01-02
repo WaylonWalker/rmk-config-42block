@@ -293,7 +293,7 @@ pub struct ThemeUi {
     omarchy:Option<theme::Palette>, applied:Option<theme::Palette>,
     stop:std::sync::Arc<std::sync::atomic::AtomicBool>,
     follow:std::sync::Arc<std::sync::atomic::AtomicBool>,
-    message:Option<String>,
+    message:Option<String>, query:String,
 }
 #[cfg(not(target_arch="wasm32"))]
 impl ThemeUi {
@@ -306,7 +306,7 @@ impl ThemeUi {
     }
     fn blank(path:Option<std::path::PathBuf>)->Self{
         let preference=path.as_deref().map(theme::load_preference).unwrap_or(theme::Preference::FollowSystem);
-        Self{preference,path,watched:None,omarchy:None,applied:None,stop:Default::default(),follow:std::sync::Arc::new(std::sync::atomic::AtomicBool::new(preference==theme::Preference::FollowSystem)),message:None}
+        Self{preference,path,watched:None,omarchy:None,applied:None,stop:Default::default(),follow:std::sync::Arc::new(std::sync::atomic::AtomicBool::new(preference==theme::Preference::FollowSystem)),message:None,query:String::new()}
     }
     pub fn new(ctx:&egui::Context)->Self{
         let mut this=Self::blank(Self::default_path());
@@ -352,8 +352,21 @@ impl ThemeUi {
     }
     pub fn choose(&mut self,ui:&mut egui::Ui){
         let old=self.preference;
-        egui::ComboBox::from_id_salt("workbench-theme").selected_text(old.label()).show_ui(ui,|ui|{
-            for p in theme::Preference::ALL {ui.selectable_value(&mut self.preference,p,p.label());}
+        egui::ComboBox::from_id_salt("workbench-theme").selected_text(old.label()).height(300.).show_ui(ui,|ui|{
+            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Find a theme"));
+            let q=self.query.to_lowercase();
+            let system_dark=ui.ctx().system_theme().map_or(true,|t|t==egui::Theme::Dark);
+            for p in theme::Preference::all().filter(|p|p.label().to_lowercase().contains(&q)||p.key().contains(&q)){
+                let preview=theme::resolve(p,system_dark,self.omarchy);
+                ui.horizontal(|ui|{
+                    let (rect,_)=ui.allocate_exact_size(Vec2::new(40.,18.),egui::Sense::hover());
+                    for (i,c) in [preview.case,preview.ink,preview.accent].into_iter().enumerate(){
+                        let r=Rect::from_min_size(rect.left_top()+Vec2::new(i as f32*13.,2.),Vec2::new(12.,14.));
+                        ui.painter().rect_filled(r,3.,rgb(c));ui.painter().rect_stroke(r,3.,Stroke::new(1.,etch_color()),egui::StrokeKind::Inside);
+                    }
+                    if ui.selectable_value(&mut self.preference,p,format!("{} {}",if old==p{"✓"}else{" "},p.label())).changed(){ui.close_menu();}
+                });
+            }
         });
         if old!=self.preference{
             let saved=self.path.as_deref().map(|p|theme::save_preference(p,self.preference));
