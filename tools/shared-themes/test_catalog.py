@@ -31,5 +31,7 @@ class ThemeCatalog(unittest.TestCase):
             self.assertGreaterEqual(ratio(c["accent_ink"],c["accent"]),5.0,r["id"])
             for bg in ("canvas","surface","raised","accent_fill"):
                 self.assertGreaterEqual(ratio(c["border"],c[bg]),3,(r["id"],bg))
+        generated="&[\n"+"\n".join("    CatalogEntry{id:"+json.dumps(r["id"],ensure_ascii=False)+",label:"+json.dumps(r["label"],ensure_ascii=False)+",dark:"+str(r["dark"]).lower()+",roles:CatalogRoles{"+",".join(k+":"+json.dumps(x,ensure_ascii=False) for k,x in r["roles"].items())+"}}," for r in rows)+"\n]\n"
+        self.assertEqual(generated,CATALOG.with_name("catalog.generated.rs").read_text())
         self.assertEqual(d["aliases"],{"markata-dark":"default-dark","markata-light":"default-light"})
 if __name__=="__main__":unittest.main()
