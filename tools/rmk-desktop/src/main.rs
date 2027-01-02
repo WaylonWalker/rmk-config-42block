@@ -415,6 +415,13 @@ struct LayoutReply {
     keymap: Option<Keymap>,
     lock: Option<Lock>,
 }
+/// Fence a key's pointer/keyboard interaction against a displayed layer,
+/// variant, capture or exact connection changing between press and release.
+/// This is an egui interaction identity, never device-write authority.
+fn key_surface_id(generation:u64,reply:&LayoutReply,variant:usize,layer:usize,revision:u64)->egui::Id{
+    egui::Id::new(("tmk-physical-key-surface-v1",generation,reply.device.as_deref(),reply.transport.as_deref(),
+        reply.owner_identity.as_deref(),reply.direct_serial.as_deref(),reply.session_generation,variant,layer,revision))
+}
 #[derive(Deserialize)]
 struct Lock {
     locked: bool,
@@ -4261,7 +4268,11 @@ impl eframe::App for Desktop {
                             let pressed=if preview.is_none()&&self.preview_layer.is_none()&&active==Some(layer)&&self.variant==preview_variant{
                                 preview_pressed.as_slice()
                             }else{self.live_key_preview.stop();&[]};
-                            if let Some((r,c)) = render_keyboard_with_preview(ui, v, draw_map, layer, selected, &[], true, reply.device.as_deref(), &marks,pressed) {
+                            #[cfg(target_os="linux")]let view_revision=self.editor_layout_revision;
+                            #[cfg(not(target_os="linux"))]let view_revision=0;
+                            let surface_id=key_surface_id(self.generation,reply,self.variant,layer,view_revision);
+                            let picked=ui.push_id(surface_id,|ui|render_keyboard_with_preview(ui,v,draw_map,layer,selected,&[],true,reply.device.as_deref(),&marks,pressed)).inner;
+                            if let Some((r,c))=picked {
                                 if preview.is_some() {
                                     self.preview_layer = Some(layer);
                                 }
@@ -4379,6 +4390,7 @@ impl eframe::App for Desktop {
                 let mut access=self.edit_access(position);
                 if opening&&(self.busy||self.pending_refresh.is_some()||self.layout.is_none()&&self.layout_error.is_none()){access=edit_access::Access::Reading;}
                 else if opening&&self.layout_error.is_some(){access=edit_access::Access::Refresh;}
+                else if !opening&&!self.layout_stale&&position.is_some()&&self.layout.as_ref().and_then(|r|r.layout.as_ref()).is_some_and(|l|l.default_variant!=self.variant){access=edit_access::Access::DefaultLayout;}
                 else if !self.layout_stale&&position.is_some_and(|p|self.layout.as_ref().and_then(|r|r.keymap.as_ref()).and_then(|k|k.action(p.layer.into(),p.row.into(),p.col.into())).is_some_and(|a|!editor_state::editable_old(a,p.layer))){
                     access=edit_access::Access::UnsupportedKey;
                 }
@@ -5015,6 +5027,56 @@ esac
         let (mut d,_)=test_viewer();d.busy=true;
         for i in 0..12{d.route_tx.send(Event::BackendDiagnostic(d.generation,format!("fixture {i}"))).unwrap();}
         d.drain();assert!(d.busy&&d.errors.is_empty()&&d.technical_notes.entries().count()==8);
+    }
+    #[test]
+    fn key_surface_press_and_keyboard_focus_do_not_transfer_to_changed_displayed_target(){
+        let mut reply=LayoutReply{connected:true,device:Some("fixture".into()),transport:Some("usb".into()),
+            direct_serial:Some("rynk:one".into()),..Default::default()};
+        let v:portable::Variant=serde_json::from_value(serde_json::json!({"name":"fixture","keys":[{"row":0,"col":0,"rect":{"x":0,"y":0,"w":1,"h":1}}]})).unwrap();
+        let k:portable::Keymap=serde_json::from_value(serde_json::json!({"rows":1,"cols":1,"layers":1,"labels":["A"],"actions":[{"Single":{"Key":{"Hid":"A"}}}]})).unwrap();
+        let first=key_surface_id(1,&reply,0,0,1);
+        let layer=key_surface_id(1,&reply,0,1,1);
+        let variant=key_surface_id(1,&reply,1,0,1);
+        let capture=key_surface_id(1,&reply,0,0,2);
+        let generation=key_surface_id(2,&reply,0,0,1);
+        reply.direct_serial=Some("rynk:two".into());
+        let other=key_surface_id(1,&reply,0,0,1);
+        reply.transport=Some("ble".into());
+        let transport=key_surface_id(1,&reply,0,0,1);
+        let ctx=egui::Context::default();
+        let frame=|ctx:&egui::Context,scope:egui::Id,events:Vec<egui::Event>|{
+            let mut id=None;let mut picked=None;
+            let _=ctx.run(egui::RawInput{focused:true,events,..Default::default()},|ctx|{
+                egui::CentralPanel::default().show(ctx,|ui|{
+                    ui.push_id(scope,|ui|{
+                        id=Some(ui.id().with((0usize,0usize)));
+                        picked=render_keyboard_with_preview(ui,&v,Some(&k),0,None,&[],true,None,&[],&[]);
+                    });
+                });
+            });
+            (id.unwrap(),picked)
+        };
+        let pointer=|pos,pressed|vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}];
+        for changed in [layer,variant,capture,generation,other,transport]{
+            assert_ne!(first,changed);
+            frame(&ctx,first,vec![]);
+            let (id,_)=frame(&ctx,first,vec![]);
+            let pos=ctx.read_response(id).unwrap().rect.center();
+            assert_eq!(frame(&ctx,first,pointer(pos,true)).1,None);
+            let (new_id,_)=frame(&ctx,changed,vec![]);
+            assert_ne!(id,new_id);
+            assert_eq!(frame(&ctx,changed,pointer(pos,false)).1,None,"release transferred to changed target");
+            frame(&ctx,changed,vec![]);
+            assert_eq!(frame(&ctx,changed,pointer(pos,true)).1,None);
+            assert_eq!(frame(&ctx,changed,pointer(pos,false)).1,Some((0,0)),"normal click on stable new display must work");
+        }
+        let(id,_)=frame(&ctx,first,vec![]);
+        ctx.memory_mut(|mem|mem.request_focus(id));
+        let(new_id,_)=frame(&ctx,layer,vec![]);
+        let enter=|pressed|vec![egui::Event::Key{key:egui::Key::Enter,physical_key:Some(egui::Key::Enter),pressed,repeat:false,modifiers:egui::Modifiers::NONE}];
+        assert_eq!(frame(&ctx,layer,enter(true)).1,None,"old focus must not activate a changed target");
+        frame(&ctx,layer,enter(false));ctx.memory_mut(|mem|mem.request_focus(new_id));
+        assert_eq!(frame(&ctx,layer,enter(true)).1,Some((0,0)),"explicit new focus must retain keyboard activation");
     }
     #[cfg(target_os="linux")]
     #[test]
