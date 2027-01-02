@@ -132,17 +132,25 @@ pub fn illustration(ui:&mut egui::Ui,kind:Kind,signal:Signal,id:&str,height:f32)
         }
     }
 }
+/// On a short display, discovery and connection recovery controls get
+/// the first available height. The illustration remains below them,
+/// while waiting/replug still shows the physical instruction first.
+fn controls_first(viewport_height:f32,signal:Signal)->bool{
+    viewport_height<760.&&signal.inserted()
+}
 pub fn connection_card(ui:&mut egui::Ui,kind:Kind,signal:Signal,id:&str,title:&str,description:&str,contents:impl FnOnce(&mut egui::Ui)){
     ui.push_id(id,|ui|{frame().show(ui,|ui|{
         ui.set_min_width(ui.available_width());
-        let height=if ui.ctx().screen_rect().height()<650.{100.}else{146.};
-        illustration(ui,kind,signal,id,height);
-        ui.add_space(7.);
+        let viewport_height=ui.ctx().screen_rect().height();
+        let controls_first=controls_first(viewport_height,signal);
+        let height=if viewport_height<760.{100.}else{146.};
+        if !controls_first{illustration(ui,kind,signal,id,height);ui.add_space(7.);}
         ui.label(RichText::new(title).font(bench::display(22.)).color(bench::ink()));
         if !description.is_empty(){ui.label(RichText::new(description).size(13.).color(bench::dim()));}
         label_status(ui,signal);
         ui.add_space(8.);
         contents(ui);
+        if controls_first{ui.add_space(7.);illustration(ui,kind,signal,id,height);}
     });});
 }
 pub fn warning(ui:&mut egui::Ui,title:&str,description:&str,details:&[String]){
@@ -196,6 +204,14 @@ mod tests{
         assert_eq!(sample(t,3.,true),(1.,false));
         let t=Transition{signal:Signal::Offline,from:1.,at:1.};
         assert_eq!(sample(t,3.,true),(0.,false));
+    }
+    #[test]fn short_discovered_cards_prioritize_controls_but_replug_keeps_illustration(){
+        for signal in [Signal::Detected,Signal::Checking,Signal::Ready,Signal::Busy,Signal::Recovery,Signal::Unknown,Signal::Reading,Signal::Live]{
+            assert!(controls_first(700.,signal));
+            assert!(!controls_first(760.,signal));
+            assert!(!controls_first(900.,signal));
+        }
+        for signal in [Signal::Waiting,Signal::Scanning,Signal::Offline]{assert!(!controls_first(520.,signal));assert!(!controls_first(700.,signal));}
     }
     #[test]fn labels_never_call_discovery_verified_connection(){
         assert_eq!(Signal::Detected.label(),"Detected · not opened");assert_eq!(Signal::Ready.label(),"Ready to open");
