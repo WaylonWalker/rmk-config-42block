@@ -83,11 +83,7 @@ class UI:
                                 rows=[(a,b) for a in observed[0] for b in observed[1] if abs(a[1]-b[1])<=7 and 30<=b[0]-a[0]<=125]
                                 if len(rows)!=1:continue
                                 a,b=rows[0]
-                                if field:
-                                    candidates=[p for p in hits(lines,field,y,scale) if 10<a[1]-p[1]<100]
-                                    candidates.sort(key=lambda p:a[1]-p[1])
-                                    if not candidates or (len(candidates)>1 and abs(candidates[0][1]-candidates[1][1])<12):continue
-                                    return a,b,candidates[0]
+                                if field:self.check_field(name+"-field",field)
                                 return a,b
                             if all(len(x)==1 for x in observed):return tuple(x[0] for x in observed)
             time.sleep(.2)
@@ -119,12 +115,51 @@ class UI:
         # retry an actual click, use a guessed coordinate or click a tooltip.
         assert all(self.verify_hover_label(hovered,first[i],phrase) for i,phrase in enumerate(phrases)),f"Exact hovered label changed: {phrases}"
         self.click(first[which])
+    def locate_field(self,name,action_y):
+        # Find an actual long field border immediately above the observed
+        # Save/Cancel row; never type at a guessed or title OCR coordinate.
+        im=self.screenshot(name);edges=[]
+        for y in range(max(0,action_y-75),action_y-10):
+            start=None
+            for x in range(7,195):
+                p=im.getpixel((x,y));bright=min(p)>=70 and max(p)>=110
+                if bright and start is None:start=x
+                if (not bright or x==194) and start is not None:
+                    end=x if bright else x-1
+                    if end-start+1>=110:edges.append((y,start,end))
+                    start=None
+        pairs=[(a,b) for a in edges for b in edges if 15<=b[0]-a[0]<=30 and abs(a[1]-b[1])<=4 and abs(a[2]-b[2])<=4]
+        assert pairs and max(a[0] for a,b in pairs)-min(a[0] for a,b in pairs)<=3,"Unique editor border not found"
+        a,b=max(pairs,key=lambda q:min(q[0][2]-q[0][1],q[1][2]-q[1][1]))
+        self.draft_rect=(max(a[1],b[1])+2,a[0]+2,min(a[2],b[2])-1,b[0]-1)
+        assert self.draft_rect[2]-self.draft_rect[0]>=110
+    def check_field(self,name,expected):
+        # The same exact rendered editor stays above the worker progress/
+        # recovery controls. Match its text independently of button OCR;
+        # the blinking caret must never cause an approximate text match.
+        for i,delay in enumerate((0,.17,.43,.29,.67,.11)):
+            time.sleep(delay);im=self.screenshot(name+f"-{i}");crop=im.crop(self.draft_rect)
+            for invert in (True,False):
+                g=ImageOps.autocontrast(crop.convert("L"))
+                if invert:g=ImageOps.invert(g)
+                g=g.resize((g.width*6,g.height*6),getattr(Image,"Resampling",Image).LANCZOS)
+                png=io.BytesIO();g.save(png,format="PNG")
+                raw=run("tesseract","stdin","stdout","--psm","7",input=png.getvalue(),stderr=subprocess.DEVNULL,
+                        env={**os.environ,"OMP_THREAD_LIMIT":"1"}).decode()
+                if " ".join(raw.split())==expected:
+                    crop.save(OUT/(name+"-exact-crop.png"))
+                    return
+        raise AssertionError(f"Exact visible draft field did not match {expected}")
     def draft(self,name,old,new):
         self.verified_click(name+"-rename",["Rename"])
-        _,_,p=self.find(name+"-editor",["Save","Cancel"],True,old)
-        self.click(p);run("xdotool","key","--clearmodifiers","ctrl+a")
+        a,b=self.find(name+"-editor",["Save","Cancel"],True)
+        self.locate_field(name+"-editor-border",a[1])
+        self.check_field(name+"-before",old)
+        x1,y1,x2,y2=self.draft_rect
+        self.click(((x1+x2)//2,(y1+y2)//2));run("xdotool","key","--clearmodifiers","ctrl+a")
         run("xdotool","type","--clearmodifiers","--delay","20",new)
-        self.find(name+"-typed",["Save","Cancel"],True,new)
+        self.check_field(name+"-typed",new)
+        self.find(name+"-editor-ready",["Save","Cancel"],True)
 
 def main():
     with tempfile.TemporaryDirectory(prefix="tmk-nickname-lock-") as tmp:
