@@ -1,0 +1,62 @@
+name: Concise connection recovery actual UI
+on:
+  push:
+    branches: [dot/tmk-concise-connection-next-qa2-20270102]
+permissions:
+  contents: read
+jobs:
+  connection-copy-native:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    env:
+      SOURCE_COMMIT: c789ceb0f19487bebd21e1a75a208290c016891d
+      SOURCE_TREE: 40da4c8b75219d84fec093b0ccc3019dbd487589
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD^^{tree})" = "$SOURCE_TREE"
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: tools/rmk-desktop -> target
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr ffmpeg python3-pil
+      - name: Locked all native tests
+        run: cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop
+      - name: Build ordinary desktop
+        id: build
+        run: |
+          cd tools/rmk-desktop
+          cargo +stable build --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop
+          mkdir -p "$RUNNER_TEMP/connection-copy-proof"
+          printf '%s\n' "$SOURCE_COMMIT" > "$RUNNER_TEMP/connection-copy-proof/SOURCE-COMMIT"
+          printf '%s\n' "$SOURCE_TREE" > "$RUNNER_TEMP/connection-copy-proof/SOURCE-TREE"
+          sha256sum target/x86_64-unknown-linux-gnu/release/rmk-desktop > "$RUNNER_TEMP/connection-copy-proof/DESKTOP-SHA256"
+      - name: Actual guided connection ready busy permission reconnect and forget
+        run: env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1120x900x24" bash tools/rmk-desktop/tests/fixtures/guided_setup_qa.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$RUNNER_TEMP/connection-copy-proof/guided"
+      - name: Actual four-mode selection stale recovery and live blocked
+        if: always() && steps.build.outcome == 'success'
+        run: env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1440x1000x24" python3 tools/rmk-desktop/tests/fixtures/beta_usb_switch_ui.py tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$RUNNER_TEMP/connection-copy-proof/switch"
+      - name: Seal exact native evidence
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          (cd tools/rmk-desktop && sha256sum -c "$RUNNER_TEMP/connection-copy-proof/DESKTOP-SHA256")
+          cd "$RUNNER_TEMP/connection-copy-proof"
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.build.outcome == 'success'
+        with:
+          name: concise-connection-actual-proof
+          path: ${{ runner.temp }}/connection-copy-proof/
+          if-no-files-found: error
