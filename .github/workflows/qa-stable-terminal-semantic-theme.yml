@@ -1,0 +1,30 @@
+name: Qualification-only stable semantic terminal theme contract
+on:
+  push:
+    branches: [dot/tmk-stable-terminal-semantic-markers-20270102]
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      - name: Exact stable source parent
+        run: |
+          test "$(git rev-parse HEAD^)" = "6d60073aea3aa4f3101020e3f8893337d1a8d7e8"
+          test "$(git rev-parse HEAD^^{tree})" = "9ac6dae850a7cf84c65933a8371d4963fae7ffdb"
+          test "$(git rev-parse HEAD~3)" = ee0f8d354488ad87afb57aef7c10c01fec130bb4
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/qa-stable-terminal-semantic-theme.yml
+      - name: System Python 3.10 terminal and actual PTY
+        run: /usr/bin/python3 -B tools/rmk-install/test_terminal_semantic.py
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Python 3.12 semantic CLI, terminal cleanup and canonical regressions
+        run: |
+          python3 -B tools/rmk-install/test_terminal_semantic.py
+          python3 -B tools/rmk-install/test_cli.py
