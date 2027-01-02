@@ -25,7 +25,7 @@ impl Identity{
 }
 #[derive(Debug,Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Snapshot{schema:String,connected:bool,identity:Identity,combos:Section,macros:Section,morse:Section,sticky:Section,forks:Section,timings:Option<Value>,macro_space_bytes:u16,macro_writable:bool}
+pub(crate) struct Snapshot{schema:String,connected:bool,identity:Identity,combos:Section,macros:Section,morse:Section,sticky:Section,forks:Section,timings:Option<Value>,macro_space_bytes:u16,macro_writable:bool,#[serde(default)]user_action_context:Option<Value>}
 #[derive(Debug,Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Section{state:String,slots:u8,rows:Vec<Value>,reason:Option<String>}
@@ -153,6 +153,7 @@ impl Panel{
                 return
             };
             ui.label(RichText::new(format!("{} · {} · {}",s.identity.product,s.identity.serial,s.identity.transport.to_uppercase())).color(bench::dim()).small());
+            let user_context=s.user_action_context.as_ref().and_then(visual::UserActionContext::parse);
             let sec=match self.tab{Tab::Combos=>&s.combos,Tab::Macros=>&s.macros,Tab::Morse=>&s.morse,Tab::Sticky=>&s.sticky,Tab::Forks=>&s.forks};
             if sec.state!="available"{
                 let reason=sec.reason.as_deref().unwrap_or("Behavior unavailable");
@@ -236,21 +237,20 @@ impl Panel{
                         ui.set_min_width((ui.available_width()-4.).max(1.));
                         let slot=row.get("slot").and_then(Value::as_u64);
                         ui.horizontal_wrapped(|ui|{
-                            ui.label(RichText::new(if tab==Tab::Sticky&&slot==Some(255){"Default profile".into()}else{format!("Slot {}",num(row,"slot"))}).strong().color(bench::accent()));
+                            ui.label(RichText::new(if tab==Tab::Combos{layer_caption(row,geometry.map(|(_,k)|k))}else if tab==Tab::Sticky&&slot==Some(255){"Default profile".into()}else{format!("Slot {}",num(row,"slot"))}).strong().color(bench::accent()));
                             let editable_kind=match tab{Tab::Morse=>Some(crate::extended_editor::Kind::Morse),Tab::Sticky=>Some(crate::extended_editor::Kind::Sticky),Tab::Forks=>Some(crate::extended_editor::Kind::Fork),_=>None};
                             if combo_edit_available{
                                 if let (Some(kind),Some(index))=(editable_kind,slot.and_then(|n|u8::try_from(n).ok())){
                                     if ui.button("Edit this slot").clicked(){action=Some(Action::EditExtended(kind,index));}
                                 }
                             }
-                            if tab==Tab::Combos{ui.label(RichText::new(layer_caption(row,geometry.map(|(_,k)|k))).small().color(bench::dim()));}
                         });
                         match tab{
                             Tab::Combos=>{
                                 ui.horizontal_wrapped(|ui|{
-                                    if let Some(triggers)=row["triggers"].as_array(){for (i,t) in triggers.iter().enumerate(){if i>0{ui.label(RichText::new("+").color(bench::dim()));}visual::action_chip(ui,t.as_str().unwrap_or("Unknown"),false);}}
+                                    if let Some(triggers)=row["triggers"].as_array(){for (i,t) in triggers.iter().enumerate(){if i>0{ui.label(RichText::new("+").color(bench::dim()));}visual::action_chip_with_context(ui,t.as_str().unwrap_or("Unknown"),false,user_context.as_ref());}}
                                     ui.label(RichText::new("→").color(bench::accent()).strong());
-                                    visual::action_chip(ui,row["output"].as_str().unwrap_or("Unknown"),true);
+                                    visual::action_chip_with_context(ui,row["output"].as_str().unwrap_or("Unknown"),true,user_context.as_ref());
                                 });
                                 if let (Some((variant,map)),Some(triggers))=(geometry,row["triggers"].as_array()){
                                     let layer=row["layer"].as_u64().and_then(|v|usize::try_from(v).ok());
@@ -264,7 +264,7 @@ impl Panel{
                             Tab::Morse=>{
                                 profile(ui,&row["profile"]);
                                 if let Some(pats)=row["patterns"].as_array(){for p in pats{
-                                    ui.horizontal_wrapped(|ui|{visual::gesture(ui,p["gesture"].as_str().unwrap_or(""));ui.label(RichText::new("→").color(bench::accent()));visual::action_chip(ui,p["action"].as_str().unwrap_or("Unknown"),true);});
+                                    ui.horizontal_wrapped(|ui|{visual::gesture(ui,p["gesture"].as_str().unwrap_or(""));ui.label(RichText::new("→").color(bench::accent()));visual::action_chip_with_context(ui,p["action"].as_str().unwrap_or("Unknown"),true,user_context.as_ref());});
                                 }}
                             }
                             Tab::Sticky=>{
@@ -273,8 +273,8 @@ impl Panel{
                                 ui.label(RichText::new(format!("Ignore: {}",visual::ignore_group(&row["ignore"]))).small().color(bench::dim()));
                             }
                             Tab::Forks=>{
-                                ui.horizontal_wrapped(|ui|{ui.label("Trigger");visual::action_chip(ui,row["trigger"].as_str().unwrap_or("Unknown"),false);});
-                                ui.horizontal_wrapped(|ui|{ui.label(RichText::new("If any match").small().color(bench::dim()));visual::action_chip(ui,row["positive"].as_str().unwrap_or("Unknown"),true);ui.label(RichText::new("Otherwise").small().color(bench::dim()));visual::action_chip(ui,row["negative"].as_str().unwrap_or("Unknown"),false);});
+                                ui.horizontal_wrapped(|ui|{ui.label("Trigger");visual::action_chip_with_context(ui,row["trigger"].as_str().unwrap_or("Unknown"),false,user_context.as_ref());});
+                                ui.horizontal_wrapped(|ui|{ui.label(RichText::new("If any match").small().color(bench::dim()));visual::action_chip_with_context(ui,row["positive"].as_str().unwrap_or("Unknown"),true,user_context.as_ref());ui.label(RichText::new("Otherwise").small().color(bench::dim()));visual::action_chip_with_context(ui,row["negative"].as_str().unwrap_or("Unknown"),false,user_context.as_ref());});
                                 ui.label(RichText::new(format!("Match any: {}",visual::condition(&row["match_any"]))).color(bench::dim()).small());
                                 ui.label(RichText::new(format!("Suppress when: {}",visual::condition(&row["match_none"]))).color(bench::dim()).small());
                                 ui.label(RichText::new(format!("{} · Keep {}",visual::layer_mask(&row["layers"]),visual::modifiers(&row["kept_modifiers"]))).small().color(bench::dim()));
@@ -339,7 +339,16 @@ fn identity_geometry<'a>(id:&Identity,r:&'a LayoutReply,index:usize)->Option<(&'
 fn layer_caption(row:&Value,map:Option<&Keymap>)->String{
     if row["layer"].is_null(){return "All layers".into()}
     let Some(n)=row["layer"].as_u64().and_then(|v|usize::try_from(v).ok())else{return "Layer unavailable".into()};
-    if let Some(name)=map.and_then(|m|m.layer_names.get(n)).filter(|s|!s.is_empty()){format!("Layer {n} · {name}")}else{format!("Layer {n}")}
+    let name=map.and_then(|m|m.layer_names.get(n)).map(|s|s.trim()).unwrap_or("");
+    layer_caption_name(n,name)
+}
+fn layer_caption_name(n:usize,name:&str)->String{
+    let short=format!("L{n}");let long=format!("Layer {n}");
+    let clean=[short.as_str(),long.as_str()].into_iter().find_map(|prefix|{
+        let tail=name.strip_prefix(prefix)?;
+        if tail.is_empty()||tail.chars().next().is_some_and(|c|matches!(c,' '|'·'|':'|'-')){Some(tail.trim_matches(|c:char|c.is_whitespace()||matches!(c,'·'|':'|'-')))}else{None}
+    }).unwrap_or(name);
+    if clean.is_empty(){long}else{format!("{clean} · {short}")}
 }
 fn num(v:&Value,key:&str)->String{v.get(key).and_then(Value::as_u64).map(|n|n.to_string()).unwrap_or("—".into())}
 fn metric(ui:&mut egui::Ui,value:String,label:&str){
@@ -406,6 +415,13 @@ mod tests{
             assert!(matches!(rendered_action(recovery_panel(which),egui::pos2(1083.,37.)),Some(Action::Close)),"header Close, branch {which}");
             assert!((210..=280).step_by(5).any(|y|matches!(rendered_action(recovery_panel(which),egui::pos2(72.,y as f32)),Some(Action::Read))),"inline Refresh, branch {which}");
         }
+    }
+    #[test]
+    fn layer_name_is_not_repeated_in_combo_caption(){
+        assert_eq!(layer_caption_name(0,"L0 Base"),"Base · L0");
+        assert_eq!(layer_caption_name(1,"Layer 1 · Symbols"),"Symbols · L1");
+        assert_eq!(layer_caption_name(2,"L2"),"Layer 2");
+        assert_eq!(layer_caption_name(1,"L10 Other"),"L10 Other · L1");
     }
     #[test]
     fn unknown_summary_format_is_not_mislabeled_as_disconnected(){

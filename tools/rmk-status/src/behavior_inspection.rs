@@ -38,6 +38,13 @@ fn ensure_live(cancelled:&(impl Fn()->bool+Sync))->Result<(),()>{if cancelled(){
 fn add_macro_bytes(total:&mut usize,count:usize,capacity:usize)->Result<(),()>{
     *total=total.checked_add(count).ok_or(())?;if *total>capacity{return Err(())}Ok(())
 }
+/// Standard RMK 0.9.0 User actions from the exact pinned c803cdf firmware.
+/// Do not infer from Rynk protocol version or numeric codes alone.
+fn user_action_context(info:&rynk::rmk_types::protocol::rynk::DeviceInfo,caps:&rynk::rmk_types::protocol::rynk::DeviceCapabilities,transport:&str)->Option<Value>{
+    let version=info.rmk_version;
+    if (version.major,version.minor,version.patch)!=(0,9,0)||info.vendor_id!=0x4c4b||info.product_id!=0x4643||info.manufacturer.as_str()!="TickleMyKeys"||!caps.ble_enabled||!(1..=250).contains(&caps.num_ble_profiles){return None}
+    Some(json!({"mapping":"tmk-rmk-0.9.0-user-actions-v1","ble_profiles":caps.num_ble_profiles,"usb_confirmed":transport=="usb","split":caps.is_split,"dongle":caps.dongle_profile.is_some()}))
+}
 async fn read_inner(client:&Client,status:&Status,cancelled:&(impl Fn()->bool+Sync))->Result<Value,()>{
     ensure_live(cancelled)?;
     let serial=status.owner_identity.as_deref().ok_or(())?;
@@ -107,7 +114,7 @@ async fn read_inner(client:&Client,status:&Status,cancelled:&(impl Fn()->bool+Sy
     Ok(json!({"schema":"tmk.behaviors.v1","connected":true,"identity":{"product":product,"serial":serial,"transport":transport,"generation":generation,
         "instance":status.edit_session.as_ref().map(|s|s.instance.as_str())},
         "combos":combos,"macros":macros,"morse":morses,"sticky":stickies,"forks":forks,"timings":timings,
-        "macro_space_bytes":caps.macro_space_size,"macro_writable":caps.macros_writable}))
+        "macro_space_bytes":caps.macro_space_size,"macro_writable":caps.macros_writable,"user_action_context":user_action_context(&first,&caps,transport)}))
 }
 pub(super) async fn inspect(client:&Client,status:&Status,cancelled:impl Fn()->bool+Sync+Send)->Value{
     match tokio::time::timeout(Duration::from_secs(40),read_inner(client,status,&cancelled)).await{
@@ -118,6 +125,17 @@ pub(super) async fn inspect(client:&Client,status:&Status,cancelled:impl Fn()->b
 mod tests{
     use super::*;
     use rynk::rmk_types::keyboard_macros::MacroOp;
+    #[test]
+    fn user_action_mapping_requires_known_device_version_and_capabilities(){
+        use rynk::rmk_types::protocol::rynk::{DeviceInfo,DeviceCapabilities,FirmwareVersion};
+        let mut info=DeviceInfo{rmk_version:FirmwareVersion{major:0,minor:9,patch:0},vendor_id:0x4c4b,product_id:0x4643,manufacturer:"TickleMyKeys".try_into().unwrap(),product_name:"tmk-sam".try_into().unwrap(),serial_number:"rynk:fixture".try_into().unwrap()};
+        let mut caps=DeviceCapabilities{ble_enabled:true,num_ble_profiles:5,..Default::default()};
+        let value=user_action_context(&info,&caps,"usb").unwrap();assert_eq!(value["ble_profiles"],5);assert_eq!(value["usb_confirmed"],true);
+        assert_eq!(user_action_context(&info,&caps,"ble").unwrap()["usb_confirmed"],false);
+        info.rmk_version.patch=1;assert!(user_action_context(&info,&caps,"usb").is_none());info.rmk_version.patch=0;
+        info.manufacturer="Unknown".try_into().unwrap();assert!(user_action_context(&info,&caps,"usb").is_none());info.manufacturer="TickleMyKeys".try_into().unwrap();
+        caps.ble_enabled=false;assert!(user_action_context(&info,&caps,"usb").is_none());
+    }
     #[test]
     fn macro_summary_never_transmits_text_or_actions(){
         let m=Macro::from_slice(&[MacroOp::Char(b'Z'),MacroOp::Delay(103),MacroOp::PauseForRelease]).unwrap();
