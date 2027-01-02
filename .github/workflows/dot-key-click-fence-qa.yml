@@ -1,0 +1,36 @@
+name: Exact key click and focus ownership fence
+on:
+  push:
+    branches: [dot/tmk-key-click-fence-next-qa-20270102]
+permissions:
+  contents: read
+jobs:
+  direct-key-native:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    env:
+      SOURCE_COMMIT: 1620543e2ff52486aca19435c2bc3ca08bbe4018
+      SOURCE_TREE: 9b75c08667997506b61f53f8f7d92de963132096
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact source and QA-only child
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD^^{tree})" = "$SOURCE_TREE"
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: tools/rmk-desktop -> target
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr ffmpeg python3-pil
+      - name: Locked all native tests, fresh exact target and no write
+        run: cd tools/rmk-desktop && cargo +stable test --locked --release --target x86_64-unknown-linux-gnu --bin rmk-desktop
