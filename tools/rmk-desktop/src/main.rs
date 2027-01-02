@@ -34,6 +34,8 @@ mod editor_dialog;
 #[cfg(target_os="linux")]
 mod edit_access;
 #[cfg(target_os="linux")]
+mod key_edit_intent;
+#[cfg(target_os="linux")]
 mod take_control;
 #[cfg(target_os="linux")]
 mod behavior_inspector;
@@ -197,11 +199,11 @@ enum UsbAvailability { Offline, Checking, Ready, Busy, Recovery, Unknown }
 impl UsbAvailability {
     fn message(self)->&'static str{match self{
         Self::Offline=>"Plug in the keyboard with a USB data cable.",
-        Self::Checking=>"Checking whether this keyboard has a local session. Nothing is being opened.",
-        Self::Ready=>"No local session found. The USB interface will be checked when you open it.",
-        Self::Busy=>"This keyboard has a local session. Close another configurator using it, or select its saved board.",
-        Self::Recovery=>"A previous connection is closed but left its reservation behind.",
-        Self::Unknown=>"The local check was inconclusive. Recheck or try Read only; another app may still own the USB interface."}}
+        Self::Checking=>"Checking this keyboard…",
+        Self::Ready=>"USB interface will be checked when opened.",
+        Self::Busy=>"Another connection is using this keyboard. Close it or choose the saved board.",
+        Self::Recovery=>"A closed connection left a local reservation.",
+        Self::Unknown=>"Could not check the local connection. Try Read only or check again."}}
     fn can_try(self)->bool{matches!(self,Self::Ready|Self::Unknown)}
 }
 fn usb_availability(choice:&UsbChoice,result:Result<SerialLeaseReview,String>)->UsbAvailability{
@@ -412,6 +414,13 @@ struct LayoutReply {
     layout: Option<Layout>,
     keymap: Option<Keymap>,
     lock: Option<Lock>,
+}
+/// Fence a key's pointer/keyboard interaction against a displayed layer,
+/// variant, capture or exact connection changing between press and release.
+/// This is an egui interaction identity, never device-write authority.
+fn key_surface_id(generation:u64,reply:&LayoutReply,variant:usize,layer:usize,revision:u64)->egui::Id{
+    egui::Id::new(("tmk-physical-key-surface-v1",generation,reply.device.as_deref(),reply.transport.as_deref(),
+        reply.owner_identity.as_deref(),reply.direct_serial.as_deref(),reply.session_generation,variant,layer,revision))
 }
 #[derive(Deserialize)]
 struct Lock {
@@ -1275,6 +1284,10 @@ struct Desktop {
     #[cfg(target_os="linux")]
     edit_guide_open: bool,
     #[cfg(target_os="linux")]
+    key_edit_intent:Option<key_edit_intent::Intent>,
+    #[cfg(target_os="linux")]
+    key_edit_notice:Option<&'static str>,
+    #[cfg(target_os="linux")]
     editor_layout_revision:u64,
     #[cfg(target_os="linux")]
     editor_highlight:Option<(editor_state::Selection,serde_json::Value)>,
@@ -1336,6 +1349,8 @@ impl Desktop {
             editor:editor_dialog::Dialog::default(),
             #[cfg(target_os="linux")]
             edit_guide_open: false,
+            #[cfg(target_os="linux")] key_edit_intent:None,
+            #[cfg(target_os="linux")] key_edit_notice:None,
             #[cfg(target_os="linux")]
             editor_layout_revision:0,
             #[cfg(target_os="linux")]
@@ -1408,7 +1423,7 @@ impl Desktop {
         self.training=TrainingState::default();
         self.layer_usage.reset();
         self.wpm_history.reset_observation();
-        #[cfg(target_os="linux")] {self.editor.observe(None);self.editor.clear_batch();self.editor_highlight=None;self.editor_reopen=None;self.behavior_panel.reset();self.combo_panel.reset();}
+        #[cfg(target_os="linux")] {self.editor.observe(None);self.editor.clear_batch();self.editor_highlight=None;self.editor_reopen=None;self.behavior_panel.reset();self.combo_panel.reset();self.key_edit_intent=None;self.key_edit_notice=None;self.edit_guide_open=false;}
         let had_temporary_edit=self.ephemeral_edit.take().is_some();
         let had_temporary_reader=self.ephemeral_reader.take().is_some();
         if had_temporary_edit||had_temporary_reader{self.socket=None;}
@@ -1808,10 +1823,8 @@ impl Desktop {
     fn show_usb_replug(&mut self,ui:&mut egui::Ui){
         use connection_view::{Kind,Signal};
         if self.usb_reconnecting{
-            connection_view::heading(ui,"Reconnecting keyboard","Read only. No configuration changes will be made.");
-            connection_view::connection_card(ui,Kind::Usb,Signal::Reading,"replug-reading","Reading your keyboard","Waiting for the same verified USB identity.",|ui|{
-                ui.label("A fresh layout will appear after the device responds.");
-            });
+            connection_view::heading(ui,"Reconnecting keyboard","Read only");
+            connection_view::connection_card(ui,Kind::Usb,Signal::Reading,"replug-reading","Reading keyboard","",|_ui|{});
             return
         }
         let Some(wait)=self.usb_replug.as_ref()else{return};
@@ -1821,7 +1834,7 @@ impl Desktop {
         connection_view::heading(ui,"Reconnect your keyboard",&label);
         connection_view::connection_card(ui,Kind::Usb,Signal::Offline,"replug-wait","USB cable",
             if seen_absent{"Plug this keyboard back in."}else{"Unplug, then reconnect the same USB cable."},|ui|{
-                ui.label(RichText::new("Workbench will reopen this verified identity in read-only mode.").size(13.).color(bench::dim()));
+                ui.label(RichText::new("Reopens in Read only.").size(13.).color(bench::dim()));
                 if bench::ghost(ui,"Cancel reconnect",true){self.cancel_usb_replug();}
             });
     }
@@ -2337,7 +2350,7 @@ impl Desktop {
             None if self.busy=>Signal::Scanning,
             None=>Signal::Waiting,
         };
-        connection_view::connection_card(ui,Kind::Usb,signal,"setup-usb","USB data cable","Open your keyboard or start a protected editing session.",|ui|{
+        connection_view::connection_card(ui,Kind::Usb,signal,"setup-usb","USB data cable","",|ui|{
             if found==0 {ui.label(RichText::new("Plug in a USB data cable.").size(14.).color(bench::ink()));}
             else{
                 ui.label(RichText::new(format!("{found} keyboard{} detected",if found==1{""}else{"s"})).font(bench::display(14.)).color(bench::ink()));
@@ -2351,30 +2364,45 @@ impl Desktop {
                             self.usb_replug=None;self.enrollment_usb=Some(i);self.enrollment_confirmed=false;self.serial_lease_review=None;self.usb_readiness.clear();self.pending_usb_edit=None;
                         }
                         #[cfg(target_os="linux")] if local.is_some(){ui.label(RichText::new("Saved on this computer").size(11.).color(bench::dim()));}
-                        ui.label(RichText::new(d.usb_serial.as_deref().unwrap_or("")).font(bench::mono(10.)).color(bench::dim()));
+                        let duplicate=self.devices.iter().filter(|other|other.eligible_usb()&&other.name==d.name).count()>1;
+                        if duplicate{ui.label(RichText::new(d.usb_serial.as_deref().unwrap_or("")).font(bench::mono(10.)).color(bench::dim()));}
+                        else{ui.collapsing("Identity",|ui|{ui.label(RichText::new(d.usb_serial.as_deref().unwrap_or("")).font(bench::mono(10.)).color(bench::dim()));});}
                     });
                 }
             }
             let usb=self.chosen_usb();
             if let Some(d)=usb{
                 let availability=self.selected_usb_availability(Instant::now());
-                ui.label(RichText::new(availability.message()).size(12.).color(bench::dim()));
                 let can=self.can_inspect_usb(&d)&&availability.can_try();
                 if self.recovering_usb.is_some(){
-                    ui.label(RichText::new("Recovering the previous connection…").size(12.).color(bench::dim()));
-                }else if availability==UsbAvailability::Recovery{
-                    ui.label("Keep the previous reservation as a backup and open this keyboard read only. No other app is stopped.");
-                    let ready=self.recovery_usb_token(Instant::now()).is_some();
-                    if bench::primary(ui,"Recover & open",ready){self.recover_and_open_usb(Instant::now());}
+                    ui.horizontal(|ui|{ui.spinner();ui.label("Recovering connection…");});
+                }else{
+                    match availability{
+                        UsbAvailability::Recovery=>{
+                            ui.label("The previous connection is closed. Workbench will keep its reservation as a backup.");
+                            let ready=self.recovery_usb_token(Instant::now()).is_some();
+                            if bench::primary(ui,"Recover & open",ready){self.recover_and_open_usb(Instant::now());}
+                        }
+                        UsbAvailability::Checking=>{ui.horizontal(|ui|{ui.spinner();ui.label("Checking this keyboard…");});}
+                        UsbAvailability::Busy=>{
+                            ui.label(availability.message());
+                            if bench::primary(ui,"Check again",!self.busy){self.usb_readiness.clear();self.serial_lease_review=None;}
+                        }
+                        UsbAvailability::Offline=>{ui.label(availability.message());}
+                        UsbAvailability::Ready|UsbAvailability::Unknown=>{
+                            ui.label(RichText::new(availability.message()).size(12.).color(bench::dim()));
+                            ui.horizontal_wrapped(|ui|{
+                                if bench::primary(ui,"Read only",can){self.inspect_usb(d.clone());}
+                                #[cfg(target_os="linux")]
+                                if bench::ghost(ui,"Edit",can){self.open_usb_edit(d.clone());}
+                                if bench::ghost(ui,"Check again",!self.busy){self.usb_readiness.clear();self.serial_lease_review=None;}
+                            });
+                            #[cfg(target_os="linux")]
+                            ui.label(RichText::new("Edits require confirmation on the keyboard.").size(11.).color(bench::dim()));
+                        }
+                    }
                 }
-                ui.horizontal_wrapped(|ui|{
-                    if bench::primary(ui,"Read only",can){self.inspect_usb(d.clone());}
-                    #[cfg(target_os="linux")]
-                    if bench::ghost(ui,"Edit",can){self.open_usb_edit(d.clone());}
-                    if bench::ghost(ui,"Check again",!self.busy){self.usb_readiness.clear();self.serial_lease_review=None;}
-                });
-                ui.label(RichText::new("Edit requires confirmation on the keyboard.").size(11.).color(bench::dim()));
-                egui::CollapsingHeader::new("Connection help").default_open(availability==UsbAvailability::Recovery).show(ui,|ui|{
+                egui::CollapsingHeader::new("Connection help").default_open(false).show(ui,|ui|{
                     ui.label("Workbench never stops another app automatically.");
                     if bench::ghost(ui,"Check leftover connection",self.selected_lease_device().is_some()){self.inspect_selected_lease();}
                     if let Some(review)=self.serial_lease_review.clone(){
@@ -2396,10 +2424,10 @@ impl Desktop {
         let paired:Vec<_>=self.devices.iter().enumerate().filter(|(_,d)|d.eligible_ble()&&!self.enrolled_ble_match(d)).map(|(i,d)|(i,d.clone())).collect();
         let count=paired.len();
         let signal=if count>0{Signal::Detected}else if self.busy{Signal::Scanning}else{Signal::Waiting};
-        connection_view::connection_card(ui,Kind::Bluetooth,signal,"setup-ble","Bluetooth","Read a paired keyboard without the cable.",|ui|{
+        connection_view::connection_card(ui,Kind::Bluetooth,signal,"setup-ble","Bluetooth","",|ui|{
             if count==0{
                 ui.label(RichText::new("Pair in system Bluetooth settings.").size(14.).color(bench::ink()));
-                ui.label(RichText::new("Connect the keyboard there, then scan again.").size(12.).color(bench::dim()));
+                ui.label(RichText::new("Connect it there and return here.").size(12.).color(bench::dim()));
             }else{
                 ui.label(RichText::new(format!("{count} paired keyboard{}",if count==1{""}else{"s"})).font(bench::display(14.)).color(bench::ink()));
                 for (i,d) in &paired{
@@ -2413,7 +2441,9 @@ impl Desktop {
                             self.usb_replug=None;self.enrollment_ble=Some(i);self.enrollment_confirmed=false;
                         }
                         #[cfg(target_os="linux")]if local.is_some(){ui.label(RichText::new("Saved on this computer").size(11.).color(bench::dim()));}
-                        ui.label(RichText::new(d.ble_id.as_deref().unwrap_or("")).font(bench::mono(10.)).color(bench::dim()));
+                        let duplicate=paired.iter().filter(|(_,other)|other.name==d.name).count()>1;
+                        if duplicate{ui.label(RichText::new(d.ble_id.as_deref().unwrap_or("")).font(bench::mono(10.)).color(bench::dim()));}
+                        else{ui.collapsing("Identity",|ui|{ui.label(RichText::new(d.ble_id.as_deref().unwrap_or("")).font(bench::mono(10.)).color(bench::dim()));});}
                     });
                 }
             }
@@ -2450,7 +2480,7 @@ impl Desktop {
         });
     }
     fn show_onboarding(&mut self,ui:&mut egui::Ui){
-        connection_view::heading(ui,"Connect your keyboard","Choose USB or Bluetooth. Read first; edit only when you choose.");
+        connection_view::heading(ui,"Connect your keyboard","Choose USB or Bluetooth.");
         connection_view::errors(ui,&self.errors);
         let recovery=self.owner_state.as_ref().and_then(|s|s.socket_recovery.clone());
         let blocked=self.owner_state.as_ref().and_then(|s|s.error.as_deref()).is_some_and(|e|e.contains("Selected owner socket already exists"));
@@ -2471,7 +2501,7 @@ impl Desktop {
         }else if self.owner_state.as_ref().is_some_and(|s|s.service_available){
             ui.horizontal_wrapped(|ui|{
                 if bench::ghost(ui,"Scan devices",!self.busy){self.discover();}
-                ui.label(RichText::new("Discovery does not open or trust a keyboard.").size(12.).color(bench::dim()));
+                ui.label(RichText::new("Devices refresh automatically.").size(12.).color(bench::dim()));
             });ui.add_space(8.);
             if ui.available_width()>=690.{
                 ui.columns(2,|columns|{self.show_setup_usb(&mut columns[0]);self.show_setup_ble(&mut columns[1]);});
@@ -2480,7 +2510,7 @@ impl Desktop {
             }
             ui.add_space(10.);self.show_setup_link(ui);
             #[cfg(target_os="linux")]
-            ui.label(RichText::new("Verified opens are saved locally. Rename or forget a saved board from its card; pairing and owner enrollment are separate.").size(12.).color(bench::dim()));
+            ui.label(RichText::new("Opened boards are saved here automatically.").size(12.).color(bench::dim()));
         }else{
             connection_view::connection_card(ui,connection_view::Kind::Usb,if self.busy{connection_view::Signal::Scanning}else{connection_view::Signal::Unknown},"setup-owner","Prepare connection",
                 if self.busy{"Checking owner service…"}else{"Owner service unavailable. Check setup before opening a keyboard."},|ui|{
@@ -2915,6 +2945,79 @@ impl Desktop {
                 self.selected_key=Some((usize::from(previous.position.layer),usize::from(previous.position.row),usize::from(previous.position.col)));
             }else{self.editor.note("The subsequent layout did not match the acknowledged change; inspect the fresh keymap and lock.".into());}
         }
+    }
+    #[cfg(target_os="linux")]
+    fn key_edit_snapshot(&self,pos:editor_state::Position)->Option<key_edit_intent::Snapshot>{
+        if self.layout_stale||self.pending_refresh.is_some(){return None}
+        key_edit_intent::Snapshot::capture(self.status.as_ref()?,self.layout.as_ref()?,self.variant,pos)
+    }
+    #[cfg(target_os="linux")]
+    fn activate_key_editor(&mut self,pos:editor_state::Position){
+        if self.editor.active()||self.edit_guide_open||self.combo_panel.open||self.behavior_panel.open{return}
+        self.key_edit_notice=None;
+        if self.edit_access(Some(pos))==edit_access::Access::Ready {self.open_editor(pos);return}
+        self.key_edit_intent=self.key_edit_snapshot(pos).map(|snapshot|{
+            let label=editor_state::exact_candidate(&snapshot.old).unwrap_or_else(||"Selected key".into());
+            key_edit_intent::Intent{snapshot,label,generation:self.generation,opening:false}
+        });
+        self.edit_guide_open=true;
+    }
+    #[cfg(target_os="linux")]
+    fn begin_key_edit_transition(&mut self,managed:bool){
+        // A click on the compact Open Edit action is explicit session intent,
+        // never a write authorization. Preserve a local target only if still
+        // the same verified board/layout immediately before that transition.
+        let intent=self.key_edit_intent.take();
+        if intent.as_ref().is_some_and(|i|i.opening||!i.matches(self.generation,self.key_edit_snapshot(i.snapshot.position).as_ref())){
+            self.key_edit_notice=Some("The selected key or keyboard changed. Close and choose the key again.");
+            self.edit_guide_open=true;return
+        }
+        let previous=self.generation;
+        if managed{self.start_take_control();}else{self.start_guarded_usb();}
+        if let Some(mut i)=intent{
+            if self.generation!=previous&&self.ephemeral_edit.as_ref().is_some_and(|(product,serial)|
+                product==&i.snapshot.choice.product&&serial==&i.snapshot.choice.serial){
+                i.begin_opening(self.generation);self.key_edit_intent=Some(i);self.edit_guide_open=true;
+            }else if self.generation==previous{
+                self.key_edit_intent=Some(i);self.edit_guide_open=true;
+            }
+            // A failed or changed session never adopts another board.
+        }
+    }
+    #[cfg(target_os="linux")]
+    fn advance_key_edit_intent(&mut self){
+        let Some(i)=self.key_edit_intent.as_ref().filter(|i|i.opening)else{return};
+        if i.generation!=self.generation||!self.ephemeral_edit.as_ref().is_some_and(|(product,serial)|
+            product==&i.snapshot.choice.product&&serial==&i.snapshot.choice.serial){
+            self.key_edit_intent=None;self.key_edit_notice=Some("The selected keyboard changed. Choose the key again.");return
+        }
+        if self.busy||self.pending_refresh.is_some()||self.layout.is_none()||self.status.is_none(){return}
+        let pos=i.snapshot.position;
+        if !i.matches(self.generation,self.key_edit_snapshot(pos).as_ref()){
+            self.key_edit_intent=None;self.key_edit_notice=Some("The keyboard layout or binding changed. Close and select the key again.");return
+        }
+        if self.edit_access(Some(pos))!=edit_access::Access::Ready{return}
+        self.key_edit_intent=None;self.edit_guide_open=false;self.key_edit_notice=None;
+        self.selected_key=Some((pos.layer.into(),pos.row.into(),pos.col.into()));
+        self.preview_layer=Some(pos.layer.into());
+        self.open_editor(pos);
+    }
+    #[cfg(target_os="linux")]
+    fn cancel_key_edit_on_escape(&mut self,ctx:&egui::Context){
+        // The focused access dialog owns Escape before queued acquisition
+        // events can open the next editor. Do not consume another panel's
+        // keys, or any input when this application is unfocused.
+        if self.edit_guide_open&&!self.editor.active()&&ctx.input(|i|i.focused)&&
+            ctx.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Escape)){
+            self.close_key_edit_guide();
+        }
+    }
+    #[cfg(target_os="linux")]
+    fn close_key_edit_guide(&mut self){
+        let cancel_opening=self.key_edit_intent.as_ref().is_some_and(|i|i.opening&&i.generation==self.generation&&
+            self.ephemeral_edit.as_ref().is_some_and(|(p,s)|p==&i.snapshot.choice.product&&s==&i.snapshot.choice.serial));
+        self.key_edit_intent=None;self.key_edit_notice=None;self.edit_guide_open=false;
+        if cancel_opening{self.disconnect();}
     }
     #[cfg(target_os="linux")]
     fn open_editor(&mut self,pos:editor_state::Position){
@@ -3532,6 +3635,7 @@ fn follow_live_highlight_is_distinct_from_selected_manual_layer(){
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.theme.apply(ctx);
+        #[cfg(target_os="linux")] self.cancel_key_edit_on_escape(ctx);
         #[cfg(target_os="linux")] self.editor.pre_capture(ctx);
         if !ctx.input(|i|i.focused)||self.practice_open||self.game_open||self.diagnostics.open||self.wiring_guide.open{self.live_key_preview.stop();}
         #[cfg(target_os="linux")]
@@ -3667,6 +3771,7 @@ impl eframe::App for Desktop {
         #[cfg(target_os="linux")]
         let mut open_edit=None;
         #[cfg(target_os="linux")] let mut quick_select=None;
+        #[cfg(target_os="linux")] let mut direct_select=None;
         #[cfg(target_os="linux")]
         let bound_owner = self.bound_edit_owner();
         #[cfg(not(target_os="linux"))]
@@ -4192,13 +4297,21 @@ impl eframe::App for Desktop {
                             let pressed=if preview.is_none()&&self.preview_layer.is_none()&&active==Some(layer)&&self.variant==preview_variant{
                                 preview_pressed.as_slice()
                             }else{self.live_key_preview.stop();&[]};
-                            if let Some((r,c)) = render_keyboard_with_preview(ui, v, draw_map, layer, selected, &[], true, reply.device.as_deref(), &marks,pressed) {
+                            #[cfg(target_os="linux")]let view_revision=self.editor_layout_revision;
+                            #[cfg(not(target_os="linux"))]let view_revision=0;
+                            let surface_id=key_surface_id(self.generation,reply,self.variant,layer,view_revision);
+                            let picked=ui.push_id(surface_id,|ui|render_keyboard_with_preview(ui,v,draw_map,layer,selected,&[],true,reply.device.as_deref(),&marks,pressed)).inner;
+                            if let Some((r,c))=picked {
                                 if preview.is_some() {
                                     self.preview_layer = Some(layer);
                                 }
                                 self.search.previewing = false;
                                 self.selected_key = Some((layer, r, c));
-                                #[cfg(target_os="linux")] if self.editor.quick_mode(){quick_select=u8::try_from(layer).ok().zip(u8::try_from(r).ok()).zip(u8::try_from(c).ok()).map(|((layer,row),col)|editor_state::Position{layer,row,col});}
+                                #[cfg(target_os="linux")] {
+                                    let pos=u8::try_from(layer).ok().zip(u8::try_from(r).ok()).zip(u8::try_from(c).ok()).map(|((layer,row),col)|editor_state::Position{layer,row,col});
+                                    if self.editor.quick_mode(){quick_select=pos;}
+                                    else if !self.editor.active()&&!self.edit_guide_open{direct_select=pos;}
+                                }
                             }
                             ui.add_space(8.);
                             // Contextual inspector for the selected physical key.
@@ -4209,29 +4322,24 @@ impl eframe::App for Desktop {
                                         .map(|((layer,row),col)|editor_state::Position{layer,row,col});
                                     #[cfg(target_os="linux")]
                                     let access = self.edit_access(edit_position);
-                                    #[cfg(target_os="linux")]
-                                    let edit_ready = access == edit_access::Access::Ready && edit_position.is_some() && !self.editor.active();
-                                    egui::Frame::new().fill(bench::plate_color()).stroke(Stroke::new(1.0_f32,bench::etch_soft())).inner_margin(egui::Margin::same(12)).corner_radius(6).show(ui,|ui|{
-                                        ui.horizontal(|ui|{
-                                            inspector_cap(ui, &face_at(k,l,r,c));
-                                            ui.add_space(10.);
+                                    egui::Frame::new().fill(bench::plate_color()).stroke(Stroke::new(1.0_f32,bench::etch_soft())).inner_margin(egui::Margin::same(8)).corner_radius(6).show(ui,|ui|{
+                                        ui.horizontal_wrapped(|ui|{
+                                            inspector_cap(ui,&face_at(k,l,r,c));
                                             ui.vertical(|ui|{
-                                                ui.label(RichText::new(format!("{}  ·  L{} {}",face_at(k,l,r,c),l,layer_title(k,l))).font(bench::display(16.)).color(bench::accent()));
-                                                training_view::binding_details(ui, k, l, r, c);
+                                                ui.label(RichText::new(format!("{} · {}",face_at(k,l,r,c),layer_title(k,l))).font(bench::display(15.)).color(bench::ink()));
+                                                ui.collapsing("Key details",|ui|{training_view::binding_details(ui,k,l,r,c);});
                                                 #[cfg(target_os="linux")]
-                                                let safety_copy = access.message();
+                                                if access==edit_access::Access::UnsupportedKey{ui.small("Use the supported behavior editor for this binding.");}
                                                 #[cfg(not(target_os="linux"))]
-                                                let safety_copy = "Editing is available in the Linux desktop Workbench.";
-                                                ui.label(RichText::new(safety_copy).font(FontId::proportional(11.)).color(bench::dim()));
+                                                ui.small("Edit in the Linux desktop Workbench.");
                                             });
+                                            // Search can select a key without clicking the diagram.
+                                            // Keep a nearby action for that route, never a required
+                                            // second step after the user clicks a physical key.
                                             #[cfg(target_os="linux")]
-                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                if edit_ready {
-                                                    if bench::primary(ui, "Edit this key", true) { open_edit = edit_position; }
-                                                } else if bench::ghost(ui, "Edit", !self.editor.active()) {
-                                                    self.edit_guide_open = true;
-                                                }
-                                            });
+                                            if !self.editor.active()&&direct_select.is_none()&&edit_position.is_some(){
+                                                if bench::ghost(ui,"Edit key",true){direct_select=edit_position;}
+                                            }
                                         });
                                     });
                                 }
@@ -4248,13 +4356,13 @@ impl eframe::App for Desktop {
                     let selected=self.selected.is_some()||self.expected_profile.is_some();
                     let kind=if transport.as_deref()==Some("ble"){Kind::Bluetooth}else{Kind::Usb};
                     let signal=if waiting&&connected{Signal::Reading}else if waiting{Signal::Scanning}else if connected{Signal::Live}else if reported_offline{Signal::Offline}else{Signal::Waiting};
-                    let (title,desc)=if waiting{("Reading keyboard","Waiting for the selected connection to report its geometry and keymap.")}
-                        else if connected{("Keyboard connected","A live management response was received; the layout is not available yet.")}
+                    let (title,desc)=if waiting{("Reading keyboard","")}
+                        else if connected{("Keyboard connected","The layout isn’t ready yet.")}
                         else if selected||self.socket.is_some(){("Reconnect keyboard","Connect the selected keyboard over USB or Bluetooth.")}
                         else{("Connect a keyboard","Select a detected keyboard in the device list.")};
                     connection_view::heading(ui,title,desc);
                     centered_work_area(ui,900.,|ui|{
-                        connection_view::connection_card(ui,kind,signal,"live-empty",if selected{board.as_str()}else{"Management connection"},if connected{"Only the actual reported geometry will be shown."}else{"USB and Bluetooth management links are separate from typing output."},|ui|{
+                        connection_view::connection_card(ui,kind,signal,"live-empty",if selected{board.as_str()}else{"Management connection"},"",|ui|{
                             if !waiting&&!connected&&self.socket.is_some()&&self.helper.is_some(){
                                 if bench::ghost(ui,"Check owner",!self.busy){self.check_owner();}
                             }else if !waiting&&!connected&&self.socket.is_some()&&self.helper.is_none(){
@@ -4262,7 +4370,7 @@ impl eframe::App for Desktop {
                             }else if !waiting&&!connected&&self.helper.is_none()&&self.socket.is_none()&&self.launch_profile.is_none(){
                                 if bench::ghost(ui,"Scan devices",!self.busy){self.discover();}
                             }else if connected&&!waiting&&self.socket.is_some(){
-                                if bench::ghost(ui,"Re-read layout",!self.busy&&(!self.layout_recovery.exhausted()||self.read_only_layout_key().is_some())){self.clear_layout();self.refresh_shared();}
+                                if bench::primary(ui,"Re-read layout",!self.busy&&(!self.layout_recovery.exhausted()||self.read_only_layout_key().is_some())){self.clear_layout();self.refresh_shared();}
                             }
                         });
                     });
@@ -4299,30 +4407,51 @@ impl eframe::App for Desktop {
                 }
             }
             if let Some(pos)=open_edit {self.open_editor(pos);}
+            if let Some(pos)=direct_select {self.activate_key_editor(pos);}
             if self.edit_guide_open && !self.editor.active() {
-                let position = self.selected_key.and_then(|(layer, row, col)| Some(editor_state::Position {
-                    layer: u8::try_from(layer).ok()?, row: u8::try_from(row).ok()?, col: u8::try_from(col).ok()?,
-                }));
+                let position=self.key_edit_intent.as_ref().map(|i|i.snapshot.position).or_else(||self.selected_key.and_then(|(layer,row,col)|Some(editor_state::Position{
+                    layer:u8::try_from(layer).ok()?,row:u8::try_from(row).ok()?,col:u8::try_from(col).ok()?,
+                })));
+                let opening=self.key_edit_intent.as_ref().is_some_and(|i|i.opening);
                 let choice=self.take_control_choice();
                 let takeover_message=choice.as_ref().map(|c|self.take_control_readiness.message(c,self.generation,Instant::now()));
                 let can_takeover=choice.as_ref().is_some_and(|c|self.take_control_readiness.token(c,self.generation,Instant::now()).is_some());
-                let (close, next) = edit_access::guide(ctx, self.edit_access(position), self.selected_profile.as_deref(),self.can_start_guarded_usb(),takeover_message.as_deref(),can_takeover);
-                self.edit_guide_open = !close;
-                match next {
-                    Some(edit_access::Next::Devices) => {self.device_rail=true;self.desktop_rail_collapsed=false;},
-                    Some(edit_access::Next::StartGuarded) => self.start_guarded_usb(),
-                    Some(edit_access::Next::TakeControl)=>self.start_take_control(),
-                    Some(edit_access::Next::CheckTakeControl)=>{self.take_control_readiness.clear();self.edit_guide_open=true;},
-                    Some(edit_access::Next::Refresh) => self.refresh_shared(),
-                    Some(edit_access::Next::DefaultLayout) => {
-                        if let Some(layout) = self.layout.as_ref().and_then(|reply| reply.layout.as_ref()) {
-                            self.variant = layout.default_variant;
-                            self.selected_key = None;
-                            self.search.previewing = false;
+                let mut access=self.edit_access(position);
+                if opening&&(self.busy||self.pending_refresh.is_some()||self.layout.is_none()&&self.layout_error.is_none()){access=edit_access::Access::Reading;}
+                else if opening&&self.layout_error.is_some(){access=edit_access::Access::Refresh;}
+                else if !opening&&!self.layout_stale&&position.is_some()&&self.layout.as_ref().and_then(|r|r.layout.as_ref()).is_some_and(|l|l.default_variant!=self.variant){access=edit_access::Access::DefaultLayout;}
+                else if !self.layout_stale&&position.is_some_and(|p|self.layout.as_ref().and_then(|r|r.keymap.as_ref()).and_then(|k|k.action(p.layer.into(),p.row.into(),p.col.into())).is_some_and(|a|!editor_state::editable_old(a,p.layer))){
+                    access=edit_access::Access::UnsupportedKey;
+                }
+                let target=self.key_edit_intent.as_ref().map(|i|i.label.as_str());
+                let (close,next)=edit_access::guide(ctx,access,target,self.key_edit_notice,opening,self.can_start_guarded_usb(),takeover_message.as_deref(),can_takeover);
+                if close&&next.is_none(){self.close_key_edit_guide();}
+                else if let Some(next)=next{
+                    self.edit_guide_open=false;
+                    match next{
+                        edit_access::Next::Devices=>{self.close_key_edit_guide();self.device_rail=true;self.desktop_rail_collapsed=false;},
+                        edit_access::Next::StartGuarded=>self.begin_key_edit_transition(false),
+                        edit_access::Next::TakeControl=>self.begin_key_edit_transition(true),
+                        edit_access::Next::CheckTakeControl=>{self.take_control_readiness.clear();self.edit_guide_open=true;},
+                        edit_access::Next::Refresh=>{self.refresh_shared();if self.key_edit_intent.is_some(){self.edit_guide_open=true;}},
+                        edit_access::Next::DefaultLayout=>{
+                            self.key_edit_intent=None;
+                            if let Some(layout)=self.layout.as_ref().and_then(|reply|reply.layout.as_ref()){
+                                self.variant=layout.default_variant;self.search.previewing=false;
+                                let present=position.filter(|p|layout.variants.get(layout.default_variant).is_some_and(|v|v.keys.iter().any(|k|k.row==usize::from(p.row)&&k.col==usize::from(p.col))));
+                                if let Some(p)=present{self.selected_key=Some((p.layer.into(),p.row.into(),p.col.into()));self.activate_key_editor(p);}
+                                else{self.selected_key=None;}
+                            }
                         }
                     }
-                    None => {}
                 }
+            }
+            // Finish navigation only *after* this frame's access-dialog
+            // Cancel/Close response. A press aimed at the waiting modal
+            // cannot transfer to the new editor when capture arrives.
+            if self.edit_guide_open&&ctx.input(|i|i.focused&&!i.pointer.any_down()){
+                self.advance_key_edit_intent();
+                if self.editor.active(){ctx.request_repaint();return}
             }
             self.show_editor(ctx);
         }
@@ -4637,6 +4766,8 @@ mod tests {
             editor:editor_dialog::Dialog::default(),
             #[cfg(target_os="linux")]
             edit_guide_open: false,
+            #[cfg(target_os="linux")] key_edit_intent:None,
+            #[cfg(target_os="linux")] key_edit_notice:None,
             #[cfg(target_os="linux")]
             editor_layout_revision:0,
             #[cfg(target_os="linux")]
@@ -4932,6 +5063,135 @@ esac
         let (mut d,_)=test_viewer();d.busy=true;
         for i in 0..12{d.route_tx.send(Event::BackendDiagnostic(d.generation,format!("fixture {i}"))).unwrap();}
         d.drain();assert!(d.busy&&d.errors.is_empty()&&d.technical_notes.entries().count()==8);
+    }
+    #[test]
+    fn key_surface_press_and_keyboard_focus_do_not_transfer_to_changed_displayed_target(){
+        let mut reply=LayoutReply{connected:true,device:Some("fixture".into()),transport:Some("usb".into()),
+            direct_serial:Some("rynk:one".into()),..Default::default()};
+        let v:portable::Variant=serde_json::from_value(serde_json::json!({"name":"fixture","keys":[{"row":0,"col":0,"rect":{"x":0,"y":0,"w":1,"h":1}}]})).unwrap();
+        let k:portable::Keymap=serde_json::from_value(serde_json::json!({"rows":1,"cols":1,"layers":1,"labels":["A"],"actions":[{"Single":{"Key":{"Hid":"A"}}}]})).unwrap();
+        let first=key_surface_id(1,&reply,0,0,1);
+        let layer=key_surface_id(1,&reply,0,1,1);
+        let variant=key_surface_id(1,&reply,1,0,1);
+        let capture=key_surface_id(1,&reply,0,0,2);
+        let generation=key_surface_id(2,&reply,0,0,1);
+        reply.direct_serial=Some("rynk:two".into());
+        let other=key_surface_id(1,&reply,0,0,1);
+        reply.transport=Some("ble".into());
+        let transport=key_surface_id(1,&reply,0,0,1);
+        let ctx=egui::Context::default();bench::install_fonts(&ctx);
+        let frame=|ctx:&egui::Context,scope:egui::Id,events:Vec<egui::Event>|{
+            let mut id=None;let mut picked=None;
+            let _=ctx.run(egui::RawInput{focused:true,events,..Default::default()},|ctx|{
+                egui::CentralPanel::default().show(ctx,|ui|{
+                    ui.push_id(scope,|ui|{
+                        id=Some(ui.id().with((0usize,0usize)));
+                        picked=render_keyboard_with_preview(ui,&v,Some(&k),0,None,&[],true,None,&[],&[]);
+                    });
+                });
+            });
+            (id.unwrap(),picked)
+        };
+        let pointer=|pos,pressed|vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}];
+        for changed in [layer,variant,capture,generation,other,transport]{
+            assert_ne!(first,changed);
+            frame(&ctx,first,vec![]);
+            let (id,_)=frame(&ctx,first,vec![]);
+            let pos=ctx.read_response(id).unwrap().rect.center();
+            assert_eq!(frame(&ctx,first,pointer(pos,true)).1,None);
+            let (new_id,_)=frame(&ctx,changed,vec![]);
+            assert_ne!(id,new_id);
+            assert_eq!(frame(&ctx,changed,pointer(pos,false)).1,None,"release transferred to changed target");
+            frame(&ctx,changed,vec![]);
+            assert_eq!(frame(&ctx,changed,pointer(pos,true)).1,None);
+            assert_eq!(frame(&ctx,changed,pointer(pos,false)).1,Some((0,0)),"normal click on stable new display must work");
+        }
+        let(id,_)=frame(&ctx,first,vec![]);
+        ctx.memory_mut(|mem|mem.request_focus(id));
+        let(new_id,_)=frame(&ctx,layer,vec![]);
+        let enter=|pressed|vec![egui::Event::Key{key:egui::Key::Enter,physical_key:Some(egui::Key::Enter),pressed,repeat:false,modifiers:egui::Modifiers::NONE}];
+        assert_eq!(frame(&ctx,layer,enter(true)).1,None,"old focus must not activate a changed target");
+        frame(&ctx,layer,enter(false));ctx.memory_mut(|mem|mem.request_focus(new_id));
+        assert_eq!(frame(&ctx,layer,enter(true)).1,Some((0,0)),"explicit new focus must retain keyboard activation");
+    }
+    #[cfg(target_os="linux")]
+    #[test]
+    fn focused_escape_cancels_exact_pending_key_navigation_before_late_acquisition_events(){
+        let(mut d,requests)=test_viewer();
+        let status=serde_json::from_value(serde_json::json!({"connected":true,"device":"shortblock","transport":"usb","direct_serial":"rynk:fixture"})).unwrap();
+        let layout=serde_json::from_value(serde_json::json!({"connected":true,"device":"shortblock","transport":"usb","direct_serial":"rynk:fixture",
+            "layout":{"default_variant":0,"variants":[{"name":"fixture","keys":[{"row":0,"col":0,"rect":{"x":0,"y":0,"w":1,"h":1}}]}]},
+            "keymap":{"rows":1,"cols":1,"layers":1,"labels":["A"],"actions":[{"Single":{"Key":{"Hid":"A"}}}]}})).unwrap();
+        let p=editor_state::Position{layer:0,row:0,col:0};
+        let snapshot=key_edit_intent::Snapshot::capture(&status,&layout,0,p).unwrap();
+        let old=d.generation;let path=PathBuf::from("/tmp/gui-edit-fixture.sock");
+        d.ephemeral_edit=Some(("shortblock".into(),"rynk:fixture".into()));
+        d.direct_edit_pending=Some((old,snapshot.choice.clone(),path.clone()));
+        d.socket=Some(path);
+        d.key_edit_intent=Some(key_edit_intent::Intent{snapshot,label:"A".into(),generation:old,opening:true});d.edit_guide_open=true;
+        let ctx=egui::Context::default();
+        let escape=||vec![egui::Event::Key{key:egui::Key::Escape,physical_key:Some(egui::Key::Escape),pressed:true,repeat:false,modifiers:egui::Modifiers::NONE}];
+        let _=ctx.run(egui::RawInput{focused:false,events:escape(),..Default::default()},|ctx|d.cancel_key_edit_on_escape(ctx));
+        assert!(d.key_edit_intent.is_some()&&requests.try_recv().is_err());
+        let _=ctx.run(egui::RawInput{focused:true,events:escape(),..Default::default()},|ctx|d.cancel_key_edit_on_escape(ctx));
+        assert!(d.key_edit_intent.is_none()&&!d.edit_guide_open&&!d.editor.active());
+        assert_eq!(d.generation,old+1);
+        assert!(matches!(requests.try_recv(),Ok(Request::Stop)));
+        assert!(d.direct_edit_pending.is_some(),"pending cleanup fence must remain until exact closure");
+        d.route_tx.send(Event::Status(old,status)).unwrap();
+        d.route_tx.send(Event::SharedLayout(old,1,Ok(layout))).unwrap();
+        d.drain();
+        assert!(d.status.is_none()&&d.layout.is_none()&&!d.editor.active()&&requests.try_recv().is_err());
+        d.direct_edit_finished(old,false);
+        assert!(d.direct_edit_uncertain&&d.direct_edit_pending.is_some());
+        assert!(!d.board_switch_quiescent());
+    }
+    #[cfg(target_os="linux")]
+    #[test]
+    fn direct_key_click_opens_ready_editor_and_local_read_only_intent_never_writes(){
+        let (mut d,requests)=test_viewer();
+        let session=serde_json::json!({"socket":"/tmp/test-owner.sock","product":"shortblock","serial":"rynk:fixture",
+            "vendor_id":0x4c4b,"product_id":0x4643,"instance":"12".repeat(16),"generation":1});
+        let live=serde_json::json!({"connected":true,"device":"shortblock","transport":"usb",
+            "owner_identity":"rynk:fixture","session_generation":1,"edit_session":session,"guarded_single_hid_enabled":true});
+        let layout=serde_json::json!({"connected":true,"device":"shortblock","transport":"usb",
+            "owner_identity":"rynk:fixture","session_generation":1,"edit_session":session,"capture_id":2,
+            "guarded_single_hid_enabled":true,"lock":{"locked":true,"unlocking":false},
+            "layout":{"default_variant":0,"variants":[{"name":"fixture","keys":[{"row":0,"col":0,"rect":{"x":0,"y":0,"w":1,"h":1}}]}]},
+            "keymap":{"rows":1,"cols":1,"layers":1,"labels":["A"],"actions":[{"Single":{"Key":{"Hid":"A"}}}]}});
+        let p=editor_state::Position{layer:0,row:0,col:0};
+        d.status=Some(serde_json::from_value(live.clone()).unwrap());
+        d.layout=Some(serde_json::from_value(layout.clone()).unwrap());d.editor_layout_revision=1;
+        d.activate_key_editor(p);assert!(d.editor.active());assert!(!d.edit_guide_open);assert!(requests.try_recv().is_err());
+        // A separate read-only view captures only a local navigation target.
+        let (mut d,requests)=test_viewer();
+        let mut read_status=live.clone();read_status["guarded_single_hid_enabled"]=false.into();read_status["edit_session"]=serde_json::Value::Null;
+        let mut read_layout=layout.clone();read_layout["guarded_single_hid_enabled"]=false.into();read_layout["edit_session"]=serde_json::Value::Null;
+        d.status=Some(serde_json::from_value(read_status.clone()).unwrap());
+        d.layout=Some(serde_json::from_value(read_layout.clone()).unwrap());
+        d.activate_key_editor(p);
+        assert!(!d.editor.active()&&d.edit_guide_open&&d.key_edit_intent.is_some());
+        assert!(requests.try_recv().is_err());
+        d.close_key_edit_guide();assert!(d.key_edit_intent.is_none()&&!d.edit_guide_open);
+        assert!(requests.try_recv().is_err());
+        // Simulate the successful deliberate handoff; the transport worker
+        // guard remains tested separately, not bypassed for hardware.
+        for changed in [false,true]{
+            d.status=Some(serde_json::from_value(read_status.clone()).unwrap());
+            d.layout=Some(serde_json::from_value(read_layout.clone()).unwrap());d.editor.observe(None);
+            d.activate_key_editor(p);let mut intent=d.key_edit_intent.take().unwrap();
+            d.reset_session();d.socket=Some("/tmp/test-owner.sock".into());d.ephemeral_edit=Some(("shortblock".into(),"rynk:fixture".into()));
+            intent.begin_opening(d.generation);d.key_edit_intent=Some(intent);d.edit_guide_open=true;
+            d.status=Some(serde_json::from_value(live.clone()).unwrap());
+            let mut fresh=layout.clone();
+            if changed{fresh["keymap"]["actions"][0]=serde_json::json!({"Single":{"Key":{"Hid":"B"}}});}
+            d.layout=Some(serde_json::from_value(fresh).unwrap());d.editor_layout_revision=1;
+            d.advance_key_edit_intent();
+            if changed{assert!(!d.editor.active()&&d.key_edit_notice.is_some());}
+            else{assert!(d.editor.active()&&!d.edit_guide_open&&d.selected_key==Some((0,0,0)));}
+            assert!(d.key_edit_intent.is_none()&&requests.try_recv().is_err());
+            d.reset_session();d.editor=editor_dialog::Dialog::default();d.socket=Some("/tmp/test-owner.sock".into());
+        }
     }
     #[cfg(target_os="linux")]
     #[test]
