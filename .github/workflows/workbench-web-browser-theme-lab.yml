@@ -1,0 +1,117 @@
+name: Experimental compact mobile browser theme proof
+
+on:
+  push:
+    branches: [dot/tmk-browser-theme-mobile-fix-20270102]
+
+concurrency:
+  group: workbench-browser-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/rmk-desktop -> target
+      # Same raw WASM A/B 53197600342 + exact producer-only qualifier
+      # 53198140858: all output bytes match except the reviewed official
+      # upstream commit stamp in custom:producers. Old source path retained.
+      - name: Admit signed pinned wasm-bindgen (or build locked source)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          started=$(date +%s)
+          mkdir -p "$RUNNER_TEMP/tmk-pinned-wasm-bindgen"
+          if python3 -I - "$RUNNER_TEMP/tmk-pinned-wasm-bindgen" <<'PY'
+          import hashlib,io,json,os,pathlib,subprocess,sys,tarfile
+          root=pathlib.Path(sys.argv[1]); repo="wasm-bindgen/wasm-bindgen"; version="0.2.131"
+          release_id=496571426; asset_id=936568948
+          basename=f"wasm-bindgen-{version}-x86_64-unknown-linux-musl"
+          name=basename+".tar.gz"; archive=root/name
+          size=17060830; digest="98086fb6ceb07d67906c476c7d1ea86fa1a0c6b8ccf5d1023acdaf7088fec862"
+          source="8b1d0ffa7a9ac8cf50caa1faf43351628d0d889f"
+          def gh(path):
+              return json.loads(subprocess.check_output(["gh","api","repos/"+repo+"/"+path]))
+          release=gh("releases/"+str(release_id))
+          assert release["id"]==release_id and release["tag_name"]==version and release["immutable"] is True and not release["draft"] and not release["prerelease"]
+          candidates=[a for a in release["assets"] if a["name"]==name]
+          assert len(candidates)==1 and (candidates[0]["id"],candidates[0]["size"],candidates[0]["digest"],candidates[0]["state"])==(asset_id,size,"sha256:"+digest,"uploaded")
+          tag=gh("git/ref/tags/"+version)
+          assert tag["object"]["sha"]==source and tag["object"]["type"]=="commit"
+          subprocess.run(["curl","--fail","--location","--silent","--show-error","--proto","=https","--proto-redir","=https","--max-time","60","--max-filesize",str(size),
+                          f"https://github.com/{repo}/releases/download/{version}/{name}","-o",str(archive)],check=True)
+          data=archive.read_bytes()
+          assert len(data)==size and hashlib.sha256(data).hexdigest()==digest
+          # GitHub's immutable release attestation identifies the official
+          # repository, release and exact asset bytes. Mandatory, not silently
+          # replaced with a same-origin checksum when verification fails.
+          subprocess.run(["gh","release","verify-asset",version,str(archive),"--repo",repo],check=True)
+          # Publisher build-level attestation, if provided, is additional
+          # evidence; do not claim it exists just because the release is signed.
+          provenance=subprocess.run(["gh","attestation","verify",str(archive),"--repo",repo,"--source-ref","refs/tags/"+version],capture_output=True,text=True)
+          if provenance.returncode==0:
+              print("Independent build provenance verified:",provenance.stdout[:1200])
+          else:
+              print("Independent build attestation not verified; signed immutable release asset was verified.")
+          expected=basename+"/wasm-bindgen"
+          with tarfile.open(fileobj=io.BytesIO(data),mode="r:gz") as t:
+              members=[m for m in t.getmembers() if m.name==expected]
+              assert len(members)==1 and members[0].isfile() and 0<members[0].size<=64*1024*1024
+              selected=t.extractfile(members[0]).read()
+          assert selected.startswith(b"\x7fELF")
+          binary=root/"wasm-bindgen"
+          with binary.open("xb") as f:f.write(selected)
+          binary.chmod(0o755)
+          output=subprocess.check_output([str(binary),"--version"],text=True,env={k:v for k,v in os.environ.items() if k!="GH_TOKEN"}).strip()
+          assert output==f"wasm-bindgen {version}",output
+          print("Exact official immutable release asset admitted; extracted regular binary only.",output)
+          PY
+          then
+            echo "$RUNNER_TEMP/tmk-pinned-wasm-bindgen" >> "$GITHUB_PATH"
+            echo prebuilt > "$RUNNER_TEMP/tmk-wasm-source"
+          else
+            echo 'Official archive not admitted: falling back to the original locked source installation; no unverified binary is used.'
+            env -u GH_TOKEN cargo install wasm-bindgen-cli --version 0.2.131 --locked
+            echo source-fallback > "$RUNNER_TEMP/tmk-wasm-source"
+          fi
+          echo "Wasm tool admission/install seconds: $(( $(date +%s) - started ))"
+      - name: Build static demo
+        run: |
+          set -euo pipefail
+          test "$(wasm-bindgen --version)" = 'wasm-bindgen 0.2.131'
+          echo "Tool source: $(cat "$RUNNER_TEMP/tmk-wasm-source")"
+          started=$(date +%s)
+          bash tools/rmk-desktop/web/build.sh
+          echo "Exact locked WASM build seconds: $(( $(date +%s) - started ))"
+      - name: Test pinned Rynk codec
+        run: |
+          rustc +stable --edition=2024 --test tools/rmk-desktop/src/web_hid.rs -o "$RUNNER_TEMP/tmk-web-hid-test"
+          "$RUNNER_TEMP/tmk-web-hid-test"
+      - name: Smoke test the WebHID fixture and offline demo in Chrome
+        env:
+          TMK_CHROMIUM: google-chrome
+        run: |
+          mkdir -p workbench-browser-proof
+          node tools/rmk-desktop/web/smoke.mjs \
+            "file://$PWD/tools/rmk-desktop/web-dist/index.html" "$PWD/workbench-browser-proof/browser"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tmk-workbench-browser-candidate
+          path: tools/rmk-desktop/web-dist
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tmk-workbench-browser-screenshots
+          path: workbench-browser-proof/
