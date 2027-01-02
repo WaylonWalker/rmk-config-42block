@@ -1175,6 +1175,12 @@ impl ConnectionFault{
     }}
 }
 struct UsbReplug {device:Device,seen_absent:bool}
+/// A narrow onboarding view can reclaim the empty rail only after both
+/// local storage and the managed registry are known empty. Never collapse
+/// a selected, saved, managed or reconnecting keyboard automatically.
+fn compact_empty_onboarding(wide:bool,has_board:bool,local_empty:bool,registry_empty:bool,selection_pending:bool)->bool{
+    !wide&&!has_board&&local_empty&&registry_empty&&!selection_pending
+}
 struct Desktop {
     theme:bench::ThemeUi,
     tx: Sender<Request>,
@@ -3728,6 +3734,13 @@ impl eframe::App for Desktop {
         };
         let has_board = connected && self.layout.as_ref().is_some_and(|reply| reply.layout.is_some());
         let wide_rail=ctx.screen_rect().width()>=940.;
+        #[cfg(target_os="linux")]let local_empty=self.remembered.known_empty();
+        #[cfg(not(target_os="linux"))]let local_empty=false;
+        let registry_empty=self.helper.is_some()&&self.registry.as_ref().is_some_and(|r|r.service_available&&r.error.is_none()&&r.profiles.is_empty())&&
+            self.owner_state.as_ref().is_some_and(|s|s.service_available&&!s.configured&&s.error.is_none());
+        let selection_pending=self.selected.is_some()||self.socket.is_some()||self.selected_profile.is_some()||self.expected_profile.is_some()||
+            self.usb_replug.is_some()||self.usb_reconnecting||self.pending_enrollment.is_some()||self.pending_usb_edit.is_some();
+        let compact_empty=compact_empty_onboarding(wide_rail,has_board,local_empty,registry_empty,selection_pending);
         // Desktop rail stays open by default; only a deliberate icon action
         // can collapse it. Narrow views retain a visible active-board strip.
         if wide_rail{self.device_rail=false;}
@@ -3836,15 +3849,16 @@ impl eframe::App for Desktop {
             ctx.request_repaint();return;
         }
         // ---- Bench rail: boards + management link controls ----------------
-        if !wide_rail&&has_board{
+        if !wide_rail&&(has_board||compact_empty){
             egui::TopBottomPanel::top("compact-board-rail").frame(egui::Frame::new().fill(bench::plate_color()).inner_margin(egui::Margin::symmetric(14,5))).show(ctx,|ui|{
                 ui.horizontal_wrapped(|ui|{
-                    ui.label(RichText::new(format!("Active board · {board}")).font(bench::display(13.)).color(bench::accent()));
+                    let label=if has_board{format!("Active board · {board}")}else{"Boards".into()};
+                    ui.label(RichText::new(label).font(bench::display(13.)).color(if has_board{bench::accent()}else{bench::ink()}));
                     if bench::sidebar_toggle(ui,self.device_rail,true){self.device_rail=!self.device_rail;}
                 });
             });
         }
-        if (wide_rail&&!self.desktop_rail_collapsed)||(!wide_rail&&self.device_rail)||!has_board {
+        if (wide_rail&&!self.desktop_rail_collapsed)||(!wide_rail&&self.device_rail)||(!has_board&&!compact_empty) {
         egui::SidePanel::left("devices").resizable(false).default_width(204.).frame(egui::Frame::new().fill(bench::plate_color()).stroke(Stroke::new(1.0_f32, bench::etch_soft())).inner_margin(egui::Margin::same(13))).show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui,|ui|{
             if self.helper.is_some(){
@@ -6041,6 +6055,15 @@ esac
             if blocked=="other"{response.state="archived".into();response.serial="rynk:other".into();response.archive=Some("/fixture/backup".into());}
             d.apply_serial_lease(Ok(response));assert!(requests.try_recv().is_err()&&!d.ephemeral_usb&&!d.busy);
         }
+    }
+    #[test]
+    fn narrow_empty_rail_only_when_no_possible_local_or_managed_board(){
+        assert!(compact_empty_onboarding(false,false,true,true,false));
+        assert!(!compact_empty_onboarding(true,false,true,true,false));
+        assert!(!compact_empty_onboarding(false,true,true,true,false));
+        assert!(!compact_empty_onboarding(false,false,false,true,false));
+        assert!(!compact_empty_onboarding(false,false,true,false,false));
+        assert!(!compact_empty_onboarding(false,false,true,true,true));
     }
     #[test]
     fn readiness_labels_are_exact_and_do_not_claim_an_os_interface(){
