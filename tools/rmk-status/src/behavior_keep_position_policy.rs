@@ -205,7 +205,7 @@ pub fn options(s:&Snapshot,row:u8,col:u8,expected_old:Value,replacement:KeyActio
             let mut after=s.clone();let i=usize::from(row)*usize::from(s.limits.cols)+usize::from(col);after.actions[i]=replacement;
             if let (Ok(before),Ok(final_effects))=(batch_effects(s),batch_effects(&after)){
                 for (i,c) in s.combos.iter().enumerate(){
-                    if !p::empty(c)&&(json!(c.output)==expected_old||p::exact(&c.output,&replacement))&&!selected.iter().any(|ch|usize::from(ch.slot)==i){
+                    if !p::empty(c)&&!ambiguous(&before[i])&&!ambiguous(&final_effects[i])&&(json!(c.output)==expected_old||p::exact(&c.output,&replacement))&&!selected.iter().any(|ch|usize::from(ch.slot)==i){
                         selected.push(ChordChange{slot:i as u8,before:before[i].clone(),after:final_effects[i].clone(),before_definition:json!(c),after_definition:json!(c),matching_original_values_after:final_effects[i].clone()});
                     }
                 }
@@ -287,6 +287,22 @@ fn batch_effects(s:&Snapshot)->Result<Vec<Effect>,String>{
     }).collect()
 }
 fn ambiguous(e:&Effect)->bool{e.triggers.iter().any(|t|t.coordinates.len()>1)}
+fn batch_overlaps(effects:&[Effect])->Vec<(usize,usize,Vec<(u8,u8)>)>{
+    // Conservatively include all candidate coordinates of an already
+    // ambiguous chord. An unchanged ambiguous definition is not authority
+    // to introduce a new reachable shortcut sharing any of those candidates.
+    let mut result=Vec::new();
+    for (i,a) in effects.iter().enumerate(){
+        if !a.reachable||a.empty{continue}
+        let keys=a.triggers.iter().flat_map(|t|t.coordinates.iter().copied()).collect::<BTreeSet<_>>();
+        for (j,b) in effects.iter().enumerate().skip(i+1){
+            if !b.reachable||b.empty||a.layer.is_some()&&b.layer.is_some()&&a.layer!=b.layer{continue}
+            let other=b.triggers.iter().flat_map(|t|t.coordinates.iter().copied()).collect::<BTreeSet<_>>();
+            let shared=keys.intersection(&other).copied().collect::<Vec<_>>();
+            if !shared.is_empty(){result.push((i,j,shared));}
+        }
+    }result
+}
 fn challenge_can_trigger(e:&Effect,challenge:&[(u8,u8)])->bool{
     e.reachable&&!e.empty&&e.triggers.iter().all(|t|t.coordinates.iter().any(|rc|challenge.contains(rc)))
 }
@@ -396,8 +412,8 @@ fn batch_plan(s:&Snapshot,keys:&[BatchKey],choice:Choice)->Result<(BatchReview,P
         if a!=b&&(!p::permitted_output(&s.combos[i].output,&s.limits)||a.triggers.iter().chain(&b.triggers).any(|t|t.coordinates.iter().any(|rc|s.challenge.contains(rc)))){return Err("Draft would alter a protected shortcut or one using an unlock key".into())}
         if rew||a!=b{selected.push(ChordChange{slot:i as u8,before:a.clone(),after:b.clone(),before_definition:json!(s.combos[i]),after_definition:json!(after.combos[i]),matching_original_values_after:alt[i].clone()});}
     }
-    let base_overlap=overlaps(&before);
-    if choice==Choice::PreservePhysical&&base_overlap!=overlaps(&final_effects){return Err("Shortcut overlap would change".into())}
+    let base_overlap=batch_overlaps(&before);
+    if choice==Choice::PreservePhysical&&base_overlap!=batch_overlaps(&final_effects){return Err("Shortcut overlap would change".into())}
     // A moved value may already be assigned to another draft key. Rather
     // than blanket-rejecting, search ordering of the exact final setters.
     // Every intermediate snapshot is checked; cycles that would need a
@@ -405,7 +421,7 @@ fn batch_plan(s:&Snapshot,keys:&[BatchKey],choice:Choice)->Result<(BatchReview,P
     let safe_prefix=|map:&Snapshot|->bool{
         if no_equal_chords(map).is_err(){return false}
         let Ok(effects)=batch_effects(map)else{return false};
-        if overlaps(&effects).iter().any(|x|!base_overlap.contains(x)){return false}
+        if batch_overlaps(&effects).iter().any(|x|!base_overlap.contains(x)){return false}
         for (i,e) in effects.iter().enumerate(){
             if challenge_can_trigger(e,&s.challenge){return false}
             if ambiguous(e){if e!=&before[i]{return false}continue}
@@ -509,6 +525,12 @@ mod ordered_batch_tests{
         let keys=[key(2,"W","Up")];let (review,plan)=batch_plan(&s,&keys,Choice::PreservePhysical).unwrap();
         assert_eq!(review.rewritten_slots,vec![0,1]);let final_map=apply_prefix(&s,&plan);
         assert_eq!(final_map.combos[1].layer,Some(1));assert_eq!(final_map.actions[5],KeyAction::Transparent);
+    }
+    #[test]fn unchanged_ambiguous_shortcut_is_not_permission_for_new_overlap(){
+        let s=fixture(&["Escape","F","A","A","Q","W","E"],1,vec![chord("A","Q",None),chord("Up","Q",None)]);
+        let keys=[key(5,"W","Up")];let o=batch_options(&s,&keys);assert!(o.physical.is_none()&&o.values.is_none());
+        let mut independent=s.clone();independent.combos[1]=chord("Up","E",None);
+        let o=batch_options(&independent,&keys);assert!(o.physical.is_none()&&o.values.is_some()); // explicit value policy, no possible shared key
     }
     #[test]fn existing_ambiguous_challenge_never_authorizes_write_and_exact_snapshot_still_fenced(){
         let s=fixture(&["Escape","F","Escape","W","A"],1,vec![chord("Escape","F",None)]);
