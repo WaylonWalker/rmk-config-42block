@@ -4,6 +4,7 @@
 //! authorize an edit or prove a reachable chord.
 use crate::{bench,case_reference,portable::{self,Keymap,Variant}};
 use eframe::egui::{self,Pos2,Rect,RichText,Shape,Stroke,Vec2};
+use serde::Deserialize;
 use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 
@@ -64,9 +65,8 @@ fn action(s:&str)->Option<(DisplayAction,Value)>{
     for tag in ["LayerOn","LayerOff","LayerToggle","DefaultLayer","LayerToggleOnly","PersistentDefaultLayer"]{
         if let Some(n)=wrap(s,tag).and_then(index){return Some((display(format!("{} {}",layer_label(tag)?,n),"Layer"),json!({(tag):n})))}
     }
-    for (tag,title,kind) in [("TriggerMacro","Macro","Macro"),("User","User action","Custom")]{
-        if let Some(n)=wrap(s,tag).and_then(index){return Some((display(format!("{title} {n}"),kind),json!({(tag):n})))}
-    }
+    if let Some(n)=wrap(s,"TriggerMacro").and_then(index){return Some((display(format!("Macro {n}"),"Macro"),json!({"TriggerMacro":n})))}
+    if let Some(n)=wrap(s,"User").and_then(index){return Some((display("Custom firmware action","Custom"),json!({"User":n})))}
     if let Some(v)=wrap(s,"Special"){
         let name=match v{"GraveEscape"=>"Grave / Esc","Repeat"=>"Repeat key",_=>return None};
         return Some((display(name,"Special"),json!({"Special":v})))
@@ -109,13 +109,46 @@ fn typed_trigger(raw:&str)->Option<Value>{
     }
     crate::editor_state::hid(raw)
 }
-pub(crate) fn action_chip(ui:&mut egui::Ui,raw:&str,output:bool){
-    let d=describe(raw);
+#[derive(Clone,Debug,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UserActionContext{mapping:String,ble_profiles:u8,usb_confirmed:bool,split:bool,dongle:bool}
+impl UserActionContext{
+    pub(crate) fn parse(v:&Value)->Option<Self>{
+        let context:Self=serde_json::from_value(v.clone()).ok()?;
+        (context.mapping=="tmk-rmk-0.9.0-user-actions-v1"&&(1..=250).contains(&context.ble_profiles)).then_some(context)
+    }
+    fn meaning(&self,id:u8)->Option<(DisplayAction,&'static str)>{
+        let n=self.ble_profiles;
+        if id<n{return Some((display(format!("Bluetooth profile {id}"),"Bluetooth"),"Press to select this zero-based Bluetooth profile. Holding for 5 seconds may re-pair it."))}
+        Some(match id-n{
+            0=>(display("Next Bluetooth profile","Bluetooth"),"Select next allocated Bluetooth profile on release."),
+            1=>(display("Previous Bluetooth profile","Bluetooth"),"Select previous allocated Bluetooth profile on release."),
+            2=>(display("Clear Bluetooth bond","Bluetooth"),"Clears the current profile's bond on release."),
+            3 if self.usb_confirmed=>(display("Toggle USB / Bluetooth","Connection"),"Toggle the preferred host transport on release."),
+            4 if self.split=>(display("Clear split peer pairing","Bluetooth"),"Hold for 5 seconds to clear the split peer."),
+            5 if self.dongle=>(display("Dongle profile","Bluetooth"),"Press selects the dongle profile; holding for 5 seconds may re-pair it."),
+            _=>return None
+        })
+    }
+}
+fn describe_context(raw:&str,context:Option<&UserActionContext>)->(DisplayAction,Option<&'static str>){
+    let (inner,tap)=if let Some(s)=wrap(raw,"Single"){(s,false)}else if let Some(s)=wrap(raw,"Tap"){(s,true)}else{(raw,false)};
+    if let Some(n)=wrap(inner,"User").and_then(index){
+        if let Some((mut d,hint))=context.and_then(|c|c.meaning(n)){
+            if tap{d.label=format!("Tap {}",d.label);}
+            return (d,Some(hint))
+        }
+    }
+    (describe(raw),None)
+}
+pub(crate) fn action_chip(ui:&mut egui::Ui,raw:&str,output:bool){action_chip_with_context(ui,raw,output,None)}
+pub(crate) fn action_chip_with_context(ui:&mut egui::Ui,raw:&str,output:bool,context:Option<&UserActionContext>){
+    let (d,hint)=describe_context(raw,context);
     egui::Frame::new().fill(if output{bench::accent_fill()}else{bench::key()})
         .stroke(Stroke::new(1.,if output{bench::accent()}else{bench::key_edge()})).corner_radius(6)
         .inner_margin(egui::Margin::symmetric(9,5)).show(ui,|ui|{
             ui.label(RichText::new(d.label).font(bench::mono_bold(15.)).color(if output{bench::accent()}else{bench::ink()}));
-        }).response.on_hover_text(if d.category.is_empty(){raw.to_string()}else{format!("{} · {}",d.category,raw)});
+        }).response.on_hover_text(if let Some(hint)=hint{format!("{hint}\nTechnical: {raw}")}else if d.category.is_empty(){raw.to_string()}else{format!("{} · {}",d.category,raw)});
 }
 pub(crate) fn gesture(ui:&mut egui::Ui,text:&str){
     let values=text.split(" · ").collect::<Vec<_>>();
@@ -211,19 +244,29 @@ pub(crate) fn mini_board(ui:&mut egui::Ui,variant:&Variant,product:&str,chord:&C
     }
     ui.label(RichText::new(if reference.is_some(){"Verified case outline · stored key positions"}else{"Device key positions · no verified case outline"}).small().color(bench::dim()));
     ui.horizontal_wrapped(|ui|{
-        if !chord.exact.is_empty(){ui.label(RichText::new(format!("{} unique",chord.exact.len())).small().color(bench::accent()));}
-        if chord.ambiguous>0{ui.label(RichText::new(format!("{} ambiguous",chord.ambiguous)).small().color(bench::cyan()));}
-        if chord.missing>0{ui.label(RichText::new(format!("{} not found",chord.missing)).small().color(bench::dim()));}
-        if chord.unsupported>0{ui.label(RichText::new(format!("{} not mapped",chord.unsupported)).small().color(bench::dim()));}
+        if !chord.exact.is_empty(){ui.label(RichText::new(if chord.ambiguous+chord.missing+chord.unsupported==0{"Highlighted keys match this shortcut".into()}else{format!("{} matching trigger keys highlighted",chord.exact.len())}).small().color(bench::accent()));}
+        if chord.ambiguous>0{ui.label(RichText::new(format!("{} trigger value(s) match multiple physical keys",chord.ambiguous)).small().color(bench::cyan()));}
+        if chord.missing>0{ui.label(RichText::new(format!("{} trigger value(s) not present in this layout",chord.missing)).small().color(bench::dim()));}
+        if chord.unsupported>0{ui.label(RichText::new(format!("{} trigger position(s) cannot be verified",chord.unsupported)).small().color(bench::dim()));}
     });
 }
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn known_user_action_labels_require_verified_firmware_context(){
+        let context=UserActionContext::parse(&json!({"mapping":"tmk-rmk-0.9.0-user-actions-v1","ble_profiles":3,"usb_confirmed":true,"split":false,"dongle":false})).unwrap();
+        assert_eq!(describe_context("Single(User(1))",Some(&context)).0.label,"Bluetooth profile 1");
+        assert!(describe_context("Single(User(1))",Some(&context)).1.unwrap().contains("5 seconds"));
+        assert_eq!(describe_context("Single(User(3))",Some(&context)).0.label,"Next Bluetooth profile");
+        assert_eq!(describe_context("Single(User(6))",Some(&context)).0.label,"Toggle USB / Bluetooth");
+        assert_eq!(describe_context("Single(User(7))",Some(&context)).0.label,"Custom firmware action");
+        assert_eq!(describe_context("Single(User(1))",None).0.label,"Custom firmware action");
+        assert!(UserActionContext::parse(&json!({"mapping":"unknown","ble_profiles":3,"usb_confirmed":true,"split":false,"dongle":false})).is_none());
+    }
     #[test]fn explicit_debug_labels_are_not_guesses(){
         assert_eq!(describe("Single(Key(Hid(Escape)))").label,"Esc");
         assert_eq!(describe("Single(KeyboardControl(Bootloader))").label,"Bootloader");
-        assert_eq!(describe("Single(User(3))").label,"User action 3");
+        assert_eq!(describe("Single(User(3))").label,"Custom firmware action");
         assert_eq!(describe("Single(KeyboardControl(Future))").label,"Unknown action");
         assert_eq!(describe("Single(Key(Hid(A))) trailing").label,"Unknown action");
         assert_eq!(describe("TapHold(Key(Hid(A)), LayerOn(2), 255)").label,"A / Hold layer 2");
