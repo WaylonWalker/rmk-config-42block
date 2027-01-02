@@ -103,6 +103,32 @@ def admission():
     need(loaded["SOURCE-COMMIT"]==(source+"\n").encode() and loaded["VERSION"]==(version+"\n").encode(),"Beta source/version mismatch")
     return manifest,loaded,sums
 
+THEME_MARKER="THEME-PREFERENCE-MANIFEST.json"
+THEME_COMPONENT="theme-cli-lab"
+THEME_CATALOG_SHA="8be58140927108b06ebdf901a14f049adebffd4dc6678573f4bf797e56078177"
+THEME_SCHEMA="tmk.theme.preference.v1"
+THEME_FEATURE_MARKER="TMK_THEME_FEATURE_V1:"+THEME_CATALOG_SHA
+THEME_KEY=re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+THEME_OPERATIONS={"theme.list","theme.get","theme.set"}
+THEME_PATHS={("theme",),("theme","list"),("theme","get"),("theme","set")}
+THEME_HELP={
+    ("theme",):"Local Workbench theme: list, get, set KEY. Terminal colors and keyboards are unchanged.",
+    ("theme","list"):"tmk theme list [--json]",
+    ("theme","get"):"tmk theme get [--json]",
+    ("theme","set"):"tmk theme set KEY [--json] · explicit local Workbench preference only",
+}
+
+def component_json(raw):
+    def unique(pairs):
+        out={}
+        for key,value in pairs:
+            need(key not in out,"Duplicate optional component key");out[key]=value
+        return out
+    return json.loads(raw,object_pairs_hook=unique)
+
+def valid_sha(value):
+    return isinstance(value,str) and re.fullmatch(r"[0-9a-f]{64}",value) is not None
+
 # This narrow variant is exactly the ordinary flat32 package plus one marker.
 # The broad source/build and firmware-review optional components are not included.
 THEME_BASE_FILES=frozenset("""README.md SOURCE-COMMIT VERSION rmk-desktop rmk-status
@@ -267,35 +293,6 @@ def run_theme(meta,argv):
     else:
         p=result["preference"];print("Workbench theme saved: "+p["label"]+" ("+p["key"]+"). Terminal palette unchanged.")
     return 0 if code==0 else 1
-
-def profile_args(args):
-    return len(args)==2 and args[0]=="--profile" and PROFILE.fullmatch(args[1])
-
-def bounded_number(value,ceiling):
-    return re.fullmatch(r"[0-9]{1,3}",value) is not None and int(value)<=ceiling
-
-def exact_owner_route(argv):
-    if not argv:return False
-    command,args=argv[0],argv[1:]
-    if command in ("list","behavior-usb-devices"):return not args
-    if command in ("status","layout","inventory"):return bool(profile_args(args))
-    if command=="telemetry":return bool(profile_args(args) or len(args)==3 and args[-1]=="--watch" and profile_args(args[:2]))
-    if command=="behaviors":
-        if profile_args(args):return True
-        return (len(args)==4 and args[0]=="--usb-device" and args[2]=="--serial" and
-                0<len(args[1])<=128 and args[1].isprintable() and re.fullmatch(r"rynk:[!-~]{1,27}",args[3]) is not None)
-    if command=="macro-references":
-        return (len(args)==6 and profile_args(args[:2]) and args[2]=="--slot" and
-                bounded_number(args[3],254) and args[4]=="--limit" and bounded_number(args[5],500) and int(args[5])>=1)
-    if command=="binding-inspect":
-        return len(args)==8 and profile_args(args[:2]) and args[2::2]==["--layer","--row","--col"] and all(bounded_number(v,255) for v in args[3::2])
-    if command=="layer-inspect":return len(args)==4 and profile_args(args[:2]) and args[2]=="--layer" and bounded_number(args[3],255)
-    return False
-
-def read_owner(argv):
-    need(exact_owner_route(argv),"Unsupported beta owner command; read-only exact selection required")
-    os.execv(sys.executable,[sys.executable,"-I","-B",str(HERE/"owner-inspect-source"),*argv])
-
 
 def profile_args(args):
     return len(args)==2 and args[0]=="--profile" and PROFILE.fullmatch(args[1])
