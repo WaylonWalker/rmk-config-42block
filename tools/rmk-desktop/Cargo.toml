@@ -25,7 +25,7 @@ image = { version = "=0.25.9", default-features = false, features = ["png"] }
 js-sys = { version = "0.3", optional = true }
 wasm-bindgen = { version = "0.2", optional = true }
 wasm-bindgen-futures = { version = "0.4", optional = true }
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "Event", "EventTarget", "console"], optional = true }
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "Event", "EventTarget", "Storage", "MediaQueryList", "console"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "=0.31.1", default-features = false, features = ["wayland", "x11"] }

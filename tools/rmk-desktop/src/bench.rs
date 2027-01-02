@@ -338,7 +338,7 @@ pub struct ThemeUi {
     omarchy:Option<theme::Palette>, applied:Option<theme::Palette>,
     stop:std::sync::Arc<std::sync::atomic::AtomicBool>,
     follow:std::sync::Arc<std::sync::atomic::AtomicBool>,
-    message:Option<String>,
+    message:Option<String>, query:String,
 }
 #[cfg(not(target_arch="wasm32"))]
 impl ThemeUi {
@@ -351,7 +351,7 @@ impl ThemeUi {
     }
     fn blank(path:Option<std::path::PathBuf>)->Self{
         let preference=path.as_deref().map(theme::load_preference).unwrap_or(theme::Preference::FollowSystem);
-        Self{preference,path,watched:None,omarchy:None,applied:None,stop:Default::default(),follow:std::sync::Arc::new(std::sync::atomic::AtomicBool::new(preference==theme::Preference::FollowSystem)),message:None}
+        Self{preference,path,watched:None,omarchy:None,applied:None,stop:Default::default(),follow:std::sync::Arc::new(std::sync::atomic::AtomicBool::new(preference==theme::Preference::FollowSystem)),message:None,query:String::new()}
     }
     pub fn new(ctx:&egui::Context)->Self{
         let mut this=Self::blank(Self::default_path());
@@ -400,7 +400,9 @@ impl ThemeUi {
         let system_dark=ui.ctx().system_theme().map_or(true,|t|t==egui::Theme::Dark);
         egui::ComboBox::from_id_salt("workbench-theme").height(300.).selected_text(old.label()).show_ui(ui,|ui|{
             ui.set_min_width(177.);
-            for p in theme::Preference::ALL {
+            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Find a theme"));
+            let q=self.query.to_lowercase();
+            for p in theme::Preference::all().filter(|p|p.label().to_lowercase().contains(&q)||p.key().contains(&q)) {
                 let preview=theme::resolve(p,system_dark,self.omarchy);
                 ui.horizontal(|ui|{
                     ui.spacing_mut().item_spacing.x=6.;

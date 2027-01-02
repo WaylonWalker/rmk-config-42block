@@ -35,12 +35,19 @@ fn legible(original:Rgb, surfaces:&[Rgb], ratio:f64) -> Option<Rgb> {
     None
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Preference { FollowSystem, Graphite, Paper, MarkataDark, MarkataLight, Arctic, Plum }
+pub enum Preference { FollowSystem, Graphite, Paper, MarkataDark, MarkataLight, Arctic, Plum, Catalog(usize) }
 impl Preference {
     pub const ALL:[Self;7]=[Self::FollowSystem,Self::Graphite,Self::Paper,Self::MarkataDark,Self::MarkataLight,Self::Arctic,Self::Plum];
-    pub fn key(self)->&'static str {match self {Self::FollowSystem=>"system",Self::Graphite=>"graphite",Self::Paper=>"paper",Self::MarkataDark=>"markata-dark",Self::MarkataLight=>"markata-light",Self::Arctic=>"arctic",Self::Plum=>"plum"}}
-    pub fn label(self)->&'static str {match self {Self::FollowSystem=>"Follow system",Self::Graphite=>"TMK Graphite",Self::Paper=>"TMK Paper",Self::MarkataDark=>"Markata Dark",Self::MarkataLight=>"Markata Light",Self::Arctic=>"Arctic",Self::Plum=>"Plum"}}
-    pub fn from_key(s:&str)->Option<Self>{Self::ALL.into_iter().find(|p|p.key()==s)}
+    pub fn key(self)->&'static str {match self {Self::FollowSystem=>"system",Self::Graphite=>"graphite",Self::Paper=>"paper",Self::MarkataDark=>"default-dark",Self::MarkataLight=>"default-light",Self::Arctic=>"arctic",Self::Plum=>"plum",Self::Catalog(i)=>catalog()[i].id}}
+    pub fn label(self)->&'static str {match self {Self::FollowSystem=>"Follow system",Self::Graphite=>"TMK Graphite",Self::Paper=>"TMK Paper",Self::MarkataDark=>"Default Dark",Self::MarkataLight=>"Default Light",Self::Arctic=>"Arctic",Self::Plum=>"Plum",Self::Catalog(i)=>catalog()[i].label}}
+    pub fn all()->impl Iterator<Item=Self>{Self::ALL.into_iter().chain(catalog().iter().enumerate().filter(|(_,e)|!matches!(e.id,"default-dark"|"default-light")).map(|(i,_)|Self::Catalog(i)))}
+    pub fn from_key(s:&str)->Option<Self>{let s=match s{"markata-dark"=>"default-dark","markata-light"=>"default-light",_=>s};Self::all().find(|p|p.key()==s)}
+}
+struct CatalogRoles{canvas:&'static str,surface:&'static str,raised:&'static str,ink:&'static str,muted:&'static str,accent:&'static str,accent_ink:&'static str,accent_fill:&'static str,border:&'static str,error:&'static str,warning:&'static str,success:&'static str}
+struct CatalogEntry{id:&'static str,label:&'static str,dark:bool,roles:CatalogRoles}
+fn catalog()->&'static [CatalogEntry]{
+    const DATA:&[CatalogEntry]=include!("../../shared-themes/catalog.generated.rs");
+    DATA
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Palette {
@@ -74,16 +81,25 @@ impl Palette {
             etch:key_edge,etch_soft:bg.mix(fg,0.21),key_edge,extreme:bg.mix(if dark{BLACK}else{WHITE},0.18)})
     }
     pub fn bundled(p:Preference, system_dark:bool)->Self {
+        if let Preference::Catalog(i)=p{return Self::from_catalog(&catalog()[i]);}
+        if matches!(p,Preference::MarkataDark|Preference::MarkataLight){return Self::from_catalog(catalog().iter().find(|e|e.id==p.key()).expect("default themes"));}
         static PRESETS:std::sync::OnceLock<[Palette;6]>=std::sync::OnceLock::new();
         let presets=PRESETS.get_or_init(||[Self::preset(Preference::Graphite),Self::preset(Preference::Paper),
             Self::preset(Preference::MarkataDark),Self::preset(Preference::MarkataLight),
             Self::preset(Preference::Arctic),Self::preset(Preference::Plum)]);
-        let i=match p {Preference::FollowSystem=>if system_dark{0}else{1},Preference::Graphite=>0,Preference::Paper=>1,Preference::MarkataDark=>2,Preference::MarkataLight=>3,Preference::Arctic=>4,Preference::Plum=>5};
+        let i=match p {Preference::FollowSystem=>if system_dark{0}else{1},Preference::Graphite=>0,Preference::Paper=>1,Preference::MarkataDark=>2,Preference::MarkataLight=>3,Preference::Arctic=>4,Preference::Plum=>5,Preference::Catalog(_)=>unreachable!("catalog resolved")};
         presets[i]
+    }
+    fn from_catalog(entry:&CatalogEntry)->Self{
+        let r=&entry.roles;let c=|x:&str|Rgb::parse(x).expect("validated bundled role");
+        Self{dark:entry.dark,case:c(r.canvas),plate:c(r.surface),raised:c(r.raised),key:c(r.raised),
+            key_edge:c(r.border),etch:c(r.border),etch_soft:c(r.border),ink:c(r.ink),dim:c(r.muted),
+            faint:c(r.muted),accent:c(r.accent),accent_fill:c(r.accent_fill),accent_ink:c(r.accent_ink),
+            cyan:c(r.success),error:c(r.error),warning:c(r.warning),extreme:c(r.canvas)}
     }
     fn preset(p:Preference)->Self{
         let (dark,bg,fg,a,c,e)=match p {
-            Preference::FollowSystem=>unreachable!("resolved before preset"),
+            Preference::FollowSystem|Preference::Catalog(_)=>unreachable!("resolved before preset"),
             Preference::Graphite=>(true,0x141619,0xe8eae6,0xd5f25a,0x65b8c6,0xff977e),
             Preference::Paper=>(false,0xf5f5ef,0x242923,0x557507,0x166b7a,0x9b382a),
             // Markata v0.18 default palettes (MIT): gray/blue values; derived TMK tokens.
@@ -193,7 +209,8 @@ mod tests {
     const TOKYO:&str="mode = \"dark\"\naccent = \"#7aa2f7\"\nbackground = \"#1a1b26\"\nforeground = \"#a9b1d6\"\ncyan = \"#449dab\"\nred = \"#f7768e\" # original\n";
     const LATTE:&str="mode = \"light\"\naccent = \"#1e66f5\"\nbackground = \"#eff1f5\"\nforeground = \"#4c4f69\"\ncyan = \"#179299\"\nred = \"#d20f39\"\n";
     #[test] fn bundled_and_actual_omarchy_fixtures_pass_contrast(){
-        for p in Preference::ALL {check(Palette::bundled(p,true));check(Palette::bundled(p,false));}
+        for p in Preference::all() {check(Palette::bundled(p,true));check(Palette::bundled(p,false));}
+        assert_eq!(Preference::all().count(),99);assert_eq!(Preference::from_key("markata-dark"),Preference::from_key("default-dark"));
         check(Palette::omarchy(TOKYO).unwrap());check(Palette::omarchy(LATTE).unwrap());
     }
     #[test] fn malformed_no_hybrid(){

@@ -42,11 +42,14 @@ xvfb-run -a -s "-screen 0 1280x900x24" bash -euc '
   python3 "$TMK_THEME_CLICK" "$win" "$TMK_THEME_PROOF/menu-before.png" "TMK Graphite"
   capture theme-picker
   { convert "$TMK_THEME_PROOF/theme-picker.png" -resize 250% -colorspace Gray png:- | tesseract stdin stdout --psm 11 2>/dev/null; convert "$TMK_THEME_PROOF/theme-picker.png" -resize 250% -colorspace Gray -negate png:- | tesseract stdin stdout --psm 11 2>/dev/null; } > "$TMK_THEME_PROOF/theme-picker-ocr.txt"
-  grep -i "Markata" "$TMK_THEME_PROOF/theme-picker-ocr.txt"
-  python3 "$TMK_THEME_CLICK" "$win" "$TMK_THEME_PROOF/menu-choice.png" "Markata Light"
-  sleep 1; test "$(cat "$pref")" = markata-light
-  capture markata-light-manual; finish
+  grep -i "Default" "$TMK_THEME_PROOF/theme-picker-ocr.txt"
+  python3 "$TMK_THEME_CLICK" "$win" "$TMK_THEME_PROOF/menu-choice.png" "Default Light"
+  sleep 1; test "$(cat "$pref")" = default-light
+  capture default-light-manual; finish
   echo paper > "$pref"; launch paper; capture paper; finish
+  for theme in miasma 2bit-demichrome inkpink rose-pine-dawn; do
+    echo "$theme" > "$pref"; launch "$theme"; capture "$theme"; finish
+  done
   echo system > "$pref"; launch omarchy; capture omarchy-tokyo
   mkdir "$state/next-theme"
   printf "mode = \"light\"\nbackground = \"#eff1f5\"\nforeground = \"#4c4f69\"\naccent = \"#1e66f5\"\ncyan = \"#179299\"\nred = \"#d20f39\"\n" > "$state/next-theme/colors.toml"
@@ -54,7 +57,7 @@ xvfb-run -a -s "-screen 0 1280x900x24" bash -euc '
   capture omarchy-latte-live; kill -0 "$app"; finish
   trap - EXIT
 '
-for entry in graphite:141619 paper:f5f5ef omarchy-tokyo:1a1b26 omarchy-latte-live:eff1f5 markata-light-manual:f9fafb; do
+for entry in graphite:141619 paper:f5f5ef miasma:222222 2bit-demichrome:211e20 inkpink:260d34 rose-pine-dawn:faf4ed omarchy-tokyo:1a1b26 omarchy-latte-live:eff1f5 default-light-manual:f9fafb; do
   name=${entry%:*}; hex=${entry#*:}
   convert "$output/$name.png" -format %c histogram:info:- > "$output/$name.histogram"
   grep -qi "#${hex}" "$output/$name.histogram"
