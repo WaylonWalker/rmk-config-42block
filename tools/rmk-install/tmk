@@ -23,13 +23,24 @@ TERMINAL_ROLES={
     "error":"1;31","warning":"1;33","success":"1;32","heading":"1",
 }
 
+SIGNAL_MARKS={"accent":"◆","success":"●","warning":"○","error":"!"}
+
 def styled(text, role, stream=None, *, machine=False):
     stream = sys.stdout if stream is None else stream
     code=TERMINAL_ROLES.get(role)
+    # User ANSI colors may have poor contrast (including light themes).
+    # Never tint label text; only a known supplementary marker may be colored.
+    if role in SIGNAL_MARKS and text!=SIGNAL_MARKS[role]:return text
     if (code and not machine and stream.isatty() and "NO_COLOR" not in os.environ
         and os.environ.get("CLICOLOR")!="0" and os.environ.get("TERM") not in (None,"","dumb")):
         return f"\033[{code}m{text}\033[0m"
     return text
+
+def marked(text, role, stream=None, *, machine=False):
+    mark=SIGNAL_MARKS.get(role)
+    if mark is None:return text
+    colored=styled(mark,role,stream,machine=machine)
+    return text if colored==mark else colored+" "+text
 
 def machine_output(args):
     # Several native operations always return JSON/NDJSON even without a flag.
@@ -156,7 +167,7 @@ def render(s):
     profile="—"if s["profile"]is None else f"BT{s['profile']}"
     battery="—"if s["battery_percent"]is None else f"{s['battery_percent']}%"
     return (styled("TMK  •  "+s["device"]+"  ["+s["profile_id"]+"]","heading")+"\n"
-            +(styled("● LIVE","success")if s["connected"]else styled("○ OFFLINE","warning"))+"  |  transport "+val("transport")+"\n"
+            +(styled("●","success")+" LIVE"if s["connected"]else styled("○","warning")+" OFFLINE")+"  |  transport "+val("transport")+"\n"
             +"Layer     "+val("layer_name")+"  ("+val("layer")+")\n"
             +"WPM       "+val("wpm")+"\n"
             +"Battery   "+battery+"  "+val("charge_state")+"\n"
@@ -1435,7 +1446,7 @@ def main(argv=None):
         except BrokenPipeError:pass
         return 0
     if not(a.version or a.version_json or a.command):
-        print(styled("TMK · Tickle My Keys","accent"))
+        print(marked(styled("TMK · Tickle My Keys","heading"),"accent"))
         print("Manage your keyboards and Workbench.\n\n  tmk gui              Open Workbench\n  tmk devices          List enrolled boards\n  tmk update --check   Check for a newer release\n  tmk doctor           Diagnose installation\n\nRun tmk --help for all commands, or tmk --skill for the agent contract.");return 0
     if a.command=="help":
         if not a.topic:p.print_help();return 0
@@ -1455,7 +1466,7 @@ def main(argv=None):
             if a.json:write_json(result)
             else:
                 for c in result["checks"]:
-                    print(styled("OK" if c["ok"] else "CHECK","success" if c["ok"] else "warning"),f"{c['name']:<16} {c['detail']}")
+                    print(marked("OK" if c["ok"] else "CHECK","success" if c["ok"] else "warning"),f"{c['name']:<16} {c['detail']}")
             return 0 if result["ok"] else 1
         if a.command=="restart":return restart_selected(a)
         if a.command=="devices":
@@ -1464,7 +1475,7 @@ def main(argv=None):
             else:
                 if rows and terminal_ui():print(styled(f"{'PROFILE':<22} {'BOARD':<28} STATUS","heading"))
                 for r in rows:
-                    state=styled("active","success") if r["active"] else styled("stopped","warning")
+                    state=marked("active","success") if r["active"] else marked("stopped","warning")
                     print(f"{r['profile_id']:<22} {(r['alias'] or r['device'] or 'Unknown'):<28} {state}"+("  [pinned]"if r["pinned"]else""))
                 if not rows:print("No enrolled board. Open tmk gui to enroll.")
             return 0
@@ -1529,7 +1540,7 @@ def main(argv=None):
             elif state["latest_stable"] is None:print("Update check unavailable or disabled.",file=sys.stderr)
             else:
                 print(f"Installed {state['installed']}  |  Latest stable {state['latest_stable']}")
-                print(styled("Update available → run tmk update","warning") if state["update_available"] else styled("Up to date","success"))
+                print(marked("Update available → run tmk update","warning") if state["update_available"] else marked("Up to date","success"))
             return 0 if state["latest_stable"] is not None or a.cached else 1
         if a.command in ("update","upgrade","rollback","uninstall"):
             return run_management(a)
@@ -1537,6 +1548,6 @@ def main(argv=None):
     except KeyboardInterrupt:return 130
     except BrokenPipeError:return 0
     except (ValueError,OSError,subprocess.SubprocessError)as e:
-        print(styled("tmk:","error",sys.stderr,machine=machine_output(a))+f" {e}",file=sys.stderr);return 1
+        print(marked("tmk:","error",sys.stderr,machine=machine_output(a))+f" {e}",file=sys.stderr);return 1
 
 if __name__=="__main__":sys.exit(main())

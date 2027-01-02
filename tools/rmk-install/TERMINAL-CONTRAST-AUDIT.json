@@ -1,0 +1,2079 @@
+{
+  "schema": "tmk.terminal-contrast.source-audit.v1",
+  "repo": "omacom/omarchy",
+  "revision": "470ba00c2fc246eaa5903863d9a81c48225687e1",
+  "scope": "declared pinned upstream terminal theme RGB only; not measurement of a user's active terminal",
+  "method": "WCAG relative luminance sRGB contrast; compare normal and bright ANSI semantic colors against declared background",
+  "minimum_text_contrast": 4.5,
+  "theme_count": 24,
+  "role_theme_combinations_below_threshold": 28,
+  "themes_with_any_role_below_threshold": 13,
+  "default_ink_failures": 0,
+  "decision": "color only supplementary status markers; all labels retain default foreground, no dim/background/OSC",
+  "themes": [
+    {
+      "id": "anduril-bluechip",
+      "source_path": "themes/anduril-bluechip/colors.toml",
+      "source_blob": "ab352ef14a1e0dd9438c1ea2c8c72366eb2bdf5a",
+      "background": "#0a0b0c",
+      "roles": {
+        "ink": [
+          {
+            "key": "foreground",
+            "hex": "#d6d4cd",
+            "contrast_ratio": 13.28055,
+            "passes_4_5": true
+          }
+        ],
+        "heading": [
+          {
+            "key": "foreground",
+            "hex": "#d6d4cd",
+            "contrast_ratio": 13.28055,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_foreground",
+            "hex": "#efeeea",
+            "contrast_ratio": 16.966831,
+            "passes_4_5": true
+          }
+        ],
+        "accent": [
+          {
+            "key": "cyan",
+            "hex": "#3fa9d6",
+            "contrast_ratio": 7.370479,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_cyan",
+            "hex": "#6fc6ec",
+            "contrast_ratio": 10.285084,
+            "passes_4_5": true
+          }
+        ],
+        "success": [
+          {
+            "key": "green",
+            "hex": "#8fa67a",
+            "contrast_ratio": 7.41353,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_green",
+            "hex": "#a9c492",
+            "contrast_ratio": 10.3163,
+            "passes_4_5": true
+          }
+        ],
+        "warning": [
+          {
+            "key": "yellow",
+            "hex": "#ba9f80",
+            "contrast_ratio": 7.84064,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_yellow",
+            "hex": "#dff140",
+            "contrast_ratio": 15.752747,
+            "passes_4_5": true
+          }
+        ],
+        "error": [
+          {
+            "key": "red",
+            "hex": "#d8414f",
+            "contrast_ratio": 4.491962,
+            "passes_4_5": false
+          },
+          {
+            "key": "bright_red",
+            "hex": "#f05d6b",
+            "contrast_ratio": 6.081231,
+            "passes_4_5": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "catppuccin-latte-alternate",
+      "source_path": "themes/catppuccin-latte/colors.toml",
+      "source_blob": "6cd4b7cc39408f72765e57eb17cea8bfe55d0003",
+      "background": "#eff1f5",
+      "roles": {
+        "ink": [
+          {
+            "key": "foreground",
+            "hex": "#4c4f69",
+            "contrast_ratio": 7.062,
+            "passes_4_5": true
+          }
+        ],
+        "heading": [
+          {
+            "key": "foreground",
+            "hex": "#4c4f69",
+            "contrast_ratio": 7.062,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_foreground",
+            "hex": "#4c4f69",
+            "contrast_ratio": 7.062,
+            "passes_4_5": true
+          }
+        ],
+        "accent": [
+          {
+            "key": "cyan",
+            "hex": "#179299",
+            "contrast_ratio": 3.311499,
+            "passes_4_5": false
+          },
+          {
+            "key": "bright_cyan",
+            "hex": "#179299",
+            "contrast_ratio": 3.311499,
+            "passes_4_5": false
+          }
+        ],
+        "success": [
+          {
+            "key": "green",
+            "hex": "#40a02b",
+            "contrast_ratio": 2.956564,
+            "passes_4_5": false
+          },
+          {
+            "key": "bright_green",
+            "hex": "#40a02b",
+            "contrast_ratio": 2.956564,
+            "passes_4_5": false
+          }
+        ],
+        "warning": [
+          {
+            "key": "yellow",
+            "hex": "#df8e1d",
+            "contrast_ratio": 2.314249,
+            "passes_4_5": false
+          },
+          {
+            "key": "bright_yellow",
+            "hex": "#df8e1d",
+            "contrast_ratio": 2.314249,
+            "passes_4_5": false
+          }
+        ],
+        "error": [
+          {
+            "key": "red",
+            "hex": "#d20f39",
+            "contrast_ratio": 4.801456,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_red",
+            "hex": "#d20f39",
+            "contrast_ratio": 4.801456,
+            "passes_4_5": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "catppuccin",
+      "source_path": "themes/catppuccin/colors.toml",
+      "source_blob": "067669dd3604662f5edd8e17d1d1cbcb6c250762",
+      "background": "#1e1e2e",
+      "roles": {
+        "ink": [
+          {
+            "key": "foreground",
+            "hex": "#cdd6f4",
+            "contrast_ratio": 11.341133,
+            "passes_4_5": true
+          }
+        ],
+        "heading": [
+          {
+            "key": "foreground",
+            "hex": "#cdd6f4",
+            "contrast_ratio": 11.341133,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_foreground",
+            "hex": "#cdd6f4",
+            "contrast_ratio": 11.341133,
+            "passes_4_5": true
+          }
+        ],
+        "accent": [
+          {
+            "key": "cyan",
+            "hex": "#94e2d5",
+            "contrast_ratio": 11.01135,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_cyan",
+            "hex": "#94e2d5",
+            "contrast_ratio": 11.01135,
+            "passes_4_5": true
+          }
+        ],
+        "success": [
+          {
+            "key": "green",
+            "hex": "#a6e3a1",
+            "contrast_ratio": 11.030979,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_green",
+            "hex": "#a6e3a1",
+            "contrast_ratio": 11.030979,
+            "passes_4_5": true
+          }
+        ],
+        "warning": [
+          {
+            "key": "yellow",
+            "hex": "#f9e2af",
+            "contrast_ratio": 12.906886,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_yellow",
+            "hex": "#f9e2af",
+            "contrast_ratio": 12.906886,
+            "passes_4_5": true
+          }
+        ],
+        "error": [
+          {
+            "key": "red",
+            "hex": "#f38ba8",
+            "contrast_ratio": 7.083464,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_red",
+            "hex": "#f38ba8",
+            "contrast_ratio": 7.083464,
+            "passes_4_5": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "ethereal",
+      "source_path": "themes/ethereal/colors.toml",
+      "source_blob": "88d967edd1500e10a36afc4469e7636b37e86694",
+      "background": "#060b1e",
+      "roles": {
+        "ink": [
+          {
+            "key": "foreground",
+            "hex": "#ffcead",
+            "contrast_ratio": 13.667625,
+            "passes_4_5": true
+          }
+        ],
+        "heading": [
+          {
+            "key": "foreground",
+            "hex": "#ffcead",
+            "contrast_ratio": 13.667625,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_foreground",
+            "hex": "#ffcead",
+            "contrast_ratio": 13.667625,
+            "passes_4_5": true
+          }
+        ],
+        "accent": [
+          {
+            "key": "cyan",
+            "hex": "#a3bfd1",
+            "contrast_ratio": 10.173794,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_cyan",
+            "hex": "#dfeaf0",
+            "contrast_ratio": 15.976933,
+            "passes_4_5": true
+          }
+        ],
+        "success": [
+          {
+            "key": "green",
+            "hex": "#92a593",
+            "contrast_ratio": 7.470093,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_green",
+            "hex": "#c4cfc4",
+            "contrast_ratio": 12.164812,
+            "passes_4_5": true
+          }
+        ],
+        "warning": [
+          {
+            "key": "yellow",
+            "hex": "#e9bb4f",
+            "contrast_ratio": 10.876951,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_yellow",
+            "hex": "#f7dc9c",
+            "contrast_ratio": 14.58745,
+            "passes_4_5": true
+          }
+        ],
+        "error": [
+          {
+            "key": "red",
+            "hex": "#ed5b5a",
+            "contrast_ratio": 5.812741,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_red",
+            "hex": "#faaaa9",
+            "contrast_ratio": 10.599431,
+            "passes_4_5": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "everforest",
+      "source_path": "themes/everforest/colors.toml",
+      "source_blob": "a27781288ffb4889220799dff380d6f32c7b7b62",
+      "background": "#2d353b",
+      "roles": {
+        "ink": [
+          {
+            "key": "foreground",
+            "hex": "#d3c6aa",
+            "contrast_ratio": 7.38009,
+            "passes_4_5": true
+          }
+        ],
+        "heading": [
+          {
+            "key": "foreground",
+            "hex": "#d3c6aa",
+            "contrast_ratio": 7.38009,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_foreground",
+            "hex": "#d3c6aa",
+            "contrast_ratio": 7.38009,
+            "passes_4_5": true
+          }
+        ],
+        "accent": [
+          {
+            "key": "cyan",
+            "hex": "#83c092",
+            "contrast_ratio": 5.89082,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_cyan",
+            "hex": "#83c092",
+            "contrast_ratio": 5.89082,
+            "passes_4_5": true
+          }
+        ],
+        "success": [
+          {
+            "key": "green",
+            "hex": "#a7c080",
+            "contrast_ratio": 6.232083,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_green",
+            "hex": "#a7c080",
+            "contrast_ratio": 6.232083,
+            "passes_4_5": true
+          }
+        ],
+        "warning": [
+          {
+            "key": "yellow",
+            "hex": "#dbbc7f",
+            "contrast_ratio": 6.836076,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_yellow",
+            "hex": "#dbbc7f",
+            "contrast_ratio": 6.836076,
+            "passes_4_5": true
+          }
+        ],
+        "error": [
+          {
+            "key": "red",
+            "hex": "#e67e80",
+            "contrast_ratio": 4.54915,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_red",
+            "hex": "#e67e80",
+            "contrast_ratio": 4.54915,
+            "passes_4_5": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "flexoki-light",
+      "source_path": "themes/flexoki-light/colors.toml",
+      "source_blob": "30146f3525fcf89c5a0e1a683014e1d3073677cd",
+      "background": "#fffcf0",
+      "roles": {
+        "ink": [
+          {
+            "key": "foreground",
+            "hex": "#100f0f",
+            "contrast_ratio": 18.623142,
+            "passes_4_5": true
+          }
+        ],
+        "heading": [
+          {
+            "key": "foreground",
+            "hex": "#100f0f",
+            "contrast_ratio": 18.623142,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_foreground",
+            "hex": "#100f0f",
+            "contrast_ratio": 18.623142,
+            "passes_4_5": true
+          }
+        ],
+        "accent": [
+          {
+            "key": "cyan",
+            "hex": "#3aa99f",
+            "contrast_ratio": 2.778025,
+            "passes_4_5": false
+          },
+          {
+            "key": "bright_cyan",
+            "hex": "#3aa99f",
+            "contrast_ratio": 2.778025,
+            "passes_4_5": false
+          }
+        ],
+        "success": [
+          {
+            "key": "green",
+            "hex": "#879a39",
+            "contrast_ratio": 3.044686,
+            "passes_4_5": false
+          },
+          {
+            "key": "bright_green",
+            "hex": "#879a39",
+            "contrast_ratio": 3.044686,
+            "passes_4_5": false
+          }
+        ],
+        "warning": [
+          {
+            "key": "yellow",
+            "hex": "#d0a215",
+            "contrast_ratio": 2.306123,
+            "passes_4_5": false
+          },
+          {
+            "key": "bright_yellow",
+            "hex": "#d0a215",
+            "contrast_ratio": 2.306123,
+            "passes_4_5": false
+          }
+        ],
+        "error": [
+          {
+            "key": "red",
+            "hex": "#d14d41",
+            "contrast_ratio": 4.2142,
+            "passes_4_5": false
+          },
+          {
+            "key": "bright_red",
+            "hex": "#d14d41",
+            "contrast_ratio": 4.2142,
+            "passes_4_5": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "gruvbox",
+      "source_path": "themes/gruvbox/colors.toml",
+      "source_blob": "0c8e74d0ba27921847d7286d4025195f702e299b",
+      "background": "#282828",
+      "roles": {
+        "ink": [
+          {
+            "key": "foreground",
+            "hex": "#d4be98",
+            "contrast_ratio": 8.156665,
+            "passes_4_5": true
+          }
+        ],
+        "heading": [
+          {
+            "key": "foreground",
+            "hex": "#d4be98",
+            "contrast_ratio": 8.156665,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_foreground",
+            "hex": "#d4be98",
+            "contrast_ratio": 8.156665,
+            "passes_4_5": true
+          }
+        ],
+        "accent": [
+          {
+            "key": "cyan",
+            "hex": "#89b482",
+            "contrast_ratio": 6.258524,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_cyan",
+            "hex": "#89b482",
+            "contrast_ratio": 6.258524,
+            "passes_4_5": true
+          }
+        ],
+        "success": [
+          {
+            "key": "green",
+            "hex": "#a9b665",
+            "contrast_ratio": 6.715974,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_green",
+            "hex": "#a9b665",
+            "contrast_ratio": 6.715974,
+            "passes_4_5": true
+          }
+        ],
+        "warning": [
+          {
+            "key": "yellow",
+            "hex": "#d8a657",
+            "contrast_ratio": 6.67792,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_yellow",
+            "hex": "#d8a657",
+            "contrast_ratio": 6.67792,
+            "passes_4_5": true
+          }
+        ],
+        "error": [
+          {
+            "key": "red",
+            "hex": "#ea6962",
+            "contrast_ratio": 4.700629,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_red",
+            "hex": "#ea6962",
+            "contrast_ratio": 4.700629,
+            "passes_4_5": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "hackerman",
+      "source_path": "themes/hackerman/colors.toml",
+      "source_blob": "d351c8d97473c1c230905d9794ef5e4787a96549",
+      "background": "#0b0c16",
+      "roles": {
+        "ink": [
+          {
+            "key": "foreground",
+            "hex": "#ddf7ff",
+            "contrast_ratio": 17.454257,
+            "passes_4_5": true
+          }
+        ],
+        "heading": [
+          {
+            "key": "foreground",
+            "hex": "#ddf7ff",
+            "contrast_ratio": 17.454257,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_foreground",
+            "hex": "#ddf7ff",
+            "contrast_ratio": 17.454257,
+            "passes_4_5": true
+          }
+        ],
+        "accent": [
+          {
+            "key": "cyan",
+            "hex": "#7cf8f7",
+            "contrast_ratio": 15.418213,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_cyan",
+            "hex": "#d1fffe",
+            "contrast_ratio": 18.032406,
+            "passes_4_5": true
+          }
+        ],
+        "success": [
+          {
+            "key": "green",
+            "hex": "#4fe88f",
+            "contrast_ratio": 12.306831,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_green",
+            "hex": "#9cf7c2",
+            "contrast_ratio": 15.297516,
+            "passes_4_5": true
+          }
+        ],
+        "warning": [
+          {
+            "key": "yellow",
+            "hex": "#50f7d4",
+            "contrast_ratio": 14.462203,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_yellow",
+            "hex": "#a4ffec",
+            "contrast_ratio": 16.778251,
+            "passes_4_5": true
+          }
+        ],
+        "error": [
+          {
+            "key": "red",
+            "hex": "#50f872",
+            "contrast_ratio": 13.919682,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_red",
+            "hex": "#85ff9d",
+            "contrast_ratio": 15.567614,
+            "passes_4_5": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "jade-horse",
+      "source_path": "themes/jade-horse/colors.toml",
+      "source_blob": "e6c425b02dc9dd7f15e34f2ce9fceae5e238e35d",
+      "background": "#142620",
+      "roles": {
+        "ink": [
+          {
+            "key": "foreground",
+            "hex": "#dfede5",
+            "contrast_ratio": 13.090893,
+            "passes_4_5": true
+          }
+        ],
+        "heading": [
+          {
+            "key": "foreground",
+            "hex": "#dfede5",
+            "contrast_ratio": 13.090893,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_foreground",
+            "hex": "#f0faf4",
+            "contrast_ratio": 14.825226,
+            "passes_4_5": true
+          }
+        ],
+        "accent": [
+          {
+            "key": "cyan",
+            "hex": "#86c7c5",
+            "contrast_ratio": 8.276015,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_cyan",
+            "hex": "#a2dcda",
+            "contrast_ratio": 10.382183,
+            "passes_4_5": true
+          }
+        ],
+        "success": [
+          {
+            "key": "green",
+            "hex": "#8bcbb1",
+            "contrast_ratio": 8.491216,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_green",
+            "hex": "#a7dfc5",
+            "contrast_ratio": 10.546709,
+            "passes_4_5": true
+          }
+        ],
+        "warning": [
+          {
+            "key": "yellow",
+            "hex": "#c5cc91",
+            "contrast_ratio": 9.353547,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_yellow",
+            "hex": "#dce1ac",
+            "contrast_ratio": 11.604446,
+            "passes_4_5": true
+          }
+        ],
+        "error": [
+          {
+            "key": "red",
+            "hex": "#d88d91",
+            "contrast_ratio": 6.129174,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_red",
+            "hex": "#e6a6aa",
+            "contrast_ratio": 7.831885,
+            "passes_4_5": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "kanagawa",
+      "source_path": "themes/kanagawa/colors.toml",
+      "source_blob": "e897511d903d5387396c0eabb791669dfbf66a2a",
+      "background": "#1f1f28",
+      "roles": {
+        "ink": [
+          {
+            "key": "foreground",
+            "hex": "#dcd7ba",
+            "contrast_ratio": 11.263431,
+            "passes_4_5": true
+          }
+        ],
+        "heading": [
+          {
+            "key": "foreground",
+            "hex": "#dcd7ba",
+            "contrast_ratio": 11.263431,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_foreground",
+            "hex": "#dcd7ba",
+            "contrast_ratio": 11.263431,
+            "passes_4_5": true
+          }
+        ],
+        "accent": [
+          {
+            "key": "cyan",
+            "hex": "#6a9589",
+            "contrast_ratio": 4.882139,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_cyan",
+            "hex": "#7aa89f",
+            "contrast_ratio": 6.171089,
+            "passes_4_5": true
+          }
+        ],
+        "success": [
+          {
+            "key": "green",
+            "hex": "#76946a",
+            "contrast_ratio": 4.836495,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_green",
+            "hex": "#98bb6c",
+            "contrast_ratio": 7.517924,
+            "passes_4_5": true
+          }
+        ],
+        "warning": [
+          {
+            "key": "yellow",
+            "hex": "#c0a36e",
+            "contrast_ratio": 6.775122,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_yellow",
+            "hex": "#e6c384",
+            "contrast_ratio": 9.731394,
+            "passes_4_5": true
+          }
+        ],
+        "error": [
+          {
+            "key": "red",
+            "hex": "#c34043",
+            "contrast_ratio": 3.218025,
+            "passes_4_5": false
+          },
+          {
+            "key": "bright_red",
+            "hex": "#e82424",
+            "contrast_ratio": 3.664877,
+            "passes_4_5": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "last-horizon",
+      "source_path": "themes/last-horizon/colors.toml",
+      "source_blob": "599ec80fd938c83dddb8172cf73d7ebad6f97a79",
+      "background": "#0c0b0c",
+      "roles": {
+        "ink": [
+          {
+            "key": "foreground",
+            "hex": "#fafcfb",
+            "contrast_ratio": 19.069772,
+            "passes_4_5": true
+          }
+        ],
+        "heading": [
+          {
+            "key": "foreground",
+            "hex": "#fafcfb",
+            "contrast_ratio": 19.069772,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_foreground",
+            "hex": "#e2dddc",
+            "contrast_ratio": 14.60483,
+            "passes_4_5": true
+          }
+        ],
+        "accent": [
+          {
+            "key": "cyan",
+            "hex": "#a5a0b6",
+            "contrast_ratio": 7.769077,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_cyan",
+            "hex": "#a5a0b6",
+            "contrast_ratio": 7.769077,
+            "passes_4_5": true
+          }
+        ],
+        "success": [
+          {
+            "key": "green",
+            "hex": "#87a9b0",
+            "contrast_ratio": 7.79585,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_green",
+            "hex": "#87a9b0",
+            "contrast_ratio": 7.79585,
+            "passes_4_5": true
+          }
+        ],
+        "warning": [
+          {
+            "key": "yellow",
+            "hex": "#6b5e73",
+            "contrast_ratio": 3.250158,
+            "passes_4_5": false
+          },
+          {
+            "key": "bright_yellow",
+            "hex": "#6b5e73",
+            "contrast_ratio": 3.250158,
+            "passes_4_5": false
+          }
+        ],
+        "error": [
+          {
+            "key": "red",
+            "hex": "#c38b7b",
+            "contrast_ratio": 6.829538,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_red",
+            "hex": "#c38b7b",
+            "contrast_ratio": 6.829538,
+            "passes_4_5": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "lumon",
+      "source_path": "themes/lumon/colors.toml",
+      "source_blob": "0493ffbbf52fb119b660e01f307a95fbe1da25c4",
+      "background": "#16242d",
+      "roles": {
+        "ink": [
+          {
+            "key": "foreground",
+            "hex": "#d6e2ee",
+            "contrast_ratio": 12.060475,
+            "passes_4_5": true
+          }
+        ],
+        "heading": [
+          {
+            "key": "foreground",
+            "hex": "#d6e2ee",
+            "contrast_ratio": 12.060475,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_foreground",
+            "hex": "#f2fcff",
+            "contrast_ratio": 15.210101,
+            "passes_4_5": true
+          }
+        ],
+        "accent": [
+          {
+            "key": "cyan",
+            "hex": "#b4e4f6",
+            "contrast_ratio": 11.60471,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_cyan",
+            "hex": "#d1eef8",
+            "contrast_ratio": 13.060174,
+            "passes_4_5": true
+          }
+        ],
+        "success": [
+          {
+            "key": "green",
+            "hex": "#5e95bc",
+            "contrast_ratio": 4.908858,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_green",
+            "hex": "#86b7d8",
+            "contrast_ratio": 7.383682,
+            "passes_4_5": true
+          }
+        ],
+        "warning": [
+          {
+            "key": "yellow",
+            "hex": "#6fa4c9",
+            "contrast_ratio": 5.911919,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_yellow",
+            "hex": "#9dcae5",
+            "contrast_ratio": 9.07101,
+            "passes_4_5": true
+          }
+        ],
+        "error": [
+          {
+            "key": "red",
+            "hex": "#4d86b0",
+            "contrast_ratio": 4.041592,
+            "passes_4_5": false
+          },
+          {
+            "key": "bright_red",
+            "hex": "#73a6cb",
+            "contrast_ratio": 6.075259,
+            "passes_4_5": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "lupine",
+      "source_path": "themes/lupine/colors.toml",
+      "source_blob": "8d12987abd693c60cb66ac02dd087d54002e1e7d",
+      "background": "#fafafa",
+      "roles": {
+        "ink": [
+          {
+            "key": "foreground",
+            "hex": "#212121",
+            "contrast_ratio": 15.427025,
+            "passes_4_5": true
+          }
+        ],
+        "heading": [
+          {
+            "key": "foreground",
+            "hex": "#212121",
+            "contrast_ratio": 15.427025,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_foreground",
+            "hex": "#000000",
+            "contrast_ratio": 20.119467,
+            "passes_4_5": true
+          }
+        ],
+        "accent": [
+          {
+            "key": "cyan",
+            "hex": "#0c67de",
+            "contrast_ratio": 5.016677,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_cyan",
+            "hex": "#3986ff",
+            "contrast_ratio": 3.337663,
+            "passes_4_5": false
+          }
+        ],
+        "success": [
+          {
+            "key": "green",
+            "hex": "#4a2fd0",
+            "contrast_ratio": 7.712779,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_green",
+            "hex": "#9f85e0",
+            "contrast_ratio": 2.913517,
+            "passes_4_5": false
+          }
+        ],
+        "warning": [
+          {
+            "key": "yellow",
+            "hex": "#026fde",
+            "contrast_ratio": 4.645303,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_yellow",
+            "hex": "#358fff",
+            "contrast_ratio": 3.083745,
+            "passes_4_5": false
+          }
+        ],
+        "error": [
+          {
+            "key": "red",
+            "hex": "#c900c4",
+            "contrast_ratio": 4.700145,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_red",
+            "hex": "#f930fb",
+            "contrast_ratio": 2.939837,
+            "passes_4_5": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "matte-black-alternate",
+      "source_path": "themes/matte-black/colors.toml",
+      "source_blob": "4179f8a54784abba64ce39b75de550d01c44d83a",
+      "background": "#121212",
+      "roles": {
+        "ink": [
+          {
+            "key": "foreground",
+            "hex": "#bebebe",
+            "contrast_ratio": 10.079026,
+            "passes_4_5": true
+          }
+        ],
+        "heading": [
+          {
+            "key": "foreground",
+            "hex": "#bebebe",
+            "contrast_ratio": 10.079026,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_foreground",
+            "hex": "#bebebe",
+            "contrast_ratio": 10.079026,
+            "passes_4_5": true
+          }
+        ],
+        "accent": [
+          {
+            "key": "cyan",
+            "hex": "#bebebe",
+            "contrast_ratio": 10.079026,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_cyan",
+            "hex": "#eaeaea",
+            "contrast_ratio": 15.571881,
+            "passes_4_5": true
+          }
+        ],
+        "success": [
+          {
+            "key": "green",
+            "hex": "#ffc107",
+            "contrast_ratio": 11.492705,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_green",
+            "hex": "#ffc107",
+            "contrast_ratio": 11.492705,
+            "passes_4_5": true
+          }
+        ],
+        "warning": [
+          {
+            "key": "yellow",
+            "hex": "#b91c1c",
+            "contrast_ratio": 2.895446,
+            "passes_4_5": false
+          },
+          {
+            "key": "bright_yellow",
+            "hex": "#b90a0a",
+            "contrast_ratio": 2.774952,
+            "passes_4_5": false
+          }
+        ],
+        "error": [
+          {
+            "key": "red",
+            "hex": "#d35f5f",
+            "contrast_ratio": 4.970581,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_red",
+            "hex": "#b91c1c",
+            "contrast_ratio": 2.895446,
+            "passes_4_5": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "miasma",
+      "source_path": "themes/miasma/colors.toml",
+      "source_blob": "72949b7d3d13d6a2408eb492fe0714b2cd2980b9",
+      "background": "#222222",
+      "roles": {
+        "ink": [
+          {
+            "key": "foreground",
+            "hex": "#c2c2b0",
+            "contrast_ratio": 8.816782,
+            "passes_4_5": true
+          }
+        ],
+        "heading": [
+          {
+            "key": "foreground",
+            "hex": "#c2c2b0",
+            "contrast_ratio": 8.816782,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_foreground",
+            "hex": "#c2c2b0",
+            "contrast_ratio": 8.816782,
+            "passes_4_5": true
+          }
+        ],
+        "accent": [
+          {
+            "key": "cyan",
+            "hex": "#c9a554",
+            "contrast_ratio": 6.813696,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_cyan",
+            "hex": "#c9a554",
+            "contrast_ratio": 6.813696,
+            "passes_4_5": true
+          }
+        ],
+        "success": [
+          {
+            "key": "green",
+            "hex": "#5f875f",
+            "contrast_ratio": 3.877046,
+            "passes_4_5": false
+          },
+          {
+            "key": "bright_green",
+            "hex": "#5f875f",
+            "contrast_ratio": 3.877046,
+            "passes_4_5": false
+          }
+        ],
+        "warning": [
+          {
+            "key": "yellow",
+            "hex": "#b36d43",
+            "contrast_ratio": 3.928438,
+            "passes_4_5": false
+          },
+          {
+            "key": "bright_yellow",
+            "hex": "#b36d43",
+            "contrast_ratio": 3.928438,
+            "passes_4_5": false
+          }
+        ],
+        "error": [
+          {
+            "key": "red",
+            "hex": "#685742",
+            "contrast_ratio": 2.296007,
+            "passes_4_5": false
+          },
+          {
+            "key": "bright_red",
+            "hex": "#685742",
+            "contrast_ratio": 2.296007,
+            "passes_4_5": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "nord",
+      "source_path": "themes/nord/colors.toml",
+      "source_blob": "76de155a31cc963aebca3b345a7afc00d1ede1e0",
+      "background": "#2e3440",
+      "roles": {
+        "ink": [
+          {
+            "key": "foreground",
+            "hex": "#d8dee9",
+            "contrast_ratio": 9.245243,
+            "passes_4_5": true
+          }
+        ],
+        "heading": [
+          {
+            "key": "foreground",
+            "hex": "#d8dee9",
+            "contrast_ratio": 9.245243,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_foreground",
+            "hex": "#d8dee9",
+            "contrast_ratio": 9.245243,
+            "passes_4_5": true
+          }
+        ],
+        "accent": [
+          {
+            "key": "cyan",
+            "hex": "#88c0d0",
+            "contrast_ratio": 6.243326,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_cyan",
+            "hex": "#8fbcbb",
+            "contrast_ratio": 5.994289,
+            "passes_4_5": true
+          }
+        ],
+        "success": [
+          {
+            "key": "green",
+            "hex": "#a3be8c",
+            "contrast_ratio": 6.126674,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_green",
+            "hex": "#a3be8c",
+            "contrast_ratio": 6.126674,
+            "passes_4_5": true
+          }
+        ],
+        "warning": [
+          {
+            "key": "yellow",
+            "hex": "#ebcb8b",
+            "contrast_ratio": 7.997882,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_yellow",
+            "hex": "#ebcb8b",
+            "contrast_ratio": 7.997882,
+            "passes_4_5": true
+          }
+        ],
+        "error": [
+          {
+            "key": "red",
+            "hex": "#bf616a",
+            "contrast_ratio": 3.052979,
+            "passes_4_5": false
+          },
+          {
+            "key": "bright_red",
+            "hex": "#bf616a",
+            "contrast_ratio": 3.052979,
+            "passes_4_5": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "retro-82",
+      "source_path": "themes/retro-82/colors.toml",
+      "source_blob": "0a638ed1fa0b35e2ad749ad44d5b1ca3ecc231f6",
+      "background": "#05182e",
+      "roles": {
+        "ink": [
+          {
+            "key": "foreground",
+            "hex": "#f6dcac",
+            "contrast_ratio": 13.38783,
+            "passes_4_5": true
+          }
+        ],
+        "heading": [
+          {
+            "key": "foreground",
+            "hex": "#f6dcac",
+            "contrast_ratio": 13.38783,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_foreground",
+            "hex": "#f6dcac",
+            "contrast_ratio": 13.38783,
+            "passes_4_5": true
+          }
+        ],
+        "accent": [
+          {
+            "key": "cyan",
+            "hex": "#8cbfb8",
+            "contrast_ratio": 8.719969,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_cyan",
+            "hex": "#8cbfb8",
+            "contrast_ratio": 8.719969,
+            "passes_4_5": true
+          }
+        ],
+        "success": [
+          {
+            "key": "green",
+            "hex": "#028391",
+            "contrast_ratio": 3.958979,
+            "passes_4_5": false
+          },
+          {
+            "key": "bright_green",
+            "hex": "#028391",
+            "contrast_ratio": 3.958979,
+            "passes_4_5": false
+          }
+        ],
+        "warning": [
+          {
+            "key": "yellow",
+            "hex": "#e97b3c",
+            "contrast_ratio": 6.258221,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_yellow",
+            "hex": "#e97b3c",
+            "contrast_ratio": 6.258221,
+            "passes_4_5": true
+          }
+        ],
+        "error": [
+          {
+            "key": "red",
+            "hex": "#f85525",
+            "contrast_ratio": 5.369396,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_red",
+            "hex": "#f85525",
+            "contrast_ratio": 5.369396,
+            "passes_4_5": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "ristretto",
+      "source_path": "themes/ristretto/colors.toml",
+      "source_blob": "0372dec38ff2b51c8174d174c65de9a7eefa9783",
+      "background": "#2c2525",
+      "roles": {
+        "ink": [
+          {
+            "key": "foreground",
+            "hex": "#e6d9db",
+            "contrast_ratio": 10.949829,
+            "passes_4_5": true
+          }
+        ],
+        "heading": [
+          {
+            "key": "foreground",
+            "hex": "#e6d9db",
+            "contrast_ratio": 10.949829,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_foreground",
+            "hex": "#e6d9db",
+            "contrast_ratio": 10.949829,
+            "passes_4_5": true
+          }
+        ],
+        "accent": [
+          {
+            "key": "cyan",
+            "hex": "#85dacc",
+            "contrast_ratio": 9.223016,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_cyan",
+            "hex": "#9bf1e1",
+            "contrast_ratio": 11.48646,
+            "passes_4_5": true
+          }
+        ],
+        "success": [
+          {
+            "key": "green",
+            "hex": "#adda78",
+            "contrast_ratio": 9.350891,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_green",
+            "hex": "#c8e292",
+            "contrast_ratio": 10.547125,
+            "passes_4_5": true
+          }
+        ],
+        "warning": [
+          {
+            "key": "yellow",
+            "hex": "#f9cc6c",
+            "contrast_ratio": 9.926543,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_yellow",
+            "hex": "#fcd675",
+            "contrast_ratio": 10.7367,
+            "passes_4_5": true
+          }
+        ],
+        "error": [
+          {
+            "key": "red",
+            "hex": "#fd6883",
+            "contrast_ratio": 5.351975,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_red",
+            "hex": "#ff8297",
+            "contrast_ratio": 6.358479,
+            "passes_4_5": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "rose-pine-alternate",
+      "source_path": "themes/rose-pine/colors.toml",
+      "source_blob": "404ff9328072ff9942f4985ff8b9fb7b6d2152d2",
+      "background": "#faf4ed",
+      "roles": {
+        "ink": [
+          {
+            "key": "foreground",
+            "hex": "#575279",
+            "contrast_ratio": 6.657281,
+            "passes_4_5": true
+          }
+        ],
+        "heading": [
+          {
+            "key": "foreground",
+            "hex": "#575279",
+            "contrast_ratio": 6.657281,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_foreground",
+            "hex": "#575279",
+            "contrast_ratio": 6.657281,
+            "passes_4_5": true
+          }
+        ],
+        "accent": [
+          {
+            "key": "cyan",
+            "hex": "#d7827e",
+            "contrast_ratio": 2.604095,
+            "passes_4_5": false
+          },
+          {
+            "key": "bright_cyan",
+            "hex": "#d7827e",
+            "contrast_ratio": 2.604095,
+            "passes_4_5": false
+          }
+        ],
+        "success": [
+          {
+            "key": "green",
+            "hex": "#286983",
+            "contrast_ratio": 5.591811,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_green",
+            "hex": "#286983",
+            "contrast_ratio": 5.591811,
+            "passes_4_5": true
+          }
+        ],
+        "warning": [
+          {
+            "key": "yellow",
+            "hex": "#ea9d34",
+            "contrast_ratio": 2.051888,
+            "passes_4_5": false
+          },
+          {
+            "key": "bright_yellow",
+            "hex": "#ea9d34",
+            "contrast_ratio": 2.051888,
+            "passes_4_5": false
+          }
+        ],
+        "error": [
+          {
+            "key": "red",
+            "hex": "#b4637a",
+            "contrast_ratio": 3.840657,
+            "passes_4_5": false
+          },
+          {
+            "key": "bright_red",
+            "hex": "#b4637a",
+            "contrast_ratio": 3.840657,
+            "passes_4_5": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "solitude",
+      "source_path": "themes/solitude/colors.toml",
+      "source_blob": "950dfe4e9bd1db5a518f693d1f8ec608ed7bef11",
+      "background": "#101315",
+      "roles": {
+        "ink": [
+          {
+            "key": "foreground",
+            "hex": "#cacccc",
+            "contrast_ratio": 11.5633,
+            "passes_4_5": true
+          }
+        ],
+        "heading": [
+          {
+            "key": "foreground",
+            "hex": "#cacccc",
+            "contrast_ratio": 11.5633,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_foreground",
+            "hex": "#a5aeb4",
+            "contrast_ratio": 8.271108,
+            "passes_4_5": true
+          }
+        ],
+        "accent": [
+          {
+            "key": "cyan",
+            "hex": "#707070",
+            "contrast_ratio": 3.766032,
+            "passes_4_5": false
+          },
+          {
+            "key": "bright_cyan",
+            "hex": "#707070",
+            "contrast_ratio": 3.766032,
+            "passes_4_5": false
+          }
+        ],
+        "success": [
+          {
+            "key": "green",
+            "hex": "#9fa5a9",
+            "contrast_ratio": 7.485865,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_green",
+            "hex": "#343d41",
+            "contrast_ratio": 1.678353,
+            "passes_4_5": false
+          }
+        ],
+        "warning": [
+          {
+            "key": "yellow",
+            "hex": "#d9dbdc",
+            "contrast_ratio": 13.424765,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_yellow",
+            "hex": "#c9c2b4",
+            "contrast_ratio": 10.532127,
+            "passes_4_5": true
+          }
+        ],
+        "error": [
+          {
+            "key": "red",
+            "hex": "#565d60",
+            "contrast_ratio": 2.780024,
+            "passes_4_5": false
+          },
+          {
+            "key": "bright_red",
+            "hex": "#de6145",
+            "contrast_ratio": 5.241281,
+            "passes_4_5": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "starship",
+      "source_path": "themes/starship/colors.toml",
+      "source_blob": "0bf661dce49e0c3f311c9a1a874c31deddb9486b",
+      "background": "#1c1c1e",
+      "roles": {
+        "ink": [
+          {
+            "key": "foreground",
+            "hex": "#f5f5f7",
+            "contrast_ratio": 15.626445,
+            "passes_4_5": true
+          }
+        ],
+        "heading": [
+          {
+            "key": "foreground",
+            "hex": "#f5f5f7",
+            "contrast_ratio": 15.626445,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_foreground",
+            "hex": "#ffffff",
+            "contrast_ratio": 17.014735,
+            "passes_4_5": true
+          }
+        ],
+        "accent": [
+          {
+            "key": "cyan",
+            "hex": "#a6dcef",
+            "contrast_ratio": 11.428293,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_cyan",
+            "hex": "#cdeefa",
+            "contrast_ratio": 13.940794,
+            "passes_4_5": true
+          }
+        ],
+        "success": [
+          {
+            "key": "green",
+            "hex": "#ff9f0a",
+            "contrast_ratio": 8.27697,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_green",
+            "hex": "#ffb340",
+            "contrast_ratio": 9.539654,
+            "passes_4_5": true
+          }
+        ],
+        "warning": [
+          {
+            "key": "yellow",
+            "hex": "#ffc27a",
+            "contrast_ratio": 10.735279,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_yellow",
+            "hex": "#ffd8a8",
+            "contrast_ratio": 12.671746,
+            "passes_4_5": true
+          }
+        ],
+        "error": [
+          {
+            "key": "red",
+            "hex": "#ff5f4a",
+            "contrast_ratio": 5.661666,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_red",
+            "hex": "#ff8373",
+            "contrast_ratio": 7.086298,
+            "passes_4_5": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "tokyo-night-alternate",
+      "source_path": "themes/tokyo-night/colors.toml",
+      "source_blob": "2017bf1899ed0d2cf9a136bd3fa95e89eb7d02f5",
+      "background": "#1a1b26",
+      "roles": {
+        "ink": [
+          {
+            "key": "foreground",
+            "hex": "#a9b1d6",
+            "contrast_ratio": 8.095547,
+            "passes_4_5": true
+          }
+        ],
+        "heading": [
+          {
+            "key": "foreground",
+            "hex": "#a9b1d6",
+            "contrast_ratio": 8.095547,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_foreground",
+            "hex": "#c0caf5",
+            "contrast_ratio": 10.586955,
+            "passes_4_5": true
+          }
+        ],
+        "accent": [
+          {
+            "key": "cyan",
+            "hex": "#449dab",
+            "contrast_ratio": 5.417694,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_cyan",
+            "hex": "#0db9d7",
+            "contrast_ratio": 7.274417,
+            "passes_4_5": true
+          }
+        ],
+        "success": [
+          {
+            "key": "green",
+            "hex": "#9ece6a",
+            "contrast_ratio": 9.351849,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_green",
+            "hex": "#b9f27c",
+            "contrast_ratio": 13.066631,
+            "passes_4_5": true
+          }
+        ],
+        "warning": [
+          {
+            "key": "yellow",
+            "hex": "#e0af68",
+            "contrast_ratio": 8.546823,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_yellow",
+            "hex": "#ff9e64",
+            "contrast_ratio": 8.404737,
+            "passes_4_5": true
+          }
+        ],
+        "error": [
+          {
+            "key": "red",
+            "hex": "#f7768e",
+            "contrast_ratio": 6.459599,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_red",
+            "hex": "#ff7a93",
+            "contrast_ratio": 6.883082,
+            "passes_4_5": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "vantablack",
+      "source_path": "themes/vantablack/colors.toml",
+      "source_blob": "9a8a8e440acfde643e3b3b2b88f42d7d2af95321",
+      "background": "#000000",
+      "roles": {
+        "ink": [
+          {
+            "key": "foreground",
+            "hex": "#ffffff",
+            "contrast_ratio": 21,
+            "passes_4_5": true
+          }
+        ],
+        "heading": [
+          {
+            "key": "foreground",
+            "hex": "#ffffff",
+            "contrast_ratio": 21,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_foreground",
+            "hex": "#ffffff",
+            "contrast_ratio": 21,
+            "passes_4_5": true
+          }
+        ],
+        "accent": [
+          {
+            "key": "cyan",
+            "hex": "#b0b0b0",
+            "contrast_ratio": 9.683073,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_cyan",
+            "hex": "#b0b0b0",
+            "contrast_ratio": 9.683073,
+            "passes_4_5": true
+          }
+        ],
+        "success": [
+          {
+            "key": "green",
+            "hex": "#b6b6b6",
+            "contrast_ratio": 10.355676,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_green",
+            "hex": "#b6b6b6",
+            "contrast_ratio": 10.355676,
+            "passes_4_5": true
+          }
+        ],
+        "warning": [
+          {
+            "key": "yellow",
+            "hex": "#cecece",
+            "contrast_ratio": 13.344131,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_yellow",
+            "hex": "#cecece",
+            "contrast_ratio": 13.344131,
+            "passes_4_5": true
+          }
+        ],
+        "error": [
+          {
+            "key": "red",
+            "hex": "#a4a4a4",
+            "contrast_ratio": 8.424754,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_red",
+            "hex": "#a4a4a4",
+            "contrast_ratio": 8.424754,
+            "passes_4_5": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "white",
+      "source_path": "themes/white/colors.toml",
+      "source_blob": "f179fc4fb7e15c31b0f0f6b7833019a71ac5123d",
+      "background": "#ffffff",
+      "roles": {
+        "ink": [
+          {
+            "key": "foreground",
+            "hex": "#000000",
+            "contrast_ratio": 21,
+            "passes_4_5": true
+          }
+        ],
+        "heading": [
+          {
+            "key": "foreground",
+            "hex": "#000000",
+            "contrast_ratio": 21,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_foreground",
+            "hex": "#000000",
+            "contrast_ratio": 21,
+            "passes_4_5": true
+          }
+        ],
+        "accent": [
+          {
+            "key": "cyan",
+            "hex": "#3e3e3e",
+            "contrast_ratio": 10.695533,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_cyan",
+            "hex": "#3e3e3e",
+            "contrast_ratio": 10.695533,
+            "passes_4_5": true
+          }
+        ],
+        "success": [
+          {
+            "key": "green",
+            "hex": "#3a3a3a",
+            "contrast_ratio": 11.374542,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_green",
+            "hex": "#3a3a3a",
+            "contrast_ratio": 11.374542,
+            "passes_4_5": true
+          }
+        ],
+        "warning": [
+          {
+            "key": "yellow",
+            "hex": "#4a4a4a",
+            "contrast_ratio": 8.862392,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_yellow",
+            "hex": "#4a4a4a",
+            "contrast_ratio": 8.862392,
+            "passes_4_5": true
+          }
+        ],
+        "error": [
+          {
+            "key": "red",
+            "hex": "#2a2a2a",
+            "contrast_ratio": 14.353406,
+            "passes_4_5": true
+          },
+          {
+            "key": "bright_red",
+            "hex": "#2a2a2a",
+            "contrast_ratio": 14.353406,
+            "passes_4_5": true
+          }
+        ]
+      }
+    }
+  ]
+}
