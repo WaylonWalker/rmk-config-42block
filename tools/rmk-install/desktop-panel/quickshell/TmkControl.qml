@@ -11,9 +11,10 @@ Rectangle {
     Keys.onEscapePressed: event => {
         if (showClose) { event.accepted = true; closeRequested() }
     }
-    property color surface: systemPalette.window
-    property color ink: systemPalette.windowText
-    property color accent: systemPalette.highlight
+    readonly property var themeRoles: model.snapshot.theme && model.snapshot.theme.roles ? model.snapshot.theme.roles : null
+    property color surface: themeRoles ? themeRoles.canvas : systemPalette.window
+    property color ink: themeRoles ? themeRoles.ink : systemPalette.windowText
+    property color accent: themeRoles ? themeRoles.accent : systemPalette.highlight
     readonly property color safeInk: legible(ink, surface, 5.5)
     readonly property color raised: mix(surface,safeInk,0.075)
     readonly property color selectedSurface: mix(surface,safeAccent,0.20)

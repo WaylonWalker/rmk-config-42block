@@ -14,17 +14,30 @@ import tempfile
 
 HERE=Path(__file__).resolve().parent
 
-# Exact installed payload from immutable optional panel archive:
-# tmk-desktop-panel-72c842c2f0c1.tar.gz
-# SHA256 3c0330f0b4777b4b16cd77d0d6fdcd1fe63f8147b84569a3b246b17127cbbdfc
+# Exact immutable previous optional panel packages. Never accept a mixture.
+# tmk-desktop-panel-72c842c2f0c1.tar.gz SHA256
+# 3c0330f0b4777b4b16cd77d0d6fdcd1fe63f8147b84569a3b246b17127cbbdfc
 PREVIOUS = {
-    "tmk-panel":"d9f44548b780a1fb81f1c02f687ddb5f197fb37094a079d5aed2560ce4363e0c",
-    "waybar.jsonc":"cb575c3c02e49de40e03bedce369c3331ecba8b605475c296cfceb7714b7cc71",
-    "waybar.css":"becd1315f7224baa16ec6de870e65297d3570d6b1fa14b69929057c25af30a6f",
-    "quickshell/shell.qml":"c987a3db31ae98ac212c1df7ecec81390c212cd5e57009a49ecde0d01ff8e304",
-    "quickshell/TmkControl.qml":"e2b652f8294959f91722d1d0cd9b37e5428950a0f65d2acd290add090cab6389",
-    "quickshell/TmkModel.qml":"b941d7798633c4789fe36a43088786857b42997e3c7eb657ee7dd59249164d00",
-    "quickshell/TmkIndicator.qml":"35107b44e752f44682e9db292d844fa4c21737fff0caa2889e7f0743f39ea6ba",
+    "72c842c2f0c1": {
+        "tmk-panel":"d9f44548b780a1fb81f1c02f687ddb5f197fb37094a079d5aed2560ce4363e0c",
+        "waybar.jsonc":"cb575c3c02e49de40e03bedce369c3331ecba8b605475c296cfceb7714b7cc71",
+        "waybar.css":"becd1315f7224baa16ec6de870e65297d3570d6b1fa14b69929057c25af30a6f",
+        "quickshell/shell.qml":"c987a3db31ae98ac212c1df7ecec81390c212cd5e57009a49ecde0d01ff8e304",
+        "quickshell/TmkControl.qml":"e2b652f8294959f91722d1d0cd9b37e5428950a0f65d2acd290add090cab6389",
+        "quickshell/TmkModel.qml":"b941d7798633c4789fe36a43088786857b42997e3c7eb657ee7dd59249164d00",
+        "quickshell/TmkIndicator.qml":"35107b44e752f44682e9db292d844fa4c21737fff0caa2889e7f0743f39ea6ba",
+    },
+    # tmk-desktop-panel-0e4feeb19456.tar.gz SHA256
+    # 42436bb0aa3c9653cdb95e7e019b7c2324a56a54be26aefb9e268a16486a24e5
+    "0e4feeb19456": {
+        'tmk-panel':'0644836e97e118d2a88b9f303b29a101910ae98dd571028aedf07d3670d1436e',
+        'waybar.jsonc':'cd37aeaf340c84bc8106caeca8647d48eab641b5f05c7cb44337f7400c11da3e',
+        'waybar.css':'becd1315f7224baa16ec6de870e65297d3570d6b1fa14b69929057c25af30a6f',
+        'quickshell/shell.qml':'6adae7c46b004973f054c8ddef06e735ea22fccbf204ef8a186df1152786b9e4',
+        'quickshell/TmkControl.qml':'92807a1985f87435513661ed3b8db3eba5ad6d1b7f9370e83556d615e7f1165a',
+        'quickshell/TmkModel.qml':'b941d7798633c4789fe36a43088786857b42997e3c7eb657ee7dd59249164d00',
+        'quickshell/TmkIndicator.qml':'35107b44e752f44682e9db292d844fa4c21737fff0caa2889e7f0743f39ea6ba',
+    },
 }
 def sha(data):return hashlib.sha256(data).hexdigest()
 def read_managed(path,mode):
@@ -88,25 +101,36 @@ def transaction(entries):
             except (OSError,ValueError):pass
 def managed_update(items,share,args):
     keyed={src.relative_to(HERE).as_posix():(src,dst,mode) for src,dst,mode in items}
-    if set(keyed)!=set(PREVIOUS):raise ValueError("This upgrade supports only the exact published optional panel payload")
+    if any(set(keyed)!=set(prior) for prior in PREVIOUS.values()):raise ValueError("This upgrade supports only the exact published optional panel payload")
     current={name:read_managed(dst,mode) for name,(_,dst,mode) in keyed.items()}
     desired={name:src.read_bytes() for name,(src,_,_) in keyed.items()}
     seen={name:sha(data) for name,data in current.items()}
     new={name:sha(data) for name,data in desired.items()}
     version=sha(json.dumps(new,sort_keys=True).encode())[:12]
-    backup=share.parent/"desktop-panel-backups"/("72c842c2f0c1-to-"+version)
+    def backup_path(release):
+        return share.parent/"desktop-panel-backups"/(release+"-to-"+version)
     if args.rollback_reviewed:
         if seen!=new:raise ValueError("Current payload differs from reviewed candidate; refusing rollback")
+        # Restore only one exact historical package. Multiple existing backups
+        # demand explicit selection; never choose by mtime or silently overwrite.
+        candidates=[r for r in PREVIOUS if backup_path(r).exists() or backup_path(r).is_symlink()]
+        if args.from_release:
+            candidates=[r for r in candidates if r==args.from_release]
+        if len(candidates)!=1:raise ValueError("Exactly one reviewed backup required; use --from-release to select an existing backup")
+        source=candidates[0];backup=backup_path(source)
         if backup.resolve(strict=True)!=backup or backup.stat().st_uid!=os.getuid():raise ValueError("Reviewed backup missing or not user-owned")
         original={name:read_managed(backup/name,mode) for name,(_,_,mode) in keyed.items()}
-        if {name:sha(data) for name,data in original.items()}!=PREVIOUS:
+        if {name:sha(data) for name,data in original.items()}!=PREVIOUS[source]:
             raise ValueError("Backup differs from exact published original; refusing rollback")
         print("Rollback from reviewed optional panel:",backup)
         replacement=original
     else:
         if seen==new:print("Reviewed optional panel already installed.");return 0
-        if seen!=PREVIOUS:raise ValueError("Installed optional panel differs from exact previous public archive; refusing all changes")
-        print("Upgrade exact former optional panel 72c842c2f0c1 →",version)
+        candidates=[r for r,prior in PREVIOUS.items() if seen==prior]
+        if len(candidates)!=1:raise ValueError("Installed optional panel differs from exact previous public archive; refusing all changes")
+        source=candidates[0];backup=backup_path(source)
+        if args.from_release and source!=args.from_release:raise ValueError("Installed source differs from explicit --from-release selection")
+        print("Upgrade exact former optional panel",source,"→",version)
         print("Versioned backup:",backup)
         replacement=desired
     for name in keyed:
@@ -133,7 +157,7 @@ def managed_update(items,share,args):
                 with os.fdopen(fd,"wb") as f:
                     f.write(current[name]);f.flush();os.fsync(f.fileno())
                 target.chmod(mode)
-        if {n:sha(read_managed(backup/n,m)) for n,(_,_,m) in keyed.items()}!=PREVIOUS:
+        if {n:sha(read_managed(backup/n,m)) for n,(_,_,m) in keyed.items()}!=PREVIOUS[source]:
             raise ValueError("Could not verify complete backup; original payload unchanged")
     entries=[(dst,mode,current[name],replacement[name]) for name,(_,dst,mode) in keyed.items() if current[name]!=replacement[name]]
     transaction(entries)
@@ -148,7 +172,9 @@ def main():
     mode=p.add_mutually_exclusive_group()
     mode.add_argument("--upgrade-reviewed",action="store_true",help="Upgrade exact previous public optional panel only; retain versioned backup")
     mode.add_argument("--rollback-reviewed",action="store_true",help="Restore exact previous optional panel from its verified backup")
+    p.add_argument("--from-release",choices=tuple(PREVIOUS),help="Explicit exact previous optional release, especially for ambiguous rollback")
     args=p.parse_args()
+    if args.from_release and not (args.upgrade_reviewed or args.rollback_reviewed):p.error("--from-release requires reviewed upgrade or rollback")
     home=Path.home()
     share=Path(os.environ.get("XDG_DATA_HOME") or home/".local/share")/"ticklemykeys"/"desktop-panel"
     if not share.is_absolute(): p.error("XDG_DATA_HOME must be absolute")

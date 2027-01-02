@@ -41,6 +41,12 @@ for mode in ("olive","light","night"):
         assert bright<image.width()*image.height()*0.09,bright
     print(mode,{"ink":ratio(ink,surface),"muted":ratio(muted,surface),"accent":ratio(accent,surface),"edge":ratio(edge,raised)})
 
+feed=view.rootObject().findChild(QObject,"feedPanel");assert feed is not None
+view.rootObject().setProperty("feedTheme",{"key":"miasma","mode":"explicit","roles":{"canvas":"#222222","ink":"#c2c2b0","accent":"#979f74"}})
+QTest.qWait(40);assert feed.property("surface").name()=="#222222" and feed.property("ink").name()=="#c2c2b0"
+view.rootObject().setProperty("feedTheme",{"key":"paper","mode":"explicit","roles":{"canvas":"#f5f5ef","ink":"#242923","accent":"#557507"}})
+QTest.qWait(40);assert feed.property("surface").name()=="#f5f5ef"
+print("Shared explicit theme feed live update verified")
 catalog=json.loads((root.parent.parent/"shared-themes/catalog.json").read_text())
 rows=catalog["themes"]
 sheet=QImage(10*180,10*286,QImage.Format.Format_RGB32);sheet.fill(QColor("#202020"))
