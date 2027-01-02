@@ -210,7 +210,31 @@ pub(crate) fn chord_map(variant:&Variant,map:&Keymap,triggers:&[Value],layer:Opt
     }
     result
 }
-pub(crate) fn mini_board(ui:&mut egui::Ui,variant:&Variant,product:&str,chord:&ChordMap){
+fn mini_scale(bounds:Rect,size:Vec2)->Option<f32>{
+    if ![bounds.left(),bounds.right(),bounds.top(),bounds.bottom()].iter().all(|v|v.is_finite())||bounds.width()<=0.||bounds.height()<=0.||!size.x.is_finite()||!size.y.is_finite()||size.x<=12.||size.y<=12.{return None}
+    let scale=((size.x-12.)/bounds.width().max(0.1)).min((size.y-12.)/bounds.height().max(0.1));
+    (scale.is_finite()&&scale>0.).then_some(scale)
+}
+fn challenge_positions(variant:&Variant,map:&Keymap,positions:&[(u8,u8)])->Option<BTreeSet<(usize,usize)>>{
+    let keys=variant.keys.iter().map(|k|(k.row,k.col)).collect::<BTreeSet<_>>();
+    let exact=positions.iter().map(|&(r,c)|(usize::from(r),usize::from(c))).collect::<BTreeSet<_>>();
+    if exact.is_empty()||exact.len()!=positions.len()||keys.len()!=variant.keys.len()||
+        !exact.iter().all(|&(r,c)|keys.contains(&(r,c))&&map.action(0,r,c).is_some()){return None}
+    Some(exact)
+}
+/// Presentation only. The owner's challenge remains authoritative; no input,
+/// consent, or device state is consumed by this non-interactive miniature.
+pub(crate) fn challenge_board(ui:&mut egui::Ui,variant:&Variant,map:&Keymap,product:Option<&str>,positions:&[(u8,u8)]){
+    let exact=challenge_positions(variant,map,positions);
+    let size=Vec2::new(ui.available_width().min(420.).max(1.),(ui.available_height()*0.24).clamp(64.,110.));
+    let result=exact.and_then(|exact|render_mini_board(ui,variant,product,&ChordMap{exact,..Default::default()},size,Some(map)));
+    match result{
+        Some(true)=>{ui.label(RichText::new("Required keys highlighted · verified case outline").small().color(bench::dim()));},
+        Some(false)=>{ui.label(RichText::new("Required keys highlighted · device key positions").small().color(bench::dim()));},
+        None=>{ui.label("Physical diagram unavailable. Check the required positions in details.");ui.collapsing("Challenge details",|ui|{ui.label(format!("Positions: {positions:?}"));});}
+    }
+}
+fn render_mini_board(ui:&mut egui::Ui,variant:&Variant,product:Option<&str>,chord:&ChordMap,size:Vec2,labels:Option<&Keymap>)->Option<bool>{
     let keys:Vec<_>=variant.keys.iter().filter_map(|k|{
         let anchor=(k.rect.x,k.rect.y);
         let p=portable::geometry_points(k.rect,k.r,anchor)?;
@@ -218,15 +242,13 @@ pub(crate) fn mini_board(ui:&mut egui::Ui,variant:&Variant,product:&str,chord:&C
         Some((k,p,q))
     }).collect();
     if keys.is_empty()||keys.len()!=variant.keys.len()||keys.len()>256{
-        ui.label(RichText::new("Key position preview unavailable").small().color(bench::dim()));return
+        return None
     }
-    let reference=case_reference::for_layout(Some(product),variant);
+    let reference=product.and_then(|p|case_reference::for_layout(Some(p),variant));
     let mut bounds=Rect::NOTHING;
     for (_,a,b) in &keys{for p in a.iter().chain(b.iter().flatten()){bounds.extend_with(*p);}}
     if let Some(case)=reference{for p in case.points(){bounds.extend_with(p);}}
-    let size=Vec2::new(ui.available_width().min(310.).max(1.),115.);
-    let scale=((size.x-12.).max(1.)/bounds.width().max(0.1)).min((size.y-12.)/bounds.height().max(0.1));
-    if !scale.is_finite()||scale<=0.{return}
+    let scale=mini_scale(bounds,size)?;
     let (space,_)=ui.allocate_exact_size(size,egui::Sense::hover());
     let painter=ui.painter_at(space);
     let origin=space.center()-bounds.center().to_vec2()*scale;
@@ -241,8 +263,20 @@ pub(crate) fn mini_board(ui:&mut egui::Ui,variant:&Variant,product:&str,chord:&C
             let corners=points.map(|p|map((center+(p.to_vec2()-center)*0.82).to_pos2())).to_vec();
             painter.add(Shape::convex_polygon(corners,fill,Stroke::new(1.,edge)));
         }
+        if let Some(layout)=labels.filter(|_|chord.exact.contains(&pos)){
+            let face=super::face_at(layout,0,k.row,k.col);
+            let font=(scale*k.rect.w*0.75/(face.chars().count().max(1) as f32*0.62)).min(14.).max(5.);
+            painter.text(map(Pos2::new(k.rect.x,k.rect.y)),egui::Align2::CENTER_CENTER,face,bench::mono_bold(font),bench::accent());
+        }
     }
-    ui.label(RichText::new(if reference.is_some(){"Verified case outline · stored key positions"}else{"Device key positions · no verified case outline"}).small().color(bench::dim()));
+    Some(reference.is_some())
+}
+pub(crate) fn mini_board(ui:&mut egui::Ui,variant:&Variant,product:&str,chord:&ChordMap){
+    let size=Vec2::new(ui.available_width().min(310.).max(1.),115.);
+    let Some(reference)=render_mini_board(ui,variant,Some(product),chord,size,None)else{
+        ui.label(RichText::new("Key position preview unavailable").small().color(bench::dim()));return
+    };
+    ui.label(RichText::new(if reference{"Verified case outline · stored key positions"}else{"Device key positions · no verified case outline"}).small().color(bench::dim()));
     ui.horizontal_wrapped(|ui|{
         if !chord.exact.is_empty(){ui.label(RichText::new(if chord.ambiguous+chord.missing+chord.unsupported==0{"Highlighted keys match this shortcut".into()}else{format!("{} matching trigger keys highlighted",chord.exact.len())}).small().color(bench::accent()));}
         if chord.ambiguous>0{ui.label(RichText::new(format!("{} trigger value(s) match multiple physical keys",chord.ambiguous)).small().color(bench::cyan()));}
@@ -253,6 +287,15 @@ pub(crate) fn mini_board(ui:&mut egui::Ui,variant:&Variant,product:&str,chord:&C
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn challenge_miniature_fits_wide_and_tall_geometry(){
+        for bounds in [Rect::from_min_max(Pos2::new(-5.,-1.),Pos2::new(5.,1.)),Rect::from_min_max(Pos2::new(-1.,-8.),Pos2::new(1.,8.))]{
+            for size in [Vec2::new(420.,110.),Vec2::new(240.,64.)]{
+                let scale=mini_scale(bounds,size).unwrap();
+                assert!(bounds.width()*scale<=size.x-11.9&&bounds.height()*scale<=size.y-11.9);
+            }
+        }
+        assert!(mini_scale(Rect::NOTHING,Vec2::new(420.,110.)).is_none());
+    }
     #[test]fn known_user_action_labels_require_verified_firmware_context(){
         let context=UserActionContext::parse(&json!({"mapping":"tmk-rmk-0.9.0-user-actions-v1","ble_profiles":3,"usb_confirmed":true,"split":false,"dongle":false})).unwrap();
         assert_eq!(describe_context("Single(User(1))",Some(&context)).0.label,"Bluetooth profile 1");
@@ -280,6 +323,10 @@ mod tests{
         let m=chord_map(&variant,&map,&triggers,Some(0));
         assert_eq!(m.exact,BTreeSet::from([(0,0)]));assert_eq!(m.candidates,BTreeSet::from([(0,1),(0,2)]));assert_eq!((m.ambiguous,m.missing,m.unsupported),(1,1,1));
         let all=chord_map(&variant,&map,&triggers,None);assert!(all.exact.is_empty());assert_eq!(all.ambiguous,2);
+        assert_eq!(challenge_positions(&variant,&map,&[(0,2)]),Some(BTreeSet::from([(0,2)])));
+        assert!(challenge_positions(&variant,&map,&[(0,3)]).is_none());
+        assert!(challenge_positions(&variant,&map,&[(0,2),(0,2)]).is_none());
+        assert!(challenge_positions(&variant,&map,&[]).is_none());
     }
     #[test]fn condition_schema_not_raw_numeric_masks(){
         assert_eq!(condition(&json!({"modifiers":1,"leds":0,"mouse":0})),"See details");
