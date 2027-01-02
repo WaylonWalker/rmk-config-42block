@@ -1,0 +1,61 @@
+name: Exact pending Cancel control repair on sealed archive
+on:
+  push:
+    branches: [dot/tmk-union-direct-cancel-repair2-20270102]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE_COMMIT: ee805859df0eff17df125a1cf2e2136811bbd538
+  SOURCE_TREE: e1cc229dc432ee96e9172e62fd086eeaabb30f75
+jobs:
+  native-direct-cancel-repair:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact source and QA-only child
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD^^{tree})" = "$SOURCE_TREE"
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev libdbus-1-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr ffmpeg python3-pil
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: exact-native-union
+          path: exact-native/
+          run-id: 53344881932
+          github-token: ${{ github.token }}
+      - name: Verify extracted source and immutable native binaries
+        id: build
+        run: |
+          (cd exact-native; sha256sum -c SHA256SUMS; printf "%s  native.tar.gz\n" 57bc558e9409df467bc4d9669fa7ce0d1dee414b03bd3114f0d416c6df85d68e | sha256sum -c -)
+          grep -Fx "021fcb968e31de6c59fbf8eaebe34a1bcfe66716e6d385aa794026796f7932eb  tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop" exact-native/BINARY-SHA256
+          grep -Fx "c349f867440071e4874dab8954a42851af4f72cc12cad51361486f0a27599d8e  tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status" exact-native/BINARY-SHA256
+          test "$(cat exact-native/SOURCE-COMMIT)" = "$SOURCE_COMMIT"
+          test "$(cat exact-native/SOURCE-TREE)" = "$SOURCE_TREE"
+          tar -xzf exact-native/native.tar.gz
+          sha256sum -c exact-native/BINARY-SHA256
+          mkdir -p union-proof
+          cp exact-native/{SOURCE-COMMIT,SOURCE-TREE,BINARY-SHA256,SHA256SUMS} union-proof/
+          printf '%s\n' 'native-direct-cancel-repair' > union-proof/SCOPE
+      - name: Actual Cancel button during exact temporary acquisition
+        if: always() && steps.build.outcome == 'success'
+        run: env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1623x1058x24" bash tools/rmk-desktop/tests/fixtures/key_edit_intent_native.sh tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop "$PWD/union-proof/cancel-button" cancel-button 1623x1058
+      - name: Seal exact native evidence
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          sha256sum -c exact-native/BINARY-SHA256
+          (cd union-proof; find . -type f ! -path './PROOF-SHA256' -print0 | sort -z | xargs -0 sha256sum > PROOF-SHA256; sha256sum -c PROOF-SHA256)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.build.outcome == 'success'
+        with:
+          name: union-proof-native-direct-cancel-repair
+          path: union-proof/
+          if-no-files-found: error
