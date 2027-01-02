@@ -41,6 +41,8 @@ with tempfile.TemporaryDirectory(prefix="tmk-layer-rarity-") as t:
                 return win
             win=wait(locate)
             wait(lambda:any(x in ocr(win,"initial") for x in ("noverifieddiagnosticfixturecaseoutline","caseoutlineunavailable")),35)
+            subprocess.run(["python3",str(HERE/"click_legacy_fixture_text.py"),win,str(OUT/"history-click.png"),"WPM history"],check=True)
+            time.sleep(.8)
             subprocess.run(["xdotool","mousemove","--window",win,"900","770"],check=True)
             def panel():
                 seen=ocr(win,"layer-panel")
