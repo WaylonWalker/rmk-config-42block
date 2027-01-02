@@ -1,0 +1,7 @@
+# TMK shared semantic palette inventory
+
+`catalog.json` is a source-only static data registry. It covers every bundled Omarchy 4.6.3 color theme (24) at tree 470ba00c2fc246eaa5903863d9a81c48225687e1 and every embedded Markata v0.18.0 palette (70) at tree 50eac0284ab1ef28aab2b92aa9e733b9d48d728c. The 25 top-level Markata copies have the same six selected semantic values as their embedded counterparts; no UI duplicate needed. Source paths, revisions, and upstream declared license are recorded per entry. No source provider appears in display names; four collision IDs have an `-alternate` suffix (not a provider prefix). Legacy `markata-dark/light` keys remain aliases only.
+
+Roles are opaque sRGB; base canvas comes from the upstream palette; surface/raised are small contrast-compatible ramps toward neutral, text and accents adjusted minimally to meet 4.5:1, borders at least 3:1. A role is not a raw ANSI color and must never force the user's terminal palette. CLI/TUI uses default terminal foreground plus semantic ANSI labels only when color permitted. Device status or ownership never depends on theme.
+
+This registry is not an installed theme picker, yet. Native/browser and Quickshell consumption, exact stable/beta preference capability and actual rendered proof are separate steps. Follow system should use the existing exact user theme file on supported Linux, or OS light/dark fallback; user choices are local only. Existing preference keys remain valid through aliases. No desktop configuration mutation or owner changes.
