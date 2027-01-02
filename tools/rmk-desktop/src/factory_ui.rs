@@ -287,7 +287,7 @@ impl Progress{
 
 #[derive(Copy,Clone,PartialEq,Eq,Debug)]
 enum Kind{Validate,Prepare,Build,Import}
-enum Update{Stage(Event),Done{kind:Kind,digest:String,receipt:Value,project:Vec<u8>,scratch_retained:bool},Fail{message:String,details:String,uncertain:bool}}
+enum Update{Doctor{result:Result<(),String>,details:String,uncertain:bool},Stage(Event),Done{kind:Kind,digest:String,receipt:Value,project:Vec<u8>,scratch_retained:bool},Fail{message:String,details:String,uncertain:bool}}
 type FactoryWake=Arc<dyn Fn()+Send+Sync>;
 struct Updates{inner:Sender<Update>,wake:Option<FactoryWake>}
 fn update_channel(wake:Option<FactoryWake>)->(Updates,Receiver<Update>){
@@ -324,7 +324,7 @@ fn run_child(work:&Path,label:&str,args:&[String],progress:bool,cancel:&AtomicBo
     if progress{cmd.arg("--progress-file").arg(&ev);}
     cmd.args(args).current_dir(work).stdin(Stdio::null()).stdout(outfile).stderr(errfile).process_group(0);
     let mut child=cmd.spawn().map_err(|_|"Python 3.11+ is not available; install prerequisites explicitly".to_owned())?;
-    let pid=child.id() as i32;let mut parser=Progress::default();let mut seen=0;let mut stop=None;let mut error=None;
+    let started=Instant::now();let pid=child.id() as i32;let mut parser=Progress::default();let mut seen=0;let mut stop=None;let mut error=None;
     let exit=loop{
         let done=child.try_wait().map_err(|_|Failure{message:"Child status unknown; stop and inspect local process".into(),details:String::new(),uncertain:true})?;
         if progress&&ev.exists(){
@@ -344,6 +344,7 @@ fn run_child(work:&Path,label:&str,args:&[String],progress:bool,cancel:&AtomicBo
             }
         }
         if let Some(status)=done{break status}
+        if label=="doctor"&&started.elapsed()>Duration::from_secs(20)&&error.is_none(){error=Some("Build tools check timed out".into());}
         if stop.is_none()&&(cancel.load(Ordering::Acquire)||error.is_some()){
             unsafe{libc::kill(-pid,libc::SIGTERM);}
             stop=Some(Instant::now());
@@ -364,6 +365,46 @@ fn run_child(work:&Path,label:&str,args:&[String],progress:bool,cancel:&AtomicBo
 }
 fn settle_workspace(workspace:Option<&Path>,uncertain:bool)->bool{
     workspace.is_some_and(|p|uncertain||fs::remove_dir_all(p).is_err())
+}
+fn doctor_receipt_ok(v:&Value)->bool{
+    v["status"]=="toolchain-present"&&v["flash_authority"]==false
+        &&v.pointer("/actual_tools/rustc_verbose").and_then(Value::as_str).is_some_and(|x|x.lines().any(|l|l=="release: 1.101.0")&&x.lines().any(|l|l=="host: x86_64-unknown-linux-gnu"))
+        &&v.pointer("/actual_tools/rustc_sha256").and_then(Value::as_str).is_some_and(sha)
+        &&v.pointer("/actual_tools/flip_link").and_then(Value::as_str)==Some("0.1.12")
+        &&v.pointer("/actual_tools/flip_link_sha256").and_then(Value::as_str).is_some_and(sha)
+        &&v.pointer("/actual_tools/gcc_version").and_then(Value::as_str).is_some_and(|x|!x.is_empty())
+        &&v.pointer("/payload_verifier/tool").and_then(Value::as_str)==Some("llvm-objcopy")
+        &&v.pointer("/payload_verifier/tool_sha256").and_then(Value::as_str).is_some_and(sha)
+        &&v.pointer("/payload_verifier/tool_version").and_then(Value::as_str).is_some_and(|x|!x.is_empty())
+        &&v.pointer("/payload_verifier/rust_toolchain").and_then(Value::as_str)==Some("1.101.0")
+}
+fn doctor_hint(message:&str,details:&str)->String{
+    let d=details;
+    let hint=if message.contains("cancelled"){ "Check cancelled. Run it again when ready." }
+    else if message.contains("timed out"){ "The installed tools did not respond. Check your local toolchain and retry." }
+    else if message.contains("Python 3.11")||d.contains("No module named 'tomllib'"){ "Install Python 3.11 or newer using your system package manager." }
+    else if d.contains("Missing prerequisite: rustup")||d.contains("Missing prerequisite: rustc")||d.contains("Missing prerequisite: cargo")||d.contains("exact Rust version is not installed")||d.contains("installed compiler identity mismatch"){ "Install Rust through rustup, then run: rustup toolchain install 1.101.0" }
+    else if d.contains("missing exact ARM target"){ "Run: rustup target add thumbv7em-none-eabihf --toolchain 1.101.0" }
+    else if d.contains("Missing prerequisite: flip-link")||d.contains("flip-link installed package version mismatch")||d.contains("missing bounded Cargo installed package receipt")||d.contains("flip-link PATH does not match Cargo installation"){ "Install or repair flip-link 0.1.12 in your Rust tools: cargo +1.101.0 install flip-link --version 0.1.12 --locked" }
+    else if d.contains("Missing prerequisite: arm-none-eabi-gcc"){ "Install ARM embedded GCC and newlib using your system package manager." }
+    else if d.contains("installed llvm-tools component"){ "Run: rustup component add llvm-tools --toolchain 1.101.0" }
+    else { "Check the installed toolchain in Technical details, then run Check build tools again." };
+    hint.into()
+}
+fn work_doctor(cancel:Arc<AtomicBool>,tx:Updates){
+    let mut workspace=None;
+    let result=(||->Result<(),Failure>{
+        let work=fresh_workspace()?;workspace=Some(work.clone());
+        for (name,data) in SCRIPTS{write_new(&work.join(name),data)?}
+        // Doctor checks installed tool identities only; no recipe, cache,
+        // project, dependency resolution, owner command or compilation.
+        let (r,_)=run_child(&work,"doctor",&["doctor".into()],false,&cancel,&tx)?;
+        need(doctor_receipt_ok(&r),"Build tools receipt was incomplete")?;Ok(())
+    })();
+    let uncertain=result.as_ref().err().is_some_and(|e|e.uncertain);
+    let retained=settle_workspace(workspace.as_deref(),uncertain);
+    let (result,details)=match result{Ok(())=>(Ok(()),String::new()),Err(e)=>(Err(doctor_hint(&e.message,&e.details)),format!("{}\n{}",e.message,e.details))};
+    send(&tx,Update::Doctor{result,details:if retained{format!("{details}\nPrivate temporary check retained for inspection.")}else{details},uncertain});
 }
 fn work(job:Job,cancel:Arc<AtomicBool>,tx:Updates){
     let mut workspace=None;
@@ -500,13 +541,13 @@ impl ManagedPaths{
 pub struct FactoryPanel{
     pub draft:Draft,pub draft_path:String,pub recovery_path:String,pub selected_label:String,pub source_path:String,pub output_path:String,pub cache_path:String,pub offline:bool,
     validated:Option<(Value,String,Vec<u8>)>,running:Option<Receiver<Update>>,cancel:Option<Arc<AtomicBool>>,worker:Option<thread::JoinHandle<()>>,
-    active_body:Option<Value>,stage:String,notice:String,details:String,receipt:Option<Value>,blocked:bool,managed:Option<ManagedPaths>,
+    active_body:Option<Value>,stage:String,notice:String,details:String,receipt:Option<Value>,blocked:bool,managed:Option<ManagedPaths>,doctor_result:Option<Result<(),String>>,checking_doctor:bool,
 }
 impl Default for FactoryPanel{
     fn default()->Self{let managed=ManagedPaths::from_env().ok();
         let path=|m:&Option<ManagedPaths>,k|m.as_ref().map(|v|v.path(k).to_string_lossy().into_owned()).unwrap_or_default();
         Self{draft:Draft::default(),draft_path:path(&managed,LocalKind::Draft),recovery_path:path(&managed,LocalKind::Recovery),selected_label:String::new(),source_path:String::new(),output_path:path(&managed,LocalKind::Source),cache_path:path(&managed,LocalKind::Cache),offline:false,
-        validated:None,running:None,cancel:None,worker:None,active_body:None,stage:String::new(),notice:"Create a DIY project or select a saved draft.".into(),details:String::new(),receipt:None,blocked:false,managed}}
+        validated:None,running:None,cancel:None,worker:None,active_body:None,stage:String::new(),notice:"Create a DIY project or select a saved draft.".into(),details:String::new(),receipt:None,blocked:false,managed,doctor_result:None,checking_doctor:false}}
 }
 impl Drop for FactoryPanel{
     fn drop(&mut self){
@@ -539,6 +580,12 @@ impl FactoryPanel{
         let Some(m)=self.managed.as_mut()else{return Ok(path)};
         if m.path(kind)!=path{return Ok(path)}
         let path=m.reserve(kind,fresh)?;*field=path.to_string_lossy().into_owned();Ok(path)
+    }
+    fn check_tools(&mut self,ctx:&egui::Context){
+        if self.busy()||self.blocked{return}
+        let (tx,rx)=update_channel(Some(repaint_wake(ctx)));let cancel=Arc::new(AtomicBool::new(false));let handle=cancel.clone();
+        self.running=Some(rx);self.cancel=Some(cancel);self.active_body=None;self.stage="checking_toolchain".into();self.notice="Checking installed tools only…".into();self.details.clear();self.doctor_result=None;self.checking_doctor=true;
+        self.worker=Some(thread::spawn(move||work_doctor(handle,tx)));ctx.request_repaint();
     }
     fn start(&mut self,kind:Kind,ctx:&egui::Context){
         if self.busy()||self.blocked{return}
@@ -582,6 +629,7 @@ impl FactoryPanel{
         let mut end=false;
         if let Some(rx)=&self.running{loop{
             match rx.try_recv(){
+                Ok(Update::Doctor{result,details,uncertain})=>{self.notice=if result.is_ok(){"Installed build tools checked. A build may still need dependencies.".into()}else{"Build tools need attention.".into()};self.doctor_result=Some(result);self.details=details;self.blocked=uncertain;end=true;break},
                 Ok(Update::Stage(e))=>self.stage=e.stage,
                 Ok(Update::Done{kind,digest,receipt,project,scratch_retained})=>{
                     if kind==Kind::Import{match Draft::from_body(&receipt["body"]){Ok(d)=>{self.draft=d;self.validated=Some((receipt["body"].clone(),digest,project));self.notice="Recovery recipe opened. Recheck the actual board wiring before building.".into();self.draft.wiring_confirmed=false;self.draft.connector_confirmed=false;self.validated=None;self.receipt=None},Err(e)=>self.notice=e}}
@@ -594,7 +642,7 @@ impl FactoryPanel{
                 Err(mpsc::TryRecvError::Disconnected)=>{self.notice="Worker ended without verified result. Stop and inspect local process.".into();self.blocked=true;end=true;break}
             }
         }}
-        if end{self.running=None;self.cancel=None;self.active_body=None;
+        if end{self.running=None;self.cancel=None;self.active_body=None;self.checking_doctor=false;
             if let Some(worker)=self.worker.take(){if worker.join().is_err(){self.blocked=true;self.notice="Worker ended unexpectedly. Stop and inspect local process.".into();}}
         }
     }
@@ -698,7 +746,10 @@ impl FactoryPanel{
                 ui.collapsing("Advanced build paths",|ui|{path_field(ui,"Exact pinned checkout (optional)",&mut self.source_path);path_field(ui,"New source directory",&mut self.output_path);path_field(ui,"Private build cache",&mut self.cache_path);});}
             else{path_field(ui,"Exact pinned checkout (optional)",&mut self.source_path);path_field(ui,"New source directory",&mut self.output_path);path_field(ui,"Private build cache",&mut self.cache_path);}
             ui.checkbox(&mut self.offline,"Offline mode (cached dependencies only)");
-            ui.label(egui::RichText::new("First build may download pinned public dependencies. Python 3.11+ and the exact Rust/ARM tools must already be installed.").color(bench::dim()));
+            ui.label(egui::RichText::new("First build may download pinned public dependencies. Build tools must already be installed.").color(bench::dim()));
+            if ui.button("Check build tools").clicked(){self.check_tools(ui.ctx());}
+            if let Some(result)=&self.doctor_result{match result{Ok(())=>{ui.label(egui::RichText::new("Tools checked · no dependencies downloaded").color(bench::accent()));},Err(hint)=>{ui.label("Before building:");ui.label(hint);}}}
+            ui.collapsing("Build prerequisites",|ui|{ui.label("Python 3.11+, Rust 1.101.0, ARM target, flip-link 0.1.12, ARM GCC/newlib, libclang and llvm-tools. Install explicitly, then check again. No tools are installed by Workbench.");});
             let valid=self.validated.as_ref().is_some_and(|(old,_,_)|self.draft.body().as_ref().is_ok_and(|b|b==old));
             ui.horizontal_wrapped(|ui|{
                 if ui.add_enabled(valid,egui::Button::new(egui::RichText::new("Prepare & build").color(bench::accent()))).clicked(){self.start(Kind::Prepare,ui.ctx())}
@@ -723,11 +774,11 @@ impl FactoryPanel{
                     ui.label(egui::RichText::new(display(&self.stage)).strong().color(bench::cyan()));
                 }
                 ui.label(&self.notice);
-                if self.busy()&&ui.button("Cancel build").clicked(){if let Some(c)=&self.cancel{c.store(true,Ordering::Release);self.notice="Stopping local build…".into();}}
+                if self.busy()&&ui.button(if self.checking_doctor{"Cancel check"}else{"Cancel build"}).clicked(){if let Some(c)=&self.cancel{c.store(true,Ordering::Release);self.notice=if self.checking_doctor{"Stopping tools check…".into()}else{"Stopping local build…".into()};}}
             });
         });
         ui.add_space(8.);
-        if self.busy(){ctx.request_repaint_after(Duration::from_millis(60));}
+        if self.busy()&&std::env::var("TMK_REDUCE_MOTION").ok().as_deref()!=Some("1"){ctx.request_repaint_after(Duration::from_millis(60));}
         let enabled=!self.busy()&&!self.blocked;
         egui::ScrollArea::vertical().show(ui,|ui|{
             ui.add_enabled_ui(enabled,|ui|{
@@ -775,6 +826,15 @@ mod tests{
     use super::*;
     fn event(n:u32,stage:&str)->Event{Event{schema:"tmk.factory-progress.v1".into(),sequence:n,stage:stage.into(),source_sha:SOURCE.into(),recipe_sha256:Some("1".repeat(64)),flash_authority:false,
         root_rebuild_forced:None,indeterminate:None,network_may_be_required:None,elapsed_ms:None,reason:None}}
+    #[test]fn doctor_requires_exact_tools_and_no_flash_authority(){
+        let mut r=json!({"status":"toolchain-present","flash_authority":false,"actual_tools":{"rustc_verbose":"release: 1.101.0\nhost: x86_64-unknown-linux-gnu","rustc_sha256":"a".repeat(64),"flip_link":"0.1.12","flip_link_sha256":"b".repeat(64),"gcc_version":"GNU ARM GCC"},"payload_verifier":{"tool":"llvm-objcopy","tool_sha256":"c".repeat(64),"tool_version":"LLVM","rust_toolchain":"1.101.0"}});
+        assert!(doctor_receipt_ok(&r));
+        r["flash_authority"]=json!(true);assert!(!doctor_receipt_ok(&r));
+        r["flash_authority"]=json!(false);r["payload_verifier"]["tool_sha256"]=Value::Null;assert!(!doctor_receipt_ok(&r));
+        let hints=[("No module named 'tomllib'","Python 3.11"),("missing exact ARM target","rustup target add"),("Missing prerequisite: installed llvm-tools component","rustup component add"),("Missing prerequisite: arm-none-eabi-gcc","ARM embedded GCC"),("flip-link PATH does not match Cargo installation","flip-link 0.1.12")];
+        for (detail,want) in hints{assert!(doctor_hint("HOLD",detail).contains(want));}
+        assert!(!doctor_hint("HOLD","private token secret").contains("secret"));
+    }
     #[test]fn independent_payload_receipt_is_required_and_exact(){
         let r=json!({"memory_map":{"flash_high_water":4104},"payload_verification_ms":2,"loadable_payload":{
             "schema":"tmk.factory-loadable-payload.v1","sha256":"1".repeat(64),"bytes":8,

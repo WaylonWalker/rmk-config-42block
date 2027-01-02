@@ -242,3 +242,18 @@ admitted/default/tampered CLI paths under Python 3.10/3.12:
 while ordinary/read-only and admitted firmware review remain usable.
 A fresh actual combined feature archive is still required before delivery.
 No publication or hardware change followed from these tests.
+
+## Build tools check (candidate)
+
+The optional native source panel now offers **Check build tools** separately
+from Build. It executes the same embedded verified `tmk factory doctor`
+contract without a project, network resolution, or cache creation. It checks
+installed Python/import support, exact Rust/compiler target, flip-link, ARM GCC
+and llvm-objcopy identities. It does not prove newlib/libclang, dependency
+availability, source compatibility, or hardware readiness; the actual compile
+still validates output. Missing prerequisites show a specific suggested
+manual action. No command is executed for installation. Technical diagnostics
+are collapsed. Cancellation is scoped to the check process group and a
+20-second timeout stops a nonresponding check. Reduced-motion mode keeps
+text stages without a spinner or periodic repaint; typed worker events wake
+the UI. No additional program files are installed or downloaded.
