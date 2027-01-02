@@ -1,0 +1,111 @@
+name: Exact blocked-draft restore locator repair on sealed archive
+on:
+  push:
+    branches: [dot/tmk-union-draft-collision-repair-20270102]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE_COMMIT: ee805859df0eff17df125a1cf2e2136811bbd538
+  SOURCE_TREE: e1cc229dc432ee96e9172e62fd086eeaabb30f75
+jobs:
+  native-drafts-collision-repair:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact source and QA-only child
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD^^{tree})" = "$SOURCE_TREE"
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - name: Native prerequisites
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev libdbus-1-dev xvfb xauth x11-utils xdotool imagemagick tesseract-ocr ffmpeg python3-pil
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: exact-native-union
+          path: exact-native/
+          run-id: 53344881932
+          github-token: ${{ github.token }}
+      - name: Verify extracted source and immutable native binaries
+        id: build
+        run: |
+          (cd exact-native; sha256sum -c SHA256SUMS; printf "%s  native.tar.gz\n" 57bc558e9409df467bc4d9669fa7ce0d1dee414b03bd3114f0d416c6df85d68e | sha256sum -c -)
+          grep -Fx "021fcb968e31de6c59fbf8eaebe34a1bcfe66716e6d385aa794026796f7932eb  tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop" exact-native/BINARY-SHA256
+          grep -Fx "c349f867440071e4874dab8954a42851af4f72cc12cad51361486f0a27599d8e  tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status" exact-native/BINARY-SHA256
+          test "$(cat exact-native/SOURCE-COMMIT)" = "$SOURCE_COMMIT"
+          test "$(cat exact-native/SOURCE-TREE)" = "$SOURCE_TREE"
+          tar -xzf exact-native/native.tar.gz
+          sha256sum -c exact-native/BINARY-SHA256
+          mkdir -p union-proof
+          cp exact-native/{SOURCE-COMMIT,SOURCE-TREE,BINARY-SHA256,SHA256SUMS} union-proof/
+          printf '%s\n' 'native-drafts-collision-repair' > union-proof/SCOPE
+      - name: Actual native ambiguous collision preserves exact draft and removes original binding
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          set -euo pipefail
+          mkdir -p union-proof/collision-proof
+          temp=$(mktemp -d)
+          export HOME="$temp/home" XDG_STATE_HOME="$temp/state" XDG_CONFIG_HOME="$temp/config" XDG_RUNTIME_DIR="$temp/run"
+          mkdir -p "$HOME" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME/ticklemykeys" "$XDG_RUNTIME_DIR";chmod 700 "$XDG_RUNTIME_DIR"
+          printf 'graphite\n' >"$XDG_CONFIG_HOME/ticklemykeys/workbench-theme"
+          socket="$XDG_RUNTIME_DIR/tmk-rmk/editor.sock"
+          bin="$PWD/tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop"
+          backend="$PWD/tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status"
+          fixtures="$PWD/tools/rmk-desktop/tests/fixtures"
+          proof="$PWD/union-proof/collision-proof";log="$proof/events.txt"
+          TMK_BATCH_FIXTURE=collision python3 "$fixtures/behavior_fake_batch_owner.py" "$socket" "$log" >"$proof/owner.log" 2>&1 &
+          owner=$!;trap 'kill "$owner" 2>/dev/null || true;wait "$owner" 2>/dev/null || true;rm -rf "$temp"' EXIT
+          for _ in $(seq 1 60);do test -S "$socket"&&break;sleep .1;done;test -S "$socket"
+          env LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1440x1000x24" bash -euc '
+            bin="$1";backend="$2";socket="$3";fixtures="$4";proof="$5";log="$proof/events.txt"
+            "$bin" --backend "$backend" --socket "$socket" >"$proof/native.log" 2>&1 & app=$!
+            trap "kill $app 2>/dev/null || true;wait $app 2>/dev/null || true" EXIT
+            sleep 6;win=$(xwininfo -root -tree | grep "TMK · Device Workbench" | awk "{print \$1; exit}");test -n "$win"
+            xdotool windowsize --sync "$win" 1340 920;xdotool windowfocus --sync "$win"
+            click(){ python3 "$fixtures/click_batch_text.py" "$win" "$proof/$1.png" "$2" "${@:3}";sleep .6; }
+            check(){ import -window "$win" "$proof/$1.png";convert "$proof/$1.png" -resize 220% -colorspace Gray png:-|tesseract stdin stdout --psm 11 2>/dev/null >"$proof/$1.ocr";
+              # Exact measured pending panel crops: retain full count and message
+              # assertions when Ubuntu22 global OCR skips small text.
+              case "$1" in
+                restored) convert "$proof/$1.png" -crop 210x25+1090+697 +repage -resize 500% -colorspace Gray -negate png:-|tesseract stdin stdout --psm 7 2>/dev/null >>"$proof/$1.ocr";;
+                original) convert "$proof/$1.png" -crop 245x28+1080+730 +repage -resize 500% -colorspace Gray -negate png:-|tesseract stdin stdout --psm 7 2>/dev/null >>"$proof/$1.ocr";
+                          convert "$proof/$1.png" -crop 245x80+1080+752 +repage -resize 400% -colorspace Gray -negate png:-|tesseract stdin stdout --psm 6 2>/dev/null >>"$proof/$1.ocr";;
+              esac
+              grep -Eqi "$2" "$proof/$1.ocr"; }
+            click enable "Edit keys";click select-W W --exact-case
+            xdotool key a;sleep .4;xdotool key Return;sleep .6
+            check draft "1 of 8 keys"
+            click review "Review changes";sleep 1
+            check blocked "Your draft is still here"
+            grep -Eqi "A would match 2 physical keys" "$proof/blocked.ocr"
+            ! grep -Eqi "Apply all changes" "$proof/blocked.ocr"
+            test "$(grep -cx preview:batch "$log")" = 1;! grep -q "apply:" "$log"
+            click edit-draft "Edit draft";sleep 2
+            xdotool mousemove --window "$win" 1150 450;xdotool click --repeat 16 4;sleep .7
+            check restored "1 of 8 keys"
+            # Both draft keycaps now say A. Click the previously verified W
+            # physical location only after confirming its new rendered glyph.
+            python3 "$fixtures/click_collision_origin.py" "$win" "$proof/select-W.png.click.json" "$proof/restore-origin.png"
+            xdotool key w;sleep .4;xdotool key Return;sleep .6
+            check original "0 of 8 keys"
+            grep -Eqi "Original binding restored" "$proof/original.ocr"
+            test "$(grep -cx preview:batch "$log")" = 1;! grep -q "apply:" "$log"
+            kill -0 "$app"
+          ' _ "$bin" "$backend" "$socket" "$fixtures" "$proof"
+      - name: Seal exact native evidence
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          sha256sum -c exact-native/BINARY-SHA256
+          (cd union-proof; find . -type f ! -path './PROOF-SHA256' -print0 | sort -z | xargs -0 sha256sum > PROOF-SHA256; sha256sum -c PROOF-SHA256)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.build.outcome == 'success'
+        with:
+          name: union-proof-native-drafts-collision-repair
+          path: union-proof/
+          if-no-files-found: error
