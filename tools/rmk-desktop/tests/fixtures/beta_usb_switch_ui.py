@@ -35,7 +35,7 @@ def recovery_button(win,p,activate=False):
     # from its OCR bounding box; nav can change header/body positions.
     screen(win,p)
     if cmd("identify","-format","%wx%h",str(p)).decode()!="1120x900":return False
-    for crop,ox,oy,mode in [("850x420+220+450",220,450,11),("400x36+240+690",240,690,7),("400x36+240+720",240,720,7)]:
+    for crop,ox,oy,mode in [("850x660+220+210",220,210,11),("850x420+220+450",220,450,11),("450x400+230+320",230,320,11)]:
         for threshold in ("55%","45%","65%"):
             px=cmd("convert",str(p),"-crop",crop,"+repage","-resize","300%","-colorspace","Gray","-threshold",threshold,"png:-")
             tsv=cmd("tesseract","stdin","stdout","--psm",str(mode),"tsv",input=px,stderr=subprocess.DEVNULL,env={**os.environ,"OMP_THREAD_LIMIT":"1"}).decode()
@@ -111,7 +111,21 @@ def run(mode):
                     wait_for(lambda:not visible(win,image,"Shortblock managed",True) and not visible(win,image,"shortblock_9",True))
                     assert visible(win,image,"Shortblock")
                     screen(win,OUT/"wide-explicit-collapsed.png")
-                    subprocess.run(["xdotool","key","Return"],check=True)
+                    # A pointer click does not guarantee keyboard focus.
+                    # Navigate with actual Tab events, and verify the icon's
+                    # rendered focus accent before Enter. Exact audited
+                    # Graphite icon x21..40 y14..33: collapsed screenshot
+                    # had 0 accent pixels, expanded active icon had 58.
+                    def focused_icon_pixels():
+                        p=OUT/"wide-keyboard-focus.png";screen(win,p)
+                        assert cmd("identify","-format","%wx%h",str(p)).decode()=="1120x900"
+                        return float(cmd("convert",str(p),"-crop","20x20+21+14","+repage","-fill","black","+opaque","#d5f25a","-fill","white","-opaque","#d5f25a","-colorspace","Gray","-format","%[fx:mean*w*h]","info:").decode())
+                    for _ in range(40):
+                        if focused_icon_pixels()>20:break
+                        subprocess.run(["xdotool","key","--clearmodifiers","Tab"],check=True)
+                        time.sleep(.12)
+                    assert focused_icon_pixels()>20, "Sidebar icon was not keyboard focusable"
+                    subprocess.run(["xdotool","key","--clearmodifiers","Return"],check=True)
                     wait_for(lambda:visible(win,image,"Shortblock managed",True) and visible(win,image,"shortblock_9",True))
                     screen(win,OUT/"wide-keyboard-expanded.png")
                     assert alive(oldpid)
@@ -146,7 +160,7 @@ def run(mode):
                         archives=[x for x in calls(root) if x["args"][0]=="archive-serial-lease"]
                         assert len(archives)==1 and archives[0]["args"]==["archive-serial-lease","--device","tmk-sam","--serial","rynk:sam-fixture","--expected-inode","1:2:3"]
                     else:
-                        wait_for(lambda:visible(win,image,"local session"),25)
+                        wait_for(lambda:visible(win,image,"Connection in use") and visible(win,image,"Another connection"),25)
                         assert not visible(win,image,"Recover & open")
                         assert not any(x["args"][0]=="archive-serial-lease" or x["args"]==exact+["--watch"] for x in calls(root))
                 elif mode=="mismatch":
