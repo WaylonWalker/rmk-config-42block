@@ -34,6 +34,8 @@ mod editor_dialog;
 #[cfg(target_os="linux")]
 mod edit_access;
 #[cfg(target_os="linux")]
+mod key_edit_intent;
+#[cfg(target_os="linux")]
 mod take_control;
 #[cfg(target_os="linux")]
 mod behavior_inspector;
@@ -1275,6 +1277,10 @@ struct Desktop {
     #[cfg(target_os="linux")]
     edit_guide_open: bool,
     #[cfg(target_os="linux")]
+    key_edit_intent:Option<key_edit_intent::Intent>,
+    #[cfg(target_os="linux")]
+    key_edit_notice:Option<&'static str>,
+    #[cfg(target_os="linux")]
     editor_layout_revision:u64,
     #[cfg(target_os="linux")]
     editor_highlight:Option<(editor_state::Selection,serde_json::Value)>,
@@ -1336,6 +1342,8 @@ impl Desktop {
             editor:editor_dialog::Dialog::default(),
             #[cfg(target_os="linux")]
             edit_guide_open: false,
+            #[cfg(target_os="linux")] key_edit_intent:None,
+            #[cfg(target_os="linux")] key_edit_notice:None,
             #[cfg(target_os="linux")]
             editor_layout_revision:0,
             #[cfg(target_os="linux")]
@@ -1408,7 +1416,7 @@ impl Desktop {
         self.training=TrainingState::default();
         self.layer_usage.reset();
         self.wpm_history.reset_observation();
-        #[cfg(target_os="linux")] {self.editor.observe(None);self.editor.clear_batch();self.editor_highlight=None;self.editor_reopen=None;self.behavior_panel.reset();self.combo_panel.reset();}
+        #[cfg(target_os="linux")] {self.editor.observe(None);self.editor.clear_batch();self.editor_highlight=None;self.editor_reopen=None;self.behavior_panel.reset();self.combo_panel.reset();self.key_edit_intent=None;self.key_edit_notice=None;self.edit_guide_open=false;}
         let had_temporary_edit=self.ephemeral_edit.take().is_some();
         let had_temporary_reader=self.ephemeral_reader.take().is_some();
         if had_temporary_edit||had_temporary_reader{self.socket=None;}
@@ -2917,6 +2925,69 @@ impl Desktop {
         }
     }
     #[cfg(target_os="linux")]
+    fn key_edit_snapshot(&self,pos:editor_state::Position)->Option<key_edit_intent::Snapshot>{
+        if self.layout_stale||self.pending_refresh.is_some(){return None}
+        key_edit_intent::Snapshot::capture(self.status.as_ref()?,self.layout.as_ref()?,self.variant,pos)
+    }
+    #[cfg(target_os="linux")]
+    fn activate_key_editor(&mut self,pos:editor_state::Position){
+        if self.editor.active()||self.edit_guide_open||self.combo_panel.open||self.behavior_panel.open{return}
+        self.key_edit_notice=None;
+        if self.edit_access(Some(pos))==edit_access::Access::Ready {self.open_editor(pos);return}
+        self.key_edit_intent=self.key_edit_snapshot(pos).map(|snapshot|{
+            let label=editor_state::exact_candidate(&snapshot.old).unwrap_or_else(||"Selected key".into());
+            key_edit_intent::Intent{snapshot,label,generation:self.generation,opening:false}
+        });
+        self.edit_guide_open=true;
+    }
+    #[cfg(target_os="linux")]
+    fn begin_key_edit_transition(&mut self,managed:bool){
+        // A click on the compact Open Edit action is explicit session intent,
+        // never a write authorization. Preserve a local target only if still
+        // the same verified board/layout immediately before that transition.
+        let intent=self.key_edit_intent.take();
+        if intent.as_ref().is_some_and(|i|i.opening||!i.matches(self.generation,self.key_edit_snapshot(i.snapshot.position).as_ref())){
+            self.key_edit_notice=Some("The selected key or keyboard changed. Close and choose the key again.");
+            self.edit_guide_open=true;return
+        }
+        let previous=self.generation;
+        if managed{self.start_take_control();}else{self.start_guarded_usb();}
+        if let Some(mut i)=intent{
+            if self.generation!=previous&&self.ephemeral_edit.as_ref().is_some_and(|(product,serial)|
+                product==&i.snapshot.choice.product&&serial==&i.snapshot.choice.serial){
+                i.begin_opening(self.generation);self.key_edit_intent=Some(i);self.edit_guide_open=true;
+            }else if self.generation==previous{
+                self.key_edit_intent=Some(i);self.edit_guide_open=true;
+            }
+            // A failed or changed session never adopts another board.
+        }
+    }
+    #[cfg(target_os="linux")]
+    fn advance_key_edit_intent(&mut self){
+        let Some(i)=self.key_edit_intent.as_ref().filter(|i|i.opening)else{return};
+        if i.generation!=self.generation||!self.ephemeral_edit.as_ref().is_some_and(|(product,serial)|
+            product==&i.snapshot.choice.product&&serial==&i.snapshot.choice.serial){
+            self.key_edit_intent=None;self.key_edit_notice=Some("The selected keyboard changed. Choose the key again.");return
+        }
+        if self.busy||self.pending_refresh.is_some()||self.layout.is_none()||self.status.is_none(){return}
+        let pos=i.snapshot.position;
+        if !i.matches(self.generation,self.key_edit_snapshot(pos).as_ref()){
+            self.key_edit_intent=None;self.key_edit_notice=Some("The keyboard layout or binding changed. Close and select the key again.");return
+        }
+        if self.edit_access(Some(pos))!=edit_access::Access::Ready{return}
+        self.key_edit_intent=None;self.edit_guide_open=false;self.key_edit_notice=None;
+        self.selected_key=Some((pos.layer.into(),pos.row.into(),pos.col.into()));
+        self.preview_layer=Some(pos.layer.into());
+        self.open_editor(pos);
+    }
+    #[cfg(target_os="linux")]
+    fn close_key_edit_guide(&mut self){
+        let cancel_opening=self.key_edit_intent.as_ref().is_some_and(|i|i.opening&&i.generation==self.generation&&
+            self.ephemeral_edit.as_ref().is_some_and(|(p,s)|p==&i.snapshot.choice.product&&s==&i.snapshot.choice.serial));
+        self.key_edit_intent=None;self.key_edit_notice=None;self.edit_guide_open=false;
+        if cancel_opening{self.disconnect();}
+    }
+    #[cfg(target_os="linux")]
     fn open_editor(&mut self,pos:editor_state::Position){
         let Some(selection)=self.editor_selection(pos)else{return};
         if !editor_dialog::Dialog::supports_quick(&selection){
@@ -3555,6 +3626,7 @@ impl eframe::App for Desktop {
         #[cfg(target_os="linux")] {self.remembered.poll();self.advance_usb_edit();self.tick_take_control(Instant::now());self.tick_direct_edit_recovery(Instant::now());}
         self.tick_watch_recovery(Instant::now(),backlog);
         self.tick_layout_recovery(Instant::now(),backlog);
+        #[cfg(target_os="linux")]self.advance_key_edit_intent();
         if !backlog{self.schedule_recovery_repaint(ctx,Instant::now());}
         #[cfg(target_os="linux")]
         {
@@ -3663,6 +3735,7 @@ impl eframe::App for Desktop {
         #[cfg(target_os="linux")]
         let mut open_edit=None;
         #[cfg(target_os="linux")] let mut quick_select=None;
+        #[cfg(target_os="linux")] let mut direct_select=None;
         #[cfg(target_os="linux")]
         let bound_owner = self.bound_edit_owner();
         #[cfg(not(target_os="linux"))]
@@ -4194,7 +4267,11 @@ impl eframe::App for Desktop {
                                 }
                                 self.search.previewing = false;
                                 self.selected_key = Some((layer, r, c));
-                                #[cfg(target_os="linux")] if self.editor.quick_mode(){quick_select=u8::try_from(layer).ok().zip(u8::try_from(r).ok()).zip(u8::try_from(c).ok()).map(|((layer,row),col)|editor_state::Position{layer,row,col});}
+                                #[cfg(target_os="linux")] {
+                                    let pos=u8::try_from(layer).ok().zip(u8::try_from(r).ok()).zip(u8::try_from(c).ok()).map(|((layer,row),col)|editor_state::Position{layer,row,col});
+                                    if self.editor.quick_mode(){quick_select=pos;}
+                                    else if !self.editor.active()&&!self.edit_guide_open{direct_select=pos;}
+                                }
                             }
                             ui.add_space(8.);
                             // Contextual inspector for the selected physical key.
@@ -4205,29 +4282,24 @@ impl eframe::App for Desktop {
                                         .map(|((layer,row),col)|editor_state::Position{layer,row,col});
                                     #[cfg(target_os="linux")]
                                     let access = self.edit_access(edit_position);
-                                    #[cfg(target_os="linux")]
-                                    let edit_ready = access == edit_access::Access::Ready && edit_position.is_some() && !self.editor.active();
-                                    egui::Frame::new().fill(bench::plate_color()).stroke(Stroke::new(1.0_f32,bench::etch_soft())).inner_margin(egui::Margin::same(12)).corner_radius(6).show(ui,|ui|{
-                                        ui.horizontal(|ui|{
-                                            inspector_cap(ui, &face_at(k,l,r,c));
-                                            ui.add_space(10.);
+                                    egui::Frame::new().fill(bench::plate_color()).stroke(Stroke::new(1.0_f32,bench::etch_soft())).inner_margin(egui::Margin::same(8)).corner_radius(6).show(ui,|ui|{
+                                        ui.horizontal_wrapped(|ui|{
+                                            inspector_cap(ui,&face_at(k,l,r,c));
                                             ui.vertical(|ui|{
-                                                ui.label(RichText::new(format!("{}  ·  L{} {}",face_at(k,l,r,c),l,layer_title(k,l))).font(bench::display(16.)).color(bench::accent()));
-                                                training_view::binding_details(ui, k, l, r, c);
+                                                ui.label(RichText::new(format!("{} · {}",face_at(k,l,r,c),layer_title(k,l))).font(bench::display(15.)).color(bench::ink()));
+                                                ui.collapsing("Key details",|ui|{training_view::binding_details(ui,k,l,r,c);});
                                                 #[cfg(target_os="linux")]
-                                                let safety_copy = access.message();
+                                                if access==edit_access::Access::UnsupportedKey{ui.small("Use the supported behavior editor for this binding.");}
                                                 #[cfg(not(target_os="linux"))]
-                                                let safety_copy = "Editing is available in the Linux desktop Workbench.";
-                                                ui.label(RichText::new(safety_copy).font(FontId::proportional(11.)).color(bench::dim()));
+                                                ui.small("Edit in the Linux desktop Workbench.");
                                             });
+                                            // Search can select a key without clicking the diagram.
+                                            // Keep a nearby action for that route, never a required
+                                            // second step after the user clicks a physical key.
                                             #[cfg(target_os="linux")]
-                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                if edit_ready {
-                                                    if bench::primary(ui, "Edit this key", true) { open_edit = edit_position; }
-                                                } else if bench::ghost(ui, "Edit", !self.editor.active()) {
-                                                    self.edit_guide_open = true;
-                                                }
-                                            });
+                                            if !self.editor.active()&&direct_select.is_none()&&edit_position.is_some(){
+                                                if bench::ghost(ui,"Edit key",true){direct_select=edit_position;}
+                                            }
                                         });
                                     });
                                 }
@@ -4295,29 +4367,42 @@ impl eframe::App for Desktop {
                 }
             }
             if let Some(pos)=open_edit {self.open_editor(pos);}
+            if let Some(pos)=direct_select {self.activate_key_editor(pos);}
             if self.edit_guide_open && !self.editor.active() {
-                let position = self.selected_key.and_then(|(layer, row, col)| Some(editor_state::Position {
-                    layer: u8::try_from(layer).ok()?, row: u8::try_from(row).ok()?, col: u8::try_from(col).ok()?,
-                }));
+                let position=self.key_edit_intent.as_ref().map(|i|i.snapshot.position).or_else(||self.selected_key.and_then(|(layer,row,col)|Some(editor_state::Position{
+                    layer:u8::try_from(layer).ok()?,row:u8::try_from(row).ok()?,col:u8::try_from(col).ok()?,
+                })));
+                let opening=self.key_edit_intent.as_ref().is_some_and(|i|i.opening);
                 let choice=self.take_control_choice();
                 let takeover_message=choice.as_ref().map(|c|self.take_control_readiness.message(c,self.generation,Instant::now()));
                 let can_takeover=choice.as_ref().is_some_and(|c|self.take_control_readiness.token(c,self.generation,Instant::now()).is_some());
-                let (close, next) = edit_access::guide(ctx, self.edit_access(position), self.selected_profile.as_deref(),self.can_start_guarded_usb(),takeover_message.as_deref(),can_takeover);
-                self.edit_guide_open = !close;
-                match next {
-                    Some(edit_access::Next::Devices) => {self.device_rail=true;self.desktop_rail_collapsed=false;},
-                    Some(edit_access::Next::StartGuarded) => self.start_guarded_usb(),
-                    Some(edit_access::Next::TakeControl)=>self.start_take_control(),
-                    Some(edit_access::Next::CheckTakeControl)=>{self.take_control_readiness.clear();self.edit_guide_open=true;},
-                    Some(edit_access::Next::Refresh) => self.refresh_shared(),
-                    Some(edit_access::Next::DefaultLayout) => {
-                        if let Some(layout) = self.layout.as_ref().and_then(|reply| reply.layout.as_ref()) {
-                            self.variant = layout.default_variant;
-                            self.selected_key = None;
-                            self.search.previewing = false;
+                let mut access=self.edit_access(position);
+                if opening&&(self.busy||self.pending_refresh.is_some()||self.layout.is_none()&&self.layout_error.is_none()){access=edit_access::Access::Reading;}
+                else if opening&&self.layout_error.is_some(){access=edit_access::Access::Refresh;}
+                else if !self.layout_stale&&position.is_some_and(|p|self.layout.as_ref().and_then(|r|r.keymap.as_ref()).and_then(|k|k.action(p.layer.into(),p.row.into(),p.col.into())).is_some_and(|a|!editor_state::editable_old(a,p.layer))){
+                    access=edit_access::Access::UnsupportedKey;
+                }
+                let target=self.key_edit_intent.as_ref().map(|i|i.label.as_str());
+                let (close,next)=edit_access::guide(ctx,access,target,self.key_edit_notice,opening,self.can_start_guarded_usb(),takeover_message.as_deref(),can_takeover);
+                if close&&next.is_none(){self.close_key_edit_guide();}
+                else if let Some(next)=next{
+                    self.edit_guide_open=false;
+                    match next{
+                        edit_access::Next::Devices=>{self.close_key_edit_guide();self.device_rail=true;self.desktop_rail_collapsed=false;},
+                        edit_access::Next::StartGuarded=>self.begin_key_edit_transition(false),
+                        edit_access::Next::TakeControl=>self.begin_key_edit_transition(true),
+                        edit_access::Next::CheckTakeControl=>{self.take_control_readiness.clear();self.edit_guide_open=true;},
+                        edit_access::Next::Refresh=>{self.refresh_shared();if self.key_edit_intent.is_some(){self.edit_guide_open=true;}},
+                        edit_access::Next::DefaultLayout=>{
+                            self.key_edit_intent=None;
+                            if let Some(layout)=self.layout.as_ref().and_then(|reply|reply.layout.as_ref()){
+                                self.variant=layout.default_variant;self.search.previewing=false;
+                                let present=position.filter(|p|layout.variants.get(layout.default_variant).is_some_and(|v|v.keys.iter().any(|k|k.row==usize::from(p.row)&&k.col==usize::from(p.col))));
+                                if let Some(p)=present{self.selected_key=Some((p.layer.into(),p.row.into(),p.col.into()));self.activate_key_editor(p);}
+                                else{self.selected_key=None;}
+                            }
                         }
                     }
-                    None => {}
                 }
             }
             self.show_editor(ctx);
@@ -4633,6 +4718,8 @@ mod tests {
             editor:editor_dialog::Dialog::default(),
             #[cfg(target_os="linux")]
             edit_guide_open: false,
+            #[cfg(target_os="linux")] key_edit_intent:None,
+            #[cfg(target_os="linux")] key_edit_notice:None,
             #[cfg(target_os="linux")]
             editor_layout_revision:0,
             #[cfg(target_os="linux")]
@@ -4928,6 +5015,53 @@ esac
         let (mut d,_)=test_viewer();d.busy=true;
         for i in 0..12{d.route_tx.send(Event::BackendDiagnostic(d.generation,format!("fixture {i}"))).unwrap();}
         d.drain();assert!(d.busy&&d.errors.is_empty()&&d.technical_notes.entries().count()==8);
+    }
+    #[cfg(target_os="linux")]
+    #[test]
+    fn direct_key_click_opens_ready_editor_and_local_read_only_intent_never_writes(){
+        let (mut d,requests)=test_viewer();
+        let session=serde_json::json!({"socket":"/tmp/test-owner.sock","product":"shortblock","serial":"rynk:fixture",
+            "vendor_id":0x4c4b,"product_id":0x4643,"instance":"12".repeat(16),"generation":1});
+        let live=serde_json::json!({"connected":true,"device":"shortblock","transport":"usb",
+            "owner_identity":"rynk:fixture","session_generation":1,"edit_session":session,"guarded_single_hid_enabled":true});
+        let layout=serde_json::json!({"connected":true,"device":"shortblock","transport":"usb",
+            "owner_identity":"rynk:fixture","session_generation":1,"edit_session":session,"capture_id":2,
+            "guarded_single_hid_enabled":true,"lock":{"locked":true,"unlocking":false},
+            "layout":{"default_variant":0,"variants":[{"name":"fixture","keys":[{"row":0,"col":0,"rect":{"x":0,"y":0,"w":1,"h":1}}]}]},
+            "keymap":{"rows":1,"cols":1,"layers":1,"labels":["A"],"actions":[{"Single":{"Key":{"Hid":"A"}}}]}});
+        let p=editor_state::Position{layer:0,row:0,col:0};
+        d.status=Some(serde_json::from_value(live.clone()).unwrap());
+        d.layout=Some(serde_json::from_value(layout.clone()).unwrap());d.editor_layout_revision=1;
+        d.activate_key_editor(p);assert!(d.editor.active());assert!(!d.edit_guide_open);assert!(requests.try_recv().is_err());
+        // A separate read-only view captures only a local navigation target.
+        let (mut d,requests)=test_viewer();
+        let mut read_status=live.clone();read_status["guarded_single_hid_enabled"]=false.into();read_status["edit_session"]=serde_json::Value::Null;
+        let mut read_layout=layout.clone();read_layout["guarded_single_hid_enabled"]=false.into();read_layout["edit_session"]=serde_json::Value::Null;
+        d.status=Some(serde_json::from_value(read_status.clone()).unwrap());
+        d.layout=Some(serde_json::from_value(read_layout.clone()).unwrap());
+        d.activate_key_editor(p);
+        assert!(!d.editor.active()&&d.edit_guide_open&&d.key_edit_intent.is_some());
+        assert!(requests.try_recv().is_err());
+        d.close_key_edit_guide();assert!(d.key_edit_intent.is_none()&&!d.edit_guide_open);
+        assert!(requests.try_recv().is_err());
+        // Simulate the successful deliberate handoff; the transport worker
+        // guard remains tested separately, not bypassed for hardware.
+        for changed in [false,true]{
+            d.status=Some(serde_json::from_value(read_status.clone()).unwrap());
+            d.layout=Some(serde_json::from_value(read_layout.clone()).unwrap());d.editor.observe(None);
+            d.activate_key_editor(p);let mut intent=d.key_edit_intent.take().unwrap();
+            d.reset_session();d.socket=Some("/tmp/test-owner.sock".into());d.ephemeral_edit=Some(("shortblock".into(),"rynk:fixture".into()));
+            intent.begin_opening(d.generation);d.key_edit_intent=Some(intent);d.edit_guide_open=true;
+            d.status=Some(serde_json::from_value(live.clone()).unwrap());
+            let mut fresh=layout.clone();
+            if changed{fresh["keymap"]["actions"][0]=serde_json::json!({"Single":{"Key":{"Hid":"B"}}});}
+            d.layout=Some(serde_json::from_value(fresh).unwrap());d.editor_layout_revision=1;
+            d.advance_key_edit_intent();
+            if changed{assert!(!d.editor.active()&&d.key_edit_notice.is_some());}
+            else{assert!(d.editor.active()&&!d.edit_guide_open&&d.selected_key==Some((0,0,0)));}
+            assert!(d.key_edit_intent.is_none()&&requests.try_recv().is_err());
+            d.reset_session();d.editor=editor_dialog::Dialog::default();d.socket=Some("/tmp/test-owner.sock".into());
+        }
     }
     #[cfg(target_os="linux")]
     #[test]
