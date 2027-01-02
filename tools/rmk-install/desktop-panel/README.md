@@ -64,7 +64,7 @@ and copies sample files to ${XDG_DATA_HOME:-~/.local/share}/ticklemykeys/desktop
 It refuses differing existing files or destination symlinks, provides a dry
 run, and rolls back newly created files on failure. Existing user Waybar,
 Quickshell, Omarchy, systemd, theme and TMK enrollment files are untouched.
-To upgrade from the exact published optional panel archive 72c842c2f0c1,
+To upgrade from either exact published optional panel archive (72c842c2f0c1 or 0e4feeb19456),
 extract this new reviewed archive, verify SHA256SUMS and preview:
 
 ```sh
@@ -94,6 +94,14 @@ using the same new archive:
 ```sh
 ./install-panel --rollback-reviewed --dry-run
 ./install-panel --rollback-reviewed
+```
+
+If this same candidate has both older releases backed up, rollback refuses to
+choose automatically. Specify the exact one you want to restore, first previewing:
+
+```sh
+./install-panel --rollback-reviewed --from-release 0e4feeb19456 --dry-run
+./install-panel --rollback-reviewed --from-release 0e4feeb19456
 ```
 
 A later edit is never silently reverted. Keep the backup and this archive.
@@ -215,7 +223,7 @@ TmkControl { model: tmkState } // content of your own panel/popup
 ```
 
 The example shell uses a non-reserving top-right window with a 150 ms fade, a visible Close button and Escape when focused. Keyboard focus is on demand only while open; it never requests exclusive focus. A reusable TmkControl stays without a close button unless `showClose: true` is requested by the embedding shell.
-The controls use Qt's system palette and offer board selection, fields,
+The controls explicitly color every visible surface and text role for readable contrast. They follow the same local Workbench theme preference; on Omarchy the exact active theme palette is used, otherwise Qt system colors. The shared embedded catalog is tested against the canonical source registry. Waybar/embedded bar text remains host-colored rather than forcing a terminal or desktop palette. The controls offer board selection, fields,
 size (S/M/L), follow and Workbench launch. Named Bluetooth slots display their local name; unnamed slots retain the numeric BT index. Compact typing status uses lowercase `wpm`. Standalone and Waybar can run together,
 but each creates its own read-only subscriber per active profile. Reuse one
 TmkModel in a native shell rather than creating one per widget. QML calls

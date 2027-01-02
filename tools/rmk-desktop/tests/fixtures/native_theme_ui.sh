@@ -38,6 +38,9 @@ xvfb-run -a -s "-screen 0 1280x900x24" bash -euc '
   state="$HOME/.local/state/omarchy/current"
   echo graphite > "$pref"; launch graphite; capture graphite; finish
   echo paper > "$pref"; launch paper; capture paper; finish
+  for theme in miasma default-light 2bit-demichrome inkpink rose-pine-dawn; do
+    echo "$theme" > "$pref"; launch "$theme"; capture "$theme"; finish
+  done
   echo system > "$pref"; launch omarchy; capture omarchy-tokyo
   mkdir "$state/next-theme"
   printf "mode = \"light\"\nbackground = \"#eff1f5\"\nforeground = \"#4c4f69\"\naccent = \"#1e66f5\"\ncyan = \"#179299\"\nred = \"#d20f39\"\n" > "$state/next-theme/colors.toml"
@@ -45,7 +48,7 @@ xvfb-run -a -s "-screen 0 1280x900x24" bash -euc '
   capture omarchy-latte-live; kill -0 "$app"; finish
   trap - EXIT
 '
-for entry in graphite:141619 paper:f5f5ef omarchy-tokyo:1a1b26 omarchy-latte-live:eff1f5; do
+for entry in graphite:141619 paper:f5f5ef miasma:222222 default-light:f9fafb 2bit-demichrome:211e20 inkpink:260d34 rose-pine-dawn:faf4ed omarchy-tokyo:1a1b26 omarchy-latte-live:eff1f5; do
   name=${entry%:*}; hex=${entry#*:}
   convert "$output/$name.png" -format %c histogram:info:- > "$output/$name.histogram"
   grep -qi "#${hex}" "$output/$name.histogram"

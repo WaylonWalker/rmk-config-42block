@@ -3,10 +3,12 @@ on:
   pull_request:
     paths:
       - tools/rmk-install/desktop-panel/**
+      - tools/shared-themes/**
       - .github/workflows/desktop-panel.yml
   push:
     paths:
       - tools/rmk-install/desktop-panel/**
+      - tools/shared-themes/**
       - .github/workflows/desktop-panel.yml
 permissions:
   contents: read
@@ -17,4 +19,4 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run multi-board status and installer fixtures
         working-directory: tools/rmk-install/desktop-panel
-        run: python3 -m unittest -v test_panel
+        run: python3 -m unittest -v test_panel test_theme_panel

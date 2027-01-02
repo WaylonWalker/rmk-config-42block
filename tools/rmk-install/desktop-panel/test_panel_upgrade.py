@@ -2,11 +2,11 @@
 """Test the actual immutable previous archive with the current installer."""
 import hashlib,io,os,pathlib,subprocess,sys,tarfile,tempfile,importlib.machinery,importlib.util
 HERE=pathlib.Path(__file__).resolve().parent
-SOURCE="tmk-desktop-panel-72c842c2f0c1/"
-EXPECTED="3c0330f0b4777b4b16cd77d0d6fdcd1fe63f8147b84569a3b246b17127cbbdfc"
+PREVIOUS={"3c0330f0b4777b4b16cd77d0d6fdcd1fe63f8147b84569a3b246b17127cbbdfc":"tmk-desktop-panel-72c842c2f0c1/",
+          "42436bb0aa3c9653cdb95e7e019b7c2324a56a54be26aefb9e268a16486a24e5":"tmk-desktop-panel-0e4feeb19456/"}
 def main():
     raw=pathlib.Path(sys.argv[1]).read_bytes()
-    assert hashlib.sha256(raw).hexdigest()==EXPECTED
+    SOURCE=PREVIOUS[hashlib.sha256(raw).hexdigest()]
     with tempfile.TemporaryDirectory() as d:
         root=pathlib.Path(d);prior=root/"prior";prior.mkdir()
         with tarfile.open(fileobj=io.BytesIO(raw)) as t:
@@ -70,4 +70,44 @@ def main():
         else:raise AssertionError("Expected injected failure")
         assert a.read_bytes()==b"old-a" and b.read_bytes()==b"old-b"
         print("Exact previous public archive installed, dry-run upgrade, upgrade, idempotence, dry-run rollback, rollback and edit/symlink refusals passed.")
-if __name__=="__main__":main()
+def both_archives(v1,v2):
+    """Actual v1→v3 rollback→v2→v3 leaves two valid backups; require explicit source."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root=pathlib.Path(tmp);home=root/"home";home.mkdir()
+        env=dict(os.environ,HOME=str(home),XDG_DATA_HOME=str(home/"data"),XDG_CONFIG_HOME=str(home/"config"),PATH=str(home/".local/bin")+":"+os.environ["PATH"])
+        def extract(path):
+            raw=pathlib.Path(path).read_bytes();source=PREVIOUS[hashlib.sha256(raw).hexdigest()];dest=root/source.rstrip("/");dest.mkdir()
+            with tarfile.open(fileobj=io.BytesIO(raw)) as tar:
+                for m in tar.getmembers():
+                    if m.isdir():continue
+                    assert m.isfile() and m.name.startswith(source)
+                    rel=pathlib.PurePosixPath(m.name[len(source):]);assert not rel.is_absolute() and ".." not in rel.parts
+                    target=dest/rel;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(tar.extractfile(m).read());target.chmod(m.mode)
+            return dest
+        a,b=extract(v1),extract(v2)
+        def cmd(src,*args,ok=True):
+            r=subprocess.run([sys.executable,str(src/"install-panel"),*args],env=env,capture_output=True,text=True)
+            assert (r.returncode==0)==ok,(r.stdout,r.stderr)
+            return r
+        share=home/"data/ticklemykeys/desktop-panel";helper=home/".local/bin/tmk-panel"
+        assets=("tmk-panel","waybar.jsonc","waybar.css","quickshell/shell.qml","quickshell/TmkControl.qml","quickshell/TmkModel.qml","quickshell/TmkIndicator.qml")
+        def verify(src):
+            for name in assets:
+                actual=helper if name=="tmk-panel" else share/name
+                assert actual.read_bytes()==(src/name).read_bytes(),name
+        cmd(a);verify(a)
+        # Refuse a mixed claim. Keep every other original byte.
+        q=share/"quickshell/TmkControl.qml";q.write_bytes((b/"quickshell/TmkControl.qml").read_bytes());cmd(HERE,"--upgrade-reviewed",ok=False)
+        assert helper.read_bytes()==(a/"tmk-panel").read_bytes() and q.read_bytes()==(b/"quickshell/TmkControl.qml").read_bytes();q.write_bytes((a/"quickshell/TmkControl.qml").read_bytes());verify(a)
+        cmd(HERE,"--upgrade-reviewed","--from-release","0e4feeb19456",ok=False);verify(a)
+        cmd(HERE,"--upgrade-reviewed");verify(HERE);cmd(HERE,"--rollback-reviewed");verify(a)
+        cmd(b,"--upgrade-reviewed");verify(b);cmd(HERE,"--upgrade-reviewed");verify(HERE)
+        cmd(HERE,"--rollback-reviewed",ok=False);verify(HERE)
+        cmd(HERE,"--rollback-reviewed","--from-release","0e4feeb19456","--dry-run");verify(HERE)
+        cmd(HERE,"--rollback-reviewed","--from-release","0e4feeb19456");verify(b)
+        cmd(HERE,"--upgrade-reviewed");verify(HERE)
+        cmd(HERE,"--rollback-reviewed","--from-release","72c842c2f0c1");verify(a)
+        print("Both exact previous archives: mixed payload and ambiguous rollback refused; explicit rollback to either verified complete backup passed.")
+if __name__=="__main__":
+    if len(sys.argv)==3:both_archives(*sys.argv[1:])
+    else:main()

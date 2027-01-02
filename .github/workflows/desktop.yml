@@ -4,11 +4,13 @@ on:
     branches: [main]
     paths:
       - 'tools/rmk-desktop/**'
+      - 'tools/shared-themes/**'
       - '.github/workflows/desktop.yml'
       - 'tools/rmk-status/**'
   pull_request:
     paths:
       - 'tools/rmk-desktop/**'
+      - 'tools/shared-themes/**'
       - '.github/workflows/desktop.yml'
       - 'tools/rmk-status/**'
   workflow_dispatch:
