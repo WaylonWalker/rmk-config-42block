@@ -747,8 +747,8 @@ impl FactoryPanel{
             else{path_field(ui,"Exact pinned checkout (optional)",&mut self.source_path);path_field(ui,"New source directory",&mut self.output_path);path_field(ui,"Private build cache",&mut self.cache_path);}
             ui.checkbox(&mut self.offline,"Offline mode (cached dependencies only)");
             ui.label(egui::RichText::new("First build may download pinned public dependencies. Build tools must already be installed.").color(bench::dim()));
-            if ui.button("Check build tools").clicked(){self.check_tools(ui.ctx());}
-            if let Some(result)=&self.doctor_result{match result{Ok(())=>{ui.label(egui::RichText::new("Tools checked · no dependencies downloaded").color(bench::accent()));},Err(hint)=>{ui.label("Before building:");ui.label(hint);}}}
+            if ui.button(if self.doctor_result.as_ref().is_some_and(Result::is_err){"Recheck build tools"}else{"Check build tools"}).clicked(){self.check_tools(ui.ctx());}
+            
             ui.collapsing("Build prerequisites",|ui|{ui.label("Python 3.11+, Rust 1.101.0, ARM target, flip-link 0.1.12, ARM GCC/newlib, libclang and llvm-tools. Install explicitly, then check again. No tools are installed by Workbench.");});
             let valid=self.validated.as_ref().is_some_and(|(old,_,_)|self.draft.body().as_ref().is_ok_and(|b|b==old));
             ui.horizontal_wrapped(|ui|{
@@ -773,7 +773,7 @@ impl FactoryPanel{
                     if std::env::var("TMK_REDUCE_MOTION").ok().as_deref()!=Some("1"){ui.spinner();}
                     ui.label(egui::RichText::new(display(&self.stage)).strong().color(bench::cyan()));
                 }
-                ui.label(&self.notice);
+                if self.notice=="Build tools need attention."&&!self.busy(){if let Some(Err(hint))=&self.doctor_result{ui.label("Build tools:");ui.label(hint);}else{ui.label(&self.notice);}}else{ui.label(&self.notice);}
                 if self.busy()&&ui.button(if self.checking_doctor{"Cancel check"}else{"Cancel build"}).clicked(){if let Some(c)=&self.cancel{c.store(true,Ordering::Release);self.notice=if self.checking_doctor{"Stopping tools check…".into()}else{"Stopping local build…".into()};}}
             });
         });
