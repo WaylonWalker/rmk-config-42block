@@ -13,11 +13,39 @@ PROFILE=re.compile(r"(?:default|board-[0-9a-f]{12})")
 VERSION=re.compile(r"v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)")
 FIELDS=("connected","session_generation","transport","layer","layer_name","battery_percent","charge_state","profile","connected_profiles","bonded_profiles","active_transport","preferred_transport","wpm","sleeping","leds","error_present")
 
-def styled(text, code, stream=None):
+# Semantic roles shared with the native and panel theme inventory. Terminal
+# rendering deliberately adapts to the user's terminal ANSI palette rather
+# than forcing RGB/256-color, changing the background, or reducing contrast
+# with "dim"/gray text. Color is supplemental to explicit status labels.
+TERMINAL_ROLES={
+    "canvas":None,"surface":None,"raised":None,"ink":None,"muted":None,
+    "accent":"1;36","accent_ink":None,"accent_fill":None,"border":None,
+    "error":"1;31","warning":"1;33","success":"1;32","heading":"1",
+}
+
+def styled(text, role, stream=None, *, machine=False):
     stream = sys.stdout if stream is None else stream
-    if stream.isatty() and "NO_COLOR" not in os.environ and os.environ.get("TERM") not in (None, "", "dumb"):
+    code=TERMINAL_ROLES.get(role)
+    if (code and not machine and stream.isatty() and "NO_COLOR" not in os.environ
+        and os.environ.get("CLICOLOR")!="0" and os.environ.get("TERM") not in (None,"","dumb")):
         return f"\033[{code}m{text}\033[0m"
     return text
+
+def machine_output(args):
+    # Several native operations always return JSON/NDJSON even without a flag.
+    # Their diagnostics must also remain plain, including when stderr is a TTY.
+    return bool(getattr(args,"json",False) or getattr(args,"version_json",False)
+        or args.command in {"schema","setup","status","events","inspect","layout",
+            "find","config","behaviors","macro","inventory","firmware","factory"}
+        or (args.command=="skill" and getattr(args,"skill_command",None)=="install"))
+
+class PlainArgumentParser(argparse.ArgumentParser):
+    def __init__(self,*args,**kwargs):
+        # argparse added automatic colored help/errors in Python 3.14.
+        # Keep parser diagnostics deterministic and plain across supported
+        # interpreters; the human presentation below colors semantic roles.
+        if sys.version_info >= (3,14):kwargs.setdefault("color",False)
+        super().__init__(*args,**kwargs)
 
 def terminal_ui():
     return sys.stdout.isatty() and os.environ.get("TERM") not in (None, "", "dumb")
@@ -162,8 +190,8 @@ def render(s):
     def val(key):return "—"if s[key]is None else str(s[key])
     profile="—"if s["profile"]is None else f"BT{s['profile']}"
     battery="—"if s["battery_percent"]is None else f"{s['battery_percent']}%"
-    return ("TMK  •  "+s["device"]+"  ["+s["profile_id"]+"]\n"
-            +(styled("● LIVE","1;32")if s["connected"]else styled("○ OFFLINE","1;33"))+"  |  transport "+val("transport")+"\n"
+    return (styled("TMK  •  "+s["device"]+"  ["+s["profile_id"]+"]","heading")+"\n"
+            +(styled("● LIVE","success")if s["connected"]else styled("○ OFFLINE","warning"))+"  |  transport "+val("transport")+"\n"
             +"Layer     "+val("layer_name")+"  ("+val("layer")+")\n"
             +"WPM       "+val("wpm")+"\n"
             +"Battery   "+battery+"  "+val("charge_state")+"\n"
@@ -1502,7 +1530,7 @@ def command_parsers(parser,prefix=()):
 
 
 def parse(argv):
-    p=argparse.ArgumentParser(prog="tmk",usage="tmk [options] <command> [arguments]",allow_abbrev=False,formatter_class=argparse.RawDescriptionHelpFormatter,description="Tickle My Keys — keyboard Workbench and local owner tools. Device commands use explicit exact identities; no second transport or automatic fallback.")
+    p=PlainArgumentParser(prog="tmk",usage="tmk [options] <command> [arguments]",allow_abbrev=False,formatter_class=argparse.RawDescriptionHelpFormatter,description="Tickle My Keys — keyboard Workbench and local owner tools. Device commands use explicit exact identities; no second transport or automatic fallback.")
     p.add_argument("--skill",action="store_true",help="Print the agent workflow and complete help generated from this installed CLI")
     p.add_argument("--version","-V",action="store_true",help="Show installed version");p.add_argument("--version-json",action="store_true",help="Show installed release manifest as JSON")
     sub=p.add_subparsers(dest="command",prog="tmk")
@@ -1672,7 +1700,7 @@ def main(argv=None):
     if a.skill:
         sys.stdout.write(skill_text(p));return 0
     if not(a.version or a.version_json or a.command):
-        print(styled("TMK · Tickle My Keys","1;32"))
+        print(styled("TMK · Tickle My Keys","accent"))
         print("\nExamples: tmk gui · tmk devices --json · tmk status --profile default --json")
         print("\nUse `tmk --help` for commands and `tmk --skill` for the current agent contract.")
         return 0
@@ -1693,9 +1721,9 @@ def main(argv=None):
             rows=devices()
             if a.json:write_json({"schema":1,"profiles":rows})
             else:
-                if rows and terminal_ui():print(styled(f"{'PROFILE':<22} {'BOARD':<28} OWNER","1"))
+                if rows and terminal_ui():print(styled(f"{'PROFILE':<22} {'BOARD':<28} OWNER","heading"))
                 for r in rows:
-                    state=styled("active","32") if r["active"] else styled("stopped","33")
+                    state=styled("active","success") if r["active"] else styled("stopped","warning")
                     print(f"{r['profile_id']:<22} {(r['alias'] or r['device'] or 'Unknown'):<28} {state}"+("  [pinned]"if r["pinned"]else""))
                 if not rows:print("No enrolled board. Open tmk gui to enroll.")
             return 0
@@ -1782,6 +1810,6 @@ def main(argv=None):
     except KeyboardInterrupt:return 130
     except BrokenPipeError:return 0
     except (ValueError,OSError,subprocess.SubprocessError)as e:
-        print(styled("tmk:","1;31",sys.stderr)+f" {e}",file=sys.stderr);return 1
+        print(styled("tmk:","error",sys.stderr,machine=machine_output(a))+f" {e}",file=sys.stderr);return 1
 
 if __name__=="__main__":sys.exit(main())
