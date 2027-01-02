@@ -1,7 +1,7 @@
 import QtQuick
 Item {
     width: 350; height: 520
-    property string fixtureTheme: "olive"
+    property string fixtureTheme: "olive"\n    property var fixtureColors: null
     QtObject {
         id: fake
         property bool busy: false
@@ -15,8 +15,8 @@ Item {
     TmkControl {
         objectName: "themePanel"
         anchors.fill: parent; model: fake; showClose: true
-        surface: fixtureTheme==="olive" ? "#454c26" : fixtureTheme==="light" ? "#f4f1e7" : "#1a1b26"
-        ink: fixtureTheme==="olive" ? "#181a12" : fixtureTheme==="light" ? "#161810" : "#a9b1d6"
-        accent: fixtureTheme==="olive" ? "#778349" : fixtureTheme==="light" ? "#aabb70" : "#7aa2f7"
+        surface: fixtureColors ? fixtureColors.surface : fixtureTheme==="olive" ? "#454c26" : fixtureTheme==="light" ? "#f4f1e7" : "#1a1b26"
+        ink: fixtureColors ? fixtureColors.ink : fixtureTheme==="olive" ? "#181a12" : fixtureTheme==="light" ? "#161810" : "#a9b1d6"
+        accent: fixtureColors ? fixtureColors.accent : fixtureTheme==="olive" ? "#778349" : fixtureTheme==="light" ? "#aabb70" : "#7aa2f7"
     }
 }

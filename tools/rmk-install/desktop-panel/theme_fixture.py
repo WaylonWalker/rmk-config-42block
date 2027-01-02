@@ -1,9 +1,9 @@
-import os,sys
+import os,sys,json
 from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND","software")
-from PySide6.QtCore import QUrl,QObject
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QUrl,QObject,QRect
+from PySide6.QtGui import QGuiApplication,QImage,QPainter,QColor
 from PySide6.QtQuick import QQuickView
 from PySide6.QtTest import QTest
 
@@ -38,3 +38,24 @@ for mode in ("olive","light","night"):
                    if min(image.pixelColor(x,y).red(),image.pixelColor(x,y).green(),image.pixelColor(x,y).blue())>245)
         assert bright<image.width()*image.height()*0.09,bright
     print(mode,{"ink":ratio(ink,surface),"muted":ratio(muted,surface),"accent":ratio(accent,surface),"edge":ratio(edge,raised)})
+
+catalog=json.loads((root.parent.parent/"shared-themes/catalog.json").read_text())
+rows=catalog["themes"]
+sheet=QImage(10*180,10*286,QImage.Format.Format_RGB32);sheet.fill(QColor("#202020"))
+painter=QPainter(sheet)
+for i,row in enumerate(rows):
+    roles=row["roles"]
+    view.rootObject().setProperty("fixtureColors",{"surface":roles["canvas"],"ink":roles["ink"],"accent":roles["accent"]})
+    QTest.qWait(40);app.processEvents()
+    ink,surface,raised,muted,accent,edge=[panel.property(k) for k in ("safeInk","surface","raised","muted","safeAccent","edge")]
+    assert ratio(ink,surface)>=4.49,(row["id"],"ink")
+    assert ratio(muted,surface)>=4.49,(row["id"],"muted")
+    assert ratio(accent,surface)>=4.49,(row["id"],"accent")
+    assert ratio(edge,raised)>=2.99,(row["id"],"edge")
+    image=view.grabWindow();assert not image.isNull()
+    x=(i%10)*180;y=(i//10)*286
+    painter.drawImage(QRect(x+3,y+3,174,258),image)
+    painter.setPen(QColor("#ffffff"));painter.drawText(x+4,y+278,row["label"][:26])
+painter.end()
+assert sheet.save(str(out/"all-94-actual-palettes.png"))
+print("Actual Qt batch rendered",len(rows),"palettes")
