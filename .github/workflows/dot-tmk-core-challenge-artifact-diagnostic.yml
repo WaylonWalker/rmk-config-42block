@@ -1,0 +1,54 @@
+name: Read-only exact challenge screenshot diagnostic
+on:
+  push:
+    branches: [dot/tmk-core-challenge-artifact-diagnostic-20270102]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  inspect:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Exact QA-only child
+        run: |
+          test "$(git rev-parse HEAD^)" = 932f4ce6b5a834e3ea1c85f537aea9dfd2696516
+          test "$(git rev-parse HEAD^^{tree})" = d4307860be8f9b68bf0b07dbfc8ddf678abb9fce
+          ! git diff --name-only HEAD^ HEAD | grep '^tools/.*/src/'
+      - name: Verify original failed and prior qualified reference artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p failure reference diagnostic
+          gh api repos/WaylonWalker/rmk-config-42block/actions/artifacts/18485153084/zip > failure.zip
+          printf '%s  failure.zip\n' 0b59e29caff3d211540136981ada9877670b1ed2636b4a2a0fe46cb66484966f | sha256sum -c
+          unzip -q failure.zip -d failure
+          (cd failure; sha256sum -c PROOF-SHA256)
+          test "$(cat failure/SOURCE-COMMIT)" = 932f4ce6b5a834e3ea1c85f537aea9dfd2696516
+          test "$(cat failure/SOURCE-TREE)" = d4307860be8f9b68bf0b07dbfc8ddf678abb9fce
+          grep -Fx "c5f71c8c2aaeb22160c2ede9befe70a8dab050698d628f88b2cd20f05ec79163  tools/rmk-desktop/target/x86_64-unknown-linux-gnu/release/rmk-desktop" failure/BINARY-SHA256
+          grep -Fx "c349f867440071e4874dab8954a42851af4f72cc12cad51361486f0a27599d8e  tools/rmk-status/target/x86_64-unknown-linux-gnu/release/rmk-status" failure/BINARY-SHA256
+          gh api repos/WaylonWalker/rmk-config-42block/actions/artifacts/18483499652/zip > reference.zip
+          printf '%s  reference.zip\n' 20602b77802ff650c78aba72c0bf4486d2ab486ca3c0100e31e371e301ec4c7e | sha256sum -c
+          unzip -q reference.zip -d reference
+          (cd reference; sha256sum -c SHA256SUMS)
+          test "$(cat reference/SOURCE-COMMIT)" = 77d01da129402cf025b10a30fbda016da0e6f6d1
+          cp failure/{SOURCE-COMMIT,SOURCE-TREE,BINARY-SHA256,SCOPE} diagnostic/
+          sha256sum failure.zip reference.zip > diagnostic/ORIGINAL-ARTIFACTS
+      - name: Inspect actual screenshot pixels and targeted visible text only
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y --no-install-recommends python3-pil tesseract-ocr
+          /usr/bin/python3 tools/rmk-desktop/tests/fixtures/challenge_artifact_diagnostic.py
+          (cd diagnostic; find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: exact-challenge-artifact-diagnostic
+          path: diagnostic/
+          if-no-files-found: error
