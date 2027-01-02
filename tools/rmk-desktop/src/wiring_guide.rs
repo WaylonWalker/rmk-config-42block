@@ -110,7 +110,7 @@ fn load(guide: &str, matrix: &str, catalog: &str) -> Result<Data, &'static str> 
     Ok(Data { guide:g,matrix:m })
 }
 
-#[cfg(all(target_os="linux",feature="first-flash-beta"))]
+#[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
 fn setup_model_id(model: &Model) -> Option<&str> {
     (model.wiring_status=="source_matched_physical_unverified"
         && matches!(model.id.as_str(),"shortblock"|"portajohn"|"wyatt-macro15"))
@@ -149,12 +149,12 @@ pub struct PanelState {
 }
 impl PanelState {
     pub fn show(&mut self, ctx: &egui::Context,
-        #[cfg(all(target_os="linux",feature="first-flash-beta"))] can_continue: bool,
+        #[cfg(all(target_os="linux",feature="first-flash-review-beta"))] can_continue: bool,
     ) -> Option<String> {
         if !self.open { return None; }
-        #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+        #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
         let mut chosen=None;
-        #[cfg(not(all(target_os="linux",feature="first-flash-beta")))]
+        #[cfg(not(all(target_os="linux",feature="first-flash-review-beta")))]
         let chosen=None;
         if self.data.is_none(){self.data=Some(load(GUIDE,MATRIX,CATALOG));}
         let previous=self.model;
@@ -266,11 +266,11 @@ impl PanelState {
                 ui.hyperlink_to("Pinned firmware source",&model.source_config);
                 ui.hyperlink_to("Manual first flash reference","https://ticklemykeys.com/workbench/#first-flash");
             }
-            #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+            #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
             if let Some(id)=setup_model_id(model) {
                 if matches!(current,Page::Check(4|5|6)){
-                    ui.small("Experimental firmware setup is separate; confirm the actual board again.");
-                    if ui.add_enabled(can_continue,egui::Button::new("Continue to firmware setup")).clicked(){chosen=Some(id.to_owned());}
+                    ui.small("Firmware review is separate; confirm the actual board again.");
+                    if ui.add_enabled(can_continue,egui::Button::new("Continue to firmware review")).clicked(){chosen=Some(id.to_owned());}
                     if !can_continue{ui.small("Finish or close existing setup first.");}
                 }
             }
@@ -329,7 +329,7 @@ mod tests {
         assert_eq!(sam.wiring_status,"hold_population_mismatch");
         assert!(d.guide.boards.iter().filter(|b|["ironhorse","experimental"].contains(&b.id.as_str())).all(|b|b.wiring_reference_id.is_none()));
     }
-    #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+    #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
     #[test] fn setup_link_only_source_matched_models() {
         let d=load(GUIDE,MATRIX,CATALOG).unwrap();
         let allowed: Vec<_>=d.guide.boards.iter().filter_map(setup_model_id).collect();
@@ -364,17 +364,17 @@ mod tests {
             ctx.set_visuals(crate::bench::visuals());
             let mut p=PanelState {open:true,model:Some(1),step:2,..Default::default()};
             let out=ctx.run(egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,size)),..Default::default()},|ctx|{
-                #[cfg(not(all(target_os="linux",feature="first-flash-beta")))]
+                #[cfg(not(all(target_os="linux",feature="first-flash-review-beta")))]
                 assert!(p.show(ctx).is_none());
-                #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+                #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
                 assert!(p.show(ctx,false).is_none());
             });
             assert!(!out.shapes.is_empty());
             p.step=3;
             let out=ctx.run(egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,size)),..Default::default()},|ctx|{
-                #[cfg(not(all(target_os="linux",feature="first-flash-beta")))]
+                #[cfg(not(all(target_os="linux",feature="first-flash-review-beta")))]
                 assert!(p.show(ctx).is_none());
-                #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+                #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
                 assert!(p.show(ctx,false).is_none());
             });
             assert!(!out.shapes.is_empty());

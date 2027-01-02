@@ -14,11 +14,11 @@ mod maintenance_diagnostics;
 mod live_key_preview;
 mod wiring_guide;
 mod guide_viewport;
-#[cfg(all(target_os="linux",feature="first-flash-beta"))]
+#[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
 mod first_flash;
-#[cfg(all(target_os="linux",feature="first-flash-beta"))]
+#[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
 mod first_flash_transfer;
-#[cfg(all(target_os="linux",feature="first-flash-beta"))]
+#[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
 mod first_flash_gui;
 mod portable;
 mod practice;
@@ -890,7 +890,7 @@ fn worker(backend: PathBuf, requests: Receiver<Request>, events: UiEventSender, 
             #[cfg(target_os="linux")]
             Ok(Request::Edit(generation,path,request))=>{
                 if epoch.load(Ordering::Acquire)!=generation {
-                    #[cfg(feature="first-flash-beta")]
+                    #[cfg(feature="first-flash-review-beta")]
                     let _=events.send(Event::Edit(generation,request.request_id(),Err("Obsolete queued operation".into())));
                     continue
                 }
@@ -1139,11 +1139,11 @@ impl SharedIdentity {
 
 // Track actual queued/running owner/editor operations independently of UI
 // busy or generation; reset_session must not clear unresolved mutations.
-#[cfg(all(target_os="linux",feature="first-flash-beta"))]
+#[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
 struct FirmwareMutationFence(Option<usize>);
-#[cfg(all(target_os="linux",feature="first-flash-beta"))]
+#[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
 impl Default for FirmwareMutationFence{fn default()->Self{Self(Some(0))}}
-#[cfg(all(target_os="linux",feature="first-flash-beta"))]
+#[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
 impl FirmwareMutationFence{
     fn submitted(&mut self){self.0=self.0.and_then(|n|n.checked_add(1));}
     fn settled(&mut self){self.0=self.0.and_then(|n|n.checked_sub(1));}
@@ -1257,9 +1257,9 @@ struct Desktop {
     factory_project: Option<factory_ui::FactoryPanel>,
     diagnostics: maintenance_diagnostics::PanelState,
     wiring_guide: wiring_guide::PanelState,
-    #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+    #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
     firmware_transfer: first_flash_gui::PanelState,
-    #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+    #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
     firmware_mutations: FirmwareMutationFence,
     layout: Option<LayoutReply>,
     layout_error: Option<String>,
@@ -1327,9 +1327,9 @@ impl Desktop {
             maintenance: maintenance::PanelState::with_wake(wake.clone()),
             #[cfg(all(target_os="linux",feature="factory-source-beta"))]
             factory_project: None, diagnostics: maintenance_diagnostics::PanelState::default(), wiring_guide: wiring_guide::PanelState::default(), layout: None, layout_error: None, layout_stale: false, busy: false,
-            #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+            #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
             firmware_transfer: first_flash_gui::PanelState::default(),
-            #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+            #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
             firmware_mutations:FirmwareMutationFence::default(),
             monitoring: false, variant: 0, preview_layer: None, search: SearchState::default(), selected_key: None,
             #[cfg(target_os="linux")]
@@ -1493,7 +1493,7 @@ impl Desktop {
             if self.owner_read_pending.take().is_none(){self.owner_other_pending=self.owner_other_pending.saturating_sub(1);}
             self.busy=false;
         }
-        #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+        #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
         if sent.is_ok(){self.firmware_mutations.submitted();}
     }
     fn apply_owner_read(&mut self,id:u64,kind:OwnerRead,result:Result<OwnerReadReply,String>){
@@ -1837,7 +1837,7 @@ impl Desktop {
             (self.helper.is_none()&&self.launch_profile.is_some()){return false}
         #[cfg(target_os="linux")]
         if self.editor.active()||self.edit_guide_open||self.behavior_panel.open||self.behavior_panel.is_pending()||self.combo_panel.open||self.combo_panel.pending(){return false}
-        #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+        #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
         if self.firmware_transfer.open||self.firmware_transfer.active_transfer()||!self.firmware_mutations.clear(){return false}
         true
     }
@@ -2532,7 +2532,7 @@ impl Desktop {
         #[cfg(target_os="linux")]
         if self.editor.active()||self.edit_guide_open||self.behavior_panel.open||self.behavior_panel.is_pending()||self.combo_panel.open||self.combo_panel.pending()||self.editor_reopen.is_some()||self.takeover_pending.is_some()||
             self.takeover_uncertain||self.direct_edit_pending.is_some()||self.direct_edit_uncertain||self.acquired_edit_session.is_some(){return None}
-        #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+        #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
         if self.firmware_transfer.open||self.firmware_transfer.active_transfer()||!self.firmware_mutations.clear(){return None}
         let profile=self.expected_profile.as_ref()?;
         let path=self.socket.as_ref()?;
@@ -2581,7 +2581,7 @@ impl Desktop {
         if self.editor.active()||self.edit_guide_open||self.behavior_panel.open||self.behavior_panel.is_pending()||self.combo_panel.open||self.combo_panel.pending()||self.editor_reopen.is_some()||
             self.takeover_pending.is_some()||self.takeover_uncertain||self.direct_edit_pending.is_some()||
             self.direct_edit_uncertain||self.acquired_edit_session.is_some(){return None}
-        #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+        #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
         if self.firmware_transfer.open||self.firmware_transfer.active_transfer()||!self.firmware_mutations.clear(){return None}
         let profile=self.expected_profile.as_ref()?;
         if self.helper.is_none()||self.selected_profile.as_ref()!=Some(&profile.id)||self.socket.as_ref()!=Some(&profile.socket)||
@@ -2894,7 +2894,7 @@ impl Desktop {
         let id=request.request_id();
         let sent=self.socket.clone().is_some_and(|path|self.tx.send(Request::ComboEdit(self.generation,path,request)).is_ok());
         if !sent{let live=self.combo_selection();self.combo_panel.receive(id,Err("Owner worker unavailable".into()),live.as_ref());}
-        #[cfg(feature="first-flash-beta")]
+        #[cfg(feature="first-flash-review-beta")]
         if sent{self.firmware_mutations.submitted();}
     }
     #[cfg(target_os="linux")]
@@ -2980,7 +2980,7 @@ impl Desktop {
                     if sent.is_err(){
                         self.receive_edit(id,Err("Owner worker unavailable".into()));
                     }
-                    #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+                    #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
                     if sent.is_ok(){self.firmware_mutations.submitted();}
                 }
             },
@@ -3000,7 +3000,7 @@ impl Desktop {
         self.selected = None;
         let _ = self.tx.send(Request::Stop);
     }
-    #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+    #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
     fn firmware_transfer_quiescent(&self,backlog:bool)->bool{
         !backlog&&!self.busy&&!self.ephemeral_usb&&self.ephemeral_edit.is_none()&&self.ephemeral_reader.is_none()&&!self.reader_opening&&self.takeover_pending.is_none()&&self.direct_edit_pending.is_none()&&self.firmware_mutations.clear()&&
         self.pending_enrollment.is_none()&&self.pending_refresh.is_none()&&
@@ -3014,7 +3014,7 @@ impl Desktop {
             let Ok(event) = self.rx.try_recv() else { return false };
             // Consume completion before generation filtering, including stale
             // operations; never clear this fence merely because UI busy changed.
-            #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+            #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
             if matches!(&event,Event::Owner(..)|Event::Registry(..)|Event::SerialLease(..)|Event::OwnerRead(..)|Event::Edit(..)|Event::ComboEdit(..)){
                 self.firmware_mutations.settled();
             }
@@ -3532,12 +3532,12 @@ impl eframe::App for Desktop {
         if !ctx.input(|i|i.focused)||self.practice_open||self.game_open||self.diagnostics.open||self.wiring_guide.open{self.live_key_preview.stop();}
         #[cfg(target_os="linux")]
         if self.reader_opening||self.editor.active()||self.editor.quick_mode()||self.editor.has_batch()||self.edit_guide_open||self.combo_panel.open||self.behavior_panel.open {self.live_key_preview.stop();}
-        #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+        #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
         if self.firmware_transfer.open||self.firmware_transfer.active_transfer(){self.live_key_preview.stop();}
         #[cfg(all(target_os="linux",feature="factory-source-beta"))]
         if self.factory_project.is_some(){self.live_key_preview.stop();}
 
-        #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+        #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
         {
             self.firmware_transfer.poll();
             if self.firmware_transfer.active_transfer(){
@@ -3672,9 +3672,9 @@ impl eframe::App for Desktop {
         // Status/transfer polling above remains live; no other editor, overlay or
         // maintenance UI is drawn or accepts input behind this route.
         if self.wiring_guide.open {
-            #[cfg(not(all(target_os="linux",feature="first-flash-beta")))]
+            #[cfg(not(all(target_os="linux",feature="first-flash-review-beta")))]
             let _=self.wiring_guide.show(ctx);
-            #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+            #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
             {
                 let can_continue=self.firmware_transfer.can_accept_wiring_handoff();
                 if let Some(id)=self.wiring_guide.show(ctx,can_continue){
@@ -3730,7 +3730,7 @@ impl eframe::App for Desktop {
         #[cfg(target_os="linux")] let reader_live=self.reader_live_owner();
         let diagnostic_available=!self.wiring_guide.open;
         #[cfg(target_os="linux")] let diagnostic_available=diagnostic_available&&!self.editor.active()&&!self.edit_guide_open;
-        #[cfg(all(target_os="linux",feature="first-flash-beta"))] let diagnostic_available=diagnostic_available&&!self.firmware_transfer.open;
+        #[cfg(all(target_os="linux",feature="first-flash-review-beta"))] let diagnostic_available=diagnostic_available&&!self.firmware_transfer.open;
         let mode = if bound_owner { "Edit" } else { "Read only" };
         egui::TopBottomPanel::top("masthead")
             .frame(egui::Frame::new().fill(bench::plate_color()).inner_margin(egui::Margin::symmetric(14, 8)))
@@ -3786,7 +3786,7 @@ impl eframe::App for Desktop {
                     let game_allowed=!self.wiring_guide.open;
                     #[cfg(target_os="linux")]
                     let game_allowed=game_allowed&&!self.editor.active()&&!self.edit_guide_open;
-                    #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+                    #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
                     let game_allowed=game_allowed&&!self.firmware_transfer.open;
                     if ui.add_enabled(game_allowed,egui::Button::new("Key course")).clicked(){
                         self.practice_open=false;self.practice.clear();
@@ -4012,7 +4012,7 @@ impl eframe::App for Desktop {
             let guide_available=!self.editor.active() && !self.edit_guide_open;
             #[cfg(not(target_os="linux"))]
             let guide_available=true;
-            #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+            #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
             let guide_available=guide_available&&!self.firmware_transfer.open;
             #[cfg(target_os="linux")] if self.bound_edit_owner()&&!self.editor.active()&&!self.editor.quick_mode()&&bench::primary(ui,"Edit keys",true){self.editor.enable_quick();}
             if bench::ghost(ui,"Assembly / wiring guide",guide_available){self.wiring_guide.open=true;}
@@ -4025,8 +4025,8 @@ impl eframe::App for Desktop {
                 self.factory_project=Some(match label{Some(label)=>factory_ui::FactoryPanel::for_selected_board(&label),None=>factory_ui::FactoryPanel::default()});
                 ctx.request_repaint();return;
             }
-            #[cfg(all(target_os="linux",feature="first-flash-beta"))]
-            if bench::ghost(ui,"Experimental local firmware",true){self.firmware_transfer.open=true;}
+            #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
+            if bench::ghost(ui,"Firmware review",true){self.firmware_transfer.open=true;}
             if self.usb_replug.is_some()||self.usb_reconnecting{
                 egui::ScrollArea::vertical().show(ui,|ui|{centered_work_area(ui,1040.,|ui|{self.show_usb_replug(ui);connection_view::errors(ui,&self.errors);self.show_technical_notes(ui);});});
                 return;
@@ -4322,7 +4322,7 @@ impl eframe::App for Desktop {
             }
             self.show_editor(ctx);
         }
-        #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+        #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
         {
             // Last interaction in frame: compute guard after any other UI
             // actions have enqueued work. Starting a transfer ends the frame.
@@ -4498,7 +4498,7 @@ mod tests {
             Event::AgentSchema(schema) => format!("AgentSchema({})", schema.is_some()),
         }
     }
-    #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+    #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
     #[test]
     fn firmware_transfer_waits_for_owner_completion_even_after_generation_reset(){
         let (mut d,requests)=test_viewer();
@@ -4522,7 +4522,7 @@ mod tests {
         // Unmatched completion poisons the fence, never grants a write.
         d.firmware_mutations.settled();assert!(!d.firmware_transfer_quiescent(false));
     }
-    #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+    #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
     #[test]
     fn combo_completion_and_temporary_reader_keep_firmware_transfer_fenced(){
         let (mut d,_)=test_viewer();
@@ -4625,9 +4625,9 @@ mod tests {
             #[cfg(all(target_os="linux",feature="factory-source-beta"))]
             factory_project: None,diagnostics:maintenance_diagnostics::PanelState::default(),wiring_guide:wiring_guide::PanelState::default(),layout:None,layout_error:None,layout_stale:false,busy:false,monitoring:true,variant:0,
             preview_layer:None,search:SearchState::default(),selected_key:None,
-            #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+            #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
             firmware_transfer:first_flash_gui::PanelState::default(),
-            #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+            #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
             firmware_mutations:FirmwareMutationFence::default(),
             #[cfg(target_os="linux")]
             editor:editor_dialog::Dialog::default(),
@@ -6263,7 +6263,7 @@ esac
         assert_eq!(log.trim(),"inspect-serial-lease --device tmk-sam --serial rynk:sam-fixture");
         assert!(requests.try_recv().is_err());
     }
-    #[cfg(all(target_os="linux",feature="first-flash-beta"))]
+    #[cfg(all(target_os="linux",feature="first-flash-review-beta"))]
     #[test]
     fn stale_edit_completion_cannot_release_direct_owner_teardown_firmware_fence(){
         let(mut d,requests)=test_viewer();d.socket=None;d.monitoring=false;d.helper=Some("/fixture/helper".into());

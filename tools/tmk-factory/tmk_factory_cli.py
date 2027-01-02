@@ -8,7 +8,7 @@ import sys
 import tmk_factory as project
 import tmk_factory_build as compiler
 
-ROOT=pathlib.Path(__file__).resolve().parents[2]
+TEMPLATE=pathlib.Path(__file__).resolve().parent/"template"
 RUST="1.101.0"; HOST="x86_64-unknown-linux-gnu"; FLIP="0.1.12"
 SCHEMA="tmk.factory-progress.v1"
 
@@ -44,12 +44,13 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--progress-file",help="new NDJSON file, separate from technical compiler stderr")
     s=p.add_subparsers(dest="command",required=True)
+    n=s.add_parser("template",help="verify exact public source template and dependency lock receipt");n.add_argument("--source",default=str(TEMPLATE))
     n=s.add_parser("new",help="create an editable sealed project draft");n.add_argument("output")
     n=s.add_parser("seal",help="seal an edited recipe body");n.add_argument("input");n.add_argument("output")
     n=s.add_parser("validate",help="validate sealed recipe metadata");n.add_argument("project");n.add_argument("--complete",action="store_true")
     n=s.add_parser("inspect",help="read a private sealed recovery recipe (contains keymap)");n.add_argument("project")
-    n=s.add_parser("stage",help="generate verified local source only");n.add_argument("project");n.add_argument("--source",default=str(ROOT));n.add_argument("--output",required=True)
-    n=s.add_parser("prepare",help="stage and compile a complete recipe in one local command");n.add_argument("project");n.add_argument("--source",default=str(ROOT));n.add_argument("--output",required=True);tools(n,True)
+    n=s.add_parser("stage",help="generate verified local source only");n.add_argument("project");n.add_argument("--source",default=str(TEMPLATE),help="verified packaged template by default; explicit exact checkout optional");n.add_argument("--output",required=True)
+    n=s.add_parser("prepare",help="stage and compile a complete recipe in one local command");n.add_argument("project");n.add_argument("--source",default=str(TEMPLATE),help="verified packaged template by default; explicit exact checkout optional");n.add_argument("--output",required=True);tools(n,True)
     n=s.add_parser("plan",help="show exact local build plan");n.add_argument("source");tools(n)
     n=s.add_parser("build",help="compile verified staged source");n.add_argument("source");tools(n,True)
     n=s.add_parser("doctor",help="check installed exact build tools without installing anything");tools(n)
@@ -64,6 +65,10 @@ def main():
             project.write_new(a.output,value)
             progress.emit("ready_project_only",recipe_sha256=value["sha256"])
             result={"project_sha256":value["sha256"],"status":"saved-local-draft","flash_authority":False}
+        elif a.command=="template":
+            progress.emit("validating_source")
+            result=project.template_receipt(a.source)
+            progress.emit("ready_source_only")
         elif a.command in ("validate","inspect"):
             progress.emit("validating_project")
             body=project.open_project(project.read(a.project))
@@ -87,8 +92,9 @@ def main():
         elif a.command=="doctor":
             progress.emit("checking_toolchain")
             actual=compiler.actual_tools(a.rust_version,a.host,a.flip_link_version)
+            _,verifier=compiler.actual_payload_tool(a.rust_version,a.host)
             progress.emit("ready_source_only")
-            result={"status":"toolchain-present","actual_tools":actual,"flash_authority":False}
+            result={"status":"toolchain-present","actual_tools":actual,"payload_verifier":verifier,"flash_authority":False}
         elif a.command=="plan":
             progress.emit("validating_source")
             result=compiler.plan(a.source,a.rust_version,a.host,a.flip_link_version)

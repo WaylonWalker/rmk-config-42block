@@ -22,7 +22,8 @@ trait Sink{
 
 #[cfg(feature="first-flash-beta")]
 struct ApprovedSpare{
-    model_id:&'static str, product:&'static str, board:&'static str, bootloader:&'static str,
+    model_id:&'static str, product:&'static str, protocol:&'static str, firmware_sha256:&'static str,
+    source:&'static str, run:u64, board:&'static str, bootloader:&'static str,
     boot_model:Option<&'static str>, softdevice:Option<&'static str>,
     usb_parent:&'static str, usb_bus:u32, usb_device:u32, usb_serial:Option<&'static str>,
     mount_id:u64, major:u32, minor:u32, usb_parent_inode:(u64,u64), recovery_sha256:&'static str, evidence_sha256:&'static str,
@@ -37,26 +38,30 @@ const APPROVED_SPARES:&[ApprovedSpare]=&[];
 pub fn approved_spare(model:Firmware,volume:&Volume)->bool{
     let digest=|s:&str|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit());
     APPROVED_SPARES.iter().any(|a|
-        first_flash::transfer_model_allowed(model)&&a.model_id==model.id&&a.product==model.product&&a.board==volume.info.board&&a.bootloader==volume.info.bootloader&&
+        first_flash::transfer_model_allowed(model)&&a.model_id==model.id&&a.product==model.product&&
+        a.protocol==model.protocol&&a.firmware_sha256==model.sha256&&a.source==model.source&&a.run==model.run&&
+        a.board==volume.info.board&&a.bootloader==volume.info.bootloader&&
         a.boot_model==volume.info.model.as_deref()&&a.softdevice==volume.info.softdevice.as_deref()&&
         volume.usb.parent.to_str()==Some(a.usb_parent)&&a.usb_bus==volume.usb.bus&&a.usb_device==volume.usb.device&&
         a.usb_serial==volume.usb.serial.as_deref()&&a.usb_parent_inode==volume.usb.parent_inode&&a.mount_id==volume.mount.id&&a.major==volume.mount.major&&a.minor==volume.mount.minor&&
         digest(a.recovery_sha256)&&digest(a.evidence_sha256))
 }
+#[cfg(all(feature="first-flash-review-beta",not(feature="first-flash-beta")))]
+pub fn approved_spare(_model:Firmware,_volume:&Volume)->bool{false}
 /// Frozen exact model/volume and owned, validated bytes. Consuming this value
 /// on confirmation prevents repeating the same plan or reopening its path.
 pub struct Plan{model:Firmware,volume:Volume,bytes:Vec<u8>,review_digest:String}
 impl Plan{
     pub fn prepare(model:Firmware,volume:Volume,path:&Path)->Result<Self,String>{
 
-        if !first_flash::transfer_model_allowed(model)||!volume.mount.writable{return Err("Exact reviewed model and writable bootloader required; SAM HOLD".into())}
+        if !first_flash::review_model_allowed(model)||!volume.mount.writable{return Err("Exact reviewed model and writable bootloader required; held models are not admitted".into())}
         let bytes=first_flash::load_verified_bytes(path,model)?;
         // Bind exact in-process selection and bytes to a fresh public review
         // digest. Never serialize private identity or use a reusable token.
         let mut nonce=[0u8;32];
         let n=unsafe{libc::getrandom(nonce.as_mut_ptr().cast(),nonce.len(),0)};
         if n!=nonce.len() as isize{return Err("Cannot create fresh local review".into())}
-        let mut review=format!("tmk-keyboard-transfer-v1\n{}\n{}\n{}\n{}",model.id,first_flash::candidate_id(&volume),model.sha256,bytes.len()).into_bytes();
+        let mut review=format!("tmk-keyboard-transfer-v1\n{}\n{}\n{}\n{}\n{}",model.id,model.protocol,first_flash::candidate_id(&volume),model.sha256,bytes.len()).into_bytes();
         review.extend_from_slice(&nonce);
         let review_digest=first_flash::sha256(&review)?;
         Ok(Self{model,volume,bytes,review_digest})
@@ -77,6 +82,10 @@ impl Plan{
         // the selected mount. Never trust a stale filename or previous check.
         if let Err(e)=first_flash::validate_bytes(&self.bytes,self.model){return Outcome::NotStarted(e)}
         copy_once(&self.volume,self.model.product,&self.bytes,sink)
+    }
+    #[cfg(all(feature="first-flash-review-beta",not(feature="first-flash-beta")))]
+    pub fn execute_mounted(self,_phrase:&str,_physical_confirmed:bool,_recovery_confirmed:bool)->Outcome{
+        Outcome::NotStarted("This package supports review only; no transfer sink is compiled".into())
     }
     #[cfg(feature="first-flash-beta")]
     pub fn execute_mounted(self,phrase:&str,physical_confirmed:bool,recovery_confirmed:bool)->Outcome{
@@ -185,6 +194,7 @@ mod tests{
         for &model in first_flash::firmware().unwrap(){
             assert!(!approved_spare(model,&volume));
         }
+        for &model in first_flash::beta_review_firmware().unwrap(){assert!(!approved_spare(model,&volume));assert!(!first_flash::transfer_model_allowed(model));}
         let sam=first_flash::select_model("tmk-sam").unwrap();
         assert!(Plan::prepare(sam,volume,std::path::Path::new("/does/not/exist")).is_err());
     }
@@ -247,6 +257,19 @@ mod tests{
         assert!(matches!(copy_once(&a,"fixture",bytes,&mut sink),Outcome::Uncertain{acknowledged:0,..}));assert_eq!((sink.creates,sink.writes),(1,0));
         let mut sink=FakeSink{live:Some(a.clone()),sync_fails:true,..Default::default()};
         assert!(matches!(copy_once(&a,"fixture",bytes,&mut sink),Outcome::Uncertain{acknowledged,..} if acknowledged==bytes.len()));assert_eq!((sink.creates,sink.syncs),(1,1));
+    }
+    #[test]
+    #[ignore="requires exact build-only Rynk 0.4 artifacts; mock volume, no device access"]
+    fn actual_beta_review_is_never_transfer_authorization(){
+        let root=std::path::PathBuf::from(std::env::var_os("TMK_BETA_UF2_FIXTURE_DIR").expect("exact beta fixture dir"));
+        for &model in first_flash::beta_review_firmware().unwrap(){
+            let v=volume(1);let path=root.join(model.file);
+            let plan=Plan::prepare(model,v.clone(),&path).unwrap();
+            assert_eq!(plan.bytes(),model.blocks*512);assert!(!approved_spare(model,&v));
+            let phrase=plan.phrase();let mut sink=FakeSink{live:Some(v.clone()),..Default::default()};
+            assert!(matches!(plan.execute(&phrase,true,true,&mut sink),Outcome::NotStarted(_)));
+            assert_eq!((sink.rechecks,sink.creates,sink.writes),(0,0,0));
+        }
     }
     #[test]
     #[ignore="requires the exact pinned green CI Wyatt15 artifact; fake sink only"]

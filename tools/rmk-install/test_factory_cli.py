@@ -14,6 +14,11 @@ class Factory(unittest.TestCase):
     def test_draft_schema_and_fail_closed(self):
         schema=json.loads(self.run_cli("schema","--json"))
         self.assertIn("factory.prepare",[x["id"] for x in schema["operations"]])
+        self.assertTrue(schema["factory_source_template"]["packaged_verified"])
+        prepare=next(x for x in schema["operations"] if x["id"]=="factory.prepare")
+        self.assertNotIn("--source",prepare["argv"])
+        public=json.loads(self.run_cli("factory","template"));self.assertEqual(public["dependency_lock"]["package_count"],275)
+        self.assertNotIn("keymap",json.dumps(public))
         path=self.root/"private.json"
         receipt=json.loads(self.run_cli("factory","new",path))
         self.assertFalse(receipt["flash_authority"])
@@ -38,8 +43,30 @@ class Factory(unittest.TestCase):
         events=[json.loads(l) for l in progress.read_text().splitlines()]
         self.assertEqual([x["sequence"] for x in events],[1,2])
         self.assertEqual(events[-1]["stage"],"ready_project_only")
-        self.run_cli("factory","prepare",sealed,"--output",self.root/"source","--cache",self.root/"cache",code=2)
-        self.assertFalse((self.root/"source").exists())
+        stage=json.loads(self.run_cli("factory","stage",sealed,"--output",self.root/"source"))
+        self.assertEqual(stage["dependency_lock"]["counts"],{"registry":246,"git":28,"local":1})
+        self.assertTrue((self.root/"source"/"Cargo.lock").is_file())
+        (self.bundle/"template"/"Cargo.lock").write_text("# tampered template")
+        downgraded=json.loads(self.run_cli("schema","--json"))
+        self.assertFalse(downgraded["factory_source_template"]["packaged_verified"])
+        self.assertIn("--source",next(x for x in downgraded["operations"] if x["id"]=="factory.prepare")["argv"])
+        self.run_cli("factory","prepare",sealed,"--output",self.root/"blocked-source","--cache",self.root/"cache",code=2)
+        self.assertFalse((self.root/"blocked-source").exists())
         data=json.loads(sealed.read_text());data["body"]["hardware_geometry"]["usb_anchor"]["yaw_mdeg"]=0;sealed.write_text(json.dumps(data))
         self.run_cli("factory","inspect",sealed,code=2)
+    def test_direct_pin_recipe_stages_exact_wiring_without_claim(self):
+        body={"schema":"tmk.factory-project.v1","base_source":"b7bfc341536534b39cb3c6bdeaca7bc186243cdc","rmk_commit":"c803cdf737f6f0b3395a7a0021434176a7009082",
+              "model":{"model_uuid":"bf892d96-f23b-4399-bd60-1ad137ee5899","revision":1,"part_number":"SYNTHETIC-DIRECT","name":"Synthetic direct fixture"},
+              "controller":{"chip":"nrf52840","bootloader":"adafruit-compatible-uf2","wiring_confirmed":True},"identity":{"product_name":"direct-test"},
+              "matrix":{"matrix_type":"direct_pin","direct_pin_low_active":True,"direct_pins":[["P1_06",None],["P1_11","P1_13"]]},
+              "layout":{"positions":[[0,0],[1,0],[1,1]],"unlock_keys":[[0,0],[1,1]]},"features":{"ble_profiles":3},
+              "keymap":[["A","B","C"]],"hardware_geometry":None}
+        p=self.root/"direct.json";sealed=self.root/"direct-sealed.json";p.write_text(json.dumps(body))
+        self.run_cli("factory","seal",p,sealed)
+        got=json.loads(self.run_cli("factory","stage",sealed,"--output",self.root/"direct-source"))
+        self.assertEqual(got["wiring_summary"]["holes"],1);self.assertEqual(got["wiring_summary"]["populated_switches"],3)
+        self.assertFalse(got["wiring_summary"]["physical_wiring_verified"]);self.assertFalse(got["flash_authority"])
+        self.assertIn('matrix_type = "direct_pin"',(self.root/"direct-source"/"keyboard.toml").read_text())
+        body["matrix"]["direct_pins"][0][1]="P1_06";p.write_text(json.dumps(body))
+        self.run_cli("factory","seal",p,self.root/"bad.json",code=2);self.assertFalse((self.root/"bad.json").exists())
 if __name__=="__main__":unittest.main()
